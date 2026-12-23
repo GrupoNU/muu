@@ -23,9 +23,11 @@
 //	MUU_DATABASE_PASSWORD_FILE               its password, inserted into the URL
 //	MUU_ACCOUNT_PASSWORD                     a mailbox password, for non-interactive use
 //
-// No command prints a secret, and none accepts one as a command-line argument:
+// No command prints a secret, and none needs one as a command-line argument:
 // arguments are visible in `ps` to every user on the host and are recorded in
 // shell history. A password is read from a prompt, or from the environment.
+// `push probe` takes a TEST device's subscription as flags for convenience, or
+// from a file or stdin.
 //
 // # Exit codes
 //
@@ -112,6 +114,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = brandingCommand(ctx, env, rest[1:])
 	case "service-account":
 		err = serviceAccountCommand(ctx, env, rest[1:])
+	case "push":
+		err = pushCommand(ctx, env, rest[1:])
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return exitOK
@@ -184,6 +188,7 @@ Commands:
   service-account create  issue an accounts-API key for one domain (shown once)
   service-account list    list the accounts-API keys
   service-account revoke  revoke an accounts-API key
+  push probe              send one encrypted test notification to a push endpoint
 
 Flags:
   -v          log at debug level
@@ -209,7 +214,8 @@ Environment:
   MUU_BRANDING_DIR          branding root for the branding commands
                              (default /etc/muu/branding)
 
-No command accepts a secret as an argument: arguments are visible in ps and
-recorded in shell history.
+No command needs a secret as an argument: arguments are visible in ps and
+recorded in shell history. (push probe accepts a test device's keys as flags;
+-subscription reads them from a file instead.)
 `)
 }
