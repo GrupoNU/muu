@@ -157,7 +157,8 @@ func TestBlockedKey(t *testing.T) {
 func TestVerifiedTokensAreCachedSafely(t *testing.T) {
 	r := newRig(t)
 	endpoint := r.sealed(func(g *registration) { g.expires = r.now.Add(30 * 24 * time.Hour) })
-	header := setHeader("Authorization", r.signer.sign(r.claims(time.Hour)))
+	signed := r.signer.sign(r.claims(time.Hour))
+	header := setHeader("Authorization", signed)
 	for range 2 {
 		expect(t, "within its life", r.push(endpoint, header), http.StatusCreated, "")
 	}
@@ -181,8 +182,8 @@ func TestVerifiedTokensAreCachedSafely(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := r.sealed(func(g *registration) { g.vapidKey = strangerKey })
-	forged := r.signer.sign(r.claims(time.Hour))
-	forged = forged[:strings.Index(forged, ", k=")] + ", k=" + stranger.PublicKey()
+	jwt, _, _ := strings.Cut(signed, ", k=")
+	forged := jwt + ", k=" + stranger.PublicKey()
 	expect(t, "borrowed token", r.push(own, setHeader("Authorization", forged)), http.StatusForbidden, codeVAPIDInvalid)
 }
 
