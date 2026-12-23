@@ -56,6 +56,9 @@ type Metrics struct {
 	SSEConnections *Gauge
 	// SSEEvents counts emitted server-sent events by kind ("state", "ping").
 	SSEEvents *Counter
+	// SSEClosed counts streams the SERVER ended, by reason ("revoked",
+	// "suspended", "token_voided", "expired"). A client that goes away is not counted.
+	SSEClosed *Counter
 
 	// --- Outbox (W3/W4b)
 
@@ -351,6 +354,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Currently open JMAP EventSource connections."),
 		SSEEvents: r.Counter("muu_jmap_sse_events_total",
 			"Server-sent events emitted by the JMAP EventSource endpoint, by kind."),
+		SSEClosed: r.Counter("muu_eventsource_closed_total",
+			"EventSource streams ended by the server, by reason (revoked, suspended, token_voided, expired)."),
 
 		Submissions: r.Counter("muu_submissions_total",
 			"EmailSubmission terminal outcomes by result (sent, failed, canceled)."),
@@ -458,6 +463,12 @@ func (m *Metrics) AddSSEConnections(delta float64) {
 // IncSSEEvents counts one emitted server-sent event.
 func (m *Metrics) IncSSEEvents(kind string) {
 	m.SSEEvents.Inc(Labels{"kind": kind})
+}
+
+// IncEventSourceClosed counts one event stream the server ended. It satisfies
+// jmaphttp.SSECloseRecorder, pinned at compile time in cmd/muud.
+func (m *Metrics) IncEventSourceClosed(reason string) {
+	m.SSEClosed.Inc(Labels{"reason": reason})
 }
 
 // The submission results Submissions counts. They are constants rather than

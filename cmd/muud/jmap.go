@@ -473,3 +473,6 @@ func (c *jmapComponents) shutdown(ctx context.Context) {
 // the counter by type assertion on its RequestRecorder (hostbinding.go), so
 // nothing would fail if the method's name or signature drifted — except this.
 var _ jmaphttp.WrongHostRecorder = (*metrics.Metrics)(nil)
+
+// The same, for the streams a revocation ends.
+var _ jmaphttp.SSECloseRecorder = (*metrics.Metrics)(nil)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1018,8 +1019,10 @@ func TestM1g_DeleteRevokesPurgesAndThenIsNotFound(t *testing.T) {
 	if acct.State != StateDeleting || acct.DeletingSince == nil {
 		t.Errorf("state = %q deletingSince = %v, want deleting/non-nil", acct.State, acct.DeletingSince)
 	}
-	if got := h.revoker.seen(); len(got) != 1 || got[0] != a.ID {
-		t.Errorf("revoked = %v, want [%d]", got, a.ID)
+	// Twice: before Mailcow is asked, and again once the row is marked, for
+	// whatever reconnected in between.
+	if got := h.revoker.seen(); !slices.Equal(got, []int64{a.ID, a.ID}) {
+		t.Errorf("revoked = %v, want [%d %d]", got, a.ID, a.ID)
 	}
 	h.mailcow.mu.Lock()
 	_, stillThere := h.mailcow.mailboxes[addr]

@@ -159,6 +159,10 @@ type DelegatedSessionStore interface {
 	RevokeDelegatedSession(ctx context.Context, id int64, now time.Time) error
 	RevokeDelegatedSessionsByIssuer(ctx context.Context, accountID int64, issuer string, now time.Time) (int64, error)
 	RevokeDelegatedSessionsForAccount(ctx context.Context, accountID int64, now time.Time) (int64, error)
+	// DelegatedSignInLive reports whether a sign-in still has a live session:
+	// the one it began with or any renewal of it, which share the issuer and
+	// the absolute expiry.
+	DelegatedSignInLive(ctx context.Context, accountID int64, issuer string, absoluteExpiresAt, now time.Time) (bool, error)
 	// ConsumeDelegatedJTI records (issuer, jti) until retainUntil and reports
 	// whether it was fresh. retainUntil is the claims' AcceptedUntil: the
 	// cache must outlive every instant the verifier still admits the token.
@@ -549,6 +553,7 @@ func (s *Server) authenticateBearer(w http.ResponseWriter, r *http.Request) (*Id
 		return nil, false
 	}
 	id.Delegated = &sess
+	id.session = sessionKeyOf(sess)
 	d.touch(r.Context(), sess)
 	return id, true
 }
@@ -586,11 +591,16 @@ func writeTooMany(w http.ResponseWriter, wait time.Duration, reason string) {
 	})
 }
 
-// RevokeDelegatedSessions ends every delegated session of an account and the
-// push/blob tokens it minted — the seam M1's accounts.SessionRevoker wires
-// for suspend and delete (contract §2.4). Safe to call when delegated sign-in
-// is not configured: there is then nothing to revoke but the tokens.
+// RevokeDelegatedSessions ends every delegated session of an account, the
+// push/blob tokens it minted, and every open event stream of the account —
+// Basic ones included (streams.go). It is the seam M1's accounts.SessionRevoker
+// wires for suspend and delete (contract §2.4). Safe to call when delegated
+// sign-in is not configured: there are then only tokens and streams to end.
+//
+// The streams are closed last, so that one opened meanwhile meets the
+// revocation in its own check, and always, whatever the store answered.
 func (s *Server) RevokeDelegatedSessions(ctx context.Context, accountID int64) error {
+	defer s.closeAccountStreams(ctx, accountID)
 	s.tokens.RevokeAccount(accountID)
 	if s.delegated == nil {
 		return nil
@@ -816,6 +826,7 @@ func (s *Server) handleDelegatedLogout(w http.ResponseWriter, r *http.Request) {
 				d.log.Warn("delegated: logout revoke failed", "session_id", sess.ID, "error", err)
 			}
 			s.tokens.RevokeAccount(sess.AccountID)
+			s.streams.closeSession(sess.AccountID, sessionKeyOf(sess))
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -853,6 +864,8 @@ func (s *Server) handleDelegatedRevoke(w http.ResponseWriter, r *http.Request) {
 	if n > 0 {
 		s.tokens.RevokeAccount(acct.ID)
 	}
+	// Unconditional: a stream can outlive the last live row of its session.
+	s.streams.closeIssuer(acct.ID, claims.Issuer)
 	d.log.Info("delegated: sessions revoked by issuer", "account_id", acct.ID, "issuer", claims.Issuer, "count", n)
 	writeJSON(w, http.StatusOK, map[string]int64{"revoked": n})
 }

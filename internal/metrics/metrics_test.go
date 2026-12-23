@@ -434,3 +434,14 @@ func TestWrongHostMetric(t *testing.T) {
 		}
 	}
 }
+
+// The streams the server ended: one family, labeled by reason only.
+func TestEventSourceClosedMetric(t *testing.T) {
+	m := metrics.New()
+	m.IncEventSourceClosed("suspended")
+
+	got := render(t, m.Registry())
+	if want := `muu_eventsource_closed_total{reason="suspended"} 1`; !strings.Contains(got, want) {
+		t.Errorf("exposition is missing %q; got:\n%s", want, got)
+	}
+}

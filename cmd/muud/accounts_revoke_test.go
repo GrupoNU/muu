@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -67,6 +69,9 @@ func (*failingSessions) RevokeDelegatedSessionsByIssuer(context.Context, int64, 
 func (*failingSessions) RevokeDelegatedSessionsForAccount(context.Context, int64, time.Time) (int64, error) {
 	return 0, errors.New("pg: connection reset")
 }
+func (*failingSessions) DelegatedSignInLive(context.Context, int64, string, time.Time, time.Time) (bool, error) {
+	return false, errors.New("unused")
+}
 func (*failingSessions) ConsumeDelegatedJTI(context.Context, string, string, time.Time, time.Time) (bool, error) {
 	return true, nil
 }
@@ -120,3 +125,66 @@ func TestSuspendEvictsBasicCredentialsEvenWhenDelegatedRevokeFails(t *testing.T)
 			"a failed delegated revoke", got)
 	}
 }
+
+// E1, through the seam suspend and delete actually call: an open event stream
+// ends. The per-session
+// rules are jmaphttp's own tests; this one is the line that joins them.
+func TestRevokeAccountEndsOpenEventStreams(t *testing.T) {
+	t.Parallel()
+	acct := store.Account{ID: 7, Email: revokeTestEmail, State: store.AccountActive}
+	dir := oneAccountDirectory{acct: acct}
+	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{Validator: &countingValidator{}, Directory: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := jmaphttp.New(jmaphttp.Config{Notifier: silentNotifier{}, State: constantStates{}}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+jmaphttp.PathEventSource, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth(revokeTestEmail, revokeTestPassword)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body := bufio.NewReader(resp.Body)
+	if _, err := body.ReadString('\n'); err != nil {
+		t.Fatalf("the stream never started: %v", err)
+	}
+
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = io.Copy(io.Discard, body)
+	}()
+	p := &atomic.Pointer[jmaphttp.Server]{}
+	p.Store(srv)
+	if err := (serverRevoker{server: p, auth: auth, store: dir}).RevokeAccount(context.Background(), acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stream outlived the revocation")
+	}
+}
+
+type silentNotifier struct{}
+
+func (silentNotifier) StateEvents(int64) (<-chan jmaphttp.Notification, func()) {
+	return make(chan jmaphttp.Notification), func() {}
+}
+func (silentNotifier) Subscribers(int64) int { return 0 }
+
+type constantStates struct{}
+
+func (constantStates) MailboxState(context.Context, int64) (string, error) { return "s", nil }
+func (constantStates) EmailState(context.Context, int64) (string, error)   { return "s", nil }
+func (constantStates) ThreadState(context.Context, int64) (string, error)  { return "s", nil }

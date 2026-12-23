@@ -63,6 +63,12 @@ type Identity struct {
 	// the two routes that act on the session itself (renew, logout) read it,
 	// nothing else does.
 	Delegated *store.DelegatedSession
+
+	// session and tokenID say which sign-in the credential belongs to, so an
+	// open stream can be ended with it (streams.go). session is zero for
+	// Basic; tokenID is set only when a query-string token authenticated.
+	session sessionKey
+	tokenID string
 }
 
 // AuthConfig configures NewAuthenticator. Validator and Directory are
