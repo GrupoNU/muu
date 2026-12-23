@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { JmapClient } from "../../api/jmap";
+import { JmapClient } from "@muu/core/api/jmap";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { KEYWORD_FLAGGED, type Email, type Mailbox } from "../../mail/types";
+import { KEYWORD_FLAGGED, type Email, type Mailbox } from "@muu/core/mail/types";
 import { PrefsProvider } from "../../mail/PrefsProvider";
-import { DEFAULT_PREFS, type Prefs } from "../../mail/prefs";
+import { DEFAULT_PREFS, type Prefs } from "@muu/core/mail/prefs";
 import { ReadingPane, type ReadingPaneProps } from "./ReadingPane";
 
 /**
@@ -737,9 +737,9 @@ describe("C-07: chips beside the subject", () => {
     const user = userEvent.setup();
     const props = renderPane();
     const heading = screen.getByRole("heading", { level: 1 });
-    expect(within(heading).getByText("Bandeja de entrada")).toBeInTheDocument();
+    expect(within(heading).getByText("Recibidos")).toBeInTheDocument();
     await user.click(
-      within(heading).getByRole("button", { name: /quitar de bandeja de entrada/i }),
+      within(heading).getByRole("button", { name: /quitar de recibidos/i }),
     );
     expect(props.onArchive).toHaveBeenCalledTimes(1);
   });
@@ -758,7 +758,7 @@ describe("C-07: chips beside the subject", () => {
       onSelectLabel: vi.fn(),
     });
     const heading = screen.getByRole("heading", { level: 1 });
-    const folder = within(heading).getByText("Bandeja de entrada");
+    const folder = within(heading).getByText("Recibidos");
     const label = within(heading).getByRole("button", { name: /trabajo/i });
     expect(folder.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

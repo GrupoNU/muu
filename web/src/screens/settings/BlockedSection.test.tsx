@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { EMPTY_RULE, parseFilterRule, type FilterRule } from "../../mail/filters";
+import { EMPTY_RULE, parseFilterRule, type FilterRule } from "@muu/core/mail/filters";
 import { BlockedSection } from "./BlockedSection";
 
 /**
@@ -120,7 +120,7 @@ describe("unblocking asks first", () => {
       rules: [rule({ id: "r2", type: "blocked", from: ["spam@bad.example"] })],
     });
     await user.click(screen.getByRole("button", { name: "Desbloquear" }));
-    expect(screen.getByText(/vuelve a tu bandeja de entrada/i)).toBeInTheDocument();
+    expect(screen.getByText(/vuelve a recibidos/i)).toBeInTheDocument();
     expect(props.onUnblock).not.toHaveBeenCalled();
   });
 
