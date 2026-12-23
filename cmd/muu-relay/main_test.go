@@ -1,0 +1,186 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/GrupoNU/muu/internal/webpush"
+)
+
+// testEnviron writes a complete set of files with keys made for this test, and
+// returns the variables that name them.
+func testEnviron(t *testing.T) map[string]string {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	random := func() string {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(b) + "\n"
+	}
+	key, err := webpush.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"RELAY_ADDR":             "127.0.0.1:0",
+		"RELAY_PUBLIC_URL":       "https://relay.example.com",
+		"RELAY_SEAL_KEYS_FILE":   write("seal", "k1:"+random()),
+		"RELAY_MAC_KEY_FILE":     write("mac", random()),
+		"RELAY_REVOCATIONS_FILE": filepath.Join(dir, "revocations"),
+		"RELAY_APNS_TEAM_ID":     "TEAM000000",
+		"RELAY_APNS_KEY_ID":      "KEYONE0000",
+		"RELAY_APNS_KEY_FILE":    write("apns.p8", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))),
+		"RELAY_APNS_TOPICS":      "com.example.muu, com.example.muu.dev",
+		"PATH":                   "/usr/bin",
+	}
+}
+
+func list(vars map[string]string) []string {
+	out := make([]string, 0, len(vars))
+	for k, v := range vars {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func TestRunServesAndStops(t *testing.T) {
+	var logs bytes.Buffer
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	address, done := make(chan net.Addr, 1), make(chan error, 1)
+	go func() {
+		done <- run(ctx, list(testEnviron(t)), &logs, func(a net.Addr) { address <- a })
+	}()
+	var base string
+	select {
+	case a := <-address:
+		base = "http://" + a.String()
+	case err := <-done:
+		t.Fatalf("run: %v", err)
+	}
+
+	resp, err := http.Get(base + "/v1/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"platforms":["apns","apns-sandbox"]`) {
+		t.Errorf("status = %d %s", resp.StatusCode, body)
+	}
+
+	vapid, err := webpush.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := webpush.NewSigner(vapid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := json.Marshal(map[string]string{
+		"platform": "apns-sandbox", "app": "com.example.muu.dev",
+		"token": strings.Repeat("ab", 32), "vapidKey": signer.PublicKey(),
+	})
+	resp, err = http.Post(base+"/v1/registrations", "application/json", bytes.NewReader(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "https://relay.example.com/p/v1/k1.") {
+		t.Errorf("registration = %d %s", resp.StatusCode, body)
+	}
+
+	stop()
+	if err := <-done; err != nil {
+		t.Errorf("run: %v", err)
+	}
+	if !strings.Contains(logs.String(), "muu-relay is running") || strings.Contains(logs.String(), "127.0.0.1") {
+		t.Errorf("logs = %s", logs.String())
+	}
+}
+
+func TestLoadConfigRefusals(t *testing.T) {
+	cases := map[string]struct {
+		change func(map[string]string)
+		want   []string
+	}{
+		"nothing set": {func(v map[string]string) { clear(v) }, []string{
+			"RELAY_PUBLIC_URL is required", "RELAY_SEAL_KEYS_FILE is required", "RELAY_MAC_KEY_FILE is required",
+			"RELAY_REVOCATIONS_FILE is required", "RELAY_APNS_TEAM_ID is required", "RELAY_APNS_TOPICS is required",
+		}},
+		"missing file":      {func(v map[string]string) { v["RELAY_APNS_KEY_FILE"] += ".gone" }, []string{"RELAY_APNS_KEY_FILE"}},
+		"half a second key": {func(v map[string]string) { v["RELAY_APNS_SECONDARY_KEY_ID"] = "KEYTWO0000" }, []string{"go together"}},
+		"misspelled":        {func(v map[string]string) { v["RELAY_PUBLIC_ULR"] = "x" }, []string{"RELAY_PUBLIC_ULR is not a setting"}},
+		"not built yet":     {func(v map[string]string) { v["RELAY_FCM_PROJECT_ID"] = "x" }, []string{"RELAY_FCM_PROJECT_ID is not a setting"}},
+		"body too large":    {func(v map[string]string) { v["RELAY_MAX_BODY"] = "4096" }, []string{"RELAY_MAX_BODY"}},
+		"body too small":    {func(v map[string]string) { v["RELAY_MAX_BODY"] = "100" }, []string{"RELAY_MAX_BODY"}},
+		"lifetime":          {func(v map[string]string) { v["RELAY_ENDPOINT_LIFETIME"] = "90" }, []string{"RELAY_ENDPOINT_LIFETIME"}},
+		"proxies":           {func(v map[string]string) { v["RELAY_TRUSTED_PROXIES"] = "proxy" }, []string{"RELAY_TRUSTED_PROXIES"}},
+		"header dump":       {func(v map[string]string) { v["GODEBUG"] = "x=1,http2debug=2" }, []string{"http2debug"}},
+	}
+	for name, tc := range cases {
+		vars := testEnviron(t)
+		tc.change(vars)
+		_, err := loadConfig(list(vars))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: the error does not mention %q: %v", name, want, err)
+			}
+		}
+	}
+	// A file with a bare key, no kid: the error must not show the key.
+	vars := testEnviron(t)
+	raw, err := os.ReadFile(vars["RELAY_MAC_KEY_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vars["RELAY_SEAL_KEYS_FILE"], raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(list(vars)); err == nil || strings.Contains(err.Error(), strings.TrimSpace(string(raw))) {
+		t.Errorf("err = %v; want one that does not show the key", err)
+	}
+}
+
+func TestSecondAPNsKey(t *testing.T) {
+	vars, other := testEnviron(t), testEnviron(t)
+	vars["RELAY_APNS_SECONDARY_KEY_ID"] = "KEYTWO0000"
+	vars["RELAY_APNS_SECONDARY_KEY_FILE"] = other["RELAY_APNS_KEY_FILE"]
+	cfg, err := loadConfig(list(vars))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.apnsKeys) != 2 || cfg.apnsKeys[1].ID != "KEYTWO0000" {
+		t.Errorf("%d keys loaded", len(cfg.apnsKeys))
+	}
+}
