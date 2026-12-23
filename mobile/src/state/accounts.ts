@@ -1,0 +1,103 @@
+import type { JmapSession } from "@muu/core/api/jmap";
+
+/**
+ * Who is signed in, and which mailboxes that opens.
+ *
+ * Decision A-M7 of the mobile plan: a sign-in is NOT an account. One sign-in
+ * (one device session on one server) can open several JMAP accounts, such as a
+ * person's own mailbox and the support mailbox they share. Everything stored,
+ * listed or notified is therefore keyed by server + sign-in + account id, and
+ * nothing in the app may assume there is one account per sign-in.
+ */
+
+/** One device session on one server. */
+export interface SignIn {
+  readonly id: string;
+  /** The server's origin, such as https://mail.example.com */
+  readonly server: string;
+  readonly status: Code<SignInStatus>;
+}
+
+/** The states this build understands. See {@link readCode}. */
+export const SIGN_IN_STATUSES = ["active", "suspended", "revoked"] as const;
+export type SignInStatus = (typeof SIGN_IN_STATUSES)[number];
+
+/**
+ * A state sent by a server (A-M8).
+ *
+ * An installed app cannot be corrected from the server, so a newer server WILL
+ * send a code this build has never heard of. It becomes "unknown", which every
+ * screen has to handle, and is never shown as a success or as a failure.
+ */
+export type Code<T extends string> = T | "unknown";
+
+export function readCode<T extends string>(known: readonly T[], raw: unknown): Code<T> {
+  return typeof raw === "string" && (known as readonly string[]).includes(raw)
+    ? (raw as T)
+    : "unknown";
+}
+
+/** Names one account among every account in the app. */
+export interface AccountRef {
+  readonly server: string;
+  readonly signInId: string;
+  readonly accountId: string;
+}
+
+/** The string form of a reference: a map key, a route parameter, a list key. */
+export type AccountKey = string & { readonly __accountKey: true };
+
+export function accountKey(ref: AccountRef): AccountKey {
+  // Encoded one by one, so that no part can spell the separator.
+  return [ref.server, ref.signInId, ref.accountId].map(encodeURIComponent).join("|") as AccountKey;
+}
+
+/** What the interface shows about an account. */
+export interface Account {
+  readonly key: AccountKey;
+  readonly ref: AccountRef;
+  /** The company's name, or the account's own when it has no brand. */
+  readonly name: string;
+  readonly address: string;
+  /** Every address that means "me" in this account. */
+  readonly ownAddresses: readonly string[];
+  readonly isPersonal: boolean;
+  readonly brand: AccountBrand;
+}
+
+/** The part of the server's brand document the app paints with. */
+export interface AccountBrand {
+  readonly primary: string;
+  readonly onPrimary?: string | undefined;
+  /** An SVG document drawn inside the coloured square; none: the initials. */
+  readonly glyph?: string | undefined;
+}
+
+/**
+ * The accounts one sign-in opens, in the server's order with the primary first.
+ *
+ * Read from the JMAP session, which lists all of them (RFC 8620 §2); the
+ * sign-in itself says nothing about how many there are.
+ */
+export function accountsOf(signIn: SignIn, session: JmapSession, brand: AccountBrand & { readonly name?: string }): Account[] {
+  const primary = new Set(Object.values(session.primaryAccounts));
+  return Object.entries(session.accounts)
+    .map(([accountId, info]) => {
+      const ref: AccountRef = { server: signIn.server, signInId: signIn.id, accountId };
+      const isPrimary = primary.has(accountId);
+      // The JMAP account name is the address for a mailbox of one's own.
+      const address = info.name.includes("@") ? info.name : session.username;
+      return {
+        key: accountKey(ref),
+        ref,
+        name: isPrimary ? (brand.name ?? info.name) : info.name,
+        address,
+        ownAddresses: [address],
+        isPersonal: info.isPersonal,
+        brand: { primary: brand.primary, onPrimary: brand.onPrimary, glyph: brand.glyph },
+        isPrimary,
+      };
+    })
+    .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary))
+    .map(({ isPrimary: _isPrimary, ...account }) => account);
+}
