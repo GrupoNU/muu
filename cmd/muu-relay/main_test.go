@@ -53,8 +53,7 @@ func testEnviron(t *testing.T) map[string]string {
 		"RELAY_MAC_KEY_FILE":     write("mac", random()),
 		"RELAY_REVOCATIONS_FILE": filepath.Join(dir, "revocations"),
 		"RELAY_APNS_TEAM_ID":     "TEAM000000",
-		"RELAY_APNS_KEY_ID":      "KEYONE0000",
-		"RELAY_APNS_KEY_FILE":    write("apns.p8", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))),
+		"RELAY_APNS_KEYS":        "KEYONE0000:" + write("apns.p8", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))),
 		"RELAY_APNS_TOPICS":      "com.example.muu, com.example.muu.dev",
 		"PATH":                   "/usr/bin",
 	}
@@ -134,15 +133,18 @@ func TestLoadConfigRefusals(t *testing.T) {
 			"RELAY_PUBLIC_URL is required", "RELAY_SEAL_KEYS_FILE is required", "RELAY_MAC_KEY_FILE is required",
 			"RELAY_REVOCATIONS_FILE is required", "RELAY_APNS_TEAM_ID is required", "RELAY_APNS_TOPICS is required",
 		}},
-		"missing file":      {func(v map[string]string) { v["RELAY_APNS_KEY_FILE"] += ".gone" }, []string{"RELAY_APNS_KEY_FILE"}},
-		"half a second key": {func(v map[string]string) { v["RELAY_APNS_SECONDARY_KEY_ID"] = "KEYTWO0000" }, []string{"go together"}},
-		"misspelled":        {func(v map[string]string) { v["RELAY_PUBLIC_ULR"] = "x" }, []string{"RELAY_PUBLIC_ULR is not a setting"}},
-		"not built yet":     {func(v map[string]string) { v["RELAY_FCM_PROJECT_ID"] = "x" }, []string{"RELAY_FCM_PROJECT_ID is not a setting"}},
-		"body too large":    {func(v map[string]string) { v["RELAY_MAX_BODY"] = "4096" }, []string{"RELAY_MAX_BODY"}},
-		"body too small":    {func(v map[string]string) { v["RELAY_MAX_BODY"] = "100" }, []string{"RELAY_MAX_BODY"}},
-		"lifetime":          {func(v map[string]string) { v["RELAY_ENDPOINT_LIFETIME"] = "90" }, []string{"RELAY_ENDPOINT_LIFETIME"}},
-		"proxies":           {func(v map[string]string) { v["RELAY_TRUSTED_PROXIES"] = "proxy" }, []string{"RELAY_TRUSTED_PROXIES"}},
-		"header dump":       {func(v map[string]string) { v["GODEBUG"] = "x=1,http2debug=2" }, []string{"http2debug"}},
+		"missing file":      {func(v map[string]string) { v["RELAY_APNS_KEYS"] += ".gone" }, []string{"RELAY_APNS_KEYS"}},
+		"key without an id": {func(v map[string]string) { v["RELAY_APNS_KEYS"] = "/apns.p8" }, []string{"RELAY_APNS_KEYS"}},
+		"five keys": {func(v map[string]string) {
+			v["RELAY_APNS_KEYS"] = strings.Repeat(v["RELAY_APNS_KEYS"]+",", 4) + v["RELAY_APNS_KEYS"]
+		}, []string{"at most 4"}},
+		"misspelled":     {func(v map[string]string) { v["RELAY_PUBLIC_ULR"] = "x" }, []string{"RELAY_PUBLIC_ULR is not a setting"}},
+		"not built yet":  {func(v map[string]string) { v["RELAY_FCM_PROJECT_ID"] = "x" }, []string{"RELAY_FCM_PROJECT_ID is not a setting"}},
+		"body too large": {func(v map[string]string) { v["RELAY_MAX_BODY"] = "4096" }, []string{"RELAY_MAX_BODY"}},
+		"body too small": {func(v map[string]string) { v["RELAY_MAX_BODY"] = "100" }, []string{"RELAY_MAX_BODY"}},
+		"lifetime":       {func(v map[string]string) { v["RELAY_ENDPOINT_LIFETIME"] = "90" }, []string{"RELAY_ENDPOINT_LIFETIME"}},
+		"proxies":        {func(v map[string]string) { v["RELAY_TRUSTED_PROXIES"] = "proxy" }, []string{"RELAY_TRUSTED_PROXIES"}},
+		"header dump":    {func(v map[string]string) { v["GODEBUG"] = "x=1,http2debug=2" }, []string{"http2debug"}},
 	}
 	for name, tc := range cases {
 		vars := testEnviron(t)
@@ -172,15 +174,14 @@ func TestLoadConfigRefusals(t *testing.T) {
 	}
 }
 
-func TestSecondAPNsKey(t *testing.T) {
+func TestSeveralAPNsKeys(t *testing.T) {
 	vars, other := testEnviron(t), testEnviron(t)
-	vars["RELAY_APNS_SECONDARY_KEY_ID"] = "KEYTWO0000"
-	vars["RELAY_APNS_SECONDARY_KEY_FILE"] = other["RELAY_APNS_KEY_FILE"]
+	vars["RELAY_APNS_KEYS"] += ", KEYTWO0000:" + strings.TrimPrefix(other["RELAY_APNS_KEYS"], "KEYONE0000:")
 	cfg, err := loadConfig(list(vars))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.apnsKeys) != 2 || cfg.apnsKeys[1].ID != "KEYTWO0000" {
+	if len(cfg.apnsKeys) != 2 || cfg.apnsKeys[0].ID != "KEYONE0000" || cfg.apnsKeys[1].ID != "KEYTWO0000" {
 		t.Errorf("%d keys loaded", len(cfg.apnsKeys))
 	}
 }

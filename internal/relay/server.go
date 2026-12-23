@@ -94,6 +94,7 @@ type Server struct {
 	visibleDevice   *windowLimiter
 	silentEndpoint  *windowLimiter
 	silentAPNs      *windowLimiter
+	silentFCM       *windowLimiter
 	registerAddress *windowLimiter
 	registerDevice  *windowLimiter
 	invalidTokens   *windowLimiter
@@ -141,6 +142,7 @@ func NewServer(opts Options) (*Server, error) {
 		visibleDevice:   newWindowLimiter(l.VisiblePerDevicePerHour, time.Hour),
 		silentEndpoint:  newWindowLimiter(l.SilentPerEndpointPerHour, time.Hour),
 		silentAPNs:      newWindowLimiter(l.SilentPerAPNsDevicePerHour, time.Hour),
+		silentFCM:       newWindowLimiter(l.SilentPerFCMDevicePerHour, time.Hour),
 		registerAddress: newWindowLimiter(l.RegistrationsPerAddressPerHour, time.Hour),
 		registerDevice:  newWindowLimiter(l.RegistrationsPerDevicePerHour, time.Hour),
 		invalidTokens:   newWindowLimiter(l.InvalidTokensPerAddressPerHour, time.Hour),
@@ -182,7 +184,7 @@ func (s *Server) Run(ctx context.Context) {
 func (s *Server) sweep() {
 	now := s.opts.Now()
 	for _, l := range []interface{ sweep(time.Time) }{
-		s.perKey, s.visibleEndpoint, s.visibleDevice, s.silentEndpoint, s.silentAPNs,
+		s.perKey, s.visibleEndpoint, s.visibleDevice, s.silentEndpoint, s.silentAPNs, s.silentFCM,
 		s.registerAddress, s.registerDevice, s.invalidTokens, s.keyReports, s.paused, s.opts.Revocations,
 	} {
 		l.sweep(now)
@@ -466,10 +468,11 @@ func (s *Server) overLimit(reg registration, class Class, address string, now ti
 	endpoint, device := string(reg.id[:]), deviceKey(reg.platform, reg.token)
 	quotas := []quota{{s.visibleEndpoint, endpoint}, {s.visibleDevice, device}}
 	if class == ClassSilent {
-		quotas = []quota{{s.silentEndpoint, endpoint}}
-		if reg.platform != PlatformFCM {
-			quotas = append(quotas, quota{s.silentAPNs, device})
+		perDevice := s.silentAPNs
+		if reg.platform == PlatformFCM {
+			perDevice = s.silentFCM
 		}
+		quotas = []quota{{s.silentEndpoint, endpoint}, {perDevice, device}}
 	}
 	for _, q := range quotas {
 		if ok, wait := q.limiter.take(q.key, now); !ok {

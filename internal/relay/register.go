@@ -18,8 +18,9 @@ import (
 const (
 	maxRegistrationBody = 8 << 10
 	// maxEndpointSize is the longest URL a Muu server accepts (L2-push §5.2).
-	// Only an improbably long FCM token would exceed it, and it is better
-	// refused here than by every server afterwards.
+	// It is also the only limit on the size of an APNs token: Apple says "Don't
+	// make assumptions about device token size". A token that does not fit is
+	// better refused here than by every server afterwards.
 	maxEndpointSize = 2048
 )
 
@@ -27,7 +28,7 @@ const (
 // still fails at the platform; this keeps the ones that do not fit from ever
 // reaching it.
 var (
-	apnsTokenPattern = regexp.MustCompile(`^([0-9a-f]{2}){32,100}$`)
+	apnsTokenPattern = regexp.MustCompile(`^([0-9a-f]{2})+$`)
 	fcmTokenPattern  = regexp.MustCompile(`^[A-Za-z0-9_:-]+$`)
 )
 

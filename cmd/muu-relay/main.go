@@ -16,11 +16,10 @@
 //	RELAY_MAC_KEY_FILE              key for revocation tokens (required)
 //	RELAY_REVOCATIONS_FILE          the revocation list; created if missing (required)
 //	RELAY_APNS_TEAM_ID              Apple team id (required)
-//	RELAY_APNS_KEY_ID               id of the APNs key (required)
-//	RELAY_APNS_KEY_FILE             the .p8 file (required)
+//	RELAY_APNS_KEYS                 "key id:.p8 file", comma separated, up to four;
+//	                                which one serves which environment is found out
+//	                                (required)
 //	RELAY_APNS_TOPICS               app bundle ids, comma separated (required)
-//	RELAY_APNS_SECONDARY_KEY_ID     a second APNs key, used when Apple refuses the
-//	RELAY_APNS_SECONDARY_KEY_FILE   first: for rotation, or one key per environment
 //	RELAY_ADDR                      listening address (default ":8080")
 //	RELAY_ENDPOINT_LIFETIME         how long an endpoint works (default "2160h")
 //	RELAY_MAX_BODY                  largest message, in bytes (default 2048)

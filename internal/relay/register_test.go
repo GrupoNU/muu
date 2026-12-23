@@ -34,9 +34,9 @@ func TestRegistrationRefusals(t *testing.T) {
 		{"unknown platform", registerRequest{"pager", testApp, testDevice, key}, "platform"},
 		{"another app", registerRequest{PlatformAPNs, "com.example.other", testDevice, key}, "app"},
 		{"token not hex", registerRequest{PlatformAPNs, testApp, strings.Repeat("z", 64), key}, "token"},
-		{"token too short", registerRequest{PlatformAPNs, testApp, testDevice[:62], key}, "token"},
+		{"no token", registerRequest{PlatformAPNs, testApp, "", key}, "token"},
 		{"token of odd length", registerRequest{PlatformAPNs, testApp, testDevice + "a", key}, "token"},
-		{"token too long", registerRequest{PlatformAPNs, testApp, strings.Repeat("ab", 101), key}, "token"},
+		{"endpoint over 2048", registerRequest{PlatformAPNs, testApp, strings.Repeat("ab", 800), key}, "token is too long"},
 		{"token with a path", registerRequest{PlatformAPNs, testApp, testDevice + "/../x", key}, "token"},
 		{"no key", registerRequest{PlatformAPNs, testApp, testDevice, ""}, "vapidKey"},
 	}
@@ -56,6 +56,22 @@ func TestRegistrationRefusals(t *testing.T) {
 	for name, body := range map[string]string{"not JSON": "{", "too large": `{"app":"` + strings.Repeat("a", maxRegistrationBody) + `"}`} {
 		req := httptest.NewRequest(http.MethodPost, pathRegistrations, strings.NewReader(body))
 		expect(t, name, r.do(req), http.StatusBadRequest, codeBadRequest)
+	}
+}
+
+// "Don't make assumptions about device token size."
+func TestAPNsTokensOfAnySizeRegisterAndDeliver(t *testing.T) {
+	r := newRig(t)
+	for _, bytes := range []int{1, 16, 32, 100, 300, 600} {
+		token := strings.Repeat("a7", bytes)
+		reg := r.registered(PlatformAPNs, token)
+		if len(reg.Endpoint) > 2048 {
+			t.Errorf("a %d-byte token made an endpoint of %d", bytes, len(reg.Endpoint))
+		}
+		expect(t, fmt.Sprint(bytes), r.push(reg.Endpoint), http.StatusCreated, "")
+		if got := r.provider.got[len(r.provider.got)-1].Token; got != token {
+			t.Errorf("a %d-byte token arrived changed", bytes)
+		}
 	}
 }
 

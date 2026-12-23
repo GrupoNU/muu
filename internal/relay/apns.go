@@ -52,16 +52,19 @@ const (
 	MaxAPNsBody = 2900
 
 	// apnsServerErrorRetry: "After 15 minutes, you can retry JSON payloads that
-	// receive response status codes that begin with 5XX."
+	// receive response status codes that begin with 5XX." Nothing Apple writes
+	// makes a shorter wait safe, so it is a floor.
 	apnsServerErrorRetry = 15 * time.Minute
 	// apnsDeviceRetry is ours: Apple says to retry TooManyRequests "with a
 	// delay" and gives no number.
 	apnsDeviceRetry = time.Minute
-	// apnsNetworkRetry is ours too, for a request Apple never answered.
-	apnsNetworkRetry = 30 * time.Second
-	// apnsCredentialPause keeps a relay whose keys are refused from hammering
-	// Apple with every notification it is given.
-	apnsCredentialPause = time.Minute
+	// noAnswerRetry is for a request a platform never answered, which is not
+	// what Apple's fifteen minutes are about.
+	noAnswerRetry = 30 * time.Second
+
+	// MaxAPNsKeys is two keys for each of two environments: what it takes to
+	// rotate one environment without letting go of the other.
+	MaxAPNsKeys = 4
 )
 
 // apnsReasons is every reason Apple documents. Only these are logged as they
@@ -104,24 +107,22 @@ func ParseAPNsKey(p8 []byte) (*ecdsa.PrivateKey, error) {
 // APNsOptions configures an APNs provider.
 type APNsOptions struct {
 	TeamID string
-	// Keys are tried in order; there are one or two. Each environment settles on
-	// the first one Apple accepts there, which serves two purposes: replacing a
-	// key without an interruption, and running one key per environment, since
-	// Apple can restrict a key to either.
+	// Keys are tried in order, and each environment remembers the first one
+	// Apple accepts there. Apple restricts new keys to one environment, so
+	// nobody has to say which is for which, and a key is replaced by listing
+	// the new one next to the old.
 	Keys   []APNsKey
 	Logger *slog.Logger
 	Now    func() time.Time
 
-	// Tests point these at a local server.
-	hosts map[Platform]string
-	roots *x509.CertPool
+	roots *x509.CertPool // tests only; nil is the system's
 }
 
 // APNs delivers to Apple's production and sandbox services.
 type APNs struct {
 	opts         APNsOptions
 	keys         []*apnsCredential
-	environments map[Platform]*apnsEnvironment
+	environments map[Platform]*apnsEnvironment // one connection pool per key in each
 }
 
 // apnsCredential is a signing key, its current token and its own connections.
@@ -139,11 +140,8 @@ type apnsCredential struct {
 }
 
 type apnsEnvironment struct {
+	rotation
 	host string
-
-	mu          sync.Mutex
-	active      int // index of the key in use
-	pausedUntil time.Time
 }
 
 // NewAPNs returns a provider for PlatformAPNs and PlatformAPNsSandbox.
@@ -151,25 +149,22 @@ func NewAPNs(opts APNsOptions) (*APNs, error) {
 	if len(opts.TeamID) != 10 {
 		return nil, errors.New("relay: the APNs team id is ten characters")
 	}
-	if len(opts.Keys) == 0 || opts.Logger == nil {
-		return nil, errors.New("relay: APNs needs at least one key and a logger")
+	if len(opts.Keys) == 0 || len(opts.Keys) > MaxAPNsKeys || opts.Logger == nil {
+		return nil, fmt.Errorf("relay: APNs needs a logger and between one and %d keys", MaxAPNsKeys)
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if opts.hosts == nil {
-		opts.hosts = map[Platform]string{PlatformAPNs: apnsProduction, PlatformAPNsSandbox: apnsSandbox}
-	}
-	a := &APNs{opts: opts, environments: make(map[Platform]*apnsEnvironment)}
-	for platform, host := range opts.hosts {
-		a.environments[platform] = &apnsEnvironment{host: host}
-	}
+	a := &APNs{opts: opts, environments: map[Platform]*apnsEnvironment{
+		PlatformAPNs:        {host: apnsProduction},
+		PlatformAPNsSandbox: {host: apnsSandbox},
+	}}
 	for _, k := range opts.Keys {
 		if len(k.ID) != 10 || k.Key == nil {
 			return nil, errors.New("relay: an APNs key needs its ten-character id")
 		}
 		c := &apnsCredential{id: k.ID, team: opts.TeamID, key: k.Key, clients: make(map[Platform]*http.Client)}
-		for platform := range opts.hosts {
+		for platform := range a.environments {
 			c.clients[platform] = newAPNsClient(opts.roots)
 		}
 		a.keys = append(a.keys, c)
@@ -325,7 +320,7 @@ func (a *APNs) Push(ctx context.Context, n Notification) Result {
 		if !answer.refusesCredential() {
 			if i > 0 && answer.status != 0 {
 				env.use(index)
-				a.opts.Logger.Warn("switched to the other APNs key", "platform", string(n.Platform))
+				a.opts.Logger.Warn("switched to another APNs key", "platform", string(n.Platform), "key", index+1)
 			}
 			return a.translate(answer, n)
 		}
@@ -334,8 +329,8 @@ func (a *APNs) Push(ctx context.Context, n Notification) Result {
 		a.opts.Logger.Error("Apple refused an APNs key", "platform", string(n.Platform),
 			"key", index+1, "reason", answer.reason)
 	}
-	env.pause(a.opts.Now().Add(apnsCredentialPause))
-	return Result{Outcome: Unavailable, Reason: "credential_refused", RetryAfter: apnsCredentialPause}
+	env.pause(a.opts.Now().Add(credentialPause))
+	return Result{Outcome: Unavailable, Reason: "credential_refused", RetryAfter: credentialPause}
 }
 
 // tryKey sends once with a key, and once more if Apple calls its token expired
@@ -424,7 +419,7 @@ func (a *APNs) translate(r apnsAnswer, n Notification) Result {
 	case r.status == http.StatusOK:
 		return Result{Outcome: Accepted}
 	case r.status == 0:
-		return Result{Outcome: Unavailable, Reason: r.reason, RetryAfter: apnsNetworkRetry}
+		return Result{Outcome: Unavailable, Reason: r.reason, RetryAfter: noAnswerRetry}
 	case r.status == http.StatusGone:
 		return Result{Outcome: DeviceGone, Reason: r.reason}
 	case r.reason == "BadDeviceToken" || r.reason == "DeviceTokenNotForTopic":
@@ -433,36 +428,18 @@ func (a *APNs) translate(r apnsAnswer, n Notification) Result {
 		// The key does not cover this app, or was renewed too often: both are
 		// the relay's configuration, and not something a sender can act on.
 		a.opts.Logger.Error("Apple refused the relay's APNs configuration", "platform", string(n.Platform), "reason", r.reason)
-		return Result{Outcome: Unavailable, Reason: r.reason, RetryAfter: wait(apnsCredentialPause)}
+		return Result{Outcome: Unavailable, Reason: r.reason, RetryAfter: wait(credentialPause)}
 	case r.status == http.StatusTooManyRequests:
 		return Result{Outcome: RateLimited, Reason: r.reason, RetryAfter: wait(apnsDeviceRetry)}
 	case r.status >= 500:
-		return Result{Outcome: Unavailable, Reason: r.reason, RetryAfter: wait(apnsServerErrorRetry)}
+		return Result{Outcome: Unavailable, Reason: r.reason, RetryAfter: max(r.retryAfter, apnsServerErrorRetry)}
 	default:
 		return Result{Outcome: Rejected, Reason: r.reason}
 	}
 }
 
-func (e *apnsEnvironment) state(now time.Time) (active int, wait time.Duration) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.active, max(0, e.pausedUntil.Sub(now))
-}
-
-func (e *apnsEnvironment) use(index int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.active = index
-}
-
-func (e *apnsEnvironment) pause(until time.Time) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.pausedUntil = until
-}
-
-// ParseTopics reads a comma-separated list of app identifiers.
-func ParseTopics(list string) ([]string, error) {
+// ParseApps reads a comma-separated list of app identifiers.
+func ParseApps(list string) ([]string, error) {
 	var topics []string
 	for topic := range strings.SplitSeq(list, ",") {
 		if topic = strings.TrimSpace(topic); topic == "" {

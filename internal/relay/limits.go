@@ -12,9 +12,11 @@ type Limits struct {
 	VisiblePerEndpointPerHour int `json:"visiblePerEndpointPerHour"`
 	VisiblePerDevicePerHour   int `json:"visiblePerDevicePerHour"`
 	SilentPerEndpointPerHour  int `json:"silentPerEndpointPerHour"`
-	// SilentPerAPNsDevicePerHour follows Apple, which asks for no more than two
-	// or three background notifications an hour.
+	// A device has one budget for silent notifications, however many accounts
+	// it registered. Apple asks for no more than two or three an hour; FCM
+	// refills its collapsible ones every three minutes.
 	SilentPerAPNsDevicePerHour int `json:"silentPerApnsDevicePerHour"`
+	SilentPerFCMDevicePerHour  int `json:"silentPerFcmDevicePerHour"`
 	RequestsPerKeyPerSecond    int `json:"requestsPerKeyPerSecond"`
 	RequestsPerKeyBurst        int `json:"requestsPerKeyBurst"`
 
@@ -38,6 +40,7 @@ func DefaultLimits() Limits {
 		VisiblePerDevicePerHour:        120,
 		SilentPerEndpointPerHour:       12,
 		SilentPerAPNsDevicePerHour:     3,
+		SilentPerFCMDevicePerHour:      12,
 		RequestsPerKeyPerSecond:        5,
 		RequestsPerKeyBurst:            300,
 		RegistrationsPerAddressPerHour: 10,

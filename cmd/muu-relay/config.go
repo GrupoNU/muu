@@ -102,16 +102,12 @@ func loadConfig(environ []string) (config, error) {
 		l.fail("RELAY_DENY_KEYS_FILE", err)
 	}
 	if list := l.required("RELAY_APNS_TOPICS"); list != "" {
-		c.apnsTopics, err = relay.ParseTopics(list)
+		c.apnsTopics, err = relay.ParseApps(list)
 		l.fail("RELAY_APNS_TOPICS", err)
 	}
 
-	l.apnsKey(&c, "RELAY_APNS_KEY", l.required("RELAY_APNS_KEY_ID"), l.required("RELAY_APNS_KEY_FILE"))
-	secondID, secondFile := l.optional("RELAY_APNS_SECONDARY_KEY_ID", ""), l.optional("RELAY_APNS_SECONDARY_KEY_FILE", "")
-	if (secondID == "") != (secondFile == "") {
-		l.errs = append(l.errs, errors.New("RELAY_APNS_SECONDARY_KEY_ID and RELAY_APNS_SECONDARY_KEY_FILE go together"))
-	} else {
-		l.apnsKey(&c, "RELAY_APNS_SECONDARY_KEY", secondID, secondFile)
+	if list := l.required("RELAY_APNS_KEYS"); list != "" {
+		l.apnsKeyList(&c, list)
 	}
 
 	c.endpointLifetime, err = time.ParseDuration(l.optional("RELAY_ENDPOINT_LIFETIME", relay.DefaultEndpointLifetime.String()))
@@ -142,11 +138,22 @@ func loadConfig(environ []string) (config, error) {
 	return c, errors.Join(l.errs...)
 }
 
-func (l *loader) apnsKey(c *config, name, id, path string) {
-	if text := l.file(name+"_FILE", path); text != "" {
-		key, err := relay.ParseAPNsKey([]byte(text))
-		l.fail(name+"_FILE", err)
-		c.apnsKeys = append(c.apnsKeys, relay.APNsKey{ID: id, Key: key})
+func (l *loader) apnsKeyList(c *config, list string) {
+	entries := strings.Split(list, ",")
+	if len(entries) > relay.MaxAPNsKeys {
+		l.fail("RELAY_APNS_KEYS", fmt.Errorf("at most %d keys", relay.MaxAPNsKeys))
+	}
+	for _, entry := range entries {
+		id, path, ok := strings.Cut(strings.TrimSpace(entry), ":")
+		if !ok || path == "" {
+			l.fail("RELAY_APNS_KEYS", errors.New("want <key id>:<file>, comma separated"))
+			continue
+		}
+		if text := l.file("RELAY_APNS_KEYS", path); text != "" {
+			key, err := relay.ParseAPNsKey([]byte(text))
+			l.fail("RELAY_APNS_KEYS", err)
+			c.apnsKeys = append(c.apnsKeys, relay.APNsKey{ID: id, Key: key})
+		}
 	}
 }
 

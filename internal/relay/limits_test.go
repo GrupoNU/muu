@@ -76,9 +76,14 @@ func TestSilentLimits(t *testing.T) {
 	if n, _ := pushUntilRefused(r, 30, same(fcm), silent); n != 12 {
 		t.Errorf("%d silent to FCM, want 12 an hour", n)
 	}
-	// Towards Apple the limit is the device's, however many endpoints it has.
+	// The budget is the device's, however many accounts registered it.
 	if n, _ := pushUntilRefused(r, 30, func(int) string { return r.sealed() }, silent); n != 3 {
-		t.Errorf("%d silent to APNs, want 3 an hour", n)
+		t.Errorf("%d silent to one APNs device, want 3 an hour", n)
+	}
+	if n, _ := pushUntilRefused(r, 30, func(int) string {
+		return r.sealed(func(g *registration) { g.platform, g.token = PlatformFCM, strings.Repeat("b", 40) })
+	}, silent); n != 12 {
+		t.Errorf("%d silent to one FCM device, want 12 an hour", n)
 	}
 	expect(t, "visible after silent ran out", r.push(r.sealed()), http.StatusCreated, "")
 }

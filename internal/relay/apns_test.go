@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -12,8 +13,11 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +41,7 @@ type fakeApple struct {
 
 	mu       sync.Mutex
 	requests []appleRequest
+	owners   map[string]string // connection -> the key it was first used with
 	// answer decides each response; nil accepts everything.
 	answer func(appleRequest) (status int, reason string)
 }
@@ -51,7 +56,7 @@ type appleRequest struct {
 
 func newFakeApple(t *testing.T, keys ...APNsKey) *fakeApple {
 	t.Helper()
-	f := &fakeApple{t: t, keys: map[string]*ecdsa.PublicKey{}}
+	f := &fakeApple{t: t, keys: map[string]*ecdsa.PublicKey{}, owners: map[string]string{}}
 	for _, k := range keys {
 		f.keys[k.ID] = &k.Key.PublicKey
 	}
@@ -73,6 +78,12 @@ func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
 	got.bearer = strings.TrimPrefix(r.Header.Get("Authorization"), "bearer ")
 	got.kid, got.issued = f.checkToken(got.bearer)
 	f.requests = append(f.requests, got)
+	// "Apple ties a connection to the first key": UnrelatedKeyIdInToken.
+	owner := got.kid + " in " + r.Host
+	if first, used := f.owners[r.RemoteAddr]; used && first != owner {
+		f.t.Errorf("a connection opened with %s was used with %s", first, owner)
+	}
+	f.owners[r.RemoteAddr] = owner
 	status, reason := http.StatusOK, fakeAccepted
 	if f.answer != nil {
 		status, reason = f.answer(got)
@@ -155,11 +166,28 @@ func newAPNsRig(t *testing.T, keyIDs ...string) *apnsRig {
 		TeamID: testTeam, Keys: keys,
 		Logger: slog.New(slog.NewJSONHandler(r.log, nil)),
 		Now:    func() time.Time { return r.now },
-		hosts:  map[Platform]string{PlatformAPNs: r.apple.URL, PlatformAPNsSandbox: r.apple.URL},
 		roots:  roots,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Apple's real host names, so that the environments stay distinct, dialed to
+	// the fake. The certificate is the test server's.
+	address, err := url.Parse(r.apple.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range r.keys {
+		for _, client := range key.clients {
+			transport, ok := client.Transport.(*http.Transport)
+			if !ok {
+				t.Fatal("unexpected transport")
+			}
+			transport.TLSClientConfig.ServerName = "example.com"
+			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return new(net.Dialer).DialContext(ctx, network, address.Host)
+			}
+		}
 	}
 	return r
 }
@@ -338,6 +366,16 @@ func TestAPNsReasonTranslation(t *testing.T) {
 		}
 	}
 
+	// Fifteen minutes is Apple's floor, whatever a header says; a longer wait
+	// is respected.
+	apple := newAPNsRig(t, testKeyOne)
+	for asked, want := range map[time.Duration]time.Duration{time.Minute: 15 * time.Minute, 40 * time.Minute: 40 * time.Minute} {
+		got := apple.translate(apnsAnswer{status: 503, reason: "ServiceUnavailable", retryAfter: asked}, testNotification(ClassVisible))
+		if got.RetryAfter != want {
+			t.Errorf("a 503 asking for %s waits %s, want %s", asked, got.RetryAfter, want)
+		}
+	}
+
 	r := newAPNsRig(t, testKeyOne)
 	r.apple.answerWith(func(appleRequest) (int, string) { return 418, testDevice })
 	if got := r.push(t, ClassVisible); got.Outcome != Rejected || got.Reason != "other" {
@@ -363,40 +401,83 @@ func TestRefusedRelayCredentialIs503Never403(t *testing.T) {
 		if len(apns.apple.seen()) != before {
 			t.Errorf("%s: a refused key was tried again at once", reason)
 		}
-		apns.now = apns.now.Add(apnsCredentialPause)
+		apns.now = apns.now.Add(credentialPause)
 		apns.apple.answerWith(nil)
 		expect(t, reason+" fixed", r.push(r.sealed()), http.StatusCreated, "")
 	}
 }
 
-func TestAPNsSwitchesToTheSecondKeyPerEnvironment(t *testing.T) {
+// Apple restricts new team keys to one environment. With one key for each,
+// nobody says which is which: each environment finds its own and remembers it.
+func TestAPNsEnvironmentsFindAndRememberTheirKeys(t *testing.T) {
 	r := newAPNsRig(t, testKeyOne, testKeyTwo)
+	belongs := map[string]string{testKeyOne: apnsProduction, testKeyTwo: apnsSandbox}
 	r.apple.answerWith(func(q appleRequest) (int, string) {
-		if q.kid == testKeyOne {
+		if belongs[q.kid] != "https://"+q.Host {
+			return 403, "BadEnvironmentKeyIdInToken"
+		}
+		return 200, fakeAccepted
+	})
+	push := func(p Platform) {
+		t.Helper()
+		n := testNotification(ClassVisible)
+		n.Platform = p
+		if got := r.Push(t.Context(), n); got.Outcome != Accepted {
+			t.Fatalf("%s: %+v", p, got)
+		}
+	}
+	for range 3 {
+		push(PlatformAPNs)
+		push(PlatformAPNsSandbox)
+	}
+	// The sandbox tried the first key once, the production never the second.
+	want := []string{testKeyOne, testKeyOne, testKeyTwo, testKeyOne, testKeyTwo, testKeyOne, testKeyTwo}
+	if got := kids(r.apple.seen()); !slices.Equal(got, want) {
+		t.Errorf("keys used: %v\nwant       %v", got, want)
+	}
+}
+
+// A refused key closes its connections, which hides sharing whenever nothing else
+// is in flight. So this uses the keys one after the other with nothing refused.
+func TestAPNsEachKeyHasItsOwnConnections(t *testing.T) {
+	r := newAPNsRig(t, testKeyOne, testKeyTwo)
+	connections := map[string]bool{}
+	for range 2 {
+		for _, key := range r.keys {
+			for platform, env := range r.environments {
+				n := testNotification(ClassVisible)
+				n.Platform = platform
+				if answer := r.post(t.Context(), key, env, n, []byte("{}"), ""); answer.status != http.StatusOK {
+					t.Fatalf("%+v", answer)
+				}
+			}
+		}
+	}
+	for _, q := range r.apple.seen() { // which also fails on a connection used with two keys
+		connections[q.RemoteAddr] = true
+	}
+	if len(connections) != 4 {
+		t.Errorf("%d connections for two keys in two environments, want 4", len(connections))
+	}
+}
+
+// Rotating production without letting go of the sandbox takes more than two
+// keys at once, and the good one may be the last.
+func TestAPNsTriesEveryKey(t *testing.T) {
+	r := newAPNsRig(t, testKeyOne, testKeyTwo, "KEYTHREE00", "KEYFOUR000")
+	r.apple.answerWith(func(q appleRequest) (int, string) {
+		if q.kid != "KEYFOUR000" {
 			return 403, "InvalidProviderToken"
 		}
 		return 200, fakeAccepted
 	})
 	for range 2 {
 		if got := r.push(t, ClassVisible); got.Outcome != Accepted {
-			t.Fatalf("outcome = %+v", got)
+			t.Fatalf("%+v", got)
 		}
 	}
-	seen := r.apple.seen()
-	if len(seen) != 3 || seen[0].kid != testKeyOne || seen[1].kid != testKeyTwo || seen[2].kid != testKeyTwo {
-		t.Errorf("keys used: %v; want the first one once and then only the second", kids(seen))
-	}
-	// Apple answers UnrelatedKeyIdInToken to a second key on one connection.
-	if seen[0].RemoteAddr == seen[1].RemoteAddr {
-		t.Error("two keys shared a connection")
-	}
-	// A key restricted to the sandbox fails in production and works there, so
-	// what one environment learned says nothing about the other.
-	n := testNotification(ClassVisible)
-	n.Platform = PlatformAPNsSandbox
-	r.Push(t.Context(), n)
-	if got := r.apple.seen()[3].kid; got != testKeyOne {
-		t.Errorf("the sandbox started with %s", got)
+	if n := len(r.apple.seen()); n != 5 {
+		t.Errorf("%d requests, want four to find the key and one to use it", n)
 	}
 }
 
@@ -423,7 +504,7 @@ func TestAPNsReusesItsConnection(t *testing.T) {
 func TestAPNsUnreachable(t *testing.T) {
 	r := newAPNsRig(t, testKeyOne)
 	r.apple.Close()
-	if got := r.push(t, ClassVisible); got.Outcome != Unavailable || got.Reason != "network" || got.RetryAfter != apnsNetworkRetry {
+	if got := r.push(t, ClassVisible); got.Outcome != Unavailable || got.Reason != "network" || got.RetryAfter != 30*time.Second {
 		t.Errorf("unreachable = %+v", got)
 	}
 }
