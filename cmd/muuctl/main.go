@@ -23,11 +23,9 @@
 //	MUU_DATABASE_PASSWORD_FILE               its password, inserted into the URL
 //	MUU_ACCOUNT_PASSWORD                     a mailbox password, for non-interactive use
 //
-// No command prints a secret, and none needs one as a command-line argument:
+// No command prints a secret, and none accepts one as a command-line argument:
 // arguments are visible in `ps` to every user on the host and are recorded in
 // shell history. A password is read from a prompt, or from the environment.
-// `push probe` takes a TEST device's subscription as flags for convenience, or
-// from a file or stdin.
 //
 // # Exit codes
 //
@@ -214,8 +212,7 @@ Environment:
   MUU_BRANDING_DIR          branding root for the branding commands
                              (default /etc/muu/branding)
 
-No command needs a secret as an argument: arguments are visible in ps and
-recorded in shell history. (push probe accepts a test device's keys as flags;
--subscription reads them from a file instead.)
+No command accepts a secret as an argument: arguments are visible in ps and
+recorded in shell history.
 `)
 }

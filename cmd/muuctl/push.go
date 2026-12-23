@@ -54,11 +54,7 @@ const (
 func pushProbe(ctx context.Context, e *env, args []string) error {
 	fs := flag.NewFlagSet("push probe", flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
-	var sub probeSubscription
-	fs.StringVar(&sub.Endpoint, "endpoint", "", "push endpoint the device registered")
-	fs.StringVar(&sub.P256DH, "p256dh", "", "the device's public key, base64url")
-	fs.StringVar(&sub.Auth, "auth", "", "the device's authentication secret, base64url")
-	subFile := fs.String("subscription", "", `read endpoint, p256dh and auth from a JSON file ("-" for stdin)`)
+	subFile := fs.String("subscription", "", `JSON file with the device's endpoint, p256dh and auth ("-" for stdin)`)
 	keyFile := fs.String("vapid-key-file", "", "file holding the P-256 key that signs the request (required)")
 	initKey := fs.Bool("init", false, "create -vapid-key-file, print its public key and stop")
 	from := fs.String("from", "Muu <muu@example.com>", "sender the notification shows")
@@ -67,15 +63,15 @@ func pushProbe(ctx context.Context, e *env, args []string) error {
 	fs.Usage = func() {
 		out(e.stderr, `Usage:
   muuctl push probe -vapid-key-file FILE -init
-  muuctl push probe -vapid-key-file FILE -endpoint URL -p256dh KEY -auth SECRET
-  muuctl push probe -vapid-key-file FILE -subscription FILE
+  muuctl push probe -vapid-key-file FILE -subscription FILE|-
 
 Encrypts one test notification and sends it to a push endpoint. It uses no
 database, no account and no real mail. The first form makes the signing key and
 prints the public half, which the device must register its endpoint with.
 
-The endpoint and the auth secret address one device: treat them as private, and
-prefer -subscription on a shared host, where arguments are visible in ps.
+The subscription is {"endpoint": "...", "p256dh": "...", "auth": "..."}, as a
+test app shows it. It addresses one device, so treat it as private: that is why
+there are no flags for its parts, which ps and the shell history would keep.
 
 `)
 		fs.PrintDefaults()
@@ -90,18 +86,16 @@ prefer -subscription on a shared host, where arguments are visible in ps.
 		return usageErrorf("push probe needs -vapid-key-file")
 	case *initKey:
 		return createProbeKey(e, *keyFile)
+	case *subFile == "":
+		return usageErrorf("push probe needs -subscription")
 	}
 
-	if *subFile != "" {
-		if sub != (probeSubscription{}) {
-			return usageErrorf("-subscription replaces -endpoint, -p256dh and -auth; use one or the other")
-		}
-		if err := readProbeSubscription(e, *subFile, &sub); err != nil {
-			return err
-		}
+	var sub probeSubscription
+	if err := readProbeSubscription(e, *subFile, &sub); err != nil {
+		return err
 	}
 	if sub.Endpoint == "" || sub.P256DH == "" || sub.Auth == "" {
-		return usageErrorf("push probe needs an endpoint, a p256dh key and an auth secret")
+		return usageErrorf("the subscription needs an endpoint, a p256dh key and an auth secret")
 	}
 	target, err := checkProbeEndpoint(sub.Endpoint)
 	if err != nil {

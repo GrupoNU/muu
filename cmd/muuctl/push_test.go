@@ -50,13 +50,23 @@ func newProbeKey(t *testing.T) (file, public string) {
 	return file, strings.TrimSpace(stdout)
 }
 
+// subscription is what a test app would show, as stdin.
+func subscription(t *testing.T, endpoint string, device *webpushtest.Receiver) string {
+	t.Helper()
+	b, err := json.Marshal(probeSubscription{endpoint, device.P256DH(), device.Auth()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestPushProbeDeliversADecryptableNotification(t *testing.T) {
 	service := newProbeService(t)
 	keyFile, public := newProbeKey(t)
 	device := webpushtest.NewReceiver()
 
-	code, stdout, stderr := runCLI(t, "", "push", "probe", "-vapid-key-file", keyFile,
-		"-endpoint", service.URL+"/p/v1/k1.secret-capsule", "-p256dh", device.P256DH(), "-auth", device.Auth(),
+	code, stdout, stderr := runCLI(t, subscription(t, service.URL+"/p/v1/k1.secret-capsule", device),
+		"push", "probe", "-vapid-key-file", keyFile, "-subscription", "-",
 		"-from", "Ana <ana@example.com>", "-subject", "Presupuesto revisado")
 	if code != exitOK {
 		t.Fatalf("exit %d: %s", code, stderr)
@@ -103,13 +113,16 @@ func TestPushProbeDeliversADecryptableNotification(t *testing.T) {
 	}
 }
 
-func TestPushProbeSilentFromStdin(t *testing.T) {
+func TestPushProbeSilentFromAFile(t *testing.T) {
 	service := newProbeService(t)
 	keyFile, _ := newProbeKey(t)
 	device := webpushtest.NewReceiver()
-	sub, _ := json.Marshal(probeSubscription{service.URL + "/p", device.P256DH(), device.Auth()})
+	file := filepath.Join(t.TempDir(), "subscription.json")
+	if err := os.WriteFile(file, []byte(subscription(t, service.URL+"/p", device)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	code, _, stderr := runCLI(t, string(sub), "push", "probe", "-vapid-key-file", keyFile, "-subscription", "-", "-silent")
+	code, _, stderr := runCLI(t, "", "push", "probe", "-vapid-key-file", keyFile, "-subscription", file, "-silent")
 	if code != exitOK {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -127,8 +140,8 @@ func TestPushProbeFailures(t *testing.T) {
 	keyFile, _ := newProbeKey(t)
 	device := webpushtest.NewReceiver()
 	send := func(endpoint string) (int, string) {
-		code, _, stderr := runCLI(t, "", "push", "probe", "-vapid-key-file", keyFile,
-			"-endpoint", endpoint, "-p256dh", device.P256DH(), "-auth", device.Auth())
+		code, _, stderr := runCLI(t, subscription(t, endpoint, device),
+			"push", "probe", "-vapid-key-file", keyFile, "-subscription", "-")
 		return code, stderr
 	}
 
@@ -163,7 +176,10 @@ func TestPushProbeUsage(t *testing.T) {
 		{"push", "probe"},
 		{"push", "probe", "-vapid-key-file", keyFile},
 		{"push", "probe", "-vapid-key-file", keyFile, "extra"},
-		{"push", "probe", "-vapid-key-file", keyFile, "-subscription", "-", "-auth", "x"},
+		{"push", "probe", "-vapid-key-file", keyFile, "-subscription", "-"}, // empty stdin
+		// The parts of a subscription are not flags: ps would show them.
+		{"push", "probe", "-vapid-key-file", keyFile, "-endpoint", "https://relay.example.com/p"},
+		{"push", "probe", "-vapid-key-file", keyFile, "-auth", "x"},
 	}
 	for _, args := range cases {
 		if code, _, stderr := runCLI(t, "", args...); code != exitUsage {
