@@ -2,6 +2,12 @@ package relay
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -56,6 +62,15 @@ const (
 	Rejected
 )
 
+var outcomeNames = [...]string{"accepted", "gone", "invalid_token", "rate_limited", "unavailable", "rejected"}
+
+func (o Outcome) String() string {
+	if o < 0 || int(o) >= len(outcomeNames) {
+		return "unknown"
+	}
+	return outcomeNames[o]
+}
+
 // Result is a delivery's outcome.
 type Result struct {
 	Outcome Outcome
@@ -70,4 +85,40 @@ type Result struct {
 // durable queue is the sender's (L2-push P-11).
 type Provider interface {
 	Push(ctx context.Context, n Notification) Result
+	// TokenAge is how old the relay's own token for the platform is, or false
+	// if it has none yet. One that keeps growing is a renewal that fails.
+	TokenAge(p Platform) (time.Duration, bool)
+}
+
+// networkFailure names a failure without quoting it: errors from net carry
+// addresses.
+func networkFailure(err error) string {
+	var (
+		dns  *net.DNSError
+		cert *tls.CertificateVerificationError
+		ue   *url.Error
+	)
+	switch {
+	case errors.As(err, &ue) && ue.Timeout():
+		return "timeout"
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.As(err, &cert):
+		return "tls"
+	default:
+		return "network"
+	}
+}
+
+// retryAfter reads a platform's Retry-After, in either of its forms, and never
+// more than the hour a Muu server is willing to wait. 0 means there was none.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	value := h.Get("Retry-After")
+	wait := time.Duration(0)
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		wait = time.Duration(min(seconds, 3600)) * time.Second
+	} else if at, err := http.ParseTime(value); err == nil {
+		wait = at.Sub(now)
+	}
+	return min(max(0, wait), time.Hour)
 }

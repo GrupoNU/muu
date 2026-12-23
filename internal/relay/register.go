@@ -63,41 +63,42 @@ type registerResponse struct {
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	now := s.opts.Now()
 	if ok, wait := s.registerAddress.take(s.addressKey(r), now); !ok {
-		s.tally.add("register.refused.address_quota")
+		s.events.rateLimited("address_registration")
 		retryLater(w, http.StatusTooManyRequests, codeRateLimited, wait)
 		return
 	}
 
 	var req registerRequest
 	if !decodeBody(w, r, &req) {
-		s.badRegistration(w, "the body must be a JSON object")
+		s.badRegistration(w, req.Platform, "the body must be a JSON object")
 		return
 	}
 	if s.opts.Providers[req.Platform] == nil {
-		s.badRegistration(w, "platform is not served by this relay")
+		s.badRegistration(w, req.Platform, "platform is not served by this relay")
 		return
 	}
 	if !slices.Contains(s.opts.Apps[req.Platform], req.App) {
-		s.badRegistration(w, "app is not served by this relay")
+		s.badRegistration(w, req.Platform, "app is not served by this relay")
 		return
 	}
 	token, ok := canonicalToken(req.Platform, req.Token)
 	if !ok {
-		s.badRegistration(w, "token does not have the form of a device token")
+		s.badRegistration(w, req.Platform, "token does not have the form of a device token")
 		return
 	}
 	key, err := webpush.ParsePublicKey(req.VAPIDKey)
 	if err != nil {
-		s.badRegistration(w, "vapidKey is not a P-256 public key")
+		s.badRegistration(w, req.Platform, "vapidKey is not a P-256 public key")
 		return
 	}
 	if s.opts.Denied.blocked(key) {
-		s.tally.add("register.refused.key_blocked")
+		s.events.registered(req.Platform, "key_blocked")
 		problem(w, http.StatusForbidden, codeKeyBlocked, "")
 		return
 	}
 	if ok, wait := s.registerDevice.take(deviceKey(req.Platform, token), now); !ok {
-		s.tally.add("register.refused.device_quota")
+		s.events.rateLimited("device_registration")
+		s.events.registered(req.Platform, "rate_limited")
 		retryLater(w, http.StatusTooManyRequests, codeRateLimited, wait)
 		return
 	}
@@ -116,15 +117,15 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.opts.Logger.Error("sealing a registration failed")
-		s.unavailable(w, saturatedDelivery)
+		unavailable(w, saturatedDelivery)
 		return
 	}
 	endpoint := s.origin + pathDelivery + capsule
 	if len(endpoint) > maxEndpointSize {
-		s.badRegistration(w, "token is too long")
+		s.badRegistration(w, req.Platform, "token is too long")
 		return
 	}
-	s.tally.add("register." + string(req.Platform))
+	s.events.registered(req.Platform, "ok")
 	writeJSON(w, http.StatusOK, "application/json", registerResponse{
 		Endpoint:    endpoint,
 		ExpiresAt:   reg.expires.UTC(),
@@ -141,22 +142,22 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 		RevokeToken string `json:"revokeToken"`
 	}
 	if !decodeBody(w, r, &req) {
-		s.badRegistration(w, "the body must be a JSON object")
+		problem(w, http.StatusBadRequest, codeBadRequest, "the body must be a JSON object")
 		return
 	}
 	capsule, ours := strings.CutPrefix(req.Endpoint, s.origin+pathDelivery)
 	reg, err := s.opts.Sealer.open(capsuleVersion, capsule)
 	if !ours || err != nil || !reg.expires.After(s.opts.Now()) ||
 		!hmac.Equal([]byte(req.RevokeToken), []byte(s.revokeToken(reg.id))) {
-		s.refuse(w, http.StatusNotFound, codeEndpointUnknown)
+		problem(w, http.StatusNotFound, codeEndpointUnknown, "")
 		return
 	}
 	if err := s.opts.Revocations.revoke(reg.id, reg.expires); err != nil {
 		s.opts.Logger.Error("a revocation could not be stored", "error", err)
-		s.unavailable(w, saturatedDelivery)
+		unavailable(w, saturatedDelivery)
 		return
 	}
-	s.tally.add("revoke")
+	s.events.count("revoke")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -169,8 +170,8 @@ func (s *Server) revokeToken(id registrationID) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (s *Server) badRegistration(w http.ResponseWriter, detail string) {
-	s.tally.add("register.refused.bad_request")
+func (s *Server) badRegistration(w http.ResponseWriter, p Platform, detail string) {
+	s.events.registered(p, "bad_request")
 	problem(w, http.StatusBadRequest, codeBadRequest, detail)
 }
 

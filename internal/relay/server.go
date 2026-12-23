@@ -49,8 +49,9 @@ const (
 	// providerTimeout is under the ten seconds a Muu server waits, so that it
 	// hears about a slow platform from the relay instead of giving up on it.
 	providerTimeout = 8 * time.Second
-	// maxTTL is the longest APNs may hold a notification.
-	maxTTL = 30 * 24 * time.Hour
+	// The longest each platform may hold a notification.
+	maxTTL    = 30 * 24 * time.Hour
+	maxFCMTTL = 28 * 24 * time.Hour
 	// saturatedDelivery is the Retry-After when too many are in flight.
 	saturatedDelivery = 5 * time.Second
 	sweepInterval     = time.Minute
@@ -79,15 +80,19 @@ type Options struct {
 	EndpointLifetime time.Duration // default DefaultEndpointLifetime
 	MaxBody          int           // default webpush.BodySize
 	Limits           Limits        // default DefaultLimits
-	Logger           *slog.Logger
-	Now              func() time.Time
+	// Sunset, if set, is the day the relay stops working. Every response says so
+	// (RFC 8594), which gives servers and apps time to tell their users.
+	Sunset time.Time
+	Logger *slog.Logger
+	Now    func() time.Time
 }
 
 // Server is the relay's HTTP handler.
 type Server struct {
 	opts   Options
 	origin string
-	tally  tally
+	events *events
+	sunset string
 
 	perKey          *bucketLimiter
 	visibleEndpoint *bucketLimiter
@@ -134,9 +139,10 @@ func NewServer(opts Options) (*Server, error) {
 		opts.Now = time.Now
 	}
 	l := opts.Limits
-	return &Server{
+	s := &Server{
 		opts:            opts,
 		origin:          origin,
+		events:          newEvents(),
 		perKey:          newBucketLimiter(l.RequestsPerKeyBurst, time.Second/time.Duration(l.RequestsPerKeyPerSecond)),
 		visibleEndpoint: newBucketLimiter(l.VisiblePerEndpointBurst, time.Hour/time.Duration(l.VisiblePerEndpointPerHour)),
 		visibleDevice:   newWindowLimiter(l.VisiblePerDevicePerHour, time.Hour),
@@ -150,7 +156,12 @@ func NewServer(opts Options) (*Server, error) {
 		paused:          newPauses(),
 		inFlight:        make(chan struct{}, l.Concurrent),
 		verified:        make(map[[sha256.Size]byte]time.Time),
-	}, nil
+	}
+	if !opts.Sunset.IsZero() {
+		s.sunset = opts.Sunset.UTC().Format(http.TimeFormat)
+	}
+	s.collect()
+	return s, nil
 }
 
 // publicOrigin accepts an https origin and nothing after it: "aud" is compared
@@ -169,14 +180,14 @@ func publicOrigin(raw string) (string, error) {
 func (s *Server) Run(ctx context.Context) {
 	ticker := time.NewTicker(sweepInterval)
 	defer ticker.Stop()
-	defer s.tally.flush(s.opts.Logger)
+	defer s.events.flush(s.opts.Logger)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			s.sweep()
-			s.tally.flush(s.opts.Logger)
+			s.events.flush(s.opts.Logger)
 		}
 	}
 }
@@ -211,16 +222,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// The value may quote the request, so only its type is logged; the
 			// stack holds code locations and nothing else.
 			s.opts.Logger.Error("a handler panicked", "type", fmt.Sprintf("%T", v), "stack", string(debug.Stack()))
-			s.unavailable(w, saturatedDelivery)
+			s.events.count("panic")
+			unavailable(w, saturatedDelivery)
 		}
 	}()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if s.sunset != "" {
+		w.Header().Set("Sunset", s.sunset)
+	}
 
 	capsule, isDelivery := strings.CutPrefix(r.URL.Path, pathDelivery)
 	switch {
 	case isDelivery && r.Method == http.MethodPost:
-		s.deliver(w, r, capsule)
+		s.events.answered(s.deliver(w, r, capsule))
 	case isDelivery:
 		methodNotAllowed(w, http.MethodPost)
 	case r.URL.Path == pathRegistrations && r.Method == http.MethodPost:
@@ -294,114 +309,102 @@ func parseDelivery(h http.Header) (delivery, error) {
 
 // deliver is POST /p/v1/<capsule>: standard Web Push. The order of the checks is
 // L2-push §10.2's, and its point is that nothing reaches a platform until the
-// request has proved it may use this endpoint.
-func (s *Server) deliver(w http.ResponseWriter, r *http.Request, capsule string) {
+// request has proved it may use this endpoint. It returns the problem code it
+// answered with, or "".
+func (s *Server) deliver(w http.ResponseWriter, r *http.Request, capsule string) string {
 	now := s.opts.Now()
 
 	if r.ContentLength > int64(s.opts.MaxBody) {
-		s.refuse(w, http.StatusRequestEntityTooLarge, codeTooLarge)
-		return
+		return problem(w, http.StatusRequestEntityTooLarge, codeTooLarge, "")
 	}
 	d, err := parseDelivery(r.Header)
 	if err != nil {
-		s.refuse(w, http.StatusBadRequest, codeBadRequest)
-		return
+		return problem(w, http.StatusBadRequest, codeBadRequest, "")
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.opts.MaxBody)))
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		s.refuse(w, http.StatusRequestEntityTooLarge, codeTooLarge)
-		return
+		return problem(w, http.StatusRequestEntityTooLarge, codeTooLarge, "")
 	case err != nil || len(body) == 0:
-		s.refuse(w, http.StatusBadRequest, codeBadRequest)
-		return
+		return problem(w, http.StatusBadRequest, codeBadRequest, "")
 	}
 	if errors.Is(d.credentialsErr, webpush.ErrNoCredentials) {
 		w.Header().Set("WWW-Authenticate", "vapid")
-		s.refuse(w, http.StatusUnauthorized, codeVAPIDMissing)
-		return
+		return problem(w, http.StatusUnauthorized, codeVAPIDMissing, "")
 	}
 
 	reg, ok := s.lookup(capsule, now)
 	if !ok {
-		s.refuse(w, http.StatusNotFound, codeEndpointUnknown)
-		return
+		return problem(w, http.StatusNotFound, codeEndpointUnknown, "")
 	}
 	provider := s.opts.Providers[reg.platform]
 	if provider == nil || !slices.Contains(s.opts.Apps[reg.platform], reg.app) {
 		// An app or a platform this relay has stopped serving.
-		s.refuse(w, http.StatusNotFound, codeEndpointUnknown)
-		return
+		return problem(w, http.StatusNotFound, codeEndpointUnknown, "")
 	}
 
 	switch {
 	case d.credentialsErr != nil:
-		s.refuse(w, http.StatusForbidden, codeVAPIDInvalid)
-		return
+		return problem(w, http.StatusForbidden, codeVAPIDInvalid, "")
 	case !bytes.Equal(d.credentials.Key(), reg.vapidKey):
-		s.refuse(w, http.StatusForbidden, codeKeyMismatch)
-		return
+		return problem(w, http.StatusForbidden, codeKeyMismatch, "")
 	case s.opts.Denied.blocked(reg.vapidKey):
-		s.refuse(w, http.StatusForbidden, codeKeyBlocked)
-		return
+		return problem(w, http.StatusForbidden, codeKeyBlocked, "")
 	case !s.verify(d.credentials, now):
-		s.refuse(w, http.StatusForbidden, codeVAPIDInvalid)
-		return
+		return problem(w, http.StatusForbidden, codeVAPIDInvalid, "")
 	}
 
 	address := s.addressKey(r)
-	if code, wait := s.overLimit(reg, d.class, address, now); code != "" {
-		s.tally.add("refused." + code)
-		retryLater(w, http.StatusTooManyRequests, code, wait)
-		return
+	if scope, code, wait := s.overLimit(reg, d.class, address, now); code != "" {
+		s.events.rateLimited(scope)
+		return retryLater(w, http.StatusTooManyRequests, code, wait)
+	}
+	if reg.platform == PlatformFCM {
+		d.ttl = min(d.ttl, maxFCMTTL)
 	}
 
 	select {
 	case s.inFlight <- struct{}{}:
 		defer func() { <-s.inFlight }()
 	default:
-		s.tally.add("refused.saturated")
-		s.unavailable(w, saturatedDelivery)
-		return
+		s.events.rateLimited("relay")
+		return unavailable(w, saturatedDelivery)
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), providerTimeout)
 	defer cancel()
+	started := time.Now()
 	result := provider.Push(ctx, Notification{
 		Platform: reg.platform, App: reg.app, Token: reg.token,
 		Class: d.class, TTL: d.ttl, Topic: d.topic, Body: body,
 	})
-	s.answer(w, reg, d, address, result, now)
+	s.events.pushed(reg.platform, d.class, result, time.Since(started))
+	return s.answer(w, d, address, result, now)
 }
 
 // answer turns a platform's outcome into the relay's response.
-func (s *Server) answer(w http.ResponseWriter, reg registration, d delivery, address string, result Result, now time.Time) {
-	event := string(reg.platform) + "." + d.class.String()
-	if result.Outcome == Accepted {
-		s.tally.add(event + ".accepted")
+func (s *Server) answer(w http.ResponseWriter, d delivery, address string, result Result, now time.Time) string {
+	switch result.Outcome {
+	case Accepted:
 		// RFC 8030 §5.2: say how long the message will really be kept. There is
 		// no Location: the message is not a resource here once it is handed on.
 		w.Header().Set("TTL", strconv.FormatInt(int64(d.ttl/time.Second), 10))
 		w.WriteHeader(http.StatusCreated)
-		return
-	}
-	s.tally.add(event + "." + result.Reason)
-
-	switch result.Outcome {
+		return ""
 	case InvalidToken:
 		if ok, _ := s.invalidTokens.take(address, now); !ok {
 			s.paused.set(address, now.Add(invalidTokenPause))
 		}
-		problem(w, http.StatusGone, codeDeviceGone, "")
+		return problem(w, http.StatusGone, codeDeviceGone, "")
 	case DeviceGone:
-		problem(w, http.StatusGone, codeDeviceGone, "")
+		return problem(w, http.StatusGone, codeDeviceGone, "")
 	case RateLimited:
-		retryLater(w, http.StatusTooManyRequests, codeRateLimited, result.RetryAfter)
+		return retryLater(w, http.StatusTooManyRequests, codeRateLimited, result.RetryAfter)
 	case Unavailable:
-		s.unavailable(w, result.RetryAfter)
+		return unavailable(w, result.RetryAfter)
 	default:
-		problem(w, http.StatusBadGateway, codeProviderError, "")
+		return problem(w, http.StatusBadGateway, codeProviderError, "")
 	}
 }
 
@@ -446,40 +449,41 @@ func (s *Server) verify(c webpush.Credentials, now time.Time) bool {
 	return true
 }
 
-// overLimit spends one unit of every quota that applies, and returns the code
-// and the wait of the first one that is exhausted.
-func (s *Server) overLimit(reg registration, class Class, address string, now time.Time) (string, time.Duration) {
+// overLimit spends one unit of every quota that applies, and returns the name,
+// the code and the wait of the first one that is exhausted.
+func (s *Server) overLimit(reg registration, class Class, address string, now time.Time) (scope, code string, wait time.Duration) {
 	if wait := s.paused.remaining(address, now); wait > 0 {
-		return codeRateLimitedKey, wait
+		return "address", codeRateLimitedKey, wait
 	}
 	if ok, wait := s.perKey.take(string(reg.vapidKey), now); !ok {
 		if first, _ := s.keyReports.take(string(reg.vapidKey), now); first {
 			s.opts.Logger.Warn("a server is over its request quota", "key_fingerprint", fingerprint(reg.vapidKey))
 		}
-		return codeRateLimitedKey, wait
+		return "key", codeRateLimitedKey, wait
 	}
 
 	type quota struct {
+		scope   string
 		limiter interface {
 			take(string, time.Time) (bool, time.Duration)
 		}
 		key string
 	}
 	endpoint, device := string(reg.id[:]), deviceKey(reg.platform, reg.token)
-	quotas := []quota{{s.visibleEndpoint, endpoint}, {s.visibleDevice, device}}
+	quotas := []quota{{"endpoint", s.visibleEndpoint, endpoint}, {"device", s.visibleDevice, device}}
 	if class == ClassSilent {
 		perDevice := s.silentAPNs
 		if reg.platform == PlatformFCM {
 			perDevice = s.silentFCM
 		}
-		quotas = []quota{{s.silentEndpoint, endpoint}, {perDevice, device}}
+		quotas = []quota{{"endpoint_silent", s.silentEndpoint, endpoint}, {"device_silent", perDevice, device}}
 	}
 	for _, q := range quotas {
 		if ok, wait := q.limiter.take(q.key, now); !ok {
-			return codeRateLimited, wait
+			return q.scope, codeRateLimited, wait
 		}
 	}
-	return "", 0
+	return "", "", 0
 }
 
 // deviceKey identifies a device in a limiter without keeping its token there.
@@ -494,35 +498,33 @@ func (s *Server) status(w http.ResponseWriter) {
 		platforms = append(platforms, p)
 	}
 	slices.Sort(platforms)
-	writeJSON(w, http.StatusOK, "application/json", map[string]any{
+	answer := map[string]any{
 		"version":       version.Get().Version,
 		"registrations": []string{capsuleVersion},
 		"platforms":     platforms,
 		"maxBody":       s.opts.MaxBody,
 		"limits":        s.opts.Limits,
-	})
+	}
+	if s.sunset != "" {
+		answer["sunset"] = s.opts.Sunset.UTC()
+	}
+	writeJSON(w, http.StatusOK, "application/json", answer)
 }
 
 // ---------------------------------------------------------------------------
 // Responses
 // ---------------------------------------------------------------------------
 
-// refuse counts a refusal and answers it.
-func (s *Server) refuse(w http.ResponseWriter, status int, code string) {
-	s.tally.add("refused." + code)
-	problem(w, status, code, "")
-}
-
-func (s *Server) unavailable(w http.ResponseWriter, wait time.Duration) {
-	retryLater(w, http.StatusServiceUnavailable, codeUnavailable, wait)
+func unavailable(w http.ResponseWriter, wait time.Duration) string {
+	return retryLater(w, http.StatusServiceUnavailable, codeUnavailable, wait)
 }
 
 // retryLater answers with a Retry-After of at least a second, rounded up: a
 // client that comes back when told must not be early.
-func retryLater(w http.ResponseWriter, status int, code string, wait time.Duration) {
+func retryLater(w http.ResponseWriter, status int, code string, wait time.Duration) string {
 	seconds := max(1, int64((wait+time.Second-1)/time.Second))
 	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
-	problem(w, status, code, "")
+	return problem(w, status, code, "")
 }
 
 func methodNotAllowed(w http.ResponseWriter, allow string) {
@@ -531,14 +533,15 @@ func methodNotAllowed(w http.ResponseWriter, allow string) {
 }
 
 // problem writes an RFC 9457 body with a stable code. detail is fixed text,
-// never anything from the request.
-func problem(w http.ResponseWriter, status int, code, detail string) {
+// never anything from the request. It returns the code.
+func problem(w http.ResponseWriter, status int, code, detail string) string {
 	writeJSON(w, status, "application/problem+json", struct {
 		Type   string `json:"type"`
 		Status int    `json:"status"`
 		Code   string `json:"code"`
 		Detail string `json:"detail,omitempty"`
 	}{"about:blank", status, code, detail})
+	return code
 }
 
 func writeJSON(w http.ResponseWriter, status int, contentType string, v any) {

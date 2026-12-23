@@ -435,6 +435,12 @@ func TestAPNsEnvironmentsFindAndRememberTheirKeys(t *testing.T) {
 	if got := kids(r.apple.seen()); !slices.Equal(got, want) {
 		t.Errorf("keys used: %v\nwant       %v", got, want)
 	}
+	r.now = r.now.Add(5 * time.Minute)
+	for _, p := range []Platform{PlatformAPNs, PlatformAPNsSandbox} {
+		if age, ok := r.TokenAge(p); !ok || age != 5*time.Minute {
+			t.Errorf("%s: TokenAge = %s, %v", p, age, ok)
+		}
+	}
 }
 
 // A refused key closes its connections, which hides sharing whenever nothing else

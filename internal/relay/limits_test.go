@@ -178,16 +178,16 @@ func TestAddressKey(t *testing.T) {
 	}
 }
 
-func TestTallyReportsTotals(t *testing.T) {
+func TestSummaryReportsTotals(t *testing.T) {
 	r := newRig(t)
 	r.push(r.sealed())
 	r.push(r.sealed())
-	r.server.tally.flush(r.server.opts.Logger)
+	r.server.events.flush(r.server.opts.Logger)
 	if !strings.Contains(r.log.String(), `"apns.visible.accepted":2`) {
 		t.Errorf("log = %s", r.log)
 	}
 	before := bytes.Clone(r.log.Bytes())
-	r.server.tally.flush(r.server.opts.Logger)
+	r.server.events.flush(r.server.opts.Logger)
 	if !bytes.Equal(before, r.log.Bytes()) {
 		t.Error("an idle relay still reports")
 	}

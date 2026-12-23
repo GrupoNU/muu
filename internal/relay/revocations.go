@@ -137,6 +137,12 @@ func (r *Revocations) revoked(id registrationID) bool {
 	return ok
 }
 
+func (r *Revocations) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.entries)
+}
+
 // sweep forgets entries whose endpoint has expired by itself.
 func (r *Revocations) sweep(now time.Time) {
 	r.mu.Lock()

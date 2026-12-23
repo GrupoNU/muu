@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -333,6 +332,20 @@ func (a *APNs) Push(ctx context.Context, n Notification) Result {
 	return Result{Outcome: Unavailable, Reason: "credential_refused", RetryAfter: credentialPause}
 }
 
+// TokenAge implements Provider, for the key the environment is using.
+func (a *APNs) TokenAge(p Platform) (time.Duration, bool) {
+	env := a.environments[p]
+	if env == nil {
+		return 0, false
+	}
+	now := a.opts.Now()
+	active, _ := env.state(now)
+	c := a.keys[active]
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return now.Sub(c.issued), c.bearer != ""
+}
+
 // tryKey sends once with a key, and once more if Apple calls its token expired
 // and it is old enough to renew.
 func (a *APNs) tryKey(ctx context.Context, c *apnsCredential, env *apnsEnvironment, n Notification, body []byte) apnsAnswer {
@@ -382,30 +395,8 @@ func (a *APNs) post(ctx context.Context, c *apnsCredential, env *apnsEnvironment
 	if apnsReasons[said.Reason] {
 		answer.reason = said.Reason
 	}
-	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
-		answer.retryAfter = min(time.Duration(seconds)*time.Second, time.Hour)
-	}
+	answer.retryAfter = retryAfter(resp.Header, now)
 	return answer
-}
-
-// networkFailure names a failure without quoting it: errors from net carry
-// addresses.
-func networkFailure(err error) string {
-	var (
-		dns  *net.DNSError
-		cert *tls.CertificateVerificationError
-		ue   *url.Error
-	)
-	switch {
-	case errors.As(err, &ue) && ue.Timeout():
-		return "timeout"
-	case errors.As(err, &dns):
-		return "dns"
-	case errors.As(err, &cert):
-		return "tls"
-	default:
-		return "network"
-	}
 }
 
 func (a *APNs) translate(r apnsAnswer, n Notification) Result {

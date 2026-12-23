@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/metrics"
 	"github.com/GrupoNU/muu/internal/webpush"
 )
 
@@ -64,6 +65,7 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 		"loopback":             "127.0.0.1",
 	}
 	var fingerprintSeen string
+	var registry *metrics.Registry
 
 	output := captureOutput(t, func(logs io.Writer) {
 		apple := newAPNsRig(t, testKeyOne)
@@ -86,6 +88,7 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 			o.Revocations = revocations
 			o.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 		})
+		registry = r.server.events.registry
 		ln, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // a test listener
 		if err != nil {
 			t.Fatal(err)
@@ -213,22 +216,37 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for where, text := range map[string]string{"the log": output, "the revocation list": string(file)} {
-		for what, value := range forbidden {
-			if value != "" && strings.Contains(text, value) {
-				t.Errorf("%s contains %s", where, what)
-			}
-		}
-		if m := regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b|\[[0-9a-f:]+\]:\d+`).FindString(text); m != "" {
-			t.Errorf("%s contains an address: %s", where, m)
-		}
+	var scraped strings.Builder
+	if err := registry.Write(&scraped); err != nil {
+		t.Fatal(err)
 	}
+	searchForRequests(t, "the log", output, forbidden)
+	searchForRequests(t, "the revocation list", string(file), forbidden)
+	searchForRequests(t, "the metrics", scraped.String(), forbidden)
 	if t.Failed() {
 		t.Logf("output:\n%s", output)
 	}
 }
 
+var addressPattern = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b|\[[0-9a-f:]+\]:\d+`)
+
+// searchForRequests fails if text holds any of the forbidden values, or
+// anything that looks like an IP address.
+func searchForRequests(t *testing.T, where, text string, forbidden map[string]string) {
+	t.Helper()
+	for what, value := range forbidden {
+		if value != "" && strings.Contains(text, value) {
+			t.Errorf("%s contains %s", where, what)
+		}
+	}
+	if m := addressPattern.FindString(text); m != "" {
+		t.Errorf("%s contains an address: %s", where, m)
+	}
+}
+
 type providerFunc func(context.Context, Notification) Result
+
+func (f providerFunc) TokenAge(Platform) (time.Duration, bool) { return 0, false }
 
 func (f providerFunc) Push(ctx context.Context, n Notification) Result { return f(ctx, n) }
 
@@ -239,7 +257,7 @@ func TestHTTPServerMessagesAreCountedNotRepeated(t *testing.T) {
 	if err != nil || n == 0 {
 		t.Fatal(n, err)
 	}
-	r.server.tally.flush(r.server.opts.Logger)
+	r.server.events.flush(r.server.opts.Logger)
 	if got := r.log.String(); !strings.Contains(got, "http_server_error") || strings.Contains(got, "203.0.113.77") {
 		t.Errorf("log = %s", got)
 	}

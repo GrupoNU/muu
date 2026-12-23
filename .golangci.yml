@@ -201,6 +201,7 @@ linters:
             - github.com/GrupoNU/muu/internal/relay
             - github.com/GrupoNU/muu/internal/webpush
             - github.com/GrupoNU/muu/internal/version
+            - github.com/GrupoNU/muu/internal/metrics
 
         # The receiving half of Web Push exists for tests: no binary may be able
         # to decrypt a notification.

@@ -21,6 +21,7 @@ var allowedInternal = map[string]bool{
 	"internal/relay":   true,
 	"internal/webpush": true,
 	"internal/version": true,
+	"internal/metrics": true, // the exporter; it imports only the standard library
 }
 
 // importViolations walks the module's packages reachable from roots and returns

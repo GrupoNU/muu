@@ -14,6 +14,8 @@ import (
 	"github.com/GrupoNU/muu/internal/webpush"
 )
 
+const defaultAddr = ":8080"
+
 type config struct {
 	addr             string
 	publicURL        string
@@ -24,6 +26,10 @@ type config struct {
 	maxBody          int
 	denied           *relay.DenyList
 	trustedProxies   []netip.Prefix
+
+	sunset       time.Time
+	metricsAddr  string
+	metricsToken string
 
 	apnsTeam   string
 	apnsKeys   []relay.APNsKey
@@ -82,10 +88,10 @@ func loadConfig(environ []string) (config, error) {
 	}
 
 	c := config{
-		addr:            l.optional("RELAY_ADDR", ":8080"),
+		addr:            l.optional("RELAY_ADDR", defaultAddr),
 		publicURL:       l.required("RELAY_PUBLIC_URL"),
 		revocationsFile: l.required("RELAY_REVOCATIONS_FILE"),
-		apnsTeam:        l.required("RELAY_APNS_TEAM_ID"),
+		metricsAddr:     l.optional("RELAY_METRICS_ADDR", ""),
 	}
 
 	var err error
@@ -101,13 +107,17 @@ func loadConfig(environ []string) (config, error) {
 		c.denied, err = relay.ParseDenyList(text)
 		l.fail("RELAY_DENY_KEYS_FILE", err)
 	}
-	if list := l.required("RELAY_APNS_TOPICS"); list != "" {
-		c.apnsTopics, err = relay.ParseApps(list)
-		l.fail("RELAY_APNS_TOPICS", err)
-	}
 
-	if list := l.required("RELAY_APNS_KEYS"); list != "" {
-		l.apnsKeyList(&c, list)
+	l.metricsToken(&c)
+	if !l.apns(&c) {
+		l.errs = append(l.errs, errors.New("no push platform is configured: set the RELAY_APNS_ variables"))
+	}
+	if day := l.optional("RELAY_SUNSET", ""); day != "" {
+		c.sunset, err = time.Parse(time.DateOnly, day)
+		if err != nil {
+			err = errors.New("want a date like 2027-12-31")
+		}
+		l.fail("RELAY_SUNSET", err)
 	}
 
 	c.endpointLifetime, err = time.ParseDuration(l.optional("RELAY_ENDPOINT_LIFETIME", relay.DefaultEndpointLifetime.String()))
@@ -138,8 +148,26 @@ func loadConfig(environ []string) (config, error) {
 	return c, errors.Join(l.errs...)
 }
 
-func (l *loader) apnsKeyList(c *config, list string) {
-	entries := strings.Split(list, ",")
+// group reports whether any of names is set, and if one is, requires the rest: a
+// platform with half its settings is a mistake, not a platform turned off.
+func (l *loader) group(names ...string) bool {
+	set := slices.ContainsFunc(names, func(name string) bool { return l.optional(name, "") != "" })
+	if set {
+		for _, name := range names {
+			l.required(name)
+		}
+	}
+	return set
+}
+
+func (l *loader) apns(c *config) bool {
+	if !l.group("RELAY_APNS_TEAM_ID", "RELAY_APNS_KEYS", "RELAY_APNS_TOPICS") {
+		return false
+	}
+	c.apnsTeam = l.optional("RELAY_APNS_TEAM_ID", "")
+	l.apps(&c.apnsTopics, "RELAY_APNS_TOPICS")
+
+	entries := strings.Split(l.optional("RELAY_APNS_KEYS", ""), ",")
 	if len(entries) > relay.MaxAPNsKeys {
 		l.fail("RELAY_APNS_KEYS", fmt.Errorf("at most %d keys", relay.MaxAPNsKeys))
 	}
@@ -155,11 +183,38 @@ func (l *loader) apnsKeyList(c *config, list string) {
 			c.apnsKeys = append(c.apnsKeys, relay.APNsKey{ID: id, Key: key})
 		}
 	}
+	return true
 }
 
-// unknown reports the RELAY_ variables nothing read. A misspelled limit, or a
-// setting for something this version does not do yet (FCM, metrics), would
-// otherwise be believed to be in force.
+func (l *loader) apps(into *[]string, name string) {
+	if list := l.optional(name, ""); list != "" {
+		apps, err := relay.ParseApps(list)
+		l.fail(name, err)
+		*into = apps
+	}
+}
+
+// minMetricsToken is what deploy/README.md asks of muud's own metrics token.
+const minMetricsToken = 32
+
+func (l *loader) metricsToken(c *config) {
+	path := l.optional("RELAY_METRICS_TOKEN_FILE", "")
+	if c.metricsAddr == "" && path == "" {
+		return
+	}
+	if c.metricsAddr == "" || path == "" {
+		l.errs = append(l.errs, errors.New("RELAY_METRICS_ADDR and RELAY_METRICS_TOKEN_FILE go together"))
+		return
+	}
+	c.metricsToken = strings.TrimSpace(l.file("RELAY_METRICS_TOKEN_FILE", path))
+	if len(c.metricsToken) < minMetricsToken {
+		l.fail("RELAY_METRICS_TOKEN_FILE", fmt.Errorf("the token needs at least %d characters", minMetricsToken))
+	}
+}
+
+// unknown reports the RELAY_ variables nothing read. A misspelled setting, or
+// one for something this version does not do, would otherwise be believed to be
+// in force.
 func (l *loader) unknown() {
 	var names []string
 	for name := range l.values {

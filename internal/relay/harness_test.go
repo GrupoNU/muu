@@ -50,6 +50,8 @@ func (p *fakeProvider) Push(_ context.Context, n Notification) Result {
 	return p.result
 }
 
+func (p *fakeProvider) TokenAge(Platform) (time.Duration, bool) { return 90 * time.Second, true }
+
 func (p *fakeProvider) calls() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
