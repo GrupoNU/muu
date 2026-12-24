@@ -257,7 +257,7 @@ func TestRoutes(t *testing.T) {
 	}
 	req, _ := http.NewRequest(http.MethodGet, "http://relay/v1/status", http.NoBody)
 	w := r.do(req)
-	for _, want := range []string{`"visiblePerEndpointPerHour":60`, `"platforms":["apns","apns-sandbox","fcm"]`, `"maxBody":2048`} {
+	for _, want := range []string{`"visiblePerAccountPerHour":45`, `"platforms":["apns","apns-sandbox","fcm"]`, `"maxBody":2048`} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("status lacks %s: %s", want, w.Body)
 		}

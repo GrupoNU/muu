@@ -101,13 +101,11 @@ type Server struct {
 	quiet *quietLog
 
 	perKey          *bucketLimiter
-	visibleEndpoint *bucketLimiter
-	visibleDevice   *fairLimiter
-	silentAPNs      *fairLimiter
-	silentFCM       *fairLimiter
+	places          *placeLimiter
+	silent          *silentLimiter
 	registerNetwork *windowLimiter
 	registerAddress *windowLimiter
-	registerDevice  *fairLimiter
+	registerUnseen  *windowLimiter
 	invalidTokens   *windowLimiter // per address
 	invalidTotal    *windowLimiter // per platform
 	keyReports      *windowLimiter
@@ -153,14 +151,12 @@ func NewServer(opts Options) (*Server, error) {
 		origin:          origin,
 		events:          newEvents(),
 		perKey:          newBucketLimiter(l.RequestsPerKeyBurst, time.Second/time.Duration(l.RequestsPerKeyPerSecond)),
-		visibleEndpoint: newBucketLimiter(l.VisiblePerEndpointBurst, time.Hour/time.Duration(l.VisiblePerEndpointPerHour)),
 		quiet:           newQuietLog(opts.Logger, opts.Now),
-		visibleDevice:   newFairLimiter(l.VisiblePerDevicePerHour, l.VisiblePerServerPerHour, false, time.Hour),
-		silentAPNs:      newFairLimiter(l.SilentPerAPNsDevicePerHour, l.SilentPerAPNsDevicePerHour, true, 24*time.Hour),
-		silentFCM:       newFairLimiter(l.SilentPerFCMDevicePerHour, l.SilentPerFCMDevicePerHour, true, 24*time.Hour),
+		places:          newPlaceLimiter(),
+		silent:          newSilentLimiter(),
 		registerNetwork: newWindowLimiter(l.RegistrationsPerNetworkPerHour, time.Hour),
 		registerAddress: newWindowLimiter(l.RegistrationsPerAddressPerHour, time.Hour),
-		registerDevice:  newFairLimiter(l.RegistrationsPerDevicePerHour, l.RegistrationsPerServerPerHour, false, time.Hour),
+		registerUnseen:  newWindowLimiter(l.RegistrationsUnseenPerMinute, time.Minute),
 		invalidTokens:   newWindowLimiter(l.InvalidTokensPerAddressPerHour, time.Hour),
 		invalidTotal:    newWindowLimiter(l.InvalidTokensPerMinute, time.Minute),
 		keyReports:      newWindowLimiter(1, time.Hour),
@@ -211,8 +207,8 @@ func (s *Server) Run(ctx context.Context) {
 func (s *Server) sweep() {
 	now := s.opts.Now()
 	for _, l := range []interface{ sweep(time.Time) }{
-		s.perKey, s.visibleEndpoint, s.visibleDevice, s.silentAPNs, s.silentFCM,
-		s.registerNetwork, s.registerAddress, s.registerDevice,
+		s.perKey, s.places, s.silent,
+		s.registerNetwork, s.registerAddress, s.registerUnseen,
 		s.invalidTokens, s.invalidTotal, s.keyReports, s.quiet.recent,
 		s.paused, s.dead, s.cautious, s.opts.Revocations,
 	} {
@@ -427,10 +423,15 @@ func (s *Server) deliver(w http.ResponseWriter, r *http.Request, version, capsul
 	return answer(w, d, result)
 }
 
-// keyMissing answers for a capsule that is not the sender's fault.
+// keyMissing answers for a capsule that names a key or a format this relay does
+// not have.
+//
+// It is only counted. Anybody can write such a capsule, so an alarm here would be
+// one that strangers can ring; the relay finds out about a lost key by itself, at
+// startup (Sealer.RememberKeys).
 func (s *Server) keyMissing(w http.ResponseWriter) string {
-	s.quiet.say(slog.LevelError, "seal key", "an endpoint needs a seal key or a format this relay does not have. "+
-		"If this began after a change, restore RELAY_SEAL_KEYS_FILE. A key given up on purpose is listed as retired:<kid>")
+	s.events.unknownKey.Inc(nil)
+	s.events.count("unknown_seal_key")
 	return unavailable(w, keyMissingRetry)
 }
 
@@ -537,27 +538,29 @@ func (s *Server) overLimit(reg registration, class Class, address string, now ti
 		return "key", codeRateLimitedKey, wait
 	}
 
-	device := deviceKey(reg.platform, reg.token)
+	device, account := deviceKey(reg.platform, reg.token), accountKey(reg.vapidKey, reg.slot)
 	if class == ClassSilent {
-		budget := s.silentAPNs
+		ceiling := s.opts.Limits.SilentPerAPNsDevicePerHour
 		if reg.platform == PlatformFCM {
-			budget = s.silentFCM
+			ceiling = s.opts.Limits.SilentPerFCMDevicePerHour
 		}
-		// An account is a server and a slot: two accounts on one server differ in
-		// the slot, and a fifth account that has to share one, in the server.
-		if ok, wait := budget.take(device, string(reg.vapidKey)+string(rune(reg.slot)), now); !ok {
+		if ok, wait := s.silent.take(device, account, ceiling, now); !ok {
 			return "device_silent", codeRateLimited, wait
 		}
 		return "", "", 0
 	}
-	if ok, wait := s.visibleEndpoint.take(string(reg.id[:]), now); !ok {
-		return "endpoint", codeRateLimited, wait
-	}
-	if ok, wait := s.visibleDevice.take(device, string(reg.vapidKey), now); !ok {
-		return "device", codeRateLimited, wait
+	ok, wait := s.places.use(device, account, now, func(p *place) (bool, time.Duration) {
+		return p.shown.take(s.opts.Limits.VisiblePerAccountBurst, time.Hour/time.Duration(s.opts.Limits.VisiblePerAccountPerHour), now)
+	})
+	if !ok {
+		return "account", codeRateLimited, wait
 	}
 	return "", "", 0
 }
+
+// accountKey names one sign-in on a device: two on the same server differ in the
+// slot, and a fifth one, which has to share a slot, in the server.
+func accountKey(vapidKey []byte, slot byte) string { return string(vapidKey) + string(rune(slot)) }
 
 // deviceKey identifies a device in a limiter without keeping its token there.
 func deviceKey(p Platform, token string) string {

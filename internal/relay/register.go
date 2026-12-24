@@ -48,7 +48,7 @@ func canonicalToken(p Platform, token string) (string, bool) {
 func (s *Server) admitRegistration(r *http.Request, now time.Time) (bool, time.Duration) {
 	address := s.addressKey(r)
 	if address == "" {
-		return true, 0
+		return s.registerUnseen.take("", now)
 	}
 	if client, _ := s.client(r); client.Is6() {
 		if ok, wait := s.registerNetwork.take(networkKey(client, 48), now); !ok {
@@ -119,9 +119,14 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusForbidden, codeKeyBlocked, "")
 		return
 	}
-	// Shared fairly between servers: whoever knows somebody's token must not be
-	// able to use up the registrations its own server needs.
-	if ok, wait := s.registerDevice.take(deviceKey(req.Platform, token), string(key), now); !ok {
+	// Each account has its own, like what it shows: whoever knows somebody's token
+	// must not be able to use up the registrations its own server needs.
+	perHour := s.opts.Limits.RegistrationsPerAccountPerHour
+	ok, wait := s.places.use(deviceKey(req.Platform, token), accountKey(key, byte(*req.Slot)), now, //nolint:gosec // G115: 0 to 3
+		func(p *place) (bool, time.Duration) {
+			return p.signups.take(perHour, time.Hour/time.Duration(perHour), now)
+		})
+	if !ok {
 		s.events.rateLimited("device_registration")
 		s.events.registered(req.Platform, "rate_limited")
 		retryLater(w, http.StatusTooManyRequests, codeRateLimited, wait)

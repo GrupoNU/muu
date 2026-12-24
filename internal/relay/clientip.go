@@ -70,7 +70,7 @@ func (s *Server) client(r *http.Request) (netip.Addr, bool) {
 func (s *Server) addressKey(r *http.Request) string {
 	client, known := s.client(r)
 	if !known {
-		s.quiet.say(slog.LevelWarn, "address", "client addresses are not visible: the limits per address are off. "+
+		s.quiet.say(slog.LevelWarn, "address", "client addresses are not visible: the limits per address are off and all of them share one. "+
 			"Check RELAY_TRUSTED_PROXIES, and that no port is published for IPv6 on a network without it")
 		return ""
 	}

@@ -31,16 +31,18 @@ type responseInfo struct {
 
 func same(endpoint string) func(int) string { return func(int) string { return endpoint } }
 
-func TestVisiblePerEndpoint(t *testing.T) {
+// The budget is the account's: registering again and again does not multiply it.
+func TestVisiblePerAccount(t *testing.T) {
 	r := newRig(t)
-	n, refused := pushUntilRefused(r, 30, same(r.sealed()))
-	if n != 20 || refused == nil || !strings.Contains(refused.body, `"relay.rate_limited"`) {
-		t.Fatalf("burst of %d, then %+v; want 20 and relay.rate_limited", n, refused)
+	n, refused := pushUntilRefused(r, 30, func(int) string { return r.sealed() })
+	if n != 12 || refused == nil || !strings.Contains(refused.body, `"relay.rate_limited"`) {
+		t.Fatalf("burst of %d, then %+v; want 12 and relay.rate_limited", n, refused)
 	}
-	if refused.wait != time.Minute {
-		t.Errorf("Retry-After = %s, want the minute one notification takes to refill", refused.wait)
+	if refused.wait != 80*time.Second {
+		t.Errorf("Retry-After = %s, want the 80 s one notification takes to refill", refused.wait)
 	}
-	expect(t, "another endpoint is unaffected", r.push(r.sealed(func(g *registration) { g.token = strings.Repeat("ab", 32) })), http.StatusCreated, "")
+	expect(t, "another account of the device", r.push(r.sealed(func(g *registration) { g.slot = 1 })), http.StatusCreated, "")
+	expect(t, "another device", r.push(r.sealed(func(g *registration) { g.token = strings.Repeat("ab", 32) })), http.StatusCreated, "")
 }
 
 func TestRetryAfterIsHonest(t *testing.T) {
@@ -52,20 +54,7 @@ func TestRetryAfterIsHonest(t *testing.T) {
 		t.Errorf("came back after Retry-After and got %d", w.Code)
 	}
 	if w := r.push(endpoint); w.Code != http.StatusTooManyRequests {
-		t.Errorf("a second one in the same minute got %d", w.Code)
-	}
-}
-
-// Registering a device again and again must not multiply how much it can be
-// bothered.
-func TestVisiblePerDeviceAcrossEndpoints(t *testing.T) {
-	r := newRig(t)
-	n, refused := pushUntilRefused(r, 200, func(int) string { return r.sealed() })
-	if n != 120 || refused == nil || !strings.Contains(refused.body, `"relay.rate_limited"`) {
-		t.Fatalf("%d visible notifications over fresh endpoints, then %+v; want 120", n, refused)
-	}
-	if refused.wait != time.Hour {
-		t.Errorf("Retry-After = %s, want an hour", refused.wait)
+		t.Errorf("a second one at once got %d", w.Code)
 	}
 }
 

@@ -15,7 +15,9 @@
 //	RELAY_SEAL_KEYS_FILE            "kid:key" per line; the first seals, all open;
 //	                                "retired:kid" for a key given up (required)
 //	RELAY_MAC_KEY_FILE              key for revocation tokens (required)
-//	RELAY_REVOCATIONS_FILE          the revocation list; created if missing (required)
+//	RELAY_REVOCATIONS_FILE          the revocation list; created if missing (required).
+//	                                Its directory also keeps the names of the seal
+//	                                keys used so far, to notice a lost one
 //	RELAY_ADDR                      listening address (default ":8080")
 //	RELAY_ENDPOINT_LIFETIME         how long an endpoint works (default "2160h")
 //	RELAY_MAX_BODY                  largest message, in bytes (default 2048)
@@ -52,6 +54,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -128,6 +131,10 @@ func run(ctx context.Context, environ []string, logs io.Writer, ready func(publi
 	}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 
+	// Beside the revocations, so that whoever keeps one keeps both.
+	if err := cfg.sealer.RememberKeys(filepath.Join(filepath.Dir(cfg.revocationsFile), "seal-keys-seen")); err != nil {
+		return err
+	}
 	revocations, err := relay.OpenRevocations(cfg.revocationsFile, time.Now())
 	if err != nil {
 		return err

@@ -65,11 +65,26 @@ func (r *Revocations) rewrite(path string) error {
 	for id, expires := range r.entries {
 		b.WriteString(formatRevocation(id, expires))
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".revocations-*")
-	if err != nil {
+	if err := replaceFile(path, b.Bytes()); err != nil {
 		return fmt.Errorf("relay: writing the revocation list: %w", err)
 	}
-	_, err = tmp.Write(b.Bytes())
+	var err error
+	r.file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // the operator names the file
+	if err != nil {
+		return fmt.Errorf("relay: opening the revocation list: %w", err)
+	}
+	r.size = int64(b.Len())
+	return nil
+}
+
+// replaceFile puts content at path so that a crash leaves either the old file or
+// the new one.
+func replaceFile(path string, content []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".new-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(content)
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -81,20 +96,14 @@ func (r *Revocations) rewrite(path string) error {
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("relay: writing the revocation list: %w", err)
+		return err
 	}
 	// Make the rename itself survive a power cut. Not every system can sync a
-	// directory; where it cannot, the older list reappears, which only has entries
-	// too many.
+	// directory; where it cannot, the older file may reappear.
 	if dir, err := os.Open(filepath.Dir(path)); err == nil {
 		_ = dir.Sync()
 		_ = dir.Close()
 	}
-	r.file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // the operator names the file
-	if err != nil {
-		return fmt.Errorf("relay: opening the revocation list: %w", err)
-	}
-	r.size = int64(b.Len())
 	return nil
 }
 

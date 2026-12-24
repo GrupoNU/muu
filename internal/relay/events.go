@@ -27,6 +27,7 @@ type events struct {
 	latency       *metrics.Histogram
 	limited       *metrics.Counter
 	registrations *metrics.Counter
+	unknownKey    *metrics.Counter
 
 	mu     sync.Mutex
 	counts map[string]int
@@ -46,6 +47,8 @@ func newEvents() *events {
 			"Requests refused by a quota of the relay, by quota."),
 		registrations: r.Counter("relay_registrations_total",
 			"Registration requests, by platform and result."),
+		unknownKey: r.Counter("relay_unknown_seal_key_total",
+			"Requests naming a seal key or a format this relay does not have. Anybody can cause these."),
 	}
 }
 

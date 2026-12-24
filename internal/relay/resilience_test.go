@@ -3,11 +3,14 @@ package relay
 import (
 	"context"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -34,104 +37,195 @@ func (r *rig) as(s *sender, change ...func(*registration)) (endpoint string, pus
 	}
 }
 
-// Whoever knows somebody's device token can register it. That
-// lets them show the fallback text; it must not let them use up the budget of the
+// Whoever knows somebody's device token can register it. That lets them show the
+// fallback text, up to a ceiling. It must not let them use up anything of the
 // person's own server.
 func TestAStrangerCannotSilenceTheOwnersServer(t *testing.T) {
 	r := newRig(t)
-	for range 4 { // four servers of the stranger's, each spending all it is given
+	owner := r.signer
+	expect(t, "the owner's mail in the morning", r.push(r.sealed()), http.StatusCreated, "")
+
+	shown := 0
+	for range 100 { // a hundred keys, four slots each: far more than there are places
 		stranger := newSender(t)
-		_, push := r.as(stranger)
-		for range 200 {
-			endpoint, _ := r.as(stranger)
-			if push(endpoint) != http.StatusCreated {
-				break
+		for slot := range byte(slots) {
+			for range 20 {
+				endpoint, push := r.as(stranger, func(g *registration) { g.slot = slot })
+				if push(endpoint) != http.StatusCreated {
+					break
+				}
+				shown++
 			}
 		}
 	}
-	shown := r.provider.calls()
-	if shown > 2*240 {
-		t.Errorf("four strangers showed %d notifications in an hour", shown)
-	}
-	// The owner's mail still arrives, more of it than muud ever sends (§9.3).
-	delivered := 0
-	for range 100 {
-		if r.push(r.sealed()).Code != http.StatusCreated {
-			break
-		}
-		delivered++
-	}
-	if delivered < 40 {
-		t.Errorf("the owner's server got %d notifications through, want at least the 40 an hour muud sends", delivered)
+	if ceiling := 12 * (placesPerDevice + 1); shown > ceiling {
+		t.Errorf("strangers showed %d at once, over the device's ceiling of %d", shown, ceiling)
 	}
 
-	// And its registrations: a phone has to be able to renew.
+	// Nothing of the owner's is gone: not the burst, not the hourly rate that is
+	// more than muud ever sends, and not the registrations.
+	r.signer = owner
+	delivered := 0
+	for range 45 {
+		r.now = r.now.Add(80 * time.Second)
+		if r.push(r.sealed()).Code == http.StatusCreated {
+			delivered++
+		}
+	}
+	if delivered != 45 {
+		t.Errorf("the owner's server got %d of 45 notifications through in an hour", delivered)
+	}
 	for i := range 40 {
 		r.registerAs(fmt.Sprintf("198.51.100.%d:1", i+1), PlatformAPNs, testDevice, newSender(t).PublicKey())
 	}
 	expect(t, "the owner renews", r.registerAs(testPeer, PlatformAPNs, testDevice, r.signer.PublicKey()), http.StatusOK, "")
 }
 
-// The accounts of one phone share what Apple allows it: "two or three per hour".
-func TestAccountsShareTheSilentBudget(t *testing.T) {
-	silent := setHeader("Urgency", "low")
-	slot := func(n byte) func(*registration) { return func(g *registration) { g.slot = n } }
-	spend := func(r *rig, n byte) (sent int) {
-		for range 20 {
-			if r.push(r.sealed(slot(n)), silent).Code != http.StatusCreated {
-				break
-			}
-			sent++
-		}
-		return sent
-	}
-
+// Registrations for one device have a strict ceiling too, whoever makes them.
+func TestADeviceHasACeilingOfRegistrations(t *testing.T) {
 	r := newRig(t)
-	if got := spend(r, 0); got != 3 {
-		t.Errorf("an account alone sent %d, want all three", got)
-	}
-	if got := spend(r, 1); got != 0 {
-		t.Errorf("a fourth silent notification in an hour: %d", got)
-	}
-	// From here on the relay knows there are two, and keeps a part for each, no
-	// matter which one comes first or how insistently.
-	for hour := range 5 {
-		r.now = r.now.Add(time.Hour)
-		if first, second := spend(r, 0), spend(r, 1); first != 2 || second != 1 {
-			t.Errorf("hour %d: the first account sent %d and the second %d, want 2 and 1", hour, first, second)
+	accepted := 0
+	for i := range 200 {
+		w := r.registerAs(fmt.Sprintf("198.51.100.%d:1", i+1), PlatformAPNs, testDevice, newSender(t).PublicKey())
+		if w.Code == http.StatusOK {
+			accepted++
 		}
 	}
-	for range 3 {
-		r.now = r.now.Add(time.Hour)
-		spend(r, 2)
+	if want := placesPerDevice + 4; accepted != want { // one for each place, four for the shared one
+		t.Errorf("%d keys registered one device, want %d", accepted, want)
 	}
-	r.now = r.now.Add(time.Hour)
-	if a, b, c := spend(r, 0), spend(r, 1), spend(r, 2); a != 1 || b != 1 || c != 1 {
-		t.Errorf("three accounts sent %d, %d and %d, want one each", a, b, c)
+}
+
+// However many accounts, devices or keys have passed through, somebody new is
+// served. There is no table to fill.
+func TestNobodyIsRefusedForBeingNew(t *testing.T) {
+	s := newRig(t).server
+	spend := func(p *place) (bool, time.Duration) { return p.shown.take(12, 80*time.Second, testStart) }
+	for i := range 100_000 { // one device under more keys than the old table held
+		s.places.use("the attacker's phone", fmt.Sprint(i), testStart, spend)
 	}
-	r.now = r.now.Add(25 * time.Hour)
-	if got := spend(r, 0); got != 3 {
-		t.Errorf("a day after the others left, the account that stayed sent %d", got)
+	for i := range 100_000 { // and as many devices
+		s.places.use(fmt.Sprint("junk", i), "x", testStart, spend)
+		s.silent.take(fmt.Sprint("junk", i), "x", 3, testStart)
+	}
+	refused := 0
+	for i := range 1000 {
+		if ok, _ := s.places.use(fmt.Sprint("phone", i), "its server", testStart, spend); !ok {
+			refused++
+		}
+	}
+	if refused != 0 {
+		t.Errorf("%d of 1000 phones were refused their first notification", refused)
+	}
+	if n := len(s.places.records[maphash.String(s.places.seed, "the attacker's phone")%placeRecords]); n > placesPerDevice+1 {
+		t.Errorf("one device holds %d places", n)
+	}
+}
+
+// An account that has been quiet for a day gives its place to somebody new.
+func TestAnIdlePlaceIsReused(t *testing.T) {
+	l := newPlaceLimiter()
+	spend := func(p *place) (bool, time.Duration) { return p.shown.take(1, time.Hour, testStart) }
+	for i := range placesPerDevice + 1 {
+		l.use("phone", fmt.Sprint(i), testStart, spend)
+	}
+	if ok, _ := l.use("phone", "late", testStart, spend); ok {
+		t.Error("the shared place has a budget for each")
+	}
+	tomorrow := testStart.Add(placeMemory)
+	for i := range 3 { // the shared place would do for one of them, not for three
+		if ok, _ := l.use("phone", fmt.Sprint("next day ", i), tomorrow, func(p *place) (bool, time.Duration) {
+			return p.shown.take(1, time.Hour, tomorrow)
+		}); !ok {
+			t.Error("a day later no place was free")
+		}
+	}
+	l.sweep(testStart.Add(3 * placeMemory))
+	for _, places := range l.records {
+		if places != nil {
+			t.Fatal("idle records are kept")
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The accounts of one phone take turns with what Apple allows it
+// ---------------------------------------------------------------------------
+
+func TestSilentCeilingAndTurns(t *testing.T) {
+	r := newRig(t)
+	silent := setHeader("Urgency", "low")
+	ask := func(slot byte) (bool, time.Duration) {
+		w := r.push(r.sealed(func(g *registration) { g.slot = slot }), silent)
+		wait, _ := time.ParseDuration(w.Header().Get("Retry-After") + "s")
+		return w.Code == http.StatusCreated, wait
 	}
 
-	// FCM has room for all four.
-	r = newRig(t)
-	android := func(n byte) func(*registration) {
-		return func(g *registration) { g.platform, g.token, g.slot = PlatformFCM, testDroid, n }
+	// Alone, an account has all three.
+	for i := range 3 {
+		if ok, _ := ask(0); !ok {
+			t.Fatalf("number %d refused", i+1)
+		}
+		r.now = r.now.Add(time.Minute)
 	}
-	for range 2 {
-		r.now = r.now.Add(time.Hour)
-		for n := range byte(slots) {
-			sent := 0
-			for range 20 {
-				if r.push(r.sealed(android(n)), silent).Code != http.StatusCreated {
-					break
-				}
-				sent++
+	if ok, wait := ask(0); ok || wait != 57*time.Minute {
+		t.Errorf("a fourth in the hour: %v, told to wait %s", ok, wait)
+	}
+	// A second one finds nothing left, but it is next, even if the first account
+	// is back before it.
+	_, wait := ask(1)
+	r.now = r.now.Add(wait)
+	if ok, _ := ask(0); ok {
+		t.Error("the account that had three went again before the one that had none")
+	}
+	if ok, _ := ask(1); !ok {
+		t.Error("the account whose turn it was, was refused")
+	}
+
+	// An account that was removed while it waited holds the others up no longer
+	// than its turn.
+	for range 5 {
+		ask(2)
+		r.now = r.now.Add(10 * time.Second)
+	}
+	r.now = r.now.Add(time.Hour + turnGrace)
+	if ok, _ := ask(0); !ok {
+		t.Error("an account that never came back still blocks the others")
+	}
+}
+
+// Four eager accounts for half a day: Apple's ceiling is never crossed, and each
+// gets its quarter.
+func TestFourAccountsAreServedAlike(t *testing.T) {
+	l := newSilentLimiter()
+	var sent []time.Time
+	served := map[string]int{}
+	next := map[string]time.Time{}
+	accounts := []string{"a", "b", "c", "d"}
+	for now := testStart; now.Before(testStart.Add(12 * time.Hour)); now = now.Add(time.Second) {
+		for _, account := range accounts { // "a" is always first to ask
+			if now.Before(next[account]) {
+				continue
 			}
-			if r.now.Equal(testStart.Add(2*time.Hour)) && sent != 3 {
-				t.Errorf("slot %d sent %d, want 3 of the 12", n, sent)
+			ok, wait := l.take("phone", account, 3, now)
+			if !ok {
+				next[account] = now.Add(wait)
+				continue
 			}
+			served[account]++
+			sent = append(sent, now)
+			next[account] = now.Add(5 * time.Minute) // muud's own interval
+		}
+	}
+	for i := 3; i < len(sent); i++ {
+		if sent[i].Sub(sent[i-3]) < time.Hour {
+			t.Fatalf("four silent notifications within %s", sent[i].Sub(sent[i-3]))
+		}
+	}
+	for _, account := range accounts {
+		if n := served[account]; n < 8 || n > 10 {
+			t.Errorf("in twelve hours the accounts were served %v; want 8 to 10 each", served)
+			break
 		}
 	}
 }
@@ -181,9 +275,11 @@ func TestLostKeyIsTheRelaysFaultAndARetiredOneIsNot(t *testing.T) {
 			if w.Header().Get("Retry-After") != "900" {
 				t.Errorf("%s: Retry-After = %s", name, w.Header().Get("Retry-After"))
 			}
-			r.push(endpoint)
-			if n := strings.Count(r.log.String(), "seal key"); n != 1 {
-				t.Errorf("%s: %d log lines, want 1: %s", name, n, r.log)
+			if r.log.Len() != 0 {
+				t.Errorf("%s: a request nobody has authenticated wrote %s", name, r.log)
+			}
+			if got := scrape(t, r.server); !strings.Contains(got, "relay_unknown_seal_key_total 1") {
+				t.Errorf("%s: not counted", name)
 			}
 			expect(t, name+", revoking", r.unregister(endpoint, "x"), 503, codeUnavailable)
 		}
@@ -195,6 +291,37 @@ func TestLostKeyIsTheRelaysFaultAndARetiredOneIsNot(t *testing.T) {
 		if _, err := ParseSealKeys(bad); err == nil {
 			t.Errorf("%.12q accepted", bad)
 		}
+	}
+}
+
+// The relay notices a lost key by itself, when it starts.
+func TestALostSealKeyStopsTheRelayFromStarting(t *testing.T) {
+	first, second := randomKey(t), randomKey(t)
+	path := filepath.Join(t.TempDir(), "seal-keys-seen")
+	for _, step := range []struct {
+		name, ring string
+		ok         bool
+	}{
+		{"the first start", "k1:" + first, true},
+		{"nothing changed", "k1:" + first, true},
+		{"a rotation", "k2:" + second + "\nk1:" + first, true},
+		{"the old line deleted", "k2:" + second, false},
+		{"another key under its name", "k2:" + second + "\nk1:" + randomKey(t), false},
+		{"an old backup of the file", "k1:" + first, false},
+		{"put right", "k2:" + second + "\nk1:" + first, true},
+		{"retired on purpose", "k2:" + second + "\nretired:k1", true},
+	} {
+		err := newSealer(t, step.ring).RememberKeys(path)
+		if (err == nil) != step.ok {
+			t.Errorf("%s: %v", step.name, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), first) || !strings.Contains(err.Error(), "retired:")) {
+			t.Errorf("%s: the error shows a key, or not the way out: %v", step.name, err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(raw), first) || strings.Contains(string(raw), second) {
+		t.Errorf("the list holds a key: %v", err)
 	}
 }
 
@@ -452,8 +579,16 @@ func TestAnAddressThatIsNobodysIsNotPaused(t *testing.T) {
 		}
 		r.provider.result = Result{}
 		expect(t, name+", everyone else", r.push(r.sealed(), from(tc.peer)), http.StatusCreated, "")
-		for i := range 15 {
-			expect(t, name+", registering", r.registerAs(tc.peer, PlatformAPNs, fmt.Sprintf("%064x", i+1000), r.signer.PublicKey()), http.StatusOK, "")
+		// Registering is held to a ceiling for all of them together, far over what
+		// one address may do and still a ceiling.
+		registered := 0
+		for i := range 100 {
+			if r.registerAs(tc.peer, PlatformAPNs, fmt.Sprintf("%064x", i+1000), r.signer.PublicKey()).Code == http.StatusOK {
+				registered++
+			}
+		}
+		if registered != 60 {
+			t.Errorf("%s: %d registrations in a minute, want 60", name, registered)
 		}
 		if n := strings.Count(r.log.String(), "client addresses are not visible"); n != 1 {
 			t.Errorf("%s: %d warnings, want 1", name, n)
@@ -478,45 +613,54 @@ func TestAnIPv6NetworkCannotRegisterForever(t *testing.T) {
 	}
 }
 
-// Every limiter full at once, which takes 65,536 attackers for each, has to fit
-// in the 512 MB the example gives the container.
+// What the limits remember, at the capacity the documentation states and in the
+// worst case an attacker could pay for.
 func TestLimitersFitInTheContainer(t *testing.T) {
-	if testing.Short() {
-		t.Skip("allocates a few hundred megabytes")
+	if testing.Short() || raceDetector {
+		t.Skip("twelve million operations, to measure memory: not with -short, nor under the race detector")
 	}
-	heap := func() uint64 {
+	megabytes := func() uint64 {
 		runtime.GC()
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		return m.HeapAlloc
+		return m.HeapAlloc >> 20
 	}
-	before := heap()
+	before := megabytes()
 	r := newRig(t)
 	s := r.server
+	spend := func(p *place) (bool, time.Duration) { return p.shown.take(12, 80*time.Second, r.now) }
+
+	const phones = 1_000_000 // with a notification of each kind within the hour
+	started := time.Now()
+	refused := 0
+	for i := range phones {
+		device := fmt.Sprintf("phone %d", i)
+		if ok, _ := s.places.use(device, "its server", r.now, spend); !ok {
+			refused++
+		}
+		s.silent.take(device, "its server", 3, r.now)
+	}
+	t.Logf("a million phones: %d MB, %s each, %d refused", megabytes()-before, time.Since(started)/phones, refused)
+	if refused > 0 {
+		t.Errorf("%d of a million phones were refused a visible notification", refused)
+	}
+
+	for i := range placeRecords * 40 {
+		s.places.use(fmt.Sprintf("junk %d", i), "x", r.now, spend)
+	}
 	for i := range maxTracked + 10 {
 		key := fmt.Sprintf("%064x", i)
-		for _, l := range []*bucketLimiter{s.perKey, s.visibleEndpoint} {
-			l.take(key, r.now)
-		}
+		s.perKey.take(key, r.now)
 		for _, l := range []*windowLimiter{s.registerNetwork, s.registerAddress, s.invalidTokens, s.keyReports} {
 			l.take(key, r.now)
-		}
-		for _, l := range []*fairLimiter{s.visibleDevice, s.silentAPNs, s.silentFCM, s.registerDevice} {
-			for range 3 {
-				l.take(key, key, r.now)
-			}
 		}
 		s.paused.set(key, r.now.Add(time.Hour))
 		s.dead.set(key, r.now.Add(time.Hour))
 	}
-	used := (heap() - before) >> 20
-	t.Logf("%d MB with every limiter full", used)
-	if used > 350 {
-		t.Errorf("full limiters hold %d MB; the container has 512", used)
+	worst := megabytes() - before
+	t.Logf("everything full: %d MB", worst)
+	if worst > 300 {
+		t.Errorf("full limiters hold %d MB; the container has 512", worst)
 	}
-	if ok, wait := s.visibleDevice.take("one more", "one more", r.now); ok || wait != saturatedRetry {
-		t.Error("a full limiter still takes new keys")
-	}
-	s.sweep()
 	runtime.KeepAlive(s)
 }

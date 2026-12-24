@@ -106,12 +106,12 @@ func TestRegistrationQuotas(t *testing.T) {
 	expect(t, "eleventh from one address", r.registerAs(testPeer, PlatformAPNs, fmt.Sprintf("%064x", 11), key),
 		http.StatusTooManyRequests, codeRateLimited)
 
-	// One device from many addresses, and the same token in another spelling.
-	for i := range 6 {
+	// One account from many addresses, and the same token in another spelling.
+	for i := range 4 {
 		w := r.registerAs(fmt.Sprintf("198.51.100.%d:1", i+1), PlatformAPNs, testDevice, key)
-		expect(t, "within the device quota", w, http.StatusOK, "")
+		expect(t, "within the account quota", w, http.StatusOK, "")
 	}
-	expect(t, "seventh of one device", r.registerAs("198.51.100.99:1", PlatformAPNs, strings.ToUpper(testDevice), key),
+	expect(t, "fifth of one account", r.registerAs("198.51.100.99:1", PlatformAPNs, strings.ToUpper(testDevice), key),
 		http.StatusTooManyRequests, codeRateLimited)
 	r.now = r.now.Add(time.Hour)
 	expect(t, "an hour later", r.registerAs(testPeer, PlatformAPNs, testDevice, key), http.StatusOK, "")

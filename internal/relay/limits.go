@@ -8,14 +8,12 @@ import (
 // Limits are the relay's quotas (L2-push §10.6). They live in memory: the first
 // version is a single instance, where that is exact.
 type Limits struct {
-	VisiblePerEndpointBurst   int `json:"visiblePerEndpointBurst"`
-	VisiblePerEndpointPerHour int `json:"visiblePerEndpointPerHour"`
-	// A server may show VisiblePerServerPerHour on a device. All of them together
-	// share VisiblePerDevicePerHour, and a server is never pushed under its equal
-	// part of it by the others: see fairLimiter.
-	VisiblePerServerPerHour int `json:"visiblePerServerPerHour"`
-	VisiblePerDevicePerHour int `json:"visiblePerDevicePerHour"`
-	// Silent notifications belong to the device, and its accounts share them.
+	// Each account on a device has a budget of its own for what it shows, a little
+	// over what a Muu server sends (L2-push §9.3), and another for registering. A
+	// device's ceiling is placesPerDevice+1 times that: see placeLimiter.
+	VisiblePerAccountBurst   int `json:"visiblePerAccountBurst"`
+	VisiblePerAccountPerHour int `json:"visiblePerAccountPerHour"`
+	// Silent notifications belong to the device, and its accounts take turns.
 	// Apple: "don't try to send more than two or three per hour", so three is
 	// the ceiling whatever the number of accounts. FCM refills its collapsible
 	// ones every three minutes, twenty an hour.
@@ -26,8 +24,10 @@ type Limits struct {
 
 	RegistrationsPerAddressPerHour int `json:"registrationsPerAddressPerHour"`
 	RegistrationsPerNetworkPerHour int `json:"registrationsPerNetworkPerHour"` // an IPv6 /48
-	RegistrationsPerServerPerHour  int `json:"registrationsPerServerPerHour"`  // for one device
-	RegistrationsPerDevicePerHour  int `json:"registrationsPerDevicePerHour"`
+	RegistrationsPerAccountPerHour int `json:"registrationsPerAccountPerHour"`
+	// RegistrationsUnseenPerMinute is for all the clients whose address the relay
+	// cannot see, together: see Server.client.
+	RegistrationsUnseenPerMinute int `json:"-"`
 
 	// InvalidTokensPerAddressPerHour protects the relay's connection to Apple,
 	// which is dropped after too many BadDeviceToken answers. Going over it
@@ -48,18 +48,16 @@ type Limits struct {
 // DefaultLimits are the published values.
 func DefaultLimits() Limits {
 	return Limits{
-		VisiblePerEndpointBurst:        20,
-		VisiblePerEndpointPerHour:      60,
-		VisiblePerServerPerHour:        120,
-		VisiblePerDevicePerHour:        240,
+		VisiblePerAccountBurst:         12,
+		VisiblePerAccountPerHour:       45,
 		SilentPerAPNsDevicePerHour:     3,
 		SilentPerFCMDevicePerHour:      12,
 		RequestsPerKeyPerSecond:        5,
 		RequestsPerKeyBurst:            300,
 		RegistrationsPerAddressPerHour: 10,
 		RegistrationsPerNetworkPerHour: 100,
-		RegistrationsPerServerPerHour:  6,
-		RegistrationsPerDevicePerHour:  24,
+		RegistrationsPerAccountPerHour: 4,
+		RegistrationsUnseenPerMinute:   60,
 		InvalidTokensPerAddressPerHour: 100,
 		InvalidTokensPerMinute:         300,
 		Concurrent:                     128,
