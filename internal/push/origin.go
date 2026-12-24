@@ -98,6 +98,9 @@ func (o *origins) admit(host string, now time.Time) (ok bool, again time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	e := o.get(host)
+	if e.until.After(now.Add(maxRetryAfter)) {
+		e.until = now // set by a clock that was ahead: nobody waits that long
+	}
 	switch {
 	case now.Before(e.until):
 		return false, e.until

@@ -110,7 +110,7 @@ func (s *Service) noticeDue(r *store.QueuedPush) string {
 	switch {
 	case !r.Message.AccountLive:
 		return "account" // S-13
-	case r.CreatedAt.Before(s.opts.Now().Add(-s.opts.CatchUpMaxAge)):
+	case s.tooOld(r.CreatedAt):
 		return "old"
 	case r.NoticeKind == noticeMailReturned && r.Message.Gone:
 		return "gone" // but not "read": it is what the user asked to be told

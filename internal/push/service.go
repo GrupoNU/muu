@@ -50,6 +50,9 @@ const (
 	// renews it.
 	maxPerSession = 2
 
+	// longestWait is more than anything here is ever made to wait.
+	longestWait = 25 * time.Hour
+
 	evaluateBatch = 200
 	// maxArrived bounds the messages waiting to be released.
 	maxArrived = 10_000
@@ -95,6 +98,10 @@ type Options struct {
 	MaxPerAccount int
 
 	Logger *slog.Logger
+	// ClockDoubtful reports that the clock may be wrong by days (clockguard).
+	// Meanwhile what is there is still told, and nothing is given up, expired or
+	// destroyed. Nil is never.
+	ClockDoubtful func() bool
 	// Recorder may be nil.
 	Recorder Recorder
 	Now      func() time.Time
@@ -169,6 +176,9 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.ClockDoubtful == nil {
+		opts.ClockDoubtful = func() bool { return false }
 	}
 	if opts.Recorder == nil {
 		opts.Recorder = nopRecorder{}
@@ -249,9 +259,7 @@ func (s *Service) run(ctx context.Context) {
 			if now.Sub(refreshed) >= roundInterval {
 				refreshed = now
 				s.warn(ctx, "refreshing failed", s.refresh(ctx))
-				ended, err := s.opts.Store.SweepClosingPush(ctx, s.opts.Now().Add(-closingTime))
-				s.destroyedFor(ended)
-				s.warn(ctx, "sweeping ended sessions failed", err)
+				s.sweepClosing(ctx)
 			}
 			if now.Sub(swept) >= sweepInterval {
 				swept = now
@@ -294,11 +302,23 @@ func (s *Service) warn(ctx context.Context, msg string, err error, attrs ...any)
 	}
 }
 
+// sweepClosing deletes what ended sessions left and nobody has deleted yet.
+func (s *Service) sweepClosing(ctx context.Context) {
+	if now := s.opts.Now(); !s.opts.ClockDoubtful() {
+		ended, err := s.opts.Store.SweepClosingPush(ctx, now.Add(-closingTime))
+		s.destroyedFor(ended)
+		s.warn(ctx, "sweeping ended sessions failed", err)
+	}
+}
+
 func (s *Service) sweep(ctx context.Context) {
 	now := s.opts.Now()
-	gone, err := s.opts.Store.SweepPush(ctx, now, now.Add(-pendingLifetime), now.Add(-s.opts.CatchUpMaxAge), now.Add(-alertedMemory))
-	s.destroyedFor(gone)
-	s.warn(ctx, "sweeping failed", err)
+	if !s.opts.ClockDoubtful() {
+		s.warn(ctx, "bringing back what waits for a wrong clock failed", s.opts.Store.HealPushClocks(ctx, now, now.Add(longestWait)))
+		gone, err := s.opts.Store.SweepPush(ctx, now, now.Add(-pendingLifetime), now.Add(-s.opts.CatchUpMaxAge), now.Add(-alertedMemory))
+		s.destroyedFor(gone)
+		s.warn(ctx, "sweeping failed", err)
+	}
 	for _, w := range []*window{s.creationsPerSession, s.creationsPerAccount, s.verificationsPer, s.failedVerifications, s.refusedVerifications, s.destroyed} {
 		w.sweep(now)
 	}
