@@ -129,6 +129,7 @@ type Subject struct {
 // *mailcow.Client satisfies it.
 type Mailcow interface {
 	ListAppPasswords(ctx context.Context, mailbox string) ([]mailcow.AppPassword, error)
+	GetMailbox(ctx context.Context, mailbox string) (mailcow.Mailbox, error)
 }
 
 // OwnCredential is the credential Muu itself runs an account on.

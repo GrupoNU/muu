@@ -549,6 +549,29 @@ func TestGetMailbox(t *testing.T) {
 	}
 }
 
+// passwd_update in every form functions.mailbox.inc.php writes it.
+func TestGetMailboxPasswordUpdate(t *testing.T) {
+	for raw, want := range map[string]string{
+		`"2026-12-23 10:11:12"`: "2026-12-23 10:11:12",
+		`1798020672`:            "1798020672",
+		`"1798020672"`:          "1798020672",
+		`null`:                  "",
+		`false`:                 "",
+		`""`:                    "",
+	} {
+		f := newFakeMailcow(t)
+		f.onJSON("GET /api/v1/get/mailbox/user@example.com",
+			`{"username":"user@example.com","attributes":{"imap_access":"1","passwd_update":`+raw+`}}`)
+		mb, err := f.client(t).GetMailbox(context.Background(), "user@example.com")
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if got := string(mb.Attributes.PasswordUpdate); got != want {
+			t.Errorf("%s: read as %q, want %q", raw, got, want)
+		}
+	}
+}
+
 func TestGetMailboxDeniedScopes(t *testing.T) {
 	f := newFakeMailcow(t)
 	f.onJSON("GET /api/v1/get/mailbox/no-imap@example.com", `{
