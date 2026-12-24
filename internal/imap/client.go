@@ -261,6 +261,11 @@ var (
 	// credential: Dovecot's [UNAVAILABLE] tempfail, a BYE, a SERVERBUG.
 	ErrAuthUnavailable = errors.New("imap: the server could not complete authentication")
 
+	// ErrAuthTemporary is the one kind of ErrAuthUnavailable in which the server
+	// said, in answer to the LOGIN, that it cannot check credentials now: NO
+	// [UNAVAILABLE]. A connection that ends instead proves nothing.
+	ErrAuthTemporary = errors.New("imap: the server cannot check credentials now")
+
 	// ErrAuthMalformed means the server called the LOGIN itself malformed (a
 	// BAD): something in the name or the password cannot be sent. It comes
 	// together with ErrAuthUnavailable, because it is no verdict either; a
