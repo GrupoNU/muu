@@ -54,6 +54,11 @@ type JMAPConfig struct {
 	// minutes (arbitration J-A1).
 	AuthCacheTTL time.Duration
 
+	// SigninSeenTTL is how long a secret identified as an app password is
+	// remembered as one after it was last typed (MUU_SIGNIN_SEEN_TTL). Zero
+	// means the authn default of 30 days.
+	SigninSeenTTL time.Duration
+
 	// MaxSSEPerAccount caps concurrent EventSource push connections per
 	// account (MUU_SSE_MAX_CONN_PER_ACCOUNT, W-A4, default 4).
 	//
@@ -109,6 +114,9 @@ type JMAPConfig struct {
 	// proxy reach the other public services on the same machine by hairpin
 	// (security audit 2026-12-15, CONT-8).
 	ImageProxyDeny []netip.Prefix
+
+	// OAuth is the sign-in for native apps.
+	OAuth OAuthConfig
 }
 
 // DefaultJMAPAddr is the default JMAP listen address.
@@ -152,6 +160,10 @@ func loadJMAP() (JMAPConfig, error) {
 		return JMAPConfig{}, err
 	}
 
+	if j.SigninSeenTTL, err = envDuration("MUU_SIGNIN_SEEN_TTL"); err != nil {
+		return JMAPConfig{}, err
+	}
+
 	// Zero is left as zero rather than defaulted here: jmaphttp owns the
 	// default (DefaultMaxSSEPerAccount), and defaulting in both places is how
 	// the two drift apart. Explicit values are validated, though — a
@@ -182,6 +194,10 @@ func loadJMAP() (JMAPConfig, error) {
 	}
 
 	if j.ImageProxyDeny, err = parsePrefixList("MUU_IMGPROXY_DENY", os.Getenv("MUU_IMGPROXY_DENY")); err != nil {
+		return JMAPConfig{}, err
+	}
+
+	if j.OAuth, err = loadOAuth(); err != nil {
 		return JMAPConfig{}, err
 	}
 
@@ -287,11 +303,11 @@ func (j JMAPConfig) String() string {
 		"jmap_enabled=%t jmap_addr=%s jmap_external_url=%s jmap_cors_origins=%s "+
 			"jmap_imap_host=%s jmap_imap_port=%d jmap_imap_server_name=%s jmap_auth_cache_ttl=%s "+
 			"sse_max_conn_per_account=%d branding_dir=%s branding_admin=%t sieve_enabled=%t sieve_host=%s sieve_port=%d "+
-			"trusted_proxies=%s",
+			"trusted_proxies=%s %s",
 		j.Enabled, j.Addr, orUnset(j.ExternalURL), orUnset(strings.Join(j.CORSOrigins, ",")),
 		orUnset(j.IMAPHost), j.IMAPPort, orUnset(j.IMAPServerName), orDefault(j.AuthCacheTTL),
 		j.MaxSSEPerAccount, orUnset(j.BrandingDir), j.BrandingAdmin, j.SieveEnabled, orUnset(j.SieveHost), j.SievePort,
-		orUnset(joinPrefixes(j.TrustedProxies)),
+		orUnset(joinPrefixes(j.TrustedProxies)), j.OAuth,
 	)
 }
 

@@ -112,6 +112,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = brandingCommand(ctx, env, rest[1:])
 	case "service-account":
 		err = serviceAccountCommand(ctx, env, rest[1:])
+	case "push":
+		err = pushCommand(ctx, env, rest[1:])
+	case "signin":
+		err = signinCommand(ctx, env, rest[1:])
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return exitOK
@@ -184,6 +188,8 @@ Commands:
   service-account create  issue an accounts-API key for one domain (shown once)
   service-account list    list the accounts-API keys
   service-account revoke  revoke an accounts-API key
+  push probe              send one encrypted test notification to a push endpoint
+  signin forget <email>   forget the app passwords recognized at a mailbox's sign-ins
 
 Flags:
   -v          log at debug level

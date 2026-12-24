@@ -16,6 +16,13 @@ import {
   type BasicCredentials,
   type JmapSession,
 } from "@muu/core/api/jmap";
+import { isTemporary, pause, pauseBeforeReopening, type Pause } from "@muu/core/api/patience";
+import {
+  expireKeptData,
+  keepDataFor,
+  KEPT_CHECK_INTERVAL_MS,
+  settleKeptData,
+} from "../offline/keptData";
 import { wipeAccountData } from "../offline/wipe";
 import {
   DELEGATED_ROUTE,
@@ -59,7 +66,11 @@ import {
  */
 export type AuthState =
   /** Deciding whether a stored credential still works. Renders a splash. */
-  | { readonly status: "restoring" }
+  /**
+   * `waiting` once the server has put a session off: it is still good, and is
+   * tried again until there is an answer about it.
+   */
+  | { readonly status: "restoring"; readonly waiting?: boolean }
   /** No credential, or one that was rejected. Renders the login screen. */
   | { readonly status: "anonymous"; readonly error?: ApiError }
   /** A sign-in is in flight. */
@@ -125,6 +136,8 @@ interface AuthContextValue {
    * an automatic redirect.
    */
   readonly onWrongHost: (error: ApiError) => void;
+  /** The app password behind this session is refused; see `JmapClientOptions`. */
+  readonly onAppPasswordRefused: (error: ApiError) => void;
   /** The credential the HTTP layer should send, or undefined when signed out. */
   readonly credential: AuthCredential | undefined;
   /** True when the account is in its read-only retention phase (§2.4). */
@@ -156,7 +169,9 @@ export interface AuthProviderProps {
    * Erases the account's data from the device when a session ends. Injected
    * by tests; production uses `offline/wipe.ts`.
    */
-  readonly wipeImpl?: () => Promise<void>;
+  readonly wipeImpl?: () => Promise<unknown>;
+  /** How to wait for a busy server; replaced by tests. */
+  readonly pauseImpl?: Pause;
 }
 
 /** The exchange response, as this module stores it. */
@@ -174,6 +189,11 @@ function toStoredBearer(response: DelegatedSessionResponse): StoredBearerSession
   };
 }
 
+/** The account whose rows the offline database files under this session. */
+function mailAccountId(session: JmapSession): string {
+  return session.primaryAccounts["urn:ietf:params:jmap:mail"] ?? "";
+}
+
 /** Maps a non-ok outcome onto the failure the dead-link screen renders. */
 function failureFor(outcome: Exclude<DelegatedOutcome, { kind: "ok" }>): DelegatedFailure {
   return outcome;
@@ -186,6 +206,7 @@ export function AuthProvider({
   fetchImpl,
   skipRestore = false,
   wipeImpl,
+  pauseImpl = pause,
 }: AuthProviderProps): React.JSX.Element {
   const storageRef = useRef<SessionStorageLike>(storage ?? defaultSessionStorage());
 
@@ -205,7 +226,7 @@ export function AuthProvider({
    *
    * In a ref so the long-lived callbacks below always see the current one.
    */
-  const wipeRef = useRef<() => Promise<void>>(wipeImpl ?? (() => wipeAccountData()));
+  const wipeRef = useRef<() => Promise<unknown>>(wipeImpl ?? (() => wipeAccountData()));
   wipeRef.current = wipeImpl ?? (() => wipeAccountData());
   const [state, setState] = useState<AuthState>(() =>
     skipRestore ? { status: "anonymous" } : { status: "restoring" },
@@ -235,6 +256,73 @@ export function AuthProvider({
   }, []);
 
   /**
+   * The one ending that wipes nothing: the server refuses the app password the
+   * session was opened with. The person is asked for another password on the
+   * spot, and the Outbox may hold mail they already sent as far as they know.
+   * Whoever signs in next is settled first, and if nobody does it expires
+   * (`offline/keptData.ts`).
+   */
+  const endSessionKeepingData = useCallback(
+    (error: ApiError): void => {
+      const username = loadSession(storageRef.current)?.username;
+      const next: AuthState = { status: "anonymous", error };
+      if (username === undefined || !keepDataFor(username)) {
+        // Nobody to keep it for, or no way to say so: the safe ending.
+        endSession(next);
+        return;
+      }
+      bearerRef.current = undefined;
+      clearSession(storageRef.current);
+      setState(next);
+    },
+    [endSession],
+  );
+
+  /** Aborted when the provider goes, so that nothing keeps trying after it. */
+  const lifetimeRef = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetimeRef.current = controller;
+    return () => {
+      controller.abort();
+    };
+  }, []);
+
+  /**
+   * Opens a session with a credential this device already holds, for as long as
+   * it takes. Only an answer ABOUT the credential ends the wait. Being told to
+   * come back later is not one: after a restart the server lets an office in a
+   * few at a time, and those who wait their turn must not find their session
+   * gone, their mail erased or a form asking for the password.
+   *
+   * With `patientOffline` the network failing is waited out too. A password
+   * session does not ask for it: when the first attempt finds no network it falls
+   * back to the form, as it always has.
+   */
+  const reopen = useCallback(
+    async (
+      credential: AuthCredential,
+      signal: AbortSignal | undefined,
+      patientOffline: boolean,
+    ): Promise<JmapSession> => {
+      const cutShort = (): boolean => signal?.aborted === true;
+      for (let attempts = 0; ; attempts += 1) {
+        try {
+          return (await authenticateImpl(credential, {}, signal)).session;
+        } catch (error) {
+          const apiError = apiErrorFromThrown(error);
+          if (cutShort() || !isTemporary(apiError)) throw apiError;
+          if (apiError.kind === "network" && !patientOffline && attempts === 0) throw apiError;
+          setState({ status: "restoring", waiting: true });
+          await pauseImpl(pauseBeforeReopening(apiError, attempts), signal);
+          if (cutShort()) throw new ApiError("aborted", "the wait was cut short");
+        }
+      }
+    },
+    [authenticateImpl, pauseImpl],
+  );
+
+  /**
    * Adopts a delegated session: persists it, remembers it, and fetches the
    * JMAP Session with it.
    *
@@ -246,7 +334,8 @@ export function AuthProvider({
   const adoptBearer = useCallback(
     async (stored: StoredBearerSession, signal?: AbortSignal): Promise<boolean> => {
       try {
-        const { session } = await authenticateImpl({ token: stored.token }, {}, signal);
+        const session = await reopen({ token: stored.token }, signal, true);
+        await settleKeptData(stored.username, mailAccountId(session));
         bearerRef.current = stored;
         saveBearerSession(stored, storageRef.current);
         setState({
@@ -273,7 +362,7 @@ export function AuthProvider({
         return false;
       }
     },
-    [authenticateImpl, endSession],
+    [endSession, reopen],
   );
 
   /**
@@ -319,6 +408,12 @@ export function AuthProvider({
         const previous = loadSession(storageRef.current);
         const outcome = await exchangeDelegatedToken(token, fetchImpl, controller.signal);
         if (cancelled) return;
+        if (outcome.kind === "unavailable") {
+          // The link was not judged, so nothing ended: whatever session the tab
+          // had stays, and so does its data.
+          setState({ status: "link-dead", reason: failureFor(outcome) });
+          return;
+        }
         if (outcome.kind !== "ok") {
           endSession({ status: "link-dead", reason: failureFor(outcome) });
           return;
@@ -390,7 +485,8 @@ export function AuthProvider({
        * since the tab was opened.
        */
       try {
-        const { session } = await authenticateImpl(stored, {}, controller.signal);
+        const session = await reopen(stored, controller.signal, false);
+        await settleKeptData(stored.username, mailAccountId(session));
         if (!cancelled) {
           setState({ status: "authenticated", session, username: stored.username });
         }
@@ -413,6 +509,10 @@ export function AuthProvider({
          * type anything, but without the message they would type the same
          * correct password into this form forever.
          */
+        if (apiError.kind === "app-password-scope") {
+          endSessionKeepingData(apiError);
+          return;
+        }
         if (apiError.kind === "wrong-host") {
           endSession({ status: "anonymous", error: apiError });
           return;
@@ -429,7 +529,7 @@ export function AuthProvider({
       cancelled = true;
       controller.abort();
     };
-  }, [adoptBearer, authenticateImpl, endSession, fetchImpl, skipRestore]);
+  }, [adoptBearer, endSession, endSessionKeepingData, fetchImpl, reopen, skipRestore]);
 
   /**
    * Renewal (§3.5): when `renewAfter` passes, and on wake-up.
@@ -501,11 +601,28 @@ export function AuthProvider({
     };
   }, [renewIfDue, state]);
 
+  /*
+   * Data kept after a refused app password expires while nobody is signed in:
+   * checked when the app loads into a signed-out screen, and every hour for a
+   * sign-in form left open on a shared computer.
+   */
+  const signedOut = state.status === "anonymous" || state.status === "link-dead";
+  useEffect(() => {
+    if (!signedOut || typeof window === "undefined") return undefined;
+    const check = (): void => void expireKeptData();
+    check();
+    const id = window.setInterval(check, KEPT_CHECK_INTERVAL_MS);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [signedOut]);
+
   const signIn = useCallback(
     async (credentials: BasicCredentials): Promise<void> => {
       setState({ status: "authenticating" });
       try {
         const { session } = await authenticateImpl(credentials);
+        await settleKeptData(credentials.username, mailAccountId(session));
         saveSession(credentials, storageRef.current);
         bearerRef.current = undefined;
         setState({
@@ -546,7 +663,7 @@ export function AuthProvider({
     if (pending === undefined) return;
     pendingRef.current = undefined;
     setState({ status: "restoring" });
-    void adoptBearer(pending.incoming);
+    void adoptBearer(pending.incoming, lifetimeRef.current?.signal);
   }, [adoptBearer]);
 
   const declineDelegated = useCallback((): void => {
@@ -564,16 +681,17 @@ export function AuthProvider({
 
     const { previous } = pending;
     if (previous.kind === "bearer") {
-      void adoptBearer(previous);
+      void adoptBearer(previous, lifetimeRef.current?.signal);
       return;
     }
     // The Basic restore, as at startup: revalidate, never trust.
     void (async () => {
       try {
-        const { session } = await authenticateImpl(previous);
+        const session = await reopen(previous, lifetimeRef.current?.signal, false);
         setState({ status: "authenticated", session, username: previous.username });
       } catch (error) {
         const apiError = apiErrorFromThrown(error);
+        if (apiError.kind === "aborted") return;
         if (apiError.kind === "invalid-credentials" || apiError.kind === "not-provisioned") {
           endSession({ status: "anonymous" });
           return;
@@ -581,7 +699,7 @@ export function AuthProvider({
         setState({ status: "anonymous" });
       }
     })();
-  }, [adoptBearer, authenticateImpl, endSession, fetchImpl]);
+  }, [adoptBearer, endSession, fetchImpl, reopen]);
 
   const onUnauthorized = useCallback((): void => {
     const current = bearerRef.current;
@@ -619,6 +737,7 @@ export function AuthProvider({
       signOut,
       onUnauthorized,
       onWrongHost,
+      onAppPasswordRefused: endSessionKeepingData,
       credential,
       readOnly: state.status === "authenticated" && state.delegated?.readOnly === true,
       confirmDelegated,
@@ -630,6 +749,7 @@ export function AuthProvider({
       signOut,
       onUnauthorized,
       onWrongHost,
+      endSessionKeepingData,
       credential,
       confirmDelegated,
       declineDelegated,

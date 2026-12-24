@@ -44,6 +44,8 @@
  * is mail. The alternative, keeping plaintext drafts on disk until the same
  * account happens to sign in again, is the leak this module exists to close.
  *
+ * The one exception is a refused app password; see `keptData.ts`.
+ *
  * # Never throws
  *
  * Like the rest of `offline/`, every step resolves: a sign-out that rejected
@@ -51,7 +53,25 @@
  */
 
 import { ADDRESS_SCAN_DONE_KEY } from "./addressStore";
-import { DB_NAME, defaultFactory, deleteDatabase, type IdbFactory } from "./idb";
+import {
+  DB_NAME,
+  defaultFactory,
+  deleteDatabase,
+  eraseRows,
+  STORE_ADDRESSES,
+  STORE_BODIES,
+  STORE_HEADERS,
+  STORE_MAILBOXES,
+  STORE_OUTBOX,
+  type IdbFactory,
+} from "./idb";
+
+/**
+ * Whose data is kept after a refused app password (`keptData.ts`). Account
+ * data too, but not in the list below: it goes only once the erasure of what it
+ * describes is confirmed.
+ */
+export const KEPT_FOR_KEY = "muu.offline.keptFor";
 
 /**
  * localStorage keys that hold account data and must not outlive the session.
@@ -131,7 +151,7 @@ async function isPublicEntry(
 
 /** Deletes every non-public entry from the service worker's caches. */
 export async function purgeServiceWorkerCaches(
-  caches: CacheStorageLike | undefined,
+  caches: CacheStorageLike | undefined = browserTargets().caches,
 ): Promise<void> {
   if (caches === undefined) return;
   try {
@@ -149,7 +169,7 @@ export async function purgeServiceWorkerCaches(
   }
 }
 
-function clearAccountKeys(storage: Pick<Storage, "removeItem"> | undefined): void {
+export function clearAccountKeys(storage: Pick<Storage, "removeItem"> | undefined): void {
   if (storage === undefined) return;
   for (const key of ACCOUNT_LOCAL_KEYS) {
     try {
@@ -161,7 +181,12 @@ function clearAccountKeys(storage: Pick<Storage, "removeItem"> | undefined): voi
 }
 
 /**
- * Erases the account's data from this device. Never rejects.
+ * Erases the account's data from this device. Never rejects; resolves to
+ * whether the browser confirmed it.
+ *
+ * The rows go first, in a transaction, because that is what can be confirmed:
+ * deleting the database waits for every other tab to let go of it. Then the
+ * database itself.
  *
  * The database delete is issued while the offline provider may still hold a
  * connection open (it closes on unmount, a render later). That is fine: the
@@ -169,10 +194,25 @@ function clearAccountKeys(storage: Pick<Storage, "removeItem"> | undefined): voi
  * deletion request is not cancelled by being blocked — it completes as soon as
  * the last connection goes away.
  */
-export async function wipeAccountData(targets: WipeTargets = browserTargets()): Promise<void> {
+export async function wipeAccountData(targets: WipeTargets = browserTargets()): Promise<boolean> {
   clearAccountKeys(targets.localStorage);
+  const erased = await eraseRows(targets.indexedDB, [
+    STORE_MAILBOXES,
+    STORE_HEADERS,
+    STORE_BODIES,
+    STORE_ADDRESSES,
+    STORE_OUTBOX,
+  ]);
   await Promise.all([
     deleteDatabase(targets.indexedDB, DB_NAME),
     purgeServiceWorkerCaches(targets.caches),
   ]);
+  if (erased) {
+    try {
+      targets.localStorage?.removeItem(KEPT_FOR_KEY);
+    } catch {
+      // Left behind, it causes one more erasure of nothing.
+    }
+  }
+  return erased;
 }

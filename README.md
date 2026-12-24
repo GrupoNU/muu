@@ -396,6 +396,7 @@ policy and the commit conventions.
 ```
 cmd/muud/          The daemon
 cmd/muuctl/        The operator CLI: keys, accounts, branding
+cmd/muu-relay/     The notification relay for phone apps (in development)
 internal/imap/      The only package that may import go-imap (enforced by lint AND test)
 internal/parser/    MIME parsing cascade
 internal/store/     PostgreSQL: schema, migrations, the whole query repertoire
@@ -407,6 +408,9 @@ internal/mailhtml/  Server-side HTML sanitization (layer 1 of 3)
 internal/sieve/     ManageSieve client and the Sieve generator
 internal/submit/    The transactional outbox: SMTP, undo window, Sent APPEND
 internal/index/     Search backend behind an interface
+internal/session/   Contract between device sessions and push (interfaces only so far)
+internal/webpush/   Web Push encryption and VAPID, standard library only
+internal/relay/     The notification relay: cannot import anything that knows about mail
 internal/crypto/    AES-256-GCM for stored credentials
 internal/mailcow/   Mailcow API client
 internal/provision/ Account provisioning and credential minting

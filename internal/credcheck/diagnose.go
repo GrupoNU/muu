@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/mailcow"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -77,7 +78,7 @@ type Accounts interface {
 // seam as accounts.SessionRevoker, declared here so this package does not
 // import the accounts API.
 type SessionRevoker interface {
-	RevokeAccount(ctx context.Context, accountID int64) error
+	RevokeAccount(ctx context.Context, accountID int64, reason string) error
 }
 
 // Observer receives the result of every diagnosis that ran (not the
@@ -409,7 +410,7 @@ func (d *Diagnoser) apply(ctx context.Context, acct store.Account, out *Outcome,
 	log.Warn(out.Message, "previous", acct.CredentialState, "state", target, "missing", out.Missing)
 
 	if target == store.CredentialRevoked && d.revoker != nil {
-		if err := d.revoker.RevokeAccount(ctx, acct.ID); err != nil {
+		if err := d.revoker.RevokeAccount(ctx, acct.ID, session.ReasonCredentialRevoked); err != nil {
 			return fmt.Errorf("credcheck: ending the sessions of account %d: %w", acct.ID, err)
 		}
 	}

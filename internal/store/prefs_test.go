@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -368,7 +369,7 @@ func TestPrefsCascadeOnAccountDelete(t *testing.T) {
 	if _, err := s.PutPrefs(ctx, acct.ID, store.DefaultPrefs()); err != nil {
 		t.Fatalf("PutPrefs: %v", err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatalf("DeleteAccount: %v", err)
 	}
 

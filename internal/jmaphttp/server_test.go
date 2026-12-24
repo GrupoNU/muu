@@ -164,7 +164,7 @@ func proveMaxConcurrentRequests(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	s.Registry().Register("Test/block", jmap.CapCore,
+	s.Registry().Register("Test/block", jmap.CapMail,
 		func(ctx context.Context, _ json.RawMessage) (any, *jmap.MethodError) {
 			close(entered)
 			<-release
@@ -674,7 +674,7 @@ func TestUnroutedRequestsAreTheGeneric404(t *testing.T) {
 
 func TestDispatchPanicIsServerFailAndServerSurvives(t *testing.T) {
 	s, _, _, _ := newTestServer(t, nil)
-	s.Registry().Register("Test/panic", jmap.CapCore,
+	s.Registry().Register("Test/panic", jmap.CapMail,
 		func(context.Context, json.RawMessage) (any, *jmap.MethodError) {
 			panic("method exploded")
 		})
@@ -729,7 +729,7 @@ func TestCredentialCachePerUserCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range maxCachedCredentialsPerUser + 3 {
-		cache.put("u", fmt.Sprintf("pw%d", i))
+		cache.put("u", fmt.Sprintf("pw%d", i), grantFull)
 	}
 	cache.mu.Lock()
 	n := len(cache.entries["u"])
@@ -738,7 +738,7 @@ func TestCredentialCachePerUserCap(t *testing.T) {
 		t.Fatalf("bucket grew to %d entries, cap is %d", n, maxCachedCredentialsPerUser)
 	}
 	// The newest credential must still be cached.
-	if !cache.check("u", fmt.Sprintf("pw%d", maxCachedCredentialsPerUser+2)) {
+	if _, ok := cache.check("u", fmt.Sprintf("pw%d", maxCachedCredentialsPerUser+2)); !ok {
 		t.Fatal("latest credential evicted instead of the oldest")
 	}
 }

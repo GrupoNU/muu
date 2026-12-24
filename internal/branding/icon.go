@@ -207,6 +207,16 @@ func relativeLuminance(r, g, b float64) float64 {
 	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
 }
 
+// HexLuminance is the WCAG relative luminance of a #rgb or #rrggbb color; ok is
+// false for anything else.
+func HexLuminance(hex string) (luminance float64, ok bool) {
+	r, g, b, ok := parseHexColor(hex)
+	if !ok {
+		return 0, false
+	}
+	return relativeLuminance(float64(r)/255, float64(g)/255, float64(b)/255), true
+}
+
 // IconIsDark reports whether an image's visible pixels are dark enough to need
 // a light plate. An image with nothing visible is treated as dark, which is the
 // safe default: a white plate shows an empty icon as empty rather than hiding

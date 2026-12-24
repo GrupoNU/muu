@@ -73,6 +73,9 @@ it. Your Mailcow is never modified.
   collapsible navigation rail, list and reading pane with a draggable divider,
   a floating composer card, quick settings panel, and a full settings page with
   search.
+- On a phone, the menu button opens the folders and labels as a drawer over the
+  list, with Settings at its foot, and Compose floats at the bottom right. Back, Escape, a tap outside or
+  choosing a folder closes the drawer.
 - Conversation view (can be turned off), with older messages collapsed, quoted
   text trimmed, and inline reply and forward at the foot of the conversation.
 - Triage: archive, delete to Trash, star, read/unread, move, labels, report
@@ -145,6 +148,76 @@ it. Your Mailcow is never modified.
   logins, so Muu never gets its own address banned by Mailcow's fail2ban;
   real client IPs behind a trusted proxy (`MUU_TRUSTED_PROXIES`); offline mail
   wiped from the browser on sign-out.
+- **Open push streams end with their session.** Suspending or deleting an
+  account closes every event stream it has open, and signing a delegated
+  session out (or its issuer revoking it) closes that session's streams and no
+  others; before, a stream already open kept receiving change notifications
+  until its tab closed. `muuctl account disable`, which runs in another
+  process, or a delegated session expiring, reaches an open stream within a
+  minute. Counted in
+  `muu_eventsource_closed_total{reason}`.
+- **An app password no longer gets more in the webmail than it carries.** Muu
+  moves mail with its own credential, so an app password that could only read
+  mail could, in the webmail, also send it and create forwarding rules. With a
+  Mailcow API key configured, Muu now recognizes an app password at sign-in:
+  one without IMAP, SMTP and Sieve is refused with a message asking for
+  another password (403, `code: "appPasswordScope"`). An open session keeps its
+  unsent mail on the device for its owner: cached mail for 24 hours, the Outbox
+  for 7 days, and "Not me" on the sign-in form erases both at once. One with the three works for mail but does not administer the
+  brand. Signing in with the mailbox password is unchanged, unless it has the
+  same text as an app password. Without an API key everything is as before.
+  The startup log says whether the check works. New: `MUU_SIGNIN_SEEN_TTL`,
+  `muuctl signin forget`, `muu_signin_classification_total{where,result}`, the
+  audit action `signin.app_password_refused`, migration 0017.
+- **A sign-in may do what it is for, and no more.** Every route and every JMAP
+  method now names the permission it needs, and what names none is refused.
+  The mailbox password keeps everything it had. A session opened by an external
+  portal can use the mail and **no longer administers the brand**, whoever's
+  mailbox it is: the brand routes answer it 404, as they do anybody who is not
+  a brand administrator.
+- **Signing out of a portal session is final.** Signing out, or the portal
+  revoking, at the very moment the session renewed itself could leave the
+  renewed session open for hours. A renewal now loses to a revocation, and
+  signing out ends every renewal of the same sign-in.
+- **Signing in to the webmail says less, and fails more fairly.** Every refused
+  password now takes at least 4 seconds (`MUU_SIGNIN_FAILURE_FLOOR`), so that the
+  time no longer tells which mailboxes exist. The limits on failures are taken
+  before an attempt and not after it, so a burst no longer slips past them. When
+  Mailcow cannot check passwords the answer is 503 and not "wrong password", and
+  it counts against nobody. A password over 1024 bytes or with control characters
+  is refused without asking Dovecot. With `MUU_TRUSTED_PROXIES` set, a sign-in
+  from an address the mailbox used in the last 30 days no longer waits for the
+  budget of failures that strangers spend. New:
+  `muu_signin_floor_exceeded_total{where}`, `muu_signin_refusal_seconds{where}`,
+  a table in migration 0018.
+- **One address cannot use up everyone's sign-in attempts.** With
+  `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
+  logins Muu allows itself every ten minutes, and then waits alone. Every limit
+  per address now counts an IPv6 address by its /64.
+- **A busy server no longer looks like a failed sign-in.** When the server says to
+  come back later, or is restarting, the webmail waits and tries again. Before, a
+  reload could show the sign-in form, and a session opened from a portal ended
+  and lost its offline mail.
+
+#### Sign-in for native apps (in development)
+
+- **Off by default; for test mailboxes.** `MUU_OAUTH=1` serves the documents an
+  app finds this server by, its registration, a page of the host's brand where a
+  person signs in with their mailbox password, and the exchange that gives the
+  app its session. The session is bound to a key in the phone (DPoP, RFC 9449)
+  and opens the same routes a password does, except the brand's. **It lasts an
+  hour and cannot be renewed yet**, and there is no list of devices to close one
+  from; until then it is not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+  `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
+  `MUU_OAUTH_ACCESS_TTL`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both
+  for development), `muu_oauth_authorize_total{result}`,
+  `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
+  the audit action `session.create`.
+- **An edge of your own needs three changes**, best made before the feature is
+  turned on: send `/oauth/*` and `/.well-known/oauth-*` to muud, set
+  `Referrer-Policy` only when the response has none (`?Referrer-Policy`), and
+  keep `login_hint`, `device_name`, the `Location` response header and the `DPoP`
+  request header out of the access log. `deploy/Caddyfile` has them.
 
 #### Accounts API and delegated sign-in (experimental)
 
@@ -161,6 +234,15 @@ it. Your Mailcow is never modified.
   [`docs/specs/L2-accounts-api-contract.md`](docs/specs/L2-accounts-api-contract.md)
   with an OpenAPI 3.1 description.
 
+#### Phone notifications (in development)
+
+- First pieces of push notifications for a future phone app
+  ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` does not send any
+  yet. `muuctl push probe` encrypts a test notification and sends it to a push
+  endpoint, and `muu-relay`, a separate program, carries encrypted notifications
+  to Apple without being able to read them. The relay is not part of the
+  released images.
+
 #### Operations
 
 - `muuctl`, the operator CLI: master key generation and rotation, account
@@ -171,6 +253,15 @@ it. Your Mailcow is never modified.
   snooze and mute, credential state, accounts API and delegated sessions,
   build info) and a `/healthz` endpoint.
 - Database migrations embedded in `muud` and applied at startup.
+- **Migration 0018 turns `delegated_sessions` into `sessions`**, one table for
+  every kind of session, in preparation for the mobile app. Sessions opened by
+  a portal stay open. It rewrites that table once (about two seconds for
+  100,000 sessions). A deleted account's sessions stay in it, revoked and
+  without an account, so that a device that was offline can still be told;
+  sessions that are over are now deleted after 30 days instead of never.
+  `muud` before this release starts on the new table but cannot open a portal
+  session: to go back, follow "Rolling back" in
+  [`deploy/README.md`](deploy/README.md).
 
 ### Known limitations
 

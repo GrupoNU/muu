@@ -14,6 +14,7 @@ import (
 	"github.com/GrupoNU/muu/internal/credcheck"
 	"github.com/GrupoNU/muu/internal/imap"
 	"github.com/GrupoNU/muu/internal/mailcow"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/sieve"
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -119,11 +120,14 @@ func (f *fakeAccounts) state() (store.CredentialState, int) {
 type fakeRevoker struct {
 	mu    sync.Mutex
 	calls []int64
+	// reason is the last one given.
+	reason string
 }
 
-func (f *fakeRevoker) RevokeAccount(_ context.Context, id int64) error {
+func (f *fakeRevoker) RevokeAccount(_ context.Context, id int64, reason string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reason = reason
 	f.calls = append(f.calls, id)
 	return nil
 }
@@ -263,6 +267,9 @@ func TestDeletedIDIsRevokedAndSessionsEnd(t *testing.T) {
 	}
 	if e.rev.count() != 1 {
 		t.Fatalf("RevokeAccount called %d times, want 1", e.rev.count())
+	}
+	if e.rev.reason != session.ReasonCredentialRevoked {
+		t.Errorf("the sessions ended because of %q", e.rev.reason)
 	}
 	if !strings.Contains(out.Message, "administrator") || !strings.Contains(out.Message, "id 41") {
 		t.Errorf("the operator message must name the admin action and the id: %q", out.Message)

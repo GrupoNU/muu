@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/GrupoNU/muu/internal/accounts"
+	"github.com/GrupoNU/muu/internal/oauth"
+	"github.com/GrupoNU/muu/internal/session"
 )
 
 // Every route the JMAP server exposes, in one place (L2 §2.4). Spike S1 H7's
@@ -52,6 +54,17 @@ type route struct {
 	// pins the public set so another one cannot appear unnoticed.
 	public bool
 
+	// sameOrigin leaves the route out of the CORS policy: no preflight answer,
+	// so OPTIONS on it is the generic 404 (oauth.go).
+	sameOrigin bool
+
+	// scope is what the caller must have been granted (scopes.go). Required on
+	// every route behind the mailbox authenticator: with the zero value nobody
+	// passes, so a route added without thinking about it is refused to all, and
+	// a test pins what each one asks for. Meaningless on a public route and on
+	// the service-account ones, which authenticate another way.
+	scope string
+
 	// tokenScope, when set, additionally lets the route accept a scoped
 	// short-lived token in the query string (token.go) — for the browser
 	// contexts that cannot attach an Authorization header. The zero value
@@ -82,25 +95,25 @@ type route struct {
 // cannot forget either.
 func (s *Server) routes() []route {
 	return []route{
-		{method: http.MethodGet, pattern: PathWellKnown, handler: s.handleSession},
-		{method: http.MethodPost, pattern: PathAPI, handler: s.handleAPI},
+		{method: http.MethodGet, pattern: PathWellKnown, handler: s.handleSession, scope: session.ScopeMail},
+		{method: http.MethodPost, pattern: PathAPI, handler: s.handleAPI, scope: session.ScopeMail},
 		// Download and EventSource additionally accept a scoped token in the
 		// query string: an <a download>, an <img> and an EventSource cannot
 		// attach an Authorization header (verified against the live pilot —
 		// web/README.md gap 4). Each route accepts ONLY its own scope.
-		{method: http.MethodGet, pattern: PathDownload, handler: s.handleDownload, tokenScope: ScopeBlob},
-		{method: http.MethodPost, pattern: PathUpload, handler: s.handleUpload},
-		{method: http.MethodGet, pattern: PathEventSource, handler: s.handleEventSource, tokenScope: ScopePush},
+		{method: http.MethodGet, pattern: PathDownload, handler: s.handleDownload, scope: session.ScopeMail, tokenScope: ScopeBlob},
+		{method: http.MethodPost, pattern: PathUpload, handler: s.handleUpload, scope: session.ScopeMail},
+		{method: http.MethodGet, pattern: PathEventSource, handler: s.handleEventSource, scope: session.ScopeMail, tokenScope: ScopePush},
 
 		// Token minting and revocation (token.go). Basic-authenticated like
 		// any other route — minting rides the same cache/lockout/budget path.
-		{method: http.MethodPost, pattern: PathToken, handler: s.handleTokenMint},
-		{method: http.MethodPost, pattern: PathTokenRevoke, handler: s.handleTokenRevoke},
+		{method: http.MethodPost, pattern: PathToken, handler: s.handleTokenMint, scope: session.ScopeMail},
+		{method: http.MethodPost, pattern: PathTokenRevoke, handler: s.handleTokenRevoke, scope: session.ScopeMail},
 
 		// Forwarding verification (E6, forwarding.go). Authenticated by the
 		// table's default; the token in the query is consent evidence, not a
 		// credential.
-		{method: http.MethodGet, pattern: PathForwardingVerify, handler: s.handleForwardingVerify},
+		{method: http.MethodGet, pattern: PathForwardingVerify, handler: s.handleForwardingVerify, scope: session.ScopeMail},
 
 		// Branding (W-A1): public by design, see branding.go.
 		{method: http.MethodGet, pattern: PathBranding, handler: s.handleBranding, public: true},
@@ -114,12 +127,12 @@ func (s *Server) routes() []route {
 		// table's default, then authorized per host by brandAdminRoute; the
 		// writes additionally pass the per-actor budget and the per-host lock
 		// (brandAdminWrite). A non-admin gets the generic 404.
-		{method: http.MethodGet, pattern: PathBrandingAdmin, handler: s.brandAdminRoute(s.handleBrandAdminProbe)},
-		{method: http.MethodGet, pattern: PathBrandingAdminBrand, handler: s.brandAdminRoute(s.handleBrandAdminGet)},
-		{method: http.MethodPut, pattern: PathBrandingAdminBrand, handler: s.brandAdminWrite(s.handleBrandAdminPut)},
-		{method: http.MethodPut, pattern: PathBrandingAdminAsset, handler: s.brandAdminWrite(s.handleBrandAdminPutAsset)},
-		{method: http.MethodDelete, pattern: PathBrandingAdminAsset, handler: s.brandAdminWrite(s.handleBrandAdminDeleteAsset)},
-		{method: http.MethodPost, pattern: PathBrandingAdminReset, handler: s.brandAdminWrite(s.handleBrandAdminReset)},
+		{method: http.MethodGet, pattern: PathBrandingAdmin, handler: s.brandAdminRoute(s.handleBrandAdminProbe), scope: session.ScopeBrandAdmin},
+		{method: http.MethodGet, pattern: PathBrandingAdminBrand, handler: s.brandAdminRoute(s.handleBrandAdminGet), scope: session.ScopeBrandAdmin},
+		{method: http.MethodPut, pattern: PathBrandingAdminBrand, handler: s.brandAdminWrite(s.handleBrandAdminPut), scope: session.ScopeBrandAdmin},
+		{method: http.MethodPut, pattern: PathBrandingAdminAsset, handler: s.brandAdminWrite(s.handleBrandAdminPutAsset), scope: session.ScopeBrandAdmin},
+		{method: http.MethodDelete, pattern: PathBrandingAdminAsset, handler: s.brandAdminWrite(s.handleBrandAdminDeleteAsset), scope: session.ScopeBrandAdmin},
+		{method: http.MethodPost, pattern: PathBrandingAdminReset, handler: s.brandAdminWrite(s.handleBrandAdminReset), scope: session.ScopeBrandAdmin},
 
 		// The remote-image proxy (ADR §5). Signing requires auth; serving a
 		// signed image CANNOT (the requester is an <img> in a sandboxed
@@ -127,7 +140,7 @@ func (s *Server) routes() []route {
 		// this table's sense and authorized by HMAC instead — the full
 		// argument is in imgproxy.go, and the public-set pin in
 		// branding_test.go names it.
-		{method: http.MethodPost, pattern: PathImageProxySign, handler: s.handleImageProxySign},
+		{method: http.MethodPost, pattern: PathImageProxySign, handler: s.handleImageProxySign, scope: session.ScopeMail},
 		{method: http.MethodGet, pattern: PathImageProxy, handler: s.handleImageProxy, public: true},
 
 		// The per-domain accounts API (epic M1, admin_accounts.go). Every row
@@ -169,6 +182,18 @@ func (s *Server) routes() []route {
 		{method: http.MethodPost, pattern: PathDelegatedLogout, handler: s.handleDelegatedLogout, public: true},
 		{method: http.MethodPost, pattern: PathDelegatedRevoke, handler: s.handleDelegatedRevoke, public: true},
 		// --- end delegated sign-in ------------------------------------------------
+
+		// The authorization server for native apps (M1, oauth.go). Public: they
+		// are what an app and a person use before there is any credential. The
+		// sign-in page authenticates by itself, and each is the generic 404 on
+		// a host that is not an issuer.
+		{method: http.MethodGet, pattern: oauth.PathServerMetadata, handler: s.oauthRoute(s.handleOAuthServerMetadata), public: true, sameOrigin: true},
+		{method: http.MethodGet, pattern: oauth.PathResourceMetadata, handler: s.oauthRoute(s.handleOAuthResourceMetadata), public: true, sameOrigin: true},
+		{method: http.MethodPost, pattern: oauth.PathRegister, handler: s.oauthRoute(s.handleOAuthRegister), public: true, sameOrigin: true},
+		{method: http.MethodGet, pattern: oauth.PathAuthorize, handler: s.oauthRoute(s.handleAuthorizePage), public: true, sameOrigin: true},
+		{method: http.MethodPost, pattern: oauth.PathAuthorize, handler: s.oauthRoute(s.handleAuthorizeSubmit), public: true, sameOrigin: true},
+		{method: http.MethodGet, pattern: PathOAuthStylesheet, handler: s.oauthRoute(s.handleSigninStylesheet), public: true, sameOrigin: true},
+		{method: http.MethodPost, pattern: oauth.PathToken, handler: s.oauthRoute(s.handleOAuthToken), public: true, sameOrigin: true},
 	}
 }
 
@@ -205,12 +230,13 @@ func (s *Server) Handler() http.Handler {
 			// authenticator must not also run — a service-account key is not
 			// a mailbox credential and requireAuth would refuse it with a 401
 			// that tells a prober the route exists.
-		case rt.tokenScope != "":
-			h = s.requireAuthOrToken(rt.tokenScope, h)
 		default:
-			h = s.requireAuth(h)
+			h = s.mailboxRoute(rt)
 		}
 		mux.Handle(rt.method+" "+rt.pattern, h)
+		if rt.sameOrigin {
+			continue
+		}
 		methodsByPattern[rt.pattern] = append(methodsByPattern[rt.pattern], rt.method)
 	}
 
@@ -247,6 +273,19 @@ func (s *Server) Handler() http.Handler {
 		h = s.clientIPMiddleware(h)
 	}
 	return h
+}
+
+// mailboxRoute puts a route behind the mailbox authenticator and then its
+// scope: who is calling, and only then what they may do.
+func (s *Server) mailboxRoute(rt route) http.HandlerFunc {
+	h := requireScope(rt.scope, rt.handler)
+	switch {
+	case rt.tokenScope != "":
+		return s.requireAuthOrToken(rt.tokenScope, h)
+	case rt.pattern == PathWellKnown:
+		return s.resourceChallenge(s.requireAuth(h))
+	}
+	return s.requireAuth(h)
 }
 
 // preflightHandler answers CORS preflight for one path.

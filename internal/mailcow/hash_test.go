@@ -1,6 +1,10 @@
 package mailcow
 
 import (
+	"crypto/sha1" // #nosec G505 -- the scheme under test
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -40,6 +44,13 @@ func TestAppPasswordMatches(t *testing.T) {
 	const secret = "TEST-app-password-0123456789-abcdef" // secret-guard:allow — test fixture
 	hash := bcryptOf(t, secret)
 	phpStyle := "{BLF-CRYPT}$2y$" + strings.TrimPrefix(hash, "$2a$")
+	salt := []byte("saltsalt")
+	salted := func(scheme string, sum []byte) string {
+		return "{" + scheme + "}" + base64.StdEncoding.EncodeToString(append(sum, salt...))
+	}
+	s1 := sha1.Sum([]byte(secret + "saltsalt")) // #nosec G401 -- the scheme under test
+	s256 := sha256.Sum256([]byte(secret + "saltsalt"))
+	s512 := sha512.Sum512([]byte(secret + "saltsalt"))
 
 	cases := []struct {
 		name                 string
@@ -49,7 +60,12 @@ func TestAppPasswordMatches(t *testing.T) {
 		{"mailcow's own form matches", phpStyle, secret, true, true},
 		{"a bare bcrypt hash matches", hash, secret, true, true},
 		{"the wrong secret is a definite no", phpStyle, "TEST-another-secret", false, true},
-		{"another scheme is unknown, not a no", "{SSHA256}c29tZXRoaW5n", secret, false, false},
+		{"SSHA matches", salted("SSHA", s1[:]), secret, true, true},
+		{"SSHA256 matches", salted("SSHA256", s256[:]), secret, true, true},
+		{"SSHA512 matches", salted("SSHA512", s512[:]), secret, true, true},
+		{"a salted hash of another secret is a definite no", salted("SSHA256", s256[:]), "TEST-another-secret", false, true},
+		{"a salted hash too short for its digest is unknown", "{SSHA256}c29tZXRoaW5n", secret, false, false},
+		{"another scheme is unknown, not a no", "{SHA512-CRYPT}$6$salt$c29tZXRoaW5n", secret, false, false},
 		{"no hash at all is unknown", "", secret, false, false},
 		{"a malformed hash is unknown", "{BLF-CRYPT}$2y$garbage", secret, false, false},
 		{"an unterminated scheme is unknown", "{BLF-CRYPT", secret, false, false},
@@ -59,6 +75,9 @@ func TestAppPasswordMatches(t *testing.T) {
 			matched, known := appPasswordWithHash(t, tc.hash).Matches(tc.candidate)
 			if matched != tc.wantMatch || known != tc.wantKnown {
 				t.Errorf("Matches = (%t, %t), want (%t, %t)", matched, known, tc.wantMatch, tc.wantKnown)
+			}
+			if got := appPasswordWithHash(t, tc.hash).Verifiable(); got != tc.wantKnown {
+				t.Errorf("Verifiable = %t, want %t", got, tc.wantKnown)
 			}
 		})
 	}

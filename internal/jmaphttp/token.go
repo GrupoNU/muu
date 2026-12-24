@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -186,6 +187,10 @@ type tokenGrant struct {
 	accountID int64
 	scope     TokenScope
 	expires   time.Time
+	// session is the session the token was minted from; zero for
+	// Basic. It is kept here and not in the signed payload because only the
+	// server uses it.
+	session sessionKey
 }
 
 // tokenAuthority mints and verifies scoped tokens. Safe for concurrent use.
@@ -216,8 +221,9 @@ func newTokenAuthority() (*tokenAuthority, error) {
 	}, nil
 }
 
-// Mint issues one token for one account and scope.
-func (a *tokenAuthority) Mint(accountID int64, scope TokenScope) (token string, ttl time.Duration, err error) {
+// Mint issues one token for one account and scope, on behalf of the session
+// that asked for it (the zero sessionKey for Basic).
+func (a *tokenAuthority) Mint(accountID int64, scope TokenScope, session sessionKey) (token string, ttl time.Duration, err error) {
 	if scope != ScopePush && scope != ScopeBlob {
 		return "", 0, fmt.Errorf("token: unknown scope %q", scope)
 	}
@@ -243,7 +249,7 @@ func (a *tokenAuthority) Mint(accountID int64, scope TokenScope) (token string, 
 	if perAccount := a.byAccount[accountID]; len(perAccount) >= maxTokensPerAccount {
 		a.evictOldestLocked(accountID)
 	}
-	a.grants[nonce] = tokenGrant{accountID: accountID, scope: scope, expires: expires}
+	a.grants[nonce] = tokenGrant{accountID: accountID, scope: scope, expires: expires, session: session}
 	if a.byAccount[accountID] == nil {
 		a.byAccount[accountID] = make(map[string]struct{})
 	}
@@ -255,18 +261,24 @@ func (a *tokenAuthority) Mint(accountID int64, scope TokenScope) (token string, 
 // Verify checks a presented token for one required scope and returns the
 // account it grants. Every failure is errTokenInvalid — see its doc.
 func (a *tokenAuthority) Verify(token string, want TokenScope) (int64, error) {
+	grant, _, err := a.resolve(token, want)
+	return grant.accountID, err
+}
+
+// resolve is Verify returning the whole grant and the token's id.
+func (a *tokenAuthority) resolve(token string, want TokenScope) (tokenGrant, string, error) {
 	scope, accountID, expiresUnix, nonce, ok := a.parseAndAuthenticate(token)
 	if !ok {
-		return 0, errTokenInvalid
+		return tokenGrant{}, "", errTokenInvalid
 	}
 	// Scope is enforced HERE, in the one function every token-accepting route
 	// calls, so a push token at the download route (or vice versa) dies in
 	// the same place a forged one does.
 	if scope != want {
-		return 0, errTokenInvalid
+		return tokenGrant{}, "", errTokenInvalid
 	}
 	if a.now().Unix() > expiresUnix {
-		return 0, errTokenInvalid
+		return tokenGrant{}, "", errTokenInvalid
 	}
 
 	a.mu.Lock()
@@ -277,22 +289,33 @@ func (a *tokenAuthority) Verify(token string, want TokenScope) (int64, error) {
 	// mismatched entry cannot happen without a bug, and failing closed on it
 	// is the only safe answer.
 	if !present || grant.accountID != accountID || grant.scope != scope {
-		return 0, errTokenInvalid
+		return tokenGrant{}, "", errTokenInvalid
 	}
-	return accountID, nil
+	return grant, nonce, nil
+}
+
+// outstanding reports whether a token id is still registered: minted by this
+// process and not revoked since.
+func (a *tokenAuthority) outstanding(nonce string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.grants[nonce]
+	return ok
 }
 
 // Revoke invalidates one token, if it is genuine and belongs to the given
-// account. The account check is what stops an authenticated user revoking
-// another account's tokens by pasting them here.
-func (a *tokenAuthority) Revoke(token string, accountID int64) {
+// account, and returns its id ("" when it did neither). The account check is
+// what stops an authenticated user revoking another account's tokens by
+// pasting them here.
+func (a *tokenAuthority) Revoke(token string, accountID int64) string {
 	_, tokenAccount, _, nonce, ok := a.parseAndAuthenticate(token)
 	if !ok || tokenAccount != accountID {
-		return
+		return ""
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.dropLocked(nonce)
+	return nonce
 }
 
 // RevokeAccount invalidates every outstanding token for an account — the
@@ -305,6 +328,28 @@ func (a *tokenAuthority) RevokeAccount(accountID int64) {
 		delete(a.grants, nonce)
 	}
 	delete(a.byAccount, accountID)
+}
+
+// revokeWeb is RevokeAccount sparing the tokens device sessions minted.
+func (a *tokenAuthority) revokeWeb(accountID int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for nonce := range a.byAccount[accountID] {
+		if !a.grants[nonce].session.isDevice() {
+			a.dropLocked(nonce)
+		}
+	}
+}
+
+// revokeSession invalidates the tokens one session minted.
+func (a *tokenAuthority) revokeSession(accountID int64, key sessionKey) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for nonce := range a.byAccount[accountID] {
+		if a.grants[nonce].session == key {
+			a.dropLocked(nonce)
+		}
+	}
 }
 
 // parseAndAuthenticate splits a token and checks its MAC in constant time.
@@ -404,7 +449,7 @@ func (s *Server) requireAuthOrToken(scope TokenScope, next http.HandlerFunc) htt
 			return
 		}
 
-		accountID, err := s.tokens.Verify(token, scope)
+		grant, tokenID, err := s.tokens.resolve(token, scope)
 		if err != nil {
 			writeGenericProblem(w, http.StatusForbidden, "invalid, expired or revoked token")
 			return
@@ -412,10 +457,24 @@ func (s *Server) requireAuthOrToken(scope TokenScope, next http.HandlerFunc) htt
 		// The store is re-consulted on EVERY tokened request, exactly as
 		// requireProvisioned does for Basic: disabling or deleting the account
 		// takes effect on the next request, not at the token's TTL.
-		id, ok := s.auth.requireProvisionedByID(r.Context(), w, accountID)
+		id, ok := s.auth.requireProvisionedByID(r.Context(), w, grant.accountID)
 		if !ok {
 			return
 		}
+		// Nor does a token outlive the phone's session that minted it, whoever
+		// ended that and in whatever process.
+		if over, err := s.deviceOver(r.Context(), grant.session); err != nil {
+			s.log.Error("jmaphttp: session lookup failed", "error", err)
+			writeGenericProblem(w, http.StatusServiceUnavailable, "session lookup failed")
+			return
+		} else if over != "" {
+			writeGenericProblem(w, http.StatusForbidden, "invalid, expired or revoked token")
+			return
+		}
+		id.session, id.tokenID = grant.session, tokenID
+		// The token already limits itself to the routes of its own scope. It was
+		// minted at a route that requires the mail scope, and carries that one.
+		id.scopes = []string{session.ScopeMail}
 		// A token minted on one host is refused on a host its mailbox may not
 		// use, exactly as the credential that minted it would be.
 		if !s.admitHost(w, r, id) {
@@ -495,7 +554,7 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 
 	resp := mintResponse{Tokens: make(map[string]mintedToken, len(scopes))}
 	for _, scope := range scopes {
-		token, ttl, mintErr := s.tokens.Mint(id.Account.ID, scope)
+		token, ttl, mintErr := s.tokens.Mint(id.Account.ID, scope, id.session)
 		if mintErr != nil {
 			s.log.Error("jmaphttp: minting a token failed",
 				"account_id", id.Account.ID, "scope", scope, "error", mintErr)
@@ -542,7 +601,8 @@ func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, token := range req.Tokens {
-		s.tokens.Revoke(token, id.Account.ID)
+		// The token first, its stream second: see streams.go on the order.
+		s.streams.closeToken(id.Account.ID, s.tokens.Revoke(token, id.Account.ID))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

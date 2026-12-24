@@ -90,7 +90,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("CreateAccount: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := st.DeleteAccount(context.Background(), acct.ID); err != nil {
+		if err := st.DeleteAccount(context.Background(), acct.ID, time.Now()); err != nil {
 			t.Logf("cleanup: deleting account %d: %v", acct.ID, err)
 		}
 	})
@@ -238,7 +238,7 @@ func (e *testEnv) mustExtraSyncableAccounts(t *testing.T, n int) []store.Account
 		}
 		id := acct.ID
 		t.Cleanup(func() {
-			if err := e.store.DeleteAccount(context.Background(), id); err != nil {
+			if err := e.store.DeleteAccount(context.Background(), id, time.Now()); err != nil {
 				t.Logf("cleanup: deleting account %d: %v", id, err)
 			}
 		})

@@ -19,6 +19,7 @@
  */
 
 import { ApiError, apiErrorFromResponse, apiErrorFromThrown } from "./errors";
+import { pause, waitBeforeResending, type Pause } from "./patience";
 
 /** RFC 8620 §2 capability URNs. */
 export const CAP_CORE = "urn:ietf:params:jmap:core";
@@ -254,6 +255,8 @@ export interface JmapClientOptions {
    */
   readonly baseUrl?: string;
   readonly fetchImpl?: typeof fetch;
+  /** How to wait for a busy server; replaced by tests. */
+  readonly pauseImpl?: Pause;
   /**
    * Called once for every response that is a 401 (M2, contract §3.7).
    *
@@ -285,6 +288,14 @@ export interface JmapClientOptions {
    * make the next request work.
    */
   readonly onWrongHost?: (error: ApiError) => void;
+  /**
+   * Called for every response that refuses the app password the session was
+   * opened with (`appPasswordScope`). It ends the session like the two above:
+   * only another secret makes the next request work. Its own hook because the
+   * person is the same and is about to sign in again, so what this device
+   * holds for them must be kept.
+   */
+  readonly onAppPasswordRefused?: (error: ApiError) => void;
 }
 
 /**
@@ -297,16 +308,20 @@ export class JmapClient {
   private readonly authorization: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly pauseImpl: Pause;
   private readonly onUnauthorized: (() => void) | undefined;
   private readonly onWrongHost: ((error: ApiError) => void) | undefined;
+  private readonly onAppPasswordRefused: ((error: ApiError) => void) | undefined;
   private session: JmapSession | undefined;
 
   constructor(credentials: AuthCredential, options: JmapClientOptions = {}) {
     this.authorization = authorizationHeader(credentials);
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.pauseImpl = options.pauseImpl ?? pause;
     this.onUnauthorized = options.onUnauthorized;
     this.onWrongHost = options.onWrongHost;
+    this.onAppPasswordRefused = options.onAppPasswordRefused;
   }
 
   /**
@@ -513,10 +528,31 @@ export class JmapClient {
   }
 
   /**
-   * The single path every request takes: attaches auth, normalises failures
-   * into ApiError, and never lets a raw fetch rejection escape.
+   * The single path every request takes. A server that says it is busy for a few
+   * seconds is waited for, here and not in each caller (patience.ts); any other
+   * failure is the caller's.
    */
   private async request(
+    url: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    for (let waits = 0; ; waits += 1) {
+      try {
+        return await this.send(url, init, signal);
+      } catch (error) {
+        const wait = error instanceof ApiError ? waitBeforeResending(error, waits) : undefined;
+        if (wait === undefined) throw error;
+        await this.pauseImpl(wait, signal);
+      }
+    }
+  }
+
+  /**
+   * One attempt: attaches auth, normalises failures into ApiError, and never
+   * lets a raw fetch rejection escape.
+   */
+  private async send(
     url: string,
     init: RequestInit,
     signal?: AbortSignal,
@@ -550,6 +586,7 @@ export class JmapClient {
       if (response.status === 401) this.onUnauthorized?.();
       const error = await apiErrorFromResponse(response);
       if (error.kind === "wrong-host") this.onWrongHost?.(error);
+      if (error.kind === "app-password-scope") this.onAppPasswordRefused?.(error);
       throw error;
     }
     return response;

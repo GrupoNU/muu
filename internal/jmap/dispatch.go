@@ -111,6 +111,22 @@ type Engine struct {
 	limits       Limits
 	capabilities map[string]bool
 	log          *slog.Logger
+	gate         Gate
+}
+
+// Gate decides what the caller in ctx may use. It is asked about a capability
+// with method empty ("may this caller name it in using?"), and about each
+// method call with the capability the method belongs to.
+type Gate func(ctx context.Context, capability, method string) bool
+
+// SetGate makes every request pass g. Without one the engine refuses nothing
+// on the caller's account: what callers may do is the transport's knowledge,
+// and it must install a gate (internal/jmaphttp does). Not safe to call once
+// the engine is serving.
+func (e *Engine) SetGate(g Gate) { e.gate = g }
+
+func (e *Engine) permits(ctx context.Context, capability, method string) bool {
+	return e.gate == nil || e.gate(ctx, capability, method)
 }
 
 // NewEngine builds an engine over a registry.
@@ -143,9 +159,10 @@ func (e *Engine) Process(ctx context.Context, body []byte, sessionState string) 
 	}
 
 	// unknownCapability (§3.6.1): any member of "using" the server does not
-	// support rejects the whole request.
+	// support rejects the whole request. One this caller may not use is, for
+	// this caller, not supported: its Session object does not list it either.
 	for _, c := range req.Using {
-		if !e.capabilities[c] {
+		if !e.capabilities[c] || !e.permits(ctx, c, "") {
 			return nil, NewRequestError(ProblemUnknownCapability,
 				fmt.Sprintf("the Request object used capability %q, which is not supported by this server", c))
 		}
@@ -217,6 +234,15 @@ func (e *Engine) dispatchOne(ctx context.Context, call Invocation, using map[str
 	if !using[m.capability] {
 		return single(NewMethodError(CodeUnknownMethod).
 			WithDescription("method %q requires capability %q in the request's using list", call.Name, m.capability).
+			Invocation(call.CallID))
+	}
+
+	// A method can need more than its capability does: the push methods belong
+	// to the core one, which everybody may use. §3.6.2 forbidden is the honest
+	// answer, because the client was right that the method exists.
+	if !e.permits(ctx, m.capability, call.Name) {
+		return single(NewMethodError(CodeForbidden).
+			WithDescription("this sign-in may not call %q", call.Name).
 			Invocation(call.CallID))
 	}
 

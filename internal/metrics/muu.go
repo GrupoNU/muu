@@ -56,6 +56,9 @@ type Metrics struct {
 	SSEConnections *Gauge
 	// SSEEvents counts emitted server-sent events by kind ("state", "ping").
 	SSEEvents *Counter
+	// SSEClosed counts streams the SERVER ended, by reason ("revoked",
+	// "suspended", "token_voided", "expired"). A client that goes away is not counted.
+	SSEClosed *Counter
 
 	// --- Outbox (W3/W4b)
 
@@ -148,6 +151,37 @@ type Metrics struct {
 	// everyone, and the one worth alerting on). Never by host or mailbox:
 	// those are unbounded, and the log line carries them.
 	WrongHostRefusals *Counter
+
+	// SigninClassifications counts what the secrets of new sign-ins turned out
+	// to be, by where they were typed ("basic", "authorize") and result
+	// ("mailbox_password", "app_password", "app_password_scope" — refused —,
+	// "remembered", "unverifiable"). A rising "unverifiable" is Mailcow's API
+	// not answering, and with it the protection being off.
+	SigninClassifications *Counter
+
+	// OAuthAuthorize counts what the sign-in page for apps did, by result (the
+	// OAuth* constants).
+	OAuthAuthorize *Counter
+
+	// OAuthToken counts what the token endpoint did, by grant ("code",
+	// "refresh", "other") and result. A first request without a nonce is part of
+	// every sign-in and only counts below.
+	OAuthToken *Counter
+
+	// DPoPProofs counts the proofs apps sent, by where ("token", "resource") and
+	// result. A rising "replay" is somebody repeating requests; a rising "skew",
+	// phones with the wrong time.
+	DPoPProofs *Counter
+
+	// SigninFloorExceeded counts refused passwords that took longer than the
+	// floor, by where ("basic", "authorize"). Each is one whose duration could
+	// say whether the mailbox exists; a steady rate means the floor is too low
+	// for this Dovecot.
+	SigninFloorExceeded *Counter
+
+	// SigninRefusal is how long Dovecot took to refuse a password, by where. The
+	// floor belongs above its 99th percentile.
+	SigninRefusal *Histogram
 
 	// --- Triage (L3 epic E4)
 
@@ -351,6 +385,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Currently open JMAP EventSource connections."),
 		SSEEvents: r.Counter("muu_jmap_sse_events_total",
 			"Server-sent events emitted by the JMAP EventSource endpoint, by kind."),
+		SSEClosed: r.Counter("muu_eventsource_closed_total",
+			"EventSource streams ended by the server, by reason (revoked, suspended, token_voided, expired)."),
 
 		Submissions: r.Counter("muu_submissions_total",
 			"EmailSubmission terminal outcomes by result (sent, failed, canceled)."),
@@ -365,6 +401,19 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Delegated sessions that are currently live."),
 		WrongHostRefusals: r.Counter("muu_auth_wrong_host_total",
 			"Authenticated requests refused because the mailbox signs in through another host, by reason (other_host, unbound, conflict)."),
+		SigninClassifications: r.Counter("muu_signin_classification_total",
+			"Kinds of secret presented at new sign-ins, by where and result (mailbox_password, app_password, app_password_scope, remembered, unverifiable, rate_limited)."),
+		OAuthAuthorize: r.Counter("muu_oauth_authorize_total",
+			"Sign-ins on the page for apps, by result (ok, invalid_credentials, rate_limited, account, app_password, unverifiable, client_invalid, backend)."),
+		OAuthToken: r.Counter("muu_oauth_token_total",
+			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, invalid, account, reuse, dpop, rate_limited, backend)."),
+		DPoPProofs: r.Counter("muu_dpop_proof_total",
+			"DPoP proofs of apps, by where (token, resource) and result (ok, nonce, replay, invalid, key_mismatch, skew, full)."),
+		SigninRefusal: r.Histogram("muu_signin_refusal_seconds",
+			"How long Dovecot took to refuse a password, by where (basic, authorize).",
+			[]float64{1, 2, 2.25, 2.5, 3, 3.5, 4, 5, 6, 8, 10, 15}),
+		SigninFloorExceeded: r.Counter("muu_signin_floor_exceeded_total",
+			"Refused passwords that took longer than the floor meant to hide how long they take, by where (basic, authorize)."),
 
 		SnoozesWoken: r.Counter("muu_snoozes_woken_total",
 			"Snoozed messages returned to their origin folder by the waker."),
@@ -460,6 +509,12 @@ func (m *Metrics) IncSSEEvents(kind string) {
 	m.SSEEvents.Inc(Labels{"kind": kind})
 }
 
+// IncEventSourceClosed counts one event stream the server ended. It satisfies
+// jmaphttp.SSECloseRecorder, pinned at compile time in cmd/muud.
+func (m *Metrics) IncEventSourceClosed(reason string) {
+	m.SSEClosed.Inc(Labels{"reason": reason})
+}
+
 // The submission results Submissions counts. They are constants rather than
 // bare strings because the three are a closed set — the outbox's terminal
 // states — and a typo'd label would silently create a fourth series that no
@@ -548,6 +603,75 @@ func (m *Metrics) SetDelegatedSessionsActive(n int64) {
 // the request recorder; cmd/muud pins the assertion at compile time.
 func (m *Metrics) IncWrongHost(reason string) {
 	m.WrongHostRefusals.Inc(Labels{"reason": reason})
+}
+
+// The results of muu_oauth_authorize_total. cmd/muud pins them against the
+// ones internal/jmaphttp uses.
+const (
+	OAuthOK                 = "ok"
+	OAuthInvalidCredentials = "invalid_credentials" // #nosec G101 -- a metric label, not a credential
+	OAuthRateLimited        = "rate_limited"
+	OAuthAccount            = "account"
+	OAuthAppPassword        = "app_password"
+	OAuthUnverifiable       = "unverifiable"
+	OAuthClientInvalid      = "client_invalid"
+	OAuthBackend            = "backend"
+)
+
+// IncOAuthAuthorize counts one outcome of the sign-in page for apps. It
+// satisfies jmaphttp.OAuthRecorder.
+func (m *Metrics) IncOAuthAuthorize(result string) { m.OAuthAuthorize.Inc(Labels{"result": result}) }
+
+// The labels of muu_oauth_token_total, besides OAuthOK, OAuthAccount,
+// OAuthRateLimited and OAuthBackend, and those of muu_dpop_proof_total. Pinned
+// by cmd/muud too.
+const (
+	OAuthGrantCode    = "code"
+	OAuthGrantRefresh = "refresh"
+	OAuthGrantOther   = "other"
+
+	OAuthInvalid = "invalid"
+	OAuthReuse   = "reuse"
+	OAuthDPoP    = "dpop"
+
+	DPoPAtToken    = "token"
+	DPoPAtResource = "resource"
+
+	DPoPOK          = "ok"
+	DPoPNonce       = "nonce"
+	DPoPReplay      = "replay"
+	DPoPInvalid     = "invalid"
+	DPoPKeyMismatch = "key_mismatch"
+	DPoPSkew        = "skew"
+	DPoPFull        = "full"
+)
+
+// IncOAuthToken counts one answer of the token endpoint. It is part of
+// jmaphttp.OAuthRecorder, like IncDPoPProof.
+func (m *Metrics) IncOAuthToken(grant, result string) {
+	m.OAuthToken.Inc(Labels{"grant": grant, "result": result})
+}
+
+// IncDPoPProof counts one proof.
+func (m *Metrics) IncDPoPProof(where, result string) {
+	m.DPoPProofs.Inc(Labels{"where": where, "result": result})
+}
+
+// ObserveSigninRefusal records how long one refusal took. With
+// IncSigninFloorExceeded it satisfies jmaphttp.FloorRecorder.
+func (m *Metrics) ObserveSigninRefusal(where string, d time.Duration) {
+	m.SigninRefusal.Observe(Labels{"where": where}, d.Seconds())
+}
+
+// IncSigninFloorExceeded counts one refusal slower than the floor.
+func (m *Metrics) IncSigninFloorExceeded(where string) {
+	m.SigninFloorExceeded.Inc(Labels{"where": where})
+}
+
+// IncSigninClassification counts one classified sign-in. It satisfies
+// jmaphttp.SigninRecorder.
+func (m *Metrics) IncSigninClassification(where, result string) {
+	m.SigninClassifications.Inc(Labels{"where": where, "result": result})
 }
 
 // IncSievePush counts one managed-script push (E6). result: "ok"/"error".

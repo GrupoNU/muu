@@ -136,6 +136,15 @@ that exists **nowhere else**:
   and mutes, scheduled and undo-pending outgoing mail;
 - service accounts, delegated sessions and the accounts-API audit trail.
 
+**Personal data, besides the mail and the accounts themselves** (for your privacy
+notice): `signin_addresses` keeps, for 30 days, which network addresses each
+mailbox signed in from, so that strangers' failures do not keep people out. They
+are stored as HMACs under a key derived from the master key, IPv6 by its /64; whoever
+has both the database and that key can recover them. `account_audit` keeps the
+mailbox address of administrative actions and refused sign-ins, and the edge's
+access log keeps client addresses in clear (section 5.2). Deleting an account
+deletes its `signin_addresses`.
+
 There is no one-command "rebuild from Dovecot", so treat the store as data and
 back it up (section 5.4).
 
@@ -233,9 +242,11 @@ installation:
   -app-password` (section 3.7). No Mailcow key leaves Mailcow. Muu never
   rotates or deletes such a credential.
 
-Users sign in to the webmail with their **mailbox password** (or any password
-Dovecot accepts for them): the login is checked against Dovecot by a real IMAP
-LOGIN. Only mailboxes provisioned in Muu can sign in.
+Users sign in to the webmail with their **mailbox password**: the login is
+checked against Dovecot by a real IMAP LOGIN. Only mailboxes provisioned in Muu
+can sign in. An app password also works if it carries IMAP, SMTP and Sieve;
+what happens to the others depends on whether Muu has a Mailcow key, see
+*App passwords at sign-in* in section 4.4.
 
 ### 2.4 The host
 
@@ -822,7 +833,9 @@ What the panel's API (`/branding/admin`) enforces:
 - an admin edits **the hostname they are signed in on** (the `Host` header
   decides; there is no host in the URL);
 - a signed-in user who is not an admin of that host gets the generic **404**
-  of an unknown route;
+  of an unknown route, and so does an admin who signed in with an app password
+  or through an external portal (section 4.6): administering the brand takes the
+  mailbox password;
 - every write is validated by the same rules as `muuctl branding set`,
   written atomically, limited to **10 writes per minute per user**, and logged
   (`branding admin: write`, with host, actor, action, size and sha256);
@@ -842,6 +855,8 @@ API key enables, together:
 - **minting** app passwords (`muuctl account add` with the mailbox password),
   **rotating** and **retiring** them (section 4.4);
 - **diagnosing** a credential Mailcow refuses (section 4.4);
+- **telling an app password from the mailbox password** at sign-in (section
+  4.4);
 - **the accounts API** (section 4.5) — still unreachable until you issue a
   service-account key.
 
@@ -862,7 +877,7 @@ What Muu does with it, and nothing else:
 | Call | When |
 |---|---|
 | Read a mailbox, its domain, the password policy, the version | Before minting; at start |
-| List a mailbox's app passwords | Before every delete or deactivation (to check the id belongs to that mailbox); `migrate-credentials` |
+| List a mailbox's app passwords | Before every delete or deactivation (to check the id belongs to that mailbox); `migrate-credentials`; at each new webmail sign-in, to compare what was typed with their hashes |
 | Create an app password | Provisioning, rotation, the read-only transition |
 | Delete an app password | One Muu minted, after its replacement is stored; `retire-app-password -delete` |
 | Deactivate or reactivate an app password | `retire-app-password` only |
@@ -1022,6 +1037,67 @@ calls with `forbidden` and log `managesieve refused the account's stored
 credential`: tick Sieve on its app password in Mailcow (Dovecot caches the
 refusal for up to 60 s), or rotate it.
 
+**App passwords at sign-in.** Muu moves mail with its own credential, whatever
+the person typed. An app password that can only read mail would therefore also
+send and create forwarding rules in the webmail. With the write key, muud finds
+out what was typed by comparing it, after Dovecot accepts it, with the hashes
+Mailcow lists for the mailbox:
+
+| What was typed | What happens |
+|---|---|
+| The mailbox password | Everything works |
+| An active app password with IMAP, SMTP and Sieve | Mail works; the brand panel (section 4.2) is not available |
+| Any other app password of the mailbox, listed now or typed here before it was deleted | Refused: the login form asks for another password. After you tick the missing protocols, it works within a minute or two |
+| The app password Muu minted for itself | Refused, always |
+| Mailcow does not answer within 5 s, answers with a list that does not show the app password Muu itself runs the mailbox on, uses a hash scheme Muu does not verify (BLF-CRYPT and SSHA, SSHA256, SSHA512 are verified), or the mailbox has more than 50 app passwords and none of the first 50 matches | Signs in as with the mailbox password, logged as `could not tell whether the secret is an app password`. Nobody is locked out because the API is down; while it is, an app password seen before keeps what it last carried |
+
+- **Read muud's log after every start.** `app passwords are told apart from the
+  mailbox password` means one mailbox was checked end to end. `can NOT be told
+  apart` names what failed; usually the key is refused from muud's address, or
+  is not allowed to see the hashes. Until it is fixed there is no check. muud
+  repeats it, up to every 15 minutes, and logs the first line when it succeeds.
+- **Without the write key there is no check**: any password Dovecot accepts
+  opens the whole mailbox, sending and filters included, and muud says so at
+  WARN when it starts. If you run in that mode, do not hand out app passwords
+  you would not trust with sending.
+- **A mailbox with two-factor sign-in in Mailcow** cannot use its mailbox
+  password over IMAP. Its owner needs an app password with the three protocols.
+- **Someone can have been signing in with an app password without knowing.**
+  Before upgrading an installation with the write key, tell the people who use
+  one to switch to their mailbox password.
+- Once recognized, an app password is remembered as one for 30 days after it
+  was last typed (`MUU_SIGNIN_SEEN_TTL`, a Go duration, at least `24h`), so
+  that deleting it takes effect at once here, although Dovecot may go on
+  accepting it. What is stored is an HMAC under a key derived from the master
+  key, never the secret. Rotating the master key (section 5.8) empties this
+  memory; it refills by itself.
+- **A mailbox password with the same text as an app password is refused too**,
+  while that app password exists and after it is deleted: Muu cannot tell them
+  apart. The person's way out is to change the mailbox password to one they do
+  not use as an app password. Yours, once the app password is gone:
+
+  ```bash
+  docker compose exec muud muuctl signin forget user@example.com
+  ```
+
+- **After deleting an app password because it leaked, empty Dovecot's cache.**
+  Dovecot accepts a deleted password from its cache for five minutes, and again,
+  however old, whenever Mailcow's password check fails internally. Someone who
+  never tried it in Muu could then sign in with it as if it were the mailbox
+  password. **The same goes for a mailbox password you changed because it
+  leaked**: do this right after changing it.
+  Without a mailbox name, because Mailcow's cache keys do not start with one:
+
+  ```bash
+  docker compose -f /opt/mailcow-dockerized/docker-compose.yml exec dovecot-mailcow doveadm auth cache flush
+  ```
+
+  Do not run `signin forget` for that mailbox before this.
+- Each refusal leaves a `signin.app_password_refused` row in `account_audit`
+  with the mailbox and the app password's id, at most one an hour per client.
+- The check costs one API call per new sign-in, so a slow Mailcow API delays it
+  by up to 5 s; a session already open costs none for ten minutes at a time.
+
 ### 4.5 The accounts API and service accounts (experimental)
 
 An external system — a portal, a CRM — can manage the mailboxes of **one
@@ -1117,6 +1193,12 @@ on every audit and log line.
   clears that attribute, for the Mailcow UI. If the old app password cannot be
   deleted, an `ERROR` line names its id: **that credential still permits SMTP
   until you remove it in Mailcow.**
+  Phones stay signed in and go on reading; browsers and portals sign in again.
+  A message scheduled earlier is not sent: it fails when it comes due.
+- **Deleting tells the owner's phones to erase their copy at once**, before
+  Mailcow confirms. If Mailcow then refuses the deletion, a phone may already
+  have done it: its mail comes back when it signs in again, an unsent message
+  does not.
 - **An export is one zip per mailbox** (one `.eml` per message plus a
   `manifest.json`) written under `exports/` in the blobs volume. Budget disk:
   an export is a copy of the mailbox (`muu_pending_exports` shows a queue
@@ -1181,6 +1263,9 @@ writing:
 
 If the JWKS cannot be fetched and no cached key matches, the exchange answers
 `503` with `Retry-After`: look at the portal's JWKS endpoint, not at Muu.
+
+A session opened this way can use the mailbox and nothing else: it does not
+administer the brand, even when the mailbox is a brand admin's.
 
 The token never reaches a log: it travels in the URL fragment, which browsers
 never send to a server, and the PWA posts it in a request body. **Never let an
@@ -1279,6 +1364,7 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_jmap_method_duration_seconds{method}` | Latency by JMAP method |
 | `muu_jmap_auth_attempts_total` | Authentication attempts by outcome |
 | `muu_jmap_sse_connections`, `muu_jmap_sse_events_total` | Open push streams (a leak shows only here) and events sent |
+| `muu_eventsource_closed_total{reason}` | Push streams the server ended: `revoked` (a session or credential was revoked), `suspended` (the account is suspended, disabled or being deleted), `token_voided` (a sign-out in the webmail), `expired` (a delegated session ran out) |
 | `muu_submissions_total{result}` | Outgoing mail: `sent` (SMTP 250 read and persisted), `failed` (permanent 5xx or retry cap), `canceled` (undo). A transient retry counts as none |
 | `muu_scheduled_sends` | Submissions waiting for a scheduled time |
 | `muu_snoozes_woken_total`, `muu_mutes_applied_total` | Snoozed messages returned; replies archived in muted conversations |
@@ -1290,6 +1376,12 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_delegated_exchanges_total{result}` | Delegated sign-ins: `ok`, `invalid` (the token was refused; deliberately not split by cause), `account` (the account could not be signed in). A rising `invalid` is a broken key rotation at the issuer or someone probing |
 | `muu_delegated_sessions_active` | Live delegated sessions, read from the store at scrape time. A failed read emits **no series** rather than zero |
 | `muu_auth_wrong_host_total{reason}` | Correct credentials presented on a host that does not serve the mailbox's domain (section 4.1, *Binding mail domains to a host*): `other_host` (the domain is bound elsewhere), `unbound` (a bound host reached by a domain nobody claims), `conflict` (two hosts claim the domain, so everyone of it is refused — an operator error worth alerting on). A burst after binding a domain is users still on the old address |
+| `muu_signin_classification_total{where,result}` | What was typed at new sign-ins: `mailbox_password`, `app_password` (with the three protocols), `app_password_scope` (refused), `remembered` (an app password known from before that is no longer listed, or that Mailcow could not confirm), `unverifiable`. A rising `unverifiable` means Mailcow's API is not answering and app passwords are not being told apart. `where` is `basic` (the webmail) or `authorize` (the page for apps), which also counts `rate_limited` |
+| `muu_oauth_authorize_total{result}` | The sign-in page for apps: `ok`, `invalid_credentials`, `rate_limited`, `account` (not served, another host, too many devices), `app_password` (not enough), `unverifiable`, `client_invalid` (a bad request or an expired page), `backend` |
+| `muu_oauth_token_total{grant,result}` | Requests of apps to the token endpoint: `ok`, `invalid`, `account` (it cannot sign in now), `reuse` (**a code exchanged twice, and its session ended**: a lost answer now and then, somebody copying codes if it goes on), `dpop`, `rate_limited`, `backend`. `grant` is `code`, `refresh` or `other` |
+| `muu_dpop_proof_total{where,result}` | Signatures of apps, at the token endpoint (`token`) and everywhere else (`resource`): `ok`, `nonce` (asked to repeat with a new one; normal every few minutes), `replay` (a request sent twice), `invalid`, `key_mismatch` (**a token used without its phone**), `skew` (a wrong clock), `full` (more than 4096 requests of one phone in ten minutes) |
+| `muu_signin_refusal_seconds{where}` | How long Dovecot took to refuse a password (`basic`, the webmail; `authorize`, the page for apps). `MUU_SIGNIN_FAILURE_FLOOR` belongs above its 99th percentile |
+| `muu_signin_floor_exceeded_total{where}` | Refusals that took longer than that floor. A few are normal; a steady rate means the floor is too low |
 | `muu_build_info{version,commit,go}` | Always 1; identifies the running build |
 
 `/healthz` is a **liveness** probe: it reports that the process and its HTTP
@@ -1297,6 +1389,61 @@ stack are up, and deliberately does not check the database — a health check
 that failed on a PostgreSQL blip would make Docker restart a healthy daemon
 into a crash loop. Store problems show as rising `muu_sync_lag_seconds` and in
 the log.
+
+---
+
+### 4.8 Sign-in for native apps (in development)
+
+**Off by default. Turn it on for test mailboxes, not for people yet.** An app
+can sign in and use the mailbox: read, send, and keep an event stream open. What
+it does not have yet is what a person needs:
+
+- **It is signed out within the hour** (`MUU_OAUTH_ACCESS_TTL`; 15 minutes for a
+  limited session). There is no refresh: the refresh token an app receives cannot
+  be used, and the server answers it `unsupported_grant_type`.
+- **Nobody can close one phone.** There is no list of devices, in the webmail or
+  in `muuctl`, no notice when a new one signs in, and the app has no way to sign
+  itself out. Suspending the account ends all of its sessions at once.
+- **Changing the mailbox password, or deleting an app password, does not end a
+  session** that is already open. It ends by itself within the hour.
+
+`MUU_OAUTH=1` turns it on; off, every route of it answers the generic 404. The
+other variables are in [`env.example`](env.example); a value out of range stops
+muud and names its variable. Apps can sign in at the hosts that declare mail
+domains in their branding (section 4.1), at the host of `MUU_JMAP_EXTERNAL_URL`,
+and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
+443. The log line `oauth:` at start lists them.
+
+- **It needs the Mailcow API key** (section 4.3), to tell an app password from
+  the mailbox password. Without one nobody can sign in, unless
+  `MUU_OAUTH_UNVERIFIED_SIGNIN=limited` allows sessions that last seven days and
+  cannot manage other devices.
+- **For seven days after a mailbox password changes, sign-ins get one of those
+  limited sessions**: Dovecot may still be accepting the previous password. If it
+  changed because it leaked, empty Dovecot's cache too (section 4.4). Do it as
+  well after deleting a mailbox and creating it again for somebody else, which
+  Muu cannot tell from a new one.
+- **Any app can ask, and nothing proves which one it is.** Any app on a phone can
+  declare the address that Muu's own app uses, so the page never says that an app
+  is Muu's: at most, that it "introduces itself as Muu". Any other is "an app this
+  mail service does not know", with the name it gives itself and a warning. None
+  can register with a name that could be taken for your brand's.
+- **Apps must support DPoP** (RFC 9449): every request is signed with a key that
+  stays in the phone, so a token copied from a log or a backup opens nothing. The
+  IETF profile this follows (draft-ietf-mailmaint-oauth-public) does not let a
+  server require it; Muu does.
+- **The clock matters.** A phone or a server more than 15 minutes off is refused
+  with `clock_skew`; watch `muu_dpop_proof_total{result="skew"}`.
+- **A session belongs to the host it was created on.** Take a host out of
+  `MUU_OAUTH_HOSTS` or out of the branding and its phones have to sign in again.
+- **One muud process.** What keeps a request from being repeated is in its
+  memory. A restart costs each app one extra round trip and nothing else.
+- **It needs `MUU_TRUSTED_PROXIES`** (section 6.4; the compose file sets it), and
+  muud does not start without it. With the sign-in on, a guess at a mailbox Muu
+  does not serve spends the global budget of failed logins, in the webmail too
+  (section 6.3), and this is what keeps one address from spending all of it.
+- `MUU_OAUTH_LOOPBACK=1` is for developers: apps may then receive their answer at
+  `http://127.0.0.1/` or `http://[::1]/`.
 
 ---
 
@@ -1464,6 +1611,26 @@ docker compose logs -f muud                  # "database migrations applied", th
   5.5, with the older release), accepting that changes made since — new
   accounts, preferences, outgoing mail — are lost. Mail itself is resynced from
   Dovecot.
+- **Undoing migration 0018 without a restore.** 0018 renames
+  `delegated_sessions` to `sessions`, which an older muud does not know. **It does
+  start**, `/healthz` answers `200` and mail works, so nothing on the surface
+  says that anything is wrong; but every portal sign-in (section 4.6) answers
+  `503` (`relation "delegated_sessions" does not exist` in the log), and an
+  account with a portal session cannot be deleted. Undo 0018 first. If
+  0018 is the newest migration applied (the query below answers `18`), it can
+  be undone in place, keeping everything written since. No `muuctl` command is
+  involved. With the **new** release's files still checked out:
+
+  ```bash
+  docker compose stop muud
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 18;'
+  } | docker compose exec -T postgres sh -c \
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 -f -'
+  ```
+
+  Then set `MUU_VERSION` back, `git checkout` the old tag and `docker compose
+  up -d`. Portal sessions stay open; phones have to sign in again.
 
 To see whether a release added migrations, compare
 `internal/store/migrations/` between the two tags, or the schema version in the
@@ -1532,7 +1699,8 @@ image verification. What matters for the operator:
 
 The edge serves the PWA and proxies exactly these paths to muud's JMAP
 listener (`:8620`): `/jmap*`, `/.well-known/jmap*`, `/session*`, `/raw/*`,
-`/upload/*`, `/eventsource*`, `/branding*`, `/admin/*`, `/auth/delegated/*`.
+`/upload/*`, `/eventsource*`, `/branding*`, `/admin/*`, `/auth/delegated/*`,
+`/oauth/*`, `/.well-known/oauth-*`.
 Nothing else reaches muud.
 
 **`/metrics` and `/healthz` (`muud:8080`) are not exposed, and the mechanism is
@@ -1552,7 +1720,9 @@ not the image's), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
 `Permissions-Policy`. The PWA shell gets a strict Content-Security-Policy
 (`script-src 'self'` plus the hash of one inline theme script, no
 `'unsafe-inline'` script); muud's own `default-src 'none'; sandbox` policy on
-attachments, the image proxy and branding assets is never overwritten. Check
+attachments, the image proxy and branding assets is never overwritten, nor are
+the policy and the `Referrer-Policy: strict-origin` of the sign-in page for
+apps. Check
 after a deployment:
 
 ```bash
@@ -1570,9 +1740,26 @@ matters:
 - **A global budget of failed upstream logins**, so an attacker rotating
   accounts cannot make muud the address Mailcow's fail2ban bans. It is global
   by nature: a distributed attacker can spend it and push uncached logins into
-  `429` for a while; signed-in sessions keep working.
+  `429` for a while; signed-in sessions keep working, and so do sign-ins from an
+  address the mailbox used in the last 30 days (kept as an HMAC, never in
+  clear), which are held only by the two limits per address.
+- **All of these are taken before an attempt is made**, and given back if it was
+  not a failure. No more than 32 attempts from one address, and 256 in all, are
+  under way at a time; one more gets `429` at once. A large office behind one
+  address meets this after muud restarts: the webmail waits and tries again by
+  itself, without asking for the password.
+- **An IPv6 address counts by its /64** in every limit per address: one line
+  holds that many addresses. Logs keep the whole address.
+- **Every refused password takes at least 4 seconds**, whether or not the mailbox
+  exists (`MUU_SIGNIN_FAILURE_FLOOR`). It has to be more than Dovecot takes, which
+  `muu_signin_refusal_seconds` measures: after a few weeks, set it above the 99th
+  percentile.
+- **Mailcow failing to check passwords is not a wrong password**: it answers `503`,
+  strikes no lockout and spends no budget. A mailbox Muu does not serve gets the
+  same `503`, going by how the last real login of anybody went.
 - **Guesses at mailboxes Muu does not serve never reach Dovecot**: they get
-  the same `401` as a wrong password and spend nothing from the global budget.
+  the same `401` as a wrong password and spend nothing from the global budget
+  (with the sign-in for apps on, they spend what a wrong password does).
   The cost: a user whose mailbox was never provisioned sees "wrong password",
   not "ask your administrator".
 - Successful logins are cached, so a signed-in user's traffic never repeats an
@@ -1734,6 +1921,10 @@ hand, or a host directory bind-mounted in its place: `chown -R 65532:65532` it.
 **Blob writes fail with `permission denied`.** Same cause for the blobs volume:
 it must be owned by 65532 (a volume created by the image is).
 
+**Someone's own password is refused with "Sign in with a different
+password".** It has the same text as one of their app passwords, present or
+former. Section 4.4, *App passwords at sign-in*.
+
 **A JMAP client reports `unknownCapability` for submission.** The deployment is
 running a very old image; upgrade.
 
@@ -1762,6 +1953,7 @@ file reads, with defaults. The compose file sets muud's internal variables
 | `key rotate [-dry-run]` | Re-seal every credential under the primary key |
 | `branding set\|show\|list\|unset\|grant\|revoke` | Brands and brand admins (sections 4.1, 4.2) |
 | `service-account create\|list\|revoke` | Accounts-API keys (section 4.5) |
+| `signin forget <email>` | Forget the app passwords recognized at a mailbox's sign-ins (section 4.4) |
 
 Run them as `docker compose exec muud muuctl …`, or as `docker compose run
 --rm --no-deps -v <dir>:<dir>:ro --entrypoint /usr/local/bin/muuctl muud …`

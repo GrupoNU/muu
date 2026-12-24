@@ -36,6 +36,14 @@ type smtpTransport struct {
 // untouched: submit.Send invokes it between the 250 and QUIT, which is the
 // rule-1 ordering the outbox depends on (internal/submit doc.go).
 func (t *smtpTransport) Send(ctx context.Context, account store.Account, env submit.Envelope, msg io.Reader, onAccepted func(reply string) error) (submit.Result, error) {
+	if account.ReadOnly {
+		// Written before the account became read-only and due after it: a
+		// scheduled message, or one inside its undo window. The credential
+		// could not send it either; refusing here says why, once, instead of
+		// retrying a sign-in Mailcow will never accept.
+		return submit.Result{}, &submit.Error{Phase: submit.PhaseMail, Code: 554,
+			Msg: "this mailbox is read-only: it can be read, but not send mail"}
+	}
 	if err := t.dialer.cred.check(ctx, account.ID, credcheck.ProtocolSMTP); err != nil {
 		return submit.Result{}, fmt.Errorf("account %d: %w", account.ID, err)
 	}

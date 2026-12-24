@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 const accountColumns = `id, email, imap_host, imap_port, imap_server_name,
@@ -152,13 +153,31 @@ func (s *Store) SetAccountState(ctx context.Context, accountID int64, state Acco
 // refcount to zero and makes them collectable by the blob GC after the grace
 // period — which is exactly the path a blob should take, rather than being
 // unlinked inside a transaction that might roll back.
-func (s *Store) DeleteAccount(ctx context.Context, accountID int64) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM accounts WHERE id = $1`, accountID)
+//
+// Its sessions are revoked in the same transaction, whether or not the caller
+// revoked them before: what stays of them is a tombstone, so that a phone that
+// was offline learns its session is over (L2-device-sessions §5.10).
+func (s *Store) DeleteAccount(ctx context.Context, accountID int64, now time.Time) error {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("deleting account %d: %w", accountID, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("deleting account %d: %w", accountID, ErrNotFound)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Locked first: a session being created meanwhile holds a key-share lock on
+	// this row, so none can appear between the revocation and the delete.
+	var id int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, accountID).Scan(&id); err != nil {
+		return notFound(err, fmt.Sprintf("deleting account %d", accountID))
+	}
+	if err := revokeForDeletion(ctx, tx, accountID, now); err != nil {
+		return fmt.Errorf("deleting account %d: revoking its sessions: %w", accountID, err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM accounts WHERE id = $1`, accountID); err != nil {
+		return fmt.Errorf("deleting account %d: %w", accountID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("deleting account %d: %w", accountID, err)
 	}
 	return nil
 }

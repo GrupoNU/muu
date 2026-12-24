@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/branding"
+	"github.com/GrupoNU/muu/internal/oauth"
 )
 
 // Tests for the public branding endpoint (W-A1). The security-relevant claims
@@ -184,6 +185,16 @@ func TestPublicRouteSetIsExactlyBranding(t *testing.T) {
 		PathDelegatedRenew:    true,
 		PathDelegatedLogout:   true,
 		PathDelegatedRevoke:   true,
+		// The sign-in for native apps (oauth.go): what an app and a person use
+		// before either has a credential. oauth_test.go proves that each is a
+		// 404 where there is no issuer, and that the page gives nothing without
+		// a password.
+		oauth.PathServerMetadata:   true,
+		oauth.PathResourceMetadata: true,
+		oauth.PathRegister:         true,
+		oauth.PathAuthorize:        true,
+		oauth.PathToken:            true,
+		PathOAuthStylesheet:        true,
 	}
 	got := make(map[string]bool)
 	for _, rt := range srv.routes() {

@@ -182,6 +182,37 @@ linters:
                 mailhtml.Sanitize (the parser.SanitizeHook implementation)
                 instead of building another policy.
 
+        # L2-push §10: the notification relay runs apart from Muu and must stay
+        # unable to know about mail. Enforced twice, like the rules above: here
+        # and by TestRelayImportsNoMailCode, which also follows the imports of
+        # the packages allowed below.
+        relay-knows-no-mail:
+          list-mode: lax
+          files:
+            - "**/internal/relay/*.go"
+            - "**/cmd/muu-relay/*.go"
+          deny:
+            - pkg: github.com/GrupoNU/muu/internal
+              desc: >-
+                The relay shares only the Web Push protocol with Muu. If it needs
+                something else from here, that is a design question first
+                (L2-push §10).
+          allow:
+            - github.com/GrupoNU/muu/internal/relay
+            - github.com/GrupoNU/muu/internal/webpush
+            - github.com/GrupoNU/muu/internal/version
+            - github.com/GrupoNU/muu/internal/metrics
+
+        # The receiving half of Web Push exists for tests: no binary may be able
+        # to decrypt a notification.
+        webpushtest-confinement:
+          list-mode: lax
+          files:
+            - "!$test"
+          deny:
+            - pkg: github.com/GrupoNU/muu/internal/webpush/webpushtest
+              desc: webpushtest decrypts notifications and is only for tests.
+
         # Standard-library packages with no place in this codebase.
         hygiene:
           list-mode: lax

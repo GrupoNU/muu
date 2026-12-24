@@ -68,7 +68,7 @@ func TestTokenMintVerifyRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	token, ttl, err := a.Mint(7, ScopePush)
+	token, ttl, err := a.Mint(7, ScopePush, sessionKey{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +88,8 @@ func TestTokenScopeRefusal(t *testing.T) {
 	t.Parallel()
 	a, _ := newTokenAuthority()
 
-	push, _, _ := a.Mint(7, ScopePush)
-	blob, _, _ := a.Mint(7, ScopeBlob)
+	push, _, _ := a.Mint(7, ScopePush, sessionKey{})
+	blob, _, _ := a.Mint(7, ScopeBlob, sessionKey{})
 
 	// A push token is NOT a blob token and vice versa — the scope check lives
 	// in Verify, the one function every consumer calls.
@@ -107,7 +107,7 @@ func TestTokenExpiry(t *testing.T) {
 	clock := newFakeClock()
 	a.now = clock.Now
 
-	token, _, _ := a.Mint(7, ScopePush)
+	token, _, _ := a.Mint(7, ScopePush, sessionKey{})
 	if _, err := a.Verify(token, ScopePush); err != nil {
 		t.Fatalf("fresh token refused: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestTokenExpiry(t *testing.T) {
 func TestTokenTamperingFailsClosed(t *testing.T) {
 	t.Parallel()
 	a, _ := newTokenAuthority()
-	token, _, _ := a.Mint(7, ScopeBlob)
+	token, _, _ := a.Mint(7, ScopeBlob, sessionKey{})
 
 	parts := strings.Split(token, ".")
 	payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
@@ -164,8 +164,8 @@ func TestTokenRevocation(t *testing.T) {
 	t.Parallel()
 	a, _ := newTokenAuthority()
 
-	token, _, _ := a.Mint(7, ScopePush)
-	other, _, _ := a.Mint(8, ScopePush)
+	token, _, _ := a.Mint(7, ScopePush, sessionKey{})
+	other, _, _ := a.Mint(8, ScopePush, sessionKey{})
 
 	// Revoking with the WRONG account is a no-op: an authenticated user
 	// cannot kill another account's tokens by pasting them.
@@ -187,9 +187,9 @@ func TestTokenRevokeAccount(t *testing.T) {
 	t.Parallel()
 	a, _ := newTokenAuthority()
 
-	push, _, _ := a.Mint(7, ScopePush)
-	blob, _, _ := a.Mint(7, ScopeBlob)
-	other, _, _ := a.Mint(8, ScopeBlob)
+	push, _, _ := a.Mint(7, ScopePush, sessionKey{})
+	blob, _, _ := a.Mint(7, ScopeBlob, sessionKey{})
+	other, _, _ := a.Mint(8, ScopeBlob, sessionKey{})
 
 	a.RevokeAccount(7)
 	if _, err := a.Verify(push, ScopePush); err == nil {
@@ -209,7 +209,7 @@ func TestTokenDiesWithProcess(t *testing.T) {
 	a1, _ := newTokenAuthority()
 	a2, _ := newTokenAuthority()
 
-	token, _, _ := a1.Mint(7, ScopePush)
+	token, _, _ := a1.Mint(7, ScopePush, sessionKey{})
 	if _, err := a2.Verify(token, ScopePush); err == nil {
 		t.Error("a token minted before a 'restart' verified after it")
 	}
@@ -221,10 +221,10 @@ func TestTokenPerAccountCapEvictsOldest(t *testing.T) {
 	clock := newFakeClock()
 	a.now = clock.Now
 
-	first, _, _ := a.Mint(7, ScopePush)
+	first, _, _ := a.Mint(7, ScopePush, sessionKey{})
 	for range maxTokensPerAccount {
 		clock.Advance(time.Millisecond)
-		if _, _, err := a.Mint(7, ScopePush); err != nil {
+		if _, _, err := a.Mint(7, ScopePush, sessionKey{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -620,7 +620,7 @@ func TestEventSourceExpiredTokenIs403(t *testing.T) {
 	clock := newFakeClock()
 	s.tokens.now = clock.Now
 
-	token, _, err := s.tokens.Mint(7, ScopePush)
+	token, _, err := s.tokens.Mint(7, ScopePush, sessionKey{})
 	if err != nil {
 		t.Fatal(err)
 	}

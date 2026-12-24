@@ -608,12 +608,78 @@
   .dialog {
     width: 100vw;
     max-width: 100vw;
-    max-height: 100vh;
+    max-height: 100dvh;
     border-radius: 0;
     border: 0;
   }
+  /* `dvh`: `100vh` ignores the browser's own bars, and with them on screen the
+   * card's title bar, with the close button, sits above the top of the glass. */
   .form {
-    height: 100vh;
+    height: 100dvh;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+      env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  }
+
+  /* More buttons than a phone is wide: they wrap, and Discard stays put. */
+  .actionRow {
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .footerLeft {
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    gap: var(--space-1) 0;
+    min-width: 0;
+  }
+
+  .iconButton,
+  .discard {
+    width: 44px;
+    height: 44px;
+  }
+
+  .send,
+  .sendAndArchive {
+    min-height: 44px;
+  }
+
+  /*
+   * The two a phone can spare: its keyboard has emoji, and the link is also in
+   * the formatting row. With them the row would not fit at a finger's size.
+   */
+  .iconButton.spare {
+    display: none;
+  }
+
+  .linkButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .ccToggles {
+    gap: 0;
+  }
+
+  .sendCaret {
+    width: 44px;
+  }
+
+  .sendSplit {
+    padding-inline: var(--space-4) var(--space-3);
+  }
+
+  .undoButton {
+    min-height: 44px;
+  }
+
+  /* The title is not a button here, and has no other size to go to. */
+  .titleBar {
+    cursor: default;
+  }
+
+  .titleBar:hover {
+    background: transparent;
   }
 }
 
@@ -641,6 +707,9 @@
    * floating surface inside the reader. */
   box-shadow: var(--shadow-sm);
   overflow: hidden;
+  /* The conversation is a flex column and clipping makes this item's minimum
+   * height 0: under a message longer than the pane it shrank to nothing. */
+  flex: none;
 }
 
 /*
@@ -654,6 +723,8 @@
 .inline .form {
   height: auto;
   max-height: none;
+  /* The safe areas are the full-screen card's business, not this box's. */
+  padding: 0;
 }
 
 /*

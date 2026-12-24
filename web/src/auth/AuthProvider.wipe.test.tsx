@@ -257,4 +257,122 @@ describe("no session ended, nothing wiped", () => {
     await signedIn("anonymous");
     expect(wipe).not.toHaveBeenCalled();
   });
+
+  /*
+   * After a restart the server signs an office in a few at a time and tells the
+   * rest to come back in a few seconds. For them nothing happened: the session
+   * waits, and is there when its turn comes.
+   */
+  const busyThen = (failures: readonly ApiError[]): { impl: never; calls: () => number } => {
+    let calls = 0;
+    const impl = (() => {
+      const failure = failures[calls];
+      calls += 1;
+      return failure !== undefined
+        ? Promise.reject(failure)
+        : Promise.resolve({ client: {} as unknown as JmapClient, session: FAKE_SESSION });
+    }) as never;
+    return { impl, calls: () => calls };
+  };
+  const busy = new ApiError("rate-limited", "busy", { status: 429, retryAfterSeconds: 5 });
+  const down = new ApiError("server-error", "down", { status: 503 });
+  const offline = new ApiError("network", "offline");
+
+  it.each([
+    ["password", basicStored, [busy, busy, busy, busy, down, offline, busy]],
+    ["delegated", bearerStored, [busy, busy, busy, busy, down, offline, busy]],
+  ] as const)("a %s session waits for a busy server, however long it takes", async (_, stored, failures) => {
+    const wipe = vi.fn(() => Promise.resolve());
+    const waits: number[] = [];
+    let status = "";
+    const seen: string[] = [];
+    const storage = stored();
+    const before = storage.getItem("");
+    const { impl, calls } = busyThen(failures);
+    render(
+      <AuthProvider
+        storage={storage}
+        authenticateImpl={impl}
+        wipeImpl={wipe}
+        pauseImpl={(ms) => {
+          waits.push(ms);
+          status = screen.getByTestId("status").textContent ?? "";
+          seen.push(status);
+          expect(storage.getItem("")).toBe(before);
+          return Promise.resolve();
+        }}
+      >
+        <Probe />
+      </AuthProvider>,
+    );
+    await signedIn("authenticated");
+    expect(calls()).toBe(failures.length + 1);
+    // Never the form, never the dead link, and nothing erased.
+    expect(new Set(seen)).toEqual(new Set(["restoring"]));
+    expect(wipe).not.toHaveBeenCalled();
+    // As long as it was told, and not all clients at the same instant.
+    expect(waits[0]).toBeGreaterThanOrEqual(5_000);
+    expect(waits[0]).toBeLessThanOrEqual(7_500);
+  });
+
+  it("stops waiting when the answer is about the credential", async () => {
+    const wipe = vi.fn(() => Promise.resolve());
+    const { impl } = busyThen([busy, new ApiError("invalid-credentials", "nope", { status: 401 })]);
+    render(
+      <AuthProvider storage={basicStored()} authenticateImpl={impl} wipeImpl={wipe} pauseImpl={() => Promise.resolve()}>
+        <Probe />
+      </AuthProvider>,
+    );
+    await signedIn("anonymous");
+    expect(wipe).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops trying when the app goes away", async () => {
+    let calls = 0;
+    const always = (() => {
+      calls += 1;
+      return Promise.reject(busy);
+    }) as never;
+    let release = (): void => undefined;
+    const { unmount } = render(
+      <AuthProvider
+        storage={basicStored()}
+        authenticateImpl={always}
+        wipeImpl={() => Promise.resolve()}
+        pauseImpl={() =>
+          new Promise((resolve) => {
+            release = resolve;
+          })
+        }
+      >
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => {
+      expect(calls).toBe(1);
+    });
+    unmount();
+    release();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toBe(1);
+  });
+
+  it("a link that could not be judged leaves the tab's own session and data alone", async () => {
+    window.history.replaceState({}, "", `/auth/delegated#token=${SESSION_TOKEN}`);
+    const wipe = vi.fn(() => Promise.resolve());
+    const storage = basicStored();
+    const before = storage.getItem("");
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse(429, JSON.stringify({ reason: "wait" }), { "Retry-After": "30" }),
+    );
+    render(
+      <AuthProvider storage={storage} authenticateImpl={succeeding()} fetchImpl={fetchImpl} wipeImpl={wipe}>
+        <Probe />
+      </AuthProvider>,
+    );
+    await signedIn("link-dead");
+    expect(storage.getItem("")).toBe(before);
+    expect(wipe).not.toHaveBeenCalled();
+  });
 });

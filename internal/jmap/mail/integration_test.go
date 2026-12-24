@@ -82,7 +82,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("CreateAccount: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := st.DeleteAccount(context.Background(), acct.ID); err != nil {
+		if err := st.DeleteAccount(context.Background(), acct.ID, time.Now()); err != nil {
 			t.Logf("cleanup: %v", err)
 		}
 	})
@@ -632,7 +632,7 @@ func TestIntegrationAccountScopingIsEnforcedInSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
-	defer func() { _ = f.store.DeleteAccount(context.Background(), other.ID) }()
+	defer func() { _ = f.store.DeleteAccount(context.Background(), other.ID, time.Now()) }()
 
 	otherBox, err := f.store.UpsertMailbox(f.ctx, store.Mailbox{
 		AccountID: other.ID, Name: "INBOX", Delimiter: "/",
