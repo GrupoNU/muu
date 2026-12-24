@@ -1,6 +1,6 @@
 import { darkAttribute, darkDeclaration } from "@muu/core/mail/html/darkColors";
 import { ImageLedger, keepsCite } from "@muu/core/mail/html/elementRules";
-import { approveLink, misleadingHost } from "@muu/core/mail/html/linkText";
+import { approveLink, misleadingHost, visibleText } from "@muu/core/mail/html/linkText";
 import {
   classifyUrl,
   EMAIL_ALLOWED_ATTRIBUTES,
@@ -330,18 +330,32 @@ function openingTag(
   return `${out}>`;
 }
 
-/** What a link says, up to a length: only an address is looked for in it. */
+/** At each end of the text of a link. */
+const LINK_TEXT = 4000;
+
+/**
+ * What a link says, as somebody reads it: an address is looked for in it. Of a
+ * very long one, how it begins and how it ends, which is what is seen of it.
+ */
 function textOf(link: Element): string {
-  let said = "";
+  let start = "";
+  let end = "";
+  const add = (more: string): void => {
+    // One space is all that is seen of a hundred, in one element or in many.
+    const text = (end || start).endsWith(" ") ? more.replace(/^ /, "") : more;
+    const room = LINK_TEXT - start.length;
+    start += text.slice(0, Math.max(0, room));
+    end = (end + text.slice(Math.max(0, room))).slice(-LINK_TEXT);
+  };
   const pending: Node[] = [...link.childNodes].reverse();
-  for (let node = pending.pop(); node !== undefined && said.length < 2000; node = pending.pop()) {
-    if (node.nodeName === "#text") said += (node as DefaultTreeAdapterTypes.TextNode).value.slice(0, 2000);
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (node.nodeName === "#text") add(visibleText((node as DefaultTreeAdapterTypes.TextNode).value));
     else if ("childNodes" in node) {
-      if (BLOCKS.has(node.nodeName)) said += " ";
+      if (BLOCKS.has(node.nodeName)) add(" ");
       stack(pending, [...node.childNodes].reverse());
     }
   }
-  return said;
+  return start + end;
 }
 
 /**
