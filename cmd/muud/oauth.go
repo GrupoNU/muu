@@ -11,9 +11,15 @@ import (
 	"github.com/GrupoNU/muu/internal/oauth"
 )
 
+// oauthStore is what the sign-in needs of the store.
+type oauthStore interface {
+	jmaphttp.OAuthStore
+	jmaphttp.DomainDirectory
+}
+
 // buildOAuthConfig assembles the sign-in for native apps
 // (docs/specs/L2-device-sessions.md), or nil when it is off.
-func buildOAuthConfig(cfg config.OAuthConfig, st jmaphttp.OAuthStore, keyring *crypto.Keyring,
+func buildOAuthConfig(cfg config.OAuthConfig, st oauthStore, keyring *crypto.Keyring,
 	classifier *authn.Classifier, m *metrics.Metrics) (*jmaphttp.OAuthConfig, error) {
 	if !cfg.Enabled {
 		return nil, nil //nolint:nilnil // "off" is the default, non-error outcome
@@ -42,13 +48,20 @@ func buildOAuthConfig(cfg config.OAuthConfig, st jmaphttp.OAuthStore, keyring *c
 	if classifier != nil {
 		out.Classifier = classifier
 	}
+	if cfg.Discovery {
+		out.Discovery = &jmaphttp.DiscoveryConfig{Directory: st}
+	}
 	if m != nil {
 		out.Recorder = m
+		if out.Discovery != nil {
+			out.Discovery.Recorder = m
+		}
 	}
 	return out, nil
 }
 
 var (
-	_ jmaphttp.OAuthRecorder  = (*metrics.Metrics)(nil)
-	_ jmaphttp.SecretExaminer = (*authn.Classifier)(nil)
+	_ jmaphttp.OAuthRecorder     = (*metrics.Metrics)(nil)
+	_ jmaphttp.DiscoveryRecorder = (*metrics.Metrics)(nil)
+	_ jmaphttp.SecretExaminer    = (*authn.Classifier)(nil)
 )

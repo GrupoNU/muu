@@ -56,7 +56,7 @@
 1. **L2-jmap-server §2.2** dice caché con argon2id; el código usa HMAC-SHA256 (`authcache.go:20-39`). Vale el código.
 2. **Ciclo de credenciales §7** exige que "no aprovisionada" y "contraseña incorrecta" sean indistinguibles también en tiempo. Hoy no lo son en tiempo (H13) **ni en el presupuesto global** (H13). Se corrigen los dos (§5.5).
 3. **Contrato de cuentas §3.5** dice que el logout revoca los tokens "que acuñó" esa sesión; el código revoca todos los de la cuenta (`delegated.go:818`). Vale el código; §5.9 lo afina.
-4. **`hostbinding.go:33-35`** afirma que sin autenticar no se aprende qué dominio vive dónde. El plan pide un endpoint público por dominio (D-S3).
+4. **`hostbinding.go:33-35`** afirma que sin autenticar no se aprende qué dominio vive dónde. El plan pide un endpoint público por dominio (D-S3): existe desde S7 y el comentario lo dice.
 5. **Migración 0013** dice que una sesión nunca sobrevive a su casilla. La señal de borrado necesita una lápida (§5.14).
 6. **Plan M1** pide "access token corto"; el perfil que adopta exige ≥ 10 min y recomienda ≥ 1 h (A-S6).
 7. **Plan M1** estima L (2-4 semanas). Son unas 8-9 (§11).
@@ -591,27 +591,50 @@ Sesión `kind = device`, `authn = pairing`, con los dos avisos y el tope. `MUU_P
 
 ### 5.18 Descubrimiento
 
-**La app**, con `ana@example.com`, usa solo `example.com`:
+**La app**, con `ana@example.com`, usa solo `example.com`. Pregunta por todas las fuentes a la vez; cuál gana lo decide el orden de esta tabla, nunca cuál contestó primero.
 
-| Fuente | Confianza |
-|---|---|
-| PACC, si el dominio lo publica: `https://ua-auto-config.example.com/.well-known/user-agent-configuration.json`, validado contra el TXT `_ua-auto-config.example.com` | TLS bajo el dominio ⇒ autoritativa |
-| `https://example.com/.well-known/jmap` (RFC 8620 §2.2) | TLS del dominio ⇒ autoritativa |
-| SRV `_jmap._tcp.example.com` | DNS sin autenticar ⇒ autoritativa solo si el destino comparte dominio registrable; si no, confirmación explícita |
-| Adivinar `mail.` y `webmail.` | Último recurso, siempre con confirmación explícita |
+| # | Fuente | De quién es la palabra |
+|---|---|---|
+| 1 | `https://example.com/.well-known/jmap` (RFC 8620 §2.2), hasta tres redirects, cada uno mirado: https, puerto 443, un nombre (no una IP), el mismo path | **Del dominio**: lo prueba su certificado |
+| 2 | SRV `_jmap._tcp.example.com`, solo puerto 443, hasta tres destinos | De nadie que se pueda probar: DNS sin autenticar |
+| 3 | Adivinar `mail.` y después `webmail.` | De nadie |
 
-Para cada host candidato: (1) `GET https://H/oauth/discovery?domain=example.com`; (2) metadata sin seguir redirects (perfil §2.1), emisor = origen de `H`; (3) mostrar host y marca; (4) abrir el ingreso. Solo TLS válido.
+**Qué es prueba y qué se confirma.** Que una fuente nombre un host no alcanza, y que el host conteste `here` tampoco: cualquiera puede contestarlo. Un host es **del dominio** si es `example.com` o termina en `.example.com`, con certificado válido.
 
-`muud` **no sirve** el documento PACC (recortado: el borrador cambia y describe todo el correo del dominio, no solo Muu). La app sí lo **consulta** si un dominio lo publica.
+| Quién lo nombró | Host del dominio | Host de afuera |
+|---|---|---|
+| 1, con todos los redirects vistos | probado (`found`) | confirmar (`delegated`): lo dijo el dominio, pero la contraseña va a otro lado |
+| 1, si `fetch` siguió los redirects por su cuenta | probado | confirmar (`unverified`): pudo haber un tramo sin cifrar |
+| 2 | probado | confirmar (`unverified`), y **detrás de cualquier otro**, también de lo adivinado: quien falsifica DNS no puede poner lo suyo delante de un host del dominio |
+| 3 | confirmar (`guessed`) | — |
+| Un host que contestó `elsewhere` | como el que lo nombró | confirmar (`unverified`) |
 
-**El endpoint de confirmación** (`MUU_DISCOVERY=1`; 30/min por IP):
+**"Probado" no es "abrir solo".** Un dominio mal tipeado responde por sí mismo tan bien como el correcto y ningún control los distingue. La app muestra **siempre** el host y espera un toque; al confirmar, además, es una pregunta con el host adentro, sin "sí" por defecto y sin la marca, que la elige ese servidor.
+
+**Lo que la pantalla de la app debe cumplir (obligación de M5):**
+1. Mostrar **siempre** el host, también en `found`, y no abrir el ingreso sin un toque de la persona.
+2. `delegated` y `unverified` se ven **distintos** entre sí: en el primero lo dijo el dominio; en el segundo no lo dijo nadie que se pueda probar.
+3. En una confirmación **nunca** va la marca (nombre, logo ni colores): la elige el servidor que se está poniendo en duda.
+
+**Riesgos que quedan:**
+- **R-1. Subdominio abandonado.** Quien se queda con un nombre del dominio que apunta a un servicio dado de baja puede tener un certificado válido para él. Si además falsifica el DNS del teléfono, el SRV lo nombra y sale `found`. La app muestra el host; el remedio es del dueño del dominio: borrar los registros que no usa.
+- **R-2. El sitio web del dominio.** Quien lo maneja (una agencia, un hosting, quien lo haya tomado) contesta en `https://example.com/.well-known/jmap` y su palabra es la del dominio. A un host de afuera pide confirmación (`delegated`); en el propio dominio, o en un subdominio que también controle, sale `found`.
+- **R-3. Dominios cuyos subdominios son de otros** (universidades, proveedores que los reparten). "Termina en `.example.com`" no significa ahí "es de `example.com`": el dueño de un subdominio pasa por host del dominio si el DNS lo nombra o el sitio redirige a él. Sin la lista pública de sufijos no se reconocen, y tampoco los cubre a todos.
+
+Para cada host candidato: (1) `GET https://H/oauth/discovery?domain=example.com`: vale solo si repite el dominio y su `issuer` es el origen de `H`; un `elsewhere` se sigue **una** vez y el otro tiene que contestar `here`; (2) metadata sin seguir redirects (perfil §2.1), con emisor y endpoints en el origen de `H`; (3) mostrar el host; (4) abrir el ingreso. Solo TLS válido: un certificado inválido es un servidor que no contestó. Seis segundos por pedido, quince en total.
+
+**Resultados** (`packages/core/src/signin/discovery.ts`): `found`, `confirm` (con `reason`), `notServed` (hay un Muu en ese host y no atiende el dominio: es para su administrador), `none` (alguien contestó y no hay: "Tu empresa puede sumarse a Muu"), `unreachable` (no se pudo saber; con `host` si es ese servidor el que no contesta), `invalidAddress`, `cancelled`. Lo que la app no conozca se trata como "no".
+
+`muud` **no sirve** el documento PACC (recortado: el borrador cambia y describe todo el correo del dominio, no solo Muu). La app tampoco lo consulta todavía (§15, S7).
+
+**El endpoint de confirmación** (`MUU_DISCOVERY=1` y `MUU_OAUTH=1`; 30/min por dirección, IPv6 por su /64):
 ```json
 {"domain":"example.com","status":"here","issuer":"https://mail.example.com",
  "jmapSessionUrl":"https://mail.example.com/.well-known/jmap"}
 ```
 | `status` | Cuándo | Trae |
 |---|---|---|
-| `here` | Este host declara el dominio; o es genérico, nadie lo declara y hay al menos una cuenta de ese dominio | `issuer`, `jmapSessionUrl` |
+| `here` | Este host declara el dominio; o es genérico, nadie lo declara y hay al menos una cuenta de ese dominio, **en cualquier estado** (si no, suspender la única casilla de un dominio se notaría desde afuera) | `issuer`, `jmapSessionUrl` |
 | `elsewhere` | Exactamente otro host lo declara | `origin` |
 | `unknown` | Nadie lo atiende, o hay conflicto | nada |
 
@@ -708,7 +731,7 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 5. Ante `sessionRevoked` con `wipe: true`, sobre TLS válido del host del ingreso: borrar base local, claves y adjuntos de ese ingreso, y recién entonces decirlo.
 6. No mandar la parte local de la dirección al descubrimiento.
 7. Tratar todo código desconocido como `unknown`.
-8. Las consultas SRV y TXT necesitan un módulo nativo o DNS sobre HTTPS (que le revela el dominio a un tercero). M5 decide.
+8. La consulta SRV necesita un módulo nativo o DNS sobre HTTPS (que le revela el dominio a un tercero). Recomendado: un módulo propio chico sobre el resolver del sistema; opciones en `packages/core/README.md`. M5 decide.
 9. **Tras 90 días sin un contacto exitoso con el servidor, bloquear lo local de ese ingreso hasta volver a ingresar.** Cubre al teléfono que estuvo apagado más que la lápida.
 10. Mostrar `muu_login` antes de guardar una cuenta agregada por QR (§5.17).
 
@@ -1059,6 +1082,7 @@ Ordenadas para que **una app ingrese de verdad lo antes posible**. "Mutación" =
 - **Mutaciones:** filtrar por id sin filtrar por ingreso ⇒ `TestCannotRevokeAnotherLoginsDevice` · honrar `wipe` desde un teléfono ⇒ `TestPhoneCannotWipeOtherDevices` · crear la sesión sin `notice_state = pending` ⇒ `TestNewDeviceMailNoticeIsTransactional` · encolar `device.added` dentro de la transacción ⇒ `TestNoticeSinkFailureDoesNotBlockSignIn`.
 
 **S7 — Descubrimiento.** Las tres respuestas con y sin vínculos, con conflicto y en host genérico; `@` ⇒ 400; apagado ⇒ 404; `print-dns` con salida exacta y error sin vínculo.
+- En la app: qué es prueba y qué se confirma (tabla de §5.18); redirects acotados y mirados; el mismo ganador en cualquier orden de llegada; plazos; "no hay" distinto de "no se pudo saber".
 - **Mutaciones:** `here` donde otro host declara el dominio ⇒ `TestDiscoveryRespectsBinding` · aceptar una dirección ⇒ `TestDiscoveryRefusesMailboxes`.
 
 **S8 — Gate.** Suite de conformidad citada cláusula por cláusula **solo para el perfil -08 y RFC 9449**, con cada `skip` y cada desviación (§2.2-9, §2.2-11) nombrados; el resto de los RFC queda cubierto por los criterios de S2-S4. `-race` limpio, lint 0. Segunda auditoría independiente. Hito de cierre en dispositivo real. Runbook `docs/runbooks/device-session-live-check.md`.
@@ -1280,5 +1304,19 @@ Encontrado al rehacer el diseño para la v2:
 | Queda para S6 | `notice_state = pending` ya nace en la transacción, y nadie lo atiende: S6 no tiene que avisar de sesiones ya terminadas | §5.16 |
 
 La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4.2, §4.3, §5, §6.1, §7.1, §7.2, §8, §8.2, §9, §10, §11.1 a §11.3; 7636 §4.1, §4.5 y §4.6; 6749 §4.1.3, §5.1 y §5.2; el perfil -08 §5.5, §6 y §7.
+
+### Construir S7
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| "Comparte dominio registrable" (SRV) | Hace falta la lista pública de sufijos, que es una dependencia y se desactualiza; sin ella, `ejemplo.com.ar` y `otro.com.ar` parecen lo mismo. Vale solo el propio dominio o uno por debajo. Más estricto: `@ventas.example.com` con destino `mail.example.com` pide confirmación | §5.18 |
+| `.well-known` del dominio "autoritativa" | Si lleva a un host de **afuera** del dominio, también se confirma. Es lo que tienen los clientes de un proveedor, y lo que haría un dominio malicioso | §5.18 |
+| Un DNS falsificado contra lo adivinado | Un host de afuera nombrado solo por DNS va detrás de `mail.` y `webmail.` | §5.18 |
+| `elsewhere` | No lleva la confianza fuera del dominio, y se sigue una sola vez | §5.18 |
+| PACC | No se consulta: el borrador cambia, pide un TXT y SHA-256 (que el motor del teléfono no trae), y ninguna instalación de Muu lo publica. Entra como una fuente más cuando haga falta | §5.18 |
+| `MUU_DISCOVERY` sin `MUU_OAUTH` | No contesta: `here` promete un ingreso de app que no existe | §9 |
+| `print-dns` | En inglés como todo `muuctl`; sin el redirect cuando el host es el propio dominio; si dos hosts lo declaran, error que los nombra | §5.18 |
+| Dominios con letras no ASCII | Se rechazan, igual que en el servidor: van en su forma `xn--` | §5.18 |
+| "Certificado inválido" como error con nombre (plan M5) | JavaScript no lo distingue de un servidor caído: sale como `unreachable`. Lo tiene que informar el `fetch` de la app | §5.18 |
 
 **Citas comprobadas al construir S2** (texto vivo, 2026-12-23): el perfil -08, §1 a §6.1, §9 y §10.1; RFC 6749 §3.1 y §4.1.2, 7591 §3.2, 7636 §4, 8252 §7.1 y §7.3, 8414 §3.2, 8707 §2 (`invalid_target`), 9207 §2, 9449 §5.2, §7.1 y §10, 9700 §4.11.2, §4.12 y §4.16, 9728 §3 y §5.1, 3986 §3.1; CSP3 §2.3.1; Fetch, encabezado `Origin`. **V-2 en parte:** Chromium (build 1234 de Playwright) acepta un esquema privado en `form-action` y sigue el `303` hasta pedir la app. Faltan Safari, `ASWebAuthenticationSession`, Auth Tab y Samsung Internet.

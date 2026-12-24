@@ -213,6 +213,11 @@ it. Your Mailcow is never modified.
   for development), `muu_oauth_authorize_total{result}`,
   `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
   the audit action `session.create`.
+- **Apps find the server from a mail address.** `GET /oauth/discovery?domain=`
+  says whether a mail domain signs in at a host, at another one, or neither; it
+  takes no mailbox. On with `MUU_OAUTH`, off with `MUU_DISCOVERY=0`.
+  `muuctl discovery print-dns <domain>` prints the DNS record and the redirect to
+  publish. New metric: `muu_discovery_total{status}`.
 - **An edge of your own needs three changes**, best made before the feature is
   turned on: send `/oauth/*` and `/.well-known/oauth-*` to muud, set
   `Referrer-Policy` only when the response has none (`?Referrer-Policy`), and

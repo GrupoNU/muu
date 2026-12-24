@@ -140,6 +140,10 @@ type OAuthConfig struct {
 	// Development only.
 	AllowHTTP bool
 
+	// Discovery answers whether a domain signs in at a host (discovery.go). Nil
+	// means it does not (MUU_DISCOVERY=0).
+	Discovery *DiscoveryConfig
+
 	// Recorder is optional.
 	Recorder OAuthRecorder
 
@@ -156,6 +160,8 @@ type oauthAPI struct {
 	allowHTTP    bool
 	registration *ipRateLimiter
 	pages        *ipRateLimiter
+	discoveries  *ipRateLimiter
+	discovery    *DiscoveryConfig
 	signin       *appSignin
 	brands       signinBrands
 	recorder     OAuthRecorder
@@ -236,6 +242,8 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 		allowHTTP:    c.AllowHTTP,
 		registration: newIPRateLimiter(registrationsPerMinute, time.Minute, now),
 		pages:        newIPRateLimiter(pagesPerMinute, time.Minute, now),
+		discoveries:  newIPRateLimiter(discoveriesPerMinute, time.Minute, now),
+		discovery:    c.Discovery,
 		signin:       newAppSignin(c, auth, now),
 		recorder:     c.Recorder,
 		branding:     brands,
@@ -288,7 +296,8 @@ func (o *oauthAPI) logConfiguration(c *OAuthConfig) {
 		}
 	}
 	slices.Sort(issuers)
-	attrs := []any{"issuers", strings.Join(issuers, ","), "classifier", c.Classifier != nil}
+	attrs := []any{"issuers", strings.Join(issuers, ","), "classifier", c.Classifier != nil,
+		"discovery", c.Discovery != nil}
 	switch {
 	case len(issuers) == 0:
 		o.log.Warn("oauth: on, but no host is an issuer, so no app can sign in",
@@ -343,7 +352,11 @@ func isOAuthPath(path string) bool {
 }
 
 func (s *Server) handleOAuthServerMetadata(w http.ResponseWriter, _ *http.Request, issuer string) {
-	writeOAuthMetadata(w, oauth.NewServerMetadata(issuer))
+	doc := oauth.NewServerMetadata(issuer)
+	if s.oauth.discovery != nil {
+		doc.DiscoveryEndpoint = issuer + oauth.PathDiscovery
+	}
+	writeOAuthMetadata(w, doc)
 }
 
 func (s *Server) handleOAuthResourceMetadata(w http.ResponseWriter, r *http.Request, issuer string) {
