@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -403,7 +402,7 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 		return a.admit(r.Context(), w, userKey, g)
 	}
 
-	acct, valid, granted, err := a.validateCoalesced(r.Context(), clientIP(r), userKey, user, pass)
+	acct, valid, granted, err := a.validateCoalesced(r.Context(), clientNetwork(r), userKey, user, pass)
 	var throttled *throttledError
 	switch {
 	case errors.As(err, &throttled):
@@ -714,16 +713,10 @@ func (a *Authenticator) rememberAddress(ctx context.Context, accountID int64, ip
 }
 
 // addressMAC is an address as it is kept: hashed under a key, because all of
-// IPv4 can be tried against a plain hash. An IPv6 one counts by its /64, which
-// is what a household or a phone has.
+// IPv4 can be tried against a plain hash.
 func (a *Authenticator) addressMAC(ip string) []byte {
-	if addr, err := netip.ParseAddr(ip); err == nil && addr.Is6() {
-		if p, err := addr.WithZone("").Prefix(64); err == nil {
-			ip = p.String()
-		}
-	}
 	m := hmac.New(sha256.New, a.addressKey)
-	m.Write([]byte(ip))
+	m.Write([]byte(networkOf(ip)))
 	return m.Sum(nil)
 }
 

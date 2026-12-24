@@ -99,7 +99,7 @@ type signinPage struct {
 // handleAuthorizePage serves GET /oauth/authorize.
 func (s *Server) handleAuthorizePage(w http.ResponseWriter, r *http.Request, issuer string) {
 	page := s.newSigninPage(r)
-	if ok, wait := s.oauth.pages.take(clientIP(r)); !ok {
+	if ok, wait := s.oauth.pages.take(clientNetwork(r)); !ok {
 		s.oauth.count(OAuthResultRateLimited)
 		page.RetryAfter = wait
 		s.writeSigninPage(w, page.tell(signinRateLimited))
@@ -198,7 +198,7 @@ func (s *Server) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request, i
 
 	host := resolveBrandingHost(r.Host)
 	out := s.oauth.signin.try(r.Context(), signinAttempt{
-		host: host, ip: clientIP(r), address: form.Get("username"), password: form.Get("password"),
+		host: host, ip: clientNetwork(r), address: form.Get("username"), password: form.Get("password"),
 		binding: s.branding.hostBinding(),
 	})
 	target := ""

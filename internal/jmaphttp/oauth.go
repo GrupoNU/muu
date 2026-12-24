@@ -304,7 +304,7 @@ func writeOAuthMetadata(w http.ResponseWriter, doc any) {
 
 // handleOAuthRegister serves POST /oauth/register (RFC 7591 §3, profile §4).
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request, _ string) {
-	if ok, wait := s.oauth.registration.take(clientIP(r)); !ok {
+	if ok, wait := s.oauth.registration.take(clientNetwork(r)); !ok {
 		w.Header().Set("Retry-After", retryAfter(wait))
 		writeOAuthError(w, http.StatusTooManyRequests, "rate_limited", "rate_limited", "too many registrations; retry later")
 		return
