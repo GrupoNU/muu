@@ -179,8 +179,10 @@ func TestWipeOrderedAfterTheEnd(t *testing.T) {
 	if order(other.ID) {
 		t.Error("ordered by another mailbox")
 	}
-	if !order(acct.ID) || !order(acct.ID) {
-		t.Error("the order was not taken")
+	for range 2 { // giving it twice is no error
+		if !order(acct.ID) {
+			t.Error("the order was not taken")
+		}
 	}
 	if _, reason, wipe, _ := tombstone(t, s, sess.ID); reason != session.ReasonPasswordChanged || !wipe {
 		t.Errorf("%q %t", reason, wipe)

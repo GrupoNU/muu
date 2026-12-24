@@ -362,6 +362,7 @@ func TestDevicesOnlyWhereAppsSignIn(t *testing.T) {
 		}
 		r := httptest.NewRequest(rt.method, strings.Replace(rt.pattern, "{id}", "dv_x", 1), nil)
 		r.Host = "webmail.example.test"
+		r.Header.Set("Content-Type", "application/json")
 		r.SetBasicAuth(oaAna, oaRight)
 		if w := fx.do(r); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), wrongHostCode) {
 			t.Errorf("%s on the wrong host: %d %s", rt.pattern, w.Code, w.Body)

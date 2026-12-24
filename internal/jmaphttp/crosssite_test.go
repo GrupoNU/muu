@@ -36,8 +36,8 @@ func TestEveryWriteDeclaresItsBody(t *testing.T) {
 		"DELETE " + PathBrandingAdminAsset: bodyNone,
 		"POST " + PathBrandingAdminReset:   bodyNone,
 		"GET " + PathDevices:               bodyNone,
-		"POST " + PathDeviceRevoke:         bodyNone,
-		"POST " + PathDevicesOthers:        bodyNone,
+		"POST " + PathDeviceRevoke:         bodyJSON,
+		"POST " + PathDevicesOthers:        bodyJSON,
 	}
 	s, _, _, _ := newTestServer(t, nil)
 	got := map[string]bodyKind{}
@@ -120,8 +120,8 @@ func TestJSONRoutesAskForTheType(t *testing.T) {
 	t.Parallel()
 	s, _, _, _ := newTestServer(t, nil)
 	for name, rt := range guardedRoutes(s) {
-		if rt.body != bodyJSON && rt.body != bodyJSONOwn {
-			continue
+		if (rt.body != bodyJSON && rt.body != bodyJSONOwn) || isOAuthPath(rt.pattern) {
+			continue // the last ones, in devices_test.go
 		}
 		for _, contentType := range []string{"text/plain", "application/x-www-form-urlencoded", ""} {
 			if status, _ := ask(s, rt, map[string]string{"Content-Type": contentType}); status != http.StatusUnsupportedMediaType {

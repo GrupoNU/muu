@@ -204,8 +204,8 @@ func (s *Server) routes() []route {
 		// The person's own devices (devices.go). Behind the mailbox authenticator;
 		// the handlers ask for the devices scope when it is about another one.
 		{method: http.MethodGet, pattern: PathDevices, handler: s.handleDevices, scope: session.ScopeMail, sameOrigin: true},
-		{method: http.MethodPost, pattern: PathDeviceRevoke, handler: s.handleDeviceRevoke, scope: session.ScopeMail, sameOrigin: true},
-		{method: http.MethodPost, pattern: PathDevicesOthers, handler: s.handleDevicesRevokeOthers, scope: session.ScopeMail, sameOrigin: true},
+		{method: http.MethodPost, pattern: PathDeviceRevoke, handler: s.handleDeviceRevoke, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
+		{method: http.MethodPost, pattern: PathDevicesOthers, handler: s.handleDevicesRevokeOthers, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
 	}
 }
 
@@ -292,10 +292,13 @@ func (s *Server) Handler() http.Handler {
 //
 // And before either, that no other site sent it (crosssite.go).
 func (s *Server) mailboxRoute(rt route) http.HandlerFunc {
+	h := s.guardSite(rt, s.authenticatedRoute(rt))
 	if isOAuthPath(rt.pattern) {
-		return s.authenticatedRoute(rt) // devices.go has its own check
+		// Before anything else: where nobody signs in from an app the route does not
+		// exist, and must not ask for a password either.
+		return s.oauthRoute(func(w http.ResponseWriter, r *http.Request, _ string) { h(w, r) })
 	}
-	return s.guardSite(rt, s.authenticatedRoute(rt))
+	return h
 }
 
 func (s *Server) authenticatedRoute(rt route) http.HandlerFunc {
@@ -305,10 +308,6 @@ func (s *Server) authenticatedRoute(rt route) http.HandlerFunc {
 		return s.requireAuthOrToken(rt.tokenScope, h)
 	case rt.pattern == PathWellKnown:
 		return s.resourceChallenge(s.requireAuth(h))
-	case isOAuthPath(rt.pattern):
-		// Before the authenticator: where nobody signs in from an app the route
-		// must not ask for a password either.
-		return s.deviceRoute(s.requireAuth(h))
 	}
 	return s.requireAuth(h)
 }
