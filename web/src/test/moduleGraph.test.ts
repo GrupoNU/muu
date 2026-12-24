@@ -32,10 +32,10 @@ import { fileURLToPath } from "node:url";
  * # The shared package
  *
  * The same rule covers `packages/core`, whose modules appear in the graph as
- * `@muu/core/<path>`: a module there that the web app does not reach is dead
- * until the mobile app exists, and moving code out of `src/` must not be a way
- * out of this guard. When `mobile/` arrives, its entry point joins the list
- * below.
+ * `@muu/core/<path>`: a module there that neither client reaches is dead, and
+ * moving code out of `src/` must not be a way out of this guard. The phone app
+ * counts as a client: whatever `mobile/src` imports from the package directly
+ * is an entry point too.
  *
  * # Why a text scan rather than a bundler
  *
@@ -56,6 +56,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const srcRoot = resolve(here, "..");
 const coreRoot = resolve(here, "../../../packages/core/src");
+const mobileRoot = resolve(here, "../../../mobile/src");
 const CORE = "@muu/core/";
 
 /** The file behind a module id. */
@@ -112,12 +113,17 @@ const NOT_APP_CODE = [
    */
   "@muu/core/testing/delegatedFetch.ts",
   /*
-   * M1's discovery: how the phone app finds the server of a mail address. The
-   * web app is already at its server and must never import it. A third kind, and
-   * a temporary one: it leaves this list when `mobile/` and its entry point
-   * arrive (see "The shared package" above).
+   * Signing in from the phone app: finding the server of a mail address, and
+   * the session bound to a key of the phone's. The web app is already at its
+   * server and must never import any of it.
    */
   "@muu/core/signin/discovery.ts",
+  "@muu/core/signin/proof.ts",
+  "@muu/core/signin/authorization.ts",
+  "@muu/core/signin/deviceFetch.ts",
+  // The server's side of that, for the tests of both.
+  "@muu/core/testing/fakeMuu.ts",
+  "@muu/core/testing/softwareKey.ts",
 ];
 
 /** Extensions a bare specifier may resolve to, in the order Vite tries them. */
@@ -191,14 +197,27 @@ function reachableFrom(roots: readonly string[], all: Set<string>): Set<string> 
   return seen;
 }
 
+/** The @muu/core modules the phone app's own code imports, tests left out. */
+function usedByPhone(all: Set<string>): string[] {
+  return listModules(mobileRoot)
+    .filter((path) => !isTestFile(path))
+    .flatMap((path) => [
+      ...readFileSync(join(mobileRoot, path), "utf8").matchAll(/["'](@muu\/core\/[^"']+)["']/g),
+    ])
+    .map((match) => resolveSpecifier("", match[1] ?? "", all))
+    .filter((id) => id !== undefined);
+}
+
 describe("the module graph", () => {
   const modules = [...listModules(srcRoot), ...listModules(coreRoot, CORE)];
   const all = new Set(modules);
+  const phone = usedByPhone(all);
 
   it("has the entry points it claims to have", () => {
     // A typo in ENTRY_POINTS would silently make everything unreachable and
     // turn the real test below into noise.
     for (const entry of ENTRY_POINTS) expect(all.has(entry)).toBe(true);
+    expect(phone).toContain("@muu/core/i18n/mobileStrings.ts");
   });
 
   it("contains no module that only its own tests import", () => {
@@ -208,7 +227,7 @@ describe("the module graph", () => {
      * file lands in `testOnly` rather than in `reachable` — which is exactly
      * the AppShell/ThemeToggle situation.
      */
-    const reachable = reachableFrom(ENTRY_POINTS, all);
+    const reachable = reachableFrom([...ENTRY_POINTS, ...phone], all);
 
     const orphans = modules.filter((id) => {
       if (isTestFile(id)) return false;

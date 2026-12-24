@@ -1,0 +1,37 @@
+import { render } from "@testing-library/react-native";
+import type { ReactElement } from "react";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+
+import type { SignIns } from "../accounts/signIns";
+import { demoConnections } from "../demo/connections";
+import { MailProvider } from "../mail/MailProvider";
+import { MailStore } from "../state/mailStore";
+
+/** A store already open on the invented mail, with a few older messages. */
+export async function openStore(olderCount = 3): Promise<MailStore> {
+  const store = new MailStore();
+  await store.start(demoConnections(Date.now(), olderCount));
+  return store;
+}
+
+/** Renders inside everything the real root layout provides. */
+export function renderWith(
+  store: MailStore | undefined,
+  element: ReactElement,
+  signIns?: SignIns,
+): ReturnType<typeof render> {
+  return render(
+    <SafeAreaProvider
+      initialMetrics={{
+        frame: { x: 0, y: 0, width: 412, height: 892 },
+        insets: { top: 48, right: 0, bottom: 24, left: 0 },
+      }}
+    >
+      <GestureHandlerRootView>
+        <MailProvider {...(store && { store })} {...(signIns && { signIns })}>
+            {element}</MailProvider>
+      </GestureHandlerRootView>
+    </SafeAreaProvider>,
+  );
+}

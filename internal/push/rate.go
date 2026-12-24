@@ -54,6 +54,10 @@ func (w *window) recent(key string, now time.Time) []time.Time {
 	for len(hits) > 0 && !hits[0].After(now.Add(-w.span)) {
 		hits = hits[1:]
 	}
+	// Nor what a clock that was ahead left in the future.
+	for len(hits) > 0 && hits[len(hits)-1].After(now.Add(w.span)) {
+		hits = hits[:len(hits)-1]
+	}
 	if len(hits) == 0 {
 		delete(w.hits, key)
 		return nil

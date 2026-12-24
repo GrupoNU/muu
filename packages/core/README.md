@@ -17,7 +17,7 @@ The package is private and is not published to npm.
 | `branding/` | The brand document and the palette derived from its colour, with the WCAG AA guarantee |
 | `i18n/` | The Spanish and English tables, and `createTranslation` |
 | `keyboard/` | The shortcut table and its resolver |
-| `signin/` | Finding the Muu of a mail address (`discovery.ts`). For the mobile app; the web app does not use it |
+| `signin/` | For the mobile app; the web app uses none of it. Finding the Muu of a mail address (`discovery.ts`), signing in at it (`authorization.ts`), the proof each request carries (`proof.ts`) and the `fetch` of a signed-in phone (`deviceFetch.ts`) |
 | `storage.ts` | The two-method store a client provides |
 | `testing/` | Fixtures shared by both clients' tests. Not part of the package's code |
 
@@ -69,6 +69,8 @@ Some modules take what they need as an argument:
 | `PushOptions.eventSourceImpl` (`mail/push.ts`) | The JMAP event stream | `EventSource` |
 | `JmapClientOptions.baseUrl`, `fetchImpl` | Requests | Same origin, the global `fetch` |
 | `DiscoveryOptions` (`signin/discovery.ts`) | `fetchImpl`, `resolveSrv`, `isOnline` | Not used |
+| `DeviceKey`, `DeviceCrypto` (`signin/proof.ts`) | A P-256 key that cannot be read, SHA-256 and random bytes | Not used |
+| `TokenSource` (`signin/deviceFetch.ts`) | The access token, and how to renew it | Not used |
 
 A phone holds several accounts. Give each its own `KeyValueStore`: the keys in
 this package are constants.

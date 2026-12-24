@@ -216,6 +216,7 @@ type rig struct {
 	uid       int64
 	recorder  recorder
 	passSize  int // of the next deliveries; 0 is one
+	inDoubt   bool
 }
 
 // recorder is a Recorder that remembers each call as its words.
@@ -280,10 +281,11 @@ func (r *rig) service(change ...func(*Options)) *Service {
 		Store: r.st, Keyring: r.keyring, Sessions: r.directory, Mail: adapter,
 		Allow: allow, Content: ContentSummary, AlertTTL: 48 * time.Hour, SilentTTL: 24 * time.Hour, SilentInterval: 5 * time.Minute, CatchUpMaxAge: 24 * time.Hour, FreshWindow: 10 * time.Minute, BulkThreshold: 20,
 		SendTimeout: 5 * time.Second, DeadAfter: 720 * time.Hour, Workers: 4, MaxPerAccount: 40,
-		Logger:   slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Recorder: &r.recorder,
-		Now:      r.clock.now,
-		lookup:   thisMachine,
+		Logger:        slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Recorder:      &r.recorder,
+		Now:           r.clock.now,
+		ClockDoubtful: func() bool { return r.inDoubt },
+		lookup:        thisMachine,
 	}
 	for _, f := range change {
 		f(&opts)

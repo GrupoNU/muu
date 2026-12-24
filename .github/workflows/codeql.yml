@@ -82,6 +82,7 @@ jobs:
               - vendor
               - web/node_modules
               - packages/core/node_modules
+              - mobile/node_modules
               - testdata
               - spikes
 

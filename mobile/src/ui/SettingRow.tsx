@@ -1,0 +1,92 @@
+import type { ReactNode } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
+
+import { useTheme } from "../theme/ThemeProvider";
+import type { Colors } from "../theme/tokens";
+import { Icon } from "./Icon";
+import type { IconName } from "./iconPaths";
+import { Text } from "./Text";
+
+export interface SettingRowProps {
+  readonly icon: IconName;
+  readonly iconColor?: keyof Colors;
+  readonly title: string;
+  readonly body?: string;
+  readonly value?: string;
+  /** At the end: an arrow, a switch. */
+  readonly end?: ReactNode;
+  readonly first?: boolean;
+  /** Without it, the row only informs. */
+  readonly onPress?: (() => void) | undefined;
+  readonly role?: "button" | "link";
+  readonly hint?: string;
+}
+
+export function SettingRow({
+  icon,
+  iconColor = "muted",
+  title,
+  body,
+  value,
+  end,
+  first = false,
+  onPress,
+  role = "button",
+  hint,
+}: SettingRowProps) {
+  const { colors } = useTheme();
+  const content = (
+    <>
+      <Icon name={icon} color={iconColor} />
+      <View style={[styles.main, { borderTopColor: first ? "transparent" : colors.line }]}>
+        <View style={styles.words}>
+          <Text color="strong">{title}</Text>
+          {body !== undefined && (
+            <Text size="note" color="muted">
+              {body}
+            </Text>
+          )}
+        </View>
+        {value !== undefined && (
+          <Text size="message" color="muted">
+            {value}
+          </Text>
+        )}
+        {end}
+      </View>
+    </>
+  );
+  if (onPress === undefined) {
+    return (
+      <View accessible={end === undefined} style={styles.row}>
+        {content}
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole={role}
+      accessibilityHint={hint}
+      android_ripple={{ color: colors.line }}
+      onPress={onPress}
+      style={styles.row}
+    >
+      {content}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: 18 },
+  main: {
+    flex: 1,
+    minHeight: 52,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 10,
+    paddingRight: 16,
+    borderTopWidth: 1,
+  },
+  words: { flex: 1 },
+});

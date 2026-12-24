@@ -6,6 +6,8 @@
 #   store        migrations apply and the mandated PostgreSQL settings are ACTIVE
 #   conformance  the JMAP server answers RFC 8620/8621 as specified
 #   web          the PWA typechecks, lints, tests and builds (L2-pwa epic P1)
+#   mobile       the phone app typechecks, lints, tests, bundles, and generates
+#                its native projects
 #   govulncheck  no known Go vulnerability is REACHABLE from our code
 #   web-audit    no high/critical advisory in what the PWA ships
 #   vendor       vendor/ is exactly what go.sum plus the patch set produce
@@ -182,7 +184,7 @@ jobs:
           MUU_TEST_DATABASE_URL: postgres://muu:muu@localhost:5432/muu?sslmode=disable
         # -p 1: blob's global GC sweep collides with concurrent packages
         # sharing the one service-container database.
-        run: go test -race -count=1 -p 1 -v ./internal/store/... ./internal/blob/... ./internal/sync/... ./internal/push/... ./cmd/muud/...
+        run: go test -race -count=1 -p 1 -v ./internal/store/... ./internal/blob/... ./internal/sync/... ./internal/push/... ./cmd/muud/... ./cmd/muuctl/...
 
       # The sign-in of an app, end to end, against the same database.
       - name: app sign-in, end to end
@@ -347,6 +349,52 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  mobile:
+    name: Phone app typecheck, lint, test, bundle
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+
+    # No native build: compiling the Android project takes the better part of an
+    # hour here and iOS needs a Mac. What runs instead is everything that breaks
+    # one from our side: both bundles, and both native projects generated from
+    # app.config.ts. The signed builds belong to the release pipeline (M13).
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Tests
+        run: npm run test
+
+      # Bundles for Android and iOS on the way, and fails on a dependency whose
+      # licence cannot go into an AGPL-3.0 app.
+      - name: Bundles and licences
+        run: npm run licenses:check
+
+      - name: Generate the native projects
+        run: npx expo prebuild --no-install
 
   govulncheck:
     name: Go vulnerability scan (govulncheck)

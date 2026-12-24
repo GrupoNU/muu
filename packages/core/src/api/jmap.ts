@@ -305,7 +305,7 @@ export interface JmapClientOptions {
  * makes "which credential is this request using" answerable by construction.
  */
 export class JmapClient {
-  private readonly authorization: string;
+  private readonly authorization: string | undefined;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly pauseImpl: Pause;
@@ -314,8 +314,12 @@ export class JmapClient {
   private readonly onAppPasswordRefused: ((error: ApiError) => void) | undefined;
   private session: JmapSession | undefined;
 
-  constructor(credentials: AuthCredential, options: JmapClientOptions = {}) {
-    this.authorization = authorizationHeader(credentials);
+  /**
+   * Without credentials, `fetchImpl` authenticates each request by itself: a
+   * phone signs them one by one (signin/deviceFetch.ts).
+   */
+  constructor(credentials: AuthCredential | undefined, options: JmapClientOptions = {}) {
+    this.authorization = credentials === undefined ? undefined : authorizationHeader(credentials);
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.pauseImpl = options.pauseImpl ?? pause;
@@ -565,7 +569,7 @@ export class JmapClient {
         signal: signal ?? null,
         headers: {
           ...(init.headers as Record<string, string> | undefined),
-          Authorization: this.authorization,
+          ...(this.authorization === undefined ? {} : { Authorization: this.authorization }),
           Accept: "application/json",
         },
         // The Authorization header is sent explicitly, so the browser must not

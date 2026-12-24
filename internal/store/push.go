@@ -392,6 +392,33 @@ func (s *Store) DetachPushAccount(ctx context.Context, subscriptionID, accountID
 	return nil
 }
 
+// HealPushClocks undoes what a clock that was ahead left in the future: a wait
+// until later than latest, a first word or an arrival later than now. Without it
+// a phone would hear nothing until that day came.
+func (s *Store) HealPushClocks(ctx context.Context, now, latest time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE push_subscriptions
+		   SET next_visible_at = CASE WHEN next_visible_at <= $2 THEN next_visible_at END,
+		       next_silent_at = CASE WHEN next_silent_at <= $2 THEN next_silent_at END,
+		       lease_until = CASE WHEN lease_until <= $2 THEN lease_until END,
+		       visible_budget_at = CASE WHEN visible_budget_at <= $2 THEN visible_budget_at END,
+		       count_dirty_at = LEAST(count_dirty_at, $1),
+		       not_found_at = CASE WHEN not_found_at <= $1 THEN not_found_at END
+		 WHERE GREATEST(next_visible_at, next_silent_at, lease_until, visible_budget_at) > $2
+		    OR GREATEST(count_dirty_at, not_found_at) > $1::timestamptz + interval '1 hour'`, now, latest); err != nil {
+		return fmt.Errorf("healing the clocks of push subscriptions: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		WITH acc AS (SELECT id FROM accounts WHERE id IN (
+		                    SELECT account_id FROM push_pending WHERE not_before > $2 OR created_at > $1::timestamptz + interval '1 hour')
+		               ORDER BY id FOR KEY SHARE SKIP LOCKED)
+		UPDATE push_pending q SET not_before = CASE WHEN not_before <= $2 THEN not_before END, created_at = LEAST(created_at, $1)
+		  FROM acc WHERE q.account_id = acc.id AND (not_before > $2 OR created_at > $1::timestamptz + interval '1 hour')`, now, latest); err != nil {
+		return fmt.Errorf("healing the clocks of queued notifications: %w", err)
+	}
+	return nil
+}
+
 // SweepPush deletes what has run its course: subscriptions nobody verified by
 // pendingBefore, subscriptions past the expiry their client set, queued mail
 // received before queuedBefore, and the memory of notifications older than

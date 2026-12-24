@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/blob"
+	"github.com/GrupoNU/muu/internal/clockguard"
 	"github.com/GrupoNU/muu/internal/config"
 	"github.com/GrupoNU/muu/internal/crypto"
 	"github.com/GrupoNU/muu/internal/jmap"
@@ -25,6 +26,7 @@ import (
 // the daemon did before push existed.
 
 type pushComponents struct {
+	clock *clockguard.Guard
 	store *store.Store
 	svc   *push.Service
 }
@@ -70,7 +72,12 @@ func buildPush(ctx context.Context, cfg config.Config, allow push.Allowlist, key
 	if err != nil {
 		return nil, fmt.Errorf("opening store for push: %w", err)
 	}
-	comp := &pushComponents{store: st}
+	lastTrace, err := st.ClockTrace(ctx)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	comp := &pushComponents{store: st, clock: clockguard.New(lastTrace, logger)}
 	blobs, err := blob.New(blob.Config{Root: cfg.Sync.BlobRoot, Pool: st.Pool()})
 	if err != nil {
 		st.Close()
@@ -92,6 +99,7 @@ func buildPush(ctx context.Context, cfg config.Config, allow push.Allowlist, key
 		// Each device may have a subscription and, while it renews it, another.
 		MaxPerAccount: 2 * cfg.JMAP.OAuth.DevicesPerAccount,
 		Logger:        logger,
+		ClockDoubtful: comp.clock.Doubtful,
 	}
 	var measured *metrics.Push
 	if m != nil {
@@ -145,6 +153,14 @@ func pushSources(svc *push.Service, st *store.Store, logger *slog.Logger) metric
 		Paused:  svc.Paused,
 		Sunsets: svc.Sunsets,
 	}
+}
+
+// clockGuard is the one push watches the clock with, or nil: one doubts for all.
+func (c *pushComponents) clockGuard() *clockguard.Guard {
+	if c == nil {
+		return nil
+	}
+	return c.clock
 }
 
 // arrivals is who the sync engine tells about new mail. Never a typed nil: nil
