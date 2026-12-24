@@ -191,8 +191,8 @@ describe("other refusals", () => {
     expect(events.onOver).not.toHaveBeenCalled();
   });
 
-  it("a server that never stops asking for a nonce is not asked forever", async () => {
-    const again = (): Response => Response.json({ code: "dpopNonce" }, { status: 401 });
+  it.each(["dpopNonce", "dpopInvalid"])("a server that keeps saying %s is not asked forever", async (code) => {
+    const again = (): Response => Response.json({ code }, { status: 401 });
     for (let i = 0; i < 5; i += 1) muu.interrupt.push({ path: "/jmap/x", answer: again });
     await expect(get()).rejects.toMatchObject({ kind: "server-error" });
     expect(muu.log).toHaveLength(2);

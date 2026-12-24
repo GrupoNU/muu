@@ -1,5 +1,5 @@
 /**
- * The requests of a signed-in phone (docs/specs/L2-device-sessions.md §5.9): the
+ * The requests of a signed-in phone (docs/specs/app-sign-in-contract.md): the
  * access token, and a proof signed for that request alone.
  *
  * It is a `fetch`, so everything above it, the JMAP client included, stays as
@@ -80,7 +80,8 @@ export function deviceFetch(options: DeviceFetchOptions): typeof fetch {
     const method = init.method ?? "GET";
     let token = await tokens.current();
     let renewed = false;
-    let repeated = false;
+    // A nonce asked for, or a proof not taken: each gets one more try.
+    const repeated = new Set<string>();
     for (;;) {
       const proof = await createProof(key, crypto, { method, url, nonce, accessToken: token, now: now() });
       const response = await fetchImpl(url, {
@@ -112,11 +113,13 @@ export function deviceFetch(options: DeviceFetchOptions): typeof fetch {
       }
       switch (code) {
         case "dpopNonce":
-          if (!repeated) {
-            repeated = true;
+        case "dpopInvalid":
+          if (!repeated.has(code)) {
+            repeated.add(code);
             continue;
           }
-          throw new ApiError("server-error", "The server keeps asking for a nonce.", { status });
+          // The proof, not the token: nothing the person can sign in out of.
+          throw new ApiError("server-error", `The server does not take the proof: ${code}`, { status });
         case "sessionRevoked":
           throw over({
             reason: typeof said.reason === "string" ? said.reason : "unknown",
@@ -125,16 +128,13 @@ export function deviceFetch(options: DeviceFetchOptions): typeof fetch {
         case "clockSkew":
           options.onClockSkew?.();
           throw new ApiError("unknown", "This phone's clock is wrong.", { status });
-        case "dpopInvalid":
-          // The proof, not the token: nothing the person can sign in out of.
-          throw new ApiError("unknown", "The server did not take the proof.", { status });
         default: {
           // Expired, unrecognized, or a code this app does not know.
           const next = renewed ? undefined : await tokens.renew(token);
           if (next === undefined) throw over({ reason: EXPIRED_HERE, wipe: false });
           token = next;
           renewed = true;
-          repeated = false;
+          repeated.clear();
         }
       }
     }

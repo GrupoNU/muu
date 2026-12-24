@@ -168,17 +168,40 @@ describe("a server that is busy", () => {
     answer: () => new Response("{}", { status, headers }),
   });
 
+  const offline = { path: "/oauth/token", answer: () => Promise.reject(new TypeError("offline")) };
+  const askNonce = (): Response =>
+    Response.json({ error: "use_dpop_nonce" }, { status: 400, headers: { "DPoP-Nonce": "t-1" } });
+
   it("is waited for, and the same code serves", async () => {
     const { url, pending, key } = await toThePage();
     const back = readCallback(muu.signInAt(url, ANA), pending);
     if (back.kind !== "code") throw new Error(back.kind);
-    muu.interrupt.push(busy(503), busy(429, { "Retry-After": "2" }), {
-      path: "/oauth/token",
-      answer: () => Promise.reject(new TypeError("offline")),
-    });
+    muu.interrupt.push(offline, busy(503), busy(429, { "Retry-After": "2" }));
     expect((await exchangeCode(pending, back.code, key, transport)).login).toBe(ANA);
     expect(waits).toHaveLength(3);
-    expect(waits[1]).toBeGreaterThanOrEqual(2000);
+    expect(waits[2]).toBeGreaterThanOrEqual(2000);
+  });
+
+  it("is not given a code twice when the answer to it was lost", async () => {
+    const { url, pending, key } = await toThePage();
+    const back = readCallback(muu.signInAt(url, ANA), pending);
+    if (back.kind !== "code") throw new Error(back.kind);
+    // The first request, without a nonce, goes through; the second gets lost.
+    muu.interrupt.push({ path: "/oauth/token", answer: askNonce }, offline);
+    const before = muu.log.length;
+    await expect(exchangeCode(pending, back.code, key, transport)).rejects.toMatchObject({ kind: "network" });
+    expect(muu.log.length - before).toBe(2);
+  });
+
+  it("gets another proof when it did not take the first, once", async () => {
+    const { pending, key } = await toThePage();
+    const refused = {
+      path: "/oauth/token",
+      answer: () => Response.json({ error: "invalid_dpop_proof", muu_code: "dpop_invalid" }, { status: 400 }),
+    };
+    muu.interrupt.push(refused, refused);
+    expect(await codeError(exchangeCode(pending, "x", key, transport))).toBe("dpop_invalid");
+    expect(new Set(muu.log.slice(-2).map(({ headers }) => headers.DPoP)).size).toBe(2);
   });
 
   it("is not waited for without end", async () => {

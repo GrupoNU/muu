@@ -1,6 +1,6 @@
 /**
- * Signing in to a Muu from an app (docs/specs/L2-device-sessions.md §5.3 to
- * §5.7): OAuth 2.0 for native apps with PKCE and a key of the phone's.
+ * Signing in to a Muu from an app (docs/specs/app-sign-in-contract.md): OAuth
+ * 2.0 for native apps with PKCE and a key of the phone's.
  *
  *   1. {@link registerClient}: the app introduces itself. Kept per server.
  *   2. {@link beginSignIn}: the address of the server's own page, which the
@@ -104,6 +104,8 @@ async function post(
   body: string,
   headers: () => Promise<Readonly<Record<string, string>>>,
   transport: SignInTransport,
+  /** Whether it may be sent again when it is not known if it arrived. */
+  repeatable = true,
 ): Promise<Reply> {
   const { fetchImpl, pauseImpl = pause, signal } = transport;
   for (let tries = 0; ; tries += 1) {
@@ -135,7 +137,7 @@ async function post(
     const wait =
       error.kind === "rate-limited"
         ? waitBeforeResending(error, tries)
-        : (error.kind === "server-error" || error.kind === "network") && tries < MOST_RETRIES
+        : (error.kind === "server-error" || (error.kind === "network" && repeatable)) && tries < MOST_RETRIES
           ? pauseBeforeReopening(error, tries)
           : undefined;
     if (wait === undefined) throw error;
@@ -271,7 +273,8 @@ export async function exchangeCode(
     resource: server.jmapSessionUrl,
   });
   let nonce: string | undefined;
-  for (let again = false; ; again = true) {
+  const repeated = new Set<string>();
+  for (;;) {
     const reply = await post(
       server.tokenEndpoint,
       "application/x-www-form-urlencoded",
@@ -281,9 +284,17 @@ export async function exchangeCode(
         DPoP: await createProof(key, crypto, { method: "POST", url: server.tokenEndpoint, nonce, now: now() }),
       }),
       transport,
+      // Without a nonce the server does not look at the code yet. With one, the
+      // code may be spent though the answer was lost, and presenting it twice
+      // ends the session of the first time: the person starts again instead.
+      nonce === undefined,
     );
-    if (reply.json.error === "use_dpop_nonce" && reply.nonce !== undefined && !again) {
-      ({ nonce } = reply);
+    nonce = reply.nonce ?? nonce;
+    // Each may happen once, and neither is a failure: a nonce to repeat with,
+    // and a proof that got there too late or by another way than it was sent.
+    const why = reply.json.muu_code === "dpop_invalid" ? "proof" : reply.json.error;
+    if ((why === "use_dpop_nonce" || why === "proof") && !repeated.has(why)) {
+      repeated.add(why);
       continue;
     }
     if (reply.status !== 200) throw refusal(reply.json);
