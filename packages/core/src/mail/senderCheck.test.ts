@@ -151,6 +151,10 @@ describe("a result in its place", () => {
     expect(by(NOTHING)).toBe("unverified");
     // Another number is another message, or one the sender made up.
     expect(by(PASS, "0AF4EB42C9C")).toBe("unknown");
+    // Guessing: thousands of numbers, one of them the right one.
+    const guess = (id: string) => header("X-Rspamd-Queue-Id", id);
+    expect(judge(line("Q1"), header("Authentication-Results", PASS), ...sent, guess("Q0"), guess("Q1"), guess("Q2"))).toBe("unknown");
+    expect(judge(line("Q1"), header("Authentication-Results", PASS), ...sent, guess("Q1"), guess("Q1"))).toBe("unknown");
     // The filter ran and looked at nothing.
     expect(by("mail.example.com; none")).toBe("unknown");
   });

@@ -12,8 +12,9 @@
  *     line, where the message itself begins when no filter wrote anything.
  *   - So, there, **the number the server gave the message on taking it in**,
  *     which nobody knows until it is sent. Rspamd leaves it in
- *     `X-Rspamd-Queue-Id`. Without it a "pass" in that place is not believed, and
- *     a failure still is.
+ *     `X-Rspamd-Queue-Id`, once. A message with several is somebody guessing, and
+ *     without exactly one, that one, a "pass" in that place is not believed. A
+ *     failure still is.
  *
  * Seen with Postfix 3.10 and Rspamd 4.3 as Mailcow sets them up, running and
  * stopped, and a message with forged results of its own.
@@ -47,7 +48,8 @@ export function checkSender(email: { readonly headers?: Email["headers"] | null 
 
   const above = verdictsOf(headers.slice(0, server.arrival));
   const below = verdictsOf(filtered(headers.slice(server.arrival + 1)));
-  const scanned = server.id !== "" && headers.some(({ name, value }) => name.toLowerCase() === "x-rspamd-queue-id" && value.trim() === server.id);
+  const numbers = headers.filter(({ name }) => name.toLowerCase() === "x-rspamd-queue-id");
+  const scanned = server.id !== "" && numbers.length === 1 && numbers[0]?.value.trim() === server.id;
   const believed = scanned ? below : below.map((one) => (one === "unverified" ? one : "unknown"));
   const verdicts = [...above, ...believed];
   // All of them have to pass: one that was forged can only add a doubt.
