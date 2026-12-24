@@ -222,7 +222,7 @@ func TestTheTestNotification(t *testing.T) {
 	if results, err = r.svc.test(t.Context(), r.account.ID); err != nil || results[0].Outcome != "refused: 404 relay.endpoint_unknown" {
 		t.Errorf("results = %+v, %v", results, err)
 	}
-	if n := r.count(`SELECT count(*) FROM push_subscriptions WHERE not_found_at IS NOT NULL OR failure_streak > 0`); n != 0 {
+	if n := r.count(`SELECT count(*) FROM push_subscriptions WHERE state = 'active' AND not_found_at IS NULL AND failure_streak = 0`); n != 2 {
 		t.Error("a test counted against the subscription")
 	}
 }
