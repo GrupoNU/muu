@@ -394,9 +394,10 @@ Content-Type: application/json; charset=utf-8
   the very next request, not after a TTL.
 - `readOnly` mirrors the account's retention phase so the client can hide compose before it
   has even fetched the JMAP session (which carries the same flag).
-- The token is accepted wherever Basic is accepted today: `/.well-known/jmap`, `/jmap/api`,
+- The token opens the mailbox and nothing else: `/.well-known/jmap`, `/jmap/api`,
   `/jmap/upload/*`, `/jmap/token` (so push and downloads keep working), the forwarding
-  verification, the image-proxy signing route and the brand-admin routes. It is **never**
+  verification and the image-proxy signing route. The brand-admin routes, which take a
+  password login, answer it the generic 404 (§9, 2026-12-23). It is **never**
   accepted in a query string; the token-in-query set stays exactly `push` and `blob` scoped
   tokens minted by `/jmap/token`.
 
@@ -462,8 +463,8 @@ does have a key.
   **read no mail**: the export is the only route that touches content, and it produces a
   file for the account's owner, never a JSON body with messages.
 - A delegated session is the mailbox user's session: it can read and write mail like a
-  password login and **manage no accounts** (the accounts API ignores session tokens; they
-  answer the generic 404 there).
+  password login, **manage no accounts** (the accounts API ignores session tokens; they
+  answer the generic 404 there) and **administer no brand** (§9, 2026-12-23).
 - Keys and tokens never appear in URLs (except the signed export download, which is a
   capability with a 24 h life and no access beyond one zip), never in logs (the request logger
   already never logs query strings or `Authorization`), never in error bodies.
@@ -512,7 +513,7 @@ the good token accepted; (b) replay — the same `jti` twice → 401; (c) `aud` 
 → 401; (d) unprovisioned `sub` → 403 `notProvisioned`; suspended → 403 `suspended`; (e) renew
 past `absoluteExpiresAt` → 401; (f) issuer revoke ends the session on the next request and
 leaves Basic sessions alone; (g) the Bearer-accepting route set is pinned by test and equals
-the Basic set; (h) the token-in-query set is unchanged; (i) the PWA strips the fragment
+the Basic set (since 2026-12-23, without the brand-admin routes: §9); (h) the token-in-query set is unchanged; (i) the PWA strips the fragment
 before any network call (jsdom test asserting `location.hash === ""` and no request URL
 contains the token).
 
@@ -591,6 +592,18 @@ in their interface. This is recorded here rather than silently deferred because 
 correctly identified that the decision belongs to the contract, not to them.
 
 ## 9. Change log
+
+- 2026-12-23 — **Change: a delegated session no longer reaches the brand-admin routes.**
+  §3.4 listed `/branding/admin*` among the routes that accept a session token, so a portal
+  that opened the mailbox of a brand administrator could also change the brand, and so could
+  whoever stole that session. A delegated session now carries one permission, the mail, and
+  those routes answer it the generic 404 they already answered every mailbox that is not an
+  administrator; the webmail opened from a portal simply has no "Brand" tab. **Nothing else
+  changes on the wire**: the exchange, the session's shape, renewal, logout, revocation and
+  every mail route are as they were, and the sessions alive during the upgrade stay alive.
+  This replaces "equals the Basic set" in §6, M2 (g): the Bearer-accepting set is the Basic
+  set without the brand-admin routes. A brand administrator edits the brand by signing in
+  with the mailbox password.
 
 - 2026-12-15 — **Change: a key reaches only the mailboxes the API manages, not its whole
   domain.** Through this date the domain was the entire boundary: a key for a domain could

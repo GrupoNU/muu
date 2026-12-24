@@ -824,7 +824,9 @@ What the panel's API (`/branding/admin`) enforces:
 - an admin edits **the hostname they are signed in on** (the `Host` header
   decides; there is no host in the URL);
 - a signed-in user who is not an admin of that host gets the generic **404**
-  of an unknown route;
+  of an unknown route, and so does an admin who signed in with an app password
+  or through an external portal (section 4.6): administering the brand takes the
+  mailbox password;
 - every write is validated by the same rules as `muuctl branding set`,
   written atomically, limited to **10 writes per minute per user**, and logged
   (`branding admin: write`, with host, actor, action, size and sha256);
@@ -1247,6 +1249,9 @@ writing:
 If the JWKS cannot be fetched and no cached key matches, the exchange answers
 `503` with `Retry-After`: look at the portal's JWKS endpoint, not at Muu.
 
+A session opened this way can use the mailbox and nothing else: it does not
+administer the brand, even when the mailbox is a brand admin's.
+
 The token never reaches a log: it travels in the URL fragment, which browsers
 never send to a server, and the PWA posts it in a request body. **Never let an
 integration move it into the query string.** A refused token is a single `401`
@@ -1531,6 +1536,24 @@ docker compose logs -f muud                  # "database migrations applied", th
   5.5, with the older release), accepting that changes made since — new
   accounts, preferences, outgoing mail — are lost. Mail itself is resynced from
   Dovecot.
+- **Undoing migration 0018 without a restore.** 0018 renames
+  `delegated_sessions` to `sessions`, which an older muud does not know: it
+  would start and serve mail, but every portal sign-in (section 4.6) would
+  answer `503`, and an account with a portal session could not be deleted. If
+  0018 is the newest migration applied (the query below answers `18`), it can
+  be undone in place, keeping everything written since. No `muuctl` command is
+  involved. With the **new** release's files still checked out:
+
+  ```bash
+  docker compose stop muud
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 18;'
+  } | docker compose exec -T postgres sh -c \
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 -f -'
+  ```
+
+  Then set `MUU_VERSION` back, `git checkout` the old tag and `docker compose
+  up -d`. Portal sessions stay open; phones have to sign in again.
 
 To see whether a release added migrations, compare
 `internal/store/migrations/` between the two tags, or the schema version in the

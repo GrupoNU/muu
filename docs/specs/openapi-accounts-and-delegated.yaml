@@ -766,9 +766,10 @@ components:
       bearerFormat: opaque
       description: |
         A Muu session token returned by the delegated exchange (`mds1_…`).
-        Accepted wherever HTTP Basic is accepted today (`/.well-known/jmap`,
-        `/jmap/api`, `/jmap/upload/*`, `/jmap/token`, …) and on the
-        renew/logout routes. Never in a query string.
+        Accepted on every mail route HTTP Basic is accepted on
+        (`/.well-known/jmap`, `/jmap/api`, `/jmap/upload/*`, `/jmap/token`, …)
+        and on the renew/logout routes; not on the brand administration
+        routes. Never in a query string.
 
   parameters:
     address:

@@ -169,6 +169,12 @@ it. Your Mailcow is never modified.
   The startup log says whether the check works. New: `MUU_SIGNIN_SEEN_TTL`,
   `muuctl signin forget`, `muu_signin_classification_total{where,result}`, the
   audit action `signin.app_password_refused`, migration 0017.
+- **A sign-in may do what it is for, and no more.** Every route and every JMAP
+  method now names the permission it needs, and what names none is refused.
+  The mailbox password keeps everything it had. A session opened by an external
+  portal can use the mail and **no longer administers the brand**, whoever's
+  mailbox it is: the brand routes answer it 404, as they do anybody who is not
+  a brand administrator.
 - **One address cannot use up everyone's sign-in attempts.** With
   `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
   logins Muu allows itself every ten minutes, and then waits alone.
@@ -198,6 +204,13 @@ it. Your Mailcow is never modified.
   snooze and mute, credential state, accounts API and delegated sessions,
   build info) and a `/healthz` endpoint.
 - Database migrations embedded in `muud` and applied at startup.
+- **Migration 0018 turns `delegated_sessions` into `sessions`**, one table for
+  every kind of session, in preparation for the mobile app. Sessions opened by
+  a portal stay open. It rewrites that table once (about two seconds for
+  100,000 sessions). A deleted account's sessions stay in it, revoked and
+  without an account, so that a device that was offline can still be told.
+  `muud` before this release does not work with the new table: to go back,
+  follow "Rolling back" in [`deploy/README.md`](deploy/README.md).
 
 ### Known limitations
 
