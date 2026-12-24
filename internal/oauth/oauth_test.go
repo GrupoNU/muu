@@ -195,7 +195,7 @@ func TestRedirectGrammar(t *testing.T) {
 		"javascript:alert(1)", "data:text/html,x", "intent://x#Intent;end", "file:///etc/passwd", "muu:/cb",
 		"Com.Example.muu:/cb", "com.example.muu", "com.example.muu:", "com.example.muu:cb", "com..example:/cb",
 		"com.example.:/cb", ".com.example:/cb", "1com.example:/cb", "com.example.muu:/a/../b", "com.example.muu:/cb#f",
-		"com.example.muu; script-src *:/cb", "com.example.muu 'unsafe-inline':/cb", "com.example\t:/cb",
+		"com.example.muu;x:/cb", "com.example.muu; script-src *:/cb", "com.example.muu 'unsafe-inline':/cb", "com.example\t:/cb",
 		"com.example.muu\r\nX-Y: z:/cb", "com.example.múu:/cb", "com.example.muu,https://example.test:/cb",
 		"com.example_muu.x:/cb", "com.example.muu:/cb\"", "com.example.muu:/<b>", "com.example.muu:/a b",
 		"com.example.muu:/%zz", "com.example.muu:/%4", "com.example.muu:/a\\b", " com.example.muu:/cb",

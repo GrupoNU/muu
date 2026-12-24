@@ -62,7 +62,15 @@ type scriptedDovecot struct {
 	takes func()
 }
 
-func (d *scriptedDovecot) Validate(_ context.Context, user, password string) (bool, error) {
+func (d *scriptedDovecot) Validate(ctx context.Context, user, password string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// The verdict runs unlocked: it may wait for another attempt.
+	return d.next(user)(password == oaRight)
+}
+
+func (d *scriptedDovecot) next(user string) func(ok bool) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	*d.events = append(*d.events, "login")
@@ -70,18 +78,17 @@ func (d *scriptedDovecot) Validate(_ context.Context, user, password string) (bo
 	if d.takes != nil {
 		d.takes()
 	}
-	if d.down {
-		return false, errors.New("dovecot is down")
+	switch {
+	case d.down:
+		return func(bool) (bool, error) { return false, errors.New("dovecot is down") }
+	case len(d.script) == 0:
+		return func(ok bool) (bool, error) { return ok, nil }
 	}
-	ok := password == oaRight
-	if len(d.script) > 0 {
-		verdict := d.script[0]
-		if len(d.script) > 1 {
-			d.script = d.script[1:]
-		}
-		return verdict(ok)
+	verdict := d.script[0]
+	if len(d.script) > 1 {
+		d.script = d.script[1:]
 	}
-	return ok, nil
+	return verdict
 }
 
 func (d *scriptedDovecot) Reachable(context.Context) error {
@@ -1392,14 +1399,15 @@ func TestThePasswordIsNeverWritten(t *testing.T) {
 	if strings.Contains(w.Body.String(), typed) {
 		t.Error("the page repeats the password")
 	}
+	if logs := fx.logs.String(); strings.Contains(logs, typed) || !strings.Contains(logs, "panic while signing in") {
+		t.Errorf("the log of the panic:\n%s", logs)
+	}
 	// People also type it in the wrong field.
 	fx = newOAuthFixture(t, nil)
 	fx.submit(t, typed, "x")
 	fx.submit(t, oaAna, typed)
-	for _, logs := range []string{fx.logs.String()} {
-		if strings.Contains(logs, typed) || strings.Contains(logs, "?") && strings.Contains(logs, "login_hint") {
-			t.Errorf("the log has what was typed:\n%s", logs)
-		}
+	if logs := fx.logs.String(); strings.Contains(logs, typed) || strings.Contains(logs, "login_hint") {
+		t.Errorf("the log has what was typed:\n%s", logs)
 	}
 }
 
