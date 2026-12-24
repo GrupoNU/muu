@@ -39,6 +39,7 @@ describe("who sent it", () => {
   it("is unknown when the server checked nothing: nobody is accused without its word", () => {
     expect(check()).toBe("unknown");
     expect(checkSender({})).toBe("unknown");
+    expect(checkSender({ headers: null })).toBe("unknown");
   });
 
   it("does not listen to the server a message left from", () => {

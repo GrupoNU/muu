@@ -23,7 +23,9 @@ export type SenderCheck = "verified" | "unverified" | "unknown";
 
 export const isUnverified = (email: Email): boolean => checkSender(email) === "unverified";
 
-export function checkSender({ headers = [] }: Pick<Email, "headers">): SenderCheck {
+export function checkSender(email: { readonly headers?: Email["headers"] | null }): SenderCheck {
+  // A server says null for a message it has no headers of.
+  const headers = email.headers ?? [];
   const ours = ownNames(headers);
   const results = headers
     .filter(({ name }) => name.toLowerCase() === "authentication-results")
