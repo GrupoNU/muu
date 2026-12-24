@@ -6,7 +6,9 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { SignIns } from "../accounts/signIns";
 import { demoConnections } from "../demo/connections";
 import { MailProvider } from "../mail/MailProvider";
+import type { MailFiles } from "../reader/files";
 import { MailStore } from "../state/mailStore";
+import { MemoryFiles } from "./files";
 
 /** A store already open on the invented mail, with a few older messages. */
 export async function openStore(olderCount = 3): Promise<MailStore> {
@@ -20,6 +22,7 @@ export function renderWith(
   store: MailStore | undefined,
   element: ReactElement,
   signIns?: SignIns,
+  files: MailFiles = new MemoryFiles(),
 ): ReturnType<typeof render> {
   return render(
     <SafeAreaProvider
@@ -29,7 +32,7 @@ export function renderWith(
       }}
     >
       <GestureHandlerRootView>
-        <MailProvider {...(store && { store })} {...(signIns && { signIns })}>
+        <MailProvider files={files} {...(store && { store })} {...(signIns && { signIns })}>
             {element}</MailProvider>
       </GestureHandlerRootView>
     </SafeAreaProvider>,

@@ -1,4 +1,5 @@
 import { useRouter } from "expo-router";
+import { useState } from "react";
 import { Pressable, StyleSheet, Switch, View } from "react-native";
 
 import { useStrings } from "../../i18n/useStrings";
@@ -7,6 +8,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { MARGIN } from "../../theme/tokens";
 import { Card, GroupNote, GroupTitle } from "../../ui/Card";
 import { CompanyLogo } from "../../ui/CompanyLogo";
+import { Dialog } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { Screen } from "../../ui/Screen";
 import { SettingRow } from "../../ui/SettingRow";
@@ -21,6 +23,9 @@ export default function SettingsScreen() {
   const demo = useDemo();
   const account = useActiveAccount();
   const ownName = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.ownName));
+  const policy = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.imagesPolicy));
+  const [choosing, setChoosing] = useState(false);
+  const [failed, setFailed] = useState(false);
   const arrow = <Icon name="chevron_right" size={20} color="muted" />;
 
   const empty = async (): Promise<void> => {
@@ -117,9 +122,49 @@ export default function SettingsScreen() {
         <SettingRow first icon="notifications" title={t("phone.set.notifications")} value={t("mailbox.inbox")} />
         <SettingRow icon="signature" title={t("phone.set.signature")} value={ownName?.split(" ")[0] ?? ""} />
         <SettingRow icon="cloud_download" title={t("phone.set.offline")} value={format("phone.set.offlineDays", 90)} />
-        <SettingRow icon="image" title={t("phone.set.images")} value={t("phone.set.imagesAlways")} />
+        <SettingRow
+          icon="image"
+          title={t("phone.set.images")}
+          value={t(policy === "ask" ? "phone.set.imagesAsk" : "phone.set.imagesAlways")}
+          onPress={
+            policy === undefined
+              ? undefined
+              : () => {
+                  setChoosing(true);
+                }
+          }
+        />
         <SettingRow icon="devices" title={t("phone.set.devices")} />
       </Card>
+      {failed && <GroupNote>{t("phone.set.failed")}</GroupNote>}
+      <Dialog
+        open={choosing}
+        onClose={() => {
+          setChoosing(false);
+        }}
+        from="bottom"
+      >
+        <GroupTitle>{t("phone.set.images")}</GroupTitle>
+        <Card>
+          {(["always", "ask"] as const).map((option, index) => (
+            <SettingRow
+              key={option}
+              first={index === 0}
+              icon={option === "always" ? "image" : "hide_image"}
+              title={t(option === "always" ? "phone.set.imagesAlways" : "phone.set.imagesAsk")}
+              chosen={policy === option}
+              onPress={() => {
+                setChoosing(false);
+                if (account === undefined) return;
+                void store.setImagesPolicy(account.key, option).then((saved) => {
+                  setFailed(!saved);
+                });
+              }}
+            />
+          ))}
+        </Card>
+        <GroupNote>{t("phone.set.imagesBody")}</GroupNote>
+      </Dialog>
       <GroupTitle>{t("phone.thisPhone")}</GroupTitle>
       <Card>
         <SettingRow first icon="swipe" title={t("phone.set.swipe")} value={t("action.archive")} />

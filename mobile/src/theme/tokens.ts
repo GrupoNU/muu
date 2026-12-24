@@ -27,6 +27,9 @@ const NEUTRALS = {
     danger: "#c02b3f",
     image: "#1c5a92",
     sheet: "#12704a",
+    /** Behind what asks for care. */
+    caution: "#fef7ed",
+    cautionLine: "#ecd5a8",
   },
   dark: {
     background: "#0f1118",
@@ -44,6 +47,8 @@ const NEUTRALS = {
     danger: "#ff8a95",
     image: "#7cc0f0",
     sheet: "#6fdaa8",
+    caution: "#2a2215",
+    cautionLine: "#5c4a24",
   },
 } as const;
 

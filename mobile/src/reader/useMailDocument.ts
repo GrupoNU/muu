@@ -1,0 +1,172 @@
+import { signImageProxyUrls } from "@muu/core/mail/api";
+import { partsToInline } from "@muu/core/mail/html/inlineImages";
+import { splitQuotedTail } from "@muu/core/mail/html/quotedTail";
+import type { EmailBodyPart } from "@muu/core/mail/types";
+import { useEffect, useState } from "react";
+
+import { pageAddress } from "../net/wire";
+import { download, type PartSource } from "./files";
+import { sanitizeForPhone, type ImageSource, type PhoneHtml } from "./html/sanitize";
+
+/** Pictures the message brought. They go to files, so only the screen limits them. */
+const INLINE_LIMITS = { image: 15 * 1024 * 1024, total: 60 * 1024 * 1024 };
+/** What the server signs in one request. */
+const SIGN_AT_ONCE = 100;
+const DOWNLOADS_AT_ONCE = 2;
+
+export interface MailDocumentInput {
+  readonly html: string;
+  readonly attachments: readonly EmailBodyPart[];
+  /** Whether images from outside may be shown now. */
+  readonly remoteImages: boolean;
+  readonly dark: boolean;
+  /** Without it there are no pictures, and the message still reads. */
+  readonly source: PartSource | undefined;
+  /** The account's server. */
+  readonly server: string;
+  /** The message is near the screen. Away from it, nothing is asked for. */
+  readonly near: boolean;
+}
+
+export type MailDocument =
+  | { readonly status: "working" }
+  /** Nothing safe can be drawn. */
+  | { readonly status: "failed" }
+  | {
+      readonly status: "ready";
+      readonly visible: string;
+      readonly quoted: string;
+      readonly text: string;
+      readonly blockedImages: number;
+      /** Where each picture is, as MailWebView wants it. */
+      readonly places: Readonly<Record<string, string>>;
+      readonly imagesFailed: boolean;
+      /** Parts already drawn in the message, by content-id. */
+      readonly drawn: ReadonlySet<string>;
+    };
+
+interface Prepared extends PhoneHtml {
+  readonly visible: string;
+  readonly quoted: string;
+}
+
+/** The only address a remote image of an account can start with. */
+export const proxyOf = (server: string): string => pageAddress(`${server}/jmap/imgproxy?`);
+
+/**
+ * From the HTML of a message to what the WebView is given: the clean document,
+ * and apart from it, as they are found, the places of its pictures.
+ */
+export function useMailDocument(input: MailDocumentInput): MailDocument {
+  const { html, attachments, remoteImages, dark, source, server, near } = input;
+  const [prepared, setPrepared] = useState<Prepared | "failed">();
+  const [places, setPlaces] = useState<Readonly<Record<string, string>>>({});
+  const [imagesFailed, setImagesFailed] = useState(false);
+
+  useEffect(() => {
+    // After the frame that shows the message's head: a long one takes a while.
+    const timer = setTimeout(() => {
+      const hasInline = (cid: string): boolean =>
+        source !== undefined && partsToInline([cid], attachments, INLINE_LIMITS).length > 0;
+      setPlaces({});
+      setImagesFailed(false);
+      try {
+        const result = sanitizeForPhone(html, { remoteImages, dark, hasInline });
+        setPrepared(result.html.trim() === "" ? "failed" : { ...result, ...splitQuotedTail(result.html) });
+      } catch {
+        setPrepared("failed");
+      }
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [html, attachments, remoteImages, dark, source]);
+
+  useEffect(() => {
+    if (!near || prepared === undefined || prepared === "failed" || prepared.images.length === 0) return undefined;
+    // Again each time the message comes back to the screen: the signatures of the
+    // server last an hour, and the files are already here.
+    const cancel = new AbortController();
+    const put = (found: Readonly<Record<string, string>>): void => {
+      if (!cancel.signal.aborted) setPlaces((before) => ({ ...before, ...found }));
+    };
+    void findRemote(prepared.images, source, server, cancel.signal).then(
+      put,
+      () => {
+        if (cancel.signal.aborted) return;
+        put(nowhere(prepared.images, (image) => "remote" in image));
+        setImagesFailed(true);
+      },
+    );
+    void findInline(prepared.images, attachments, source, put, cancel.signal);
+    return () => {
+      cancel.abort();
+    };
+  }, [prepared, near, source, server, attachments]);
+
+  if (prepared === undefined) return { status: "working" };
+  if (prepared === "failed") return { status: "failed" };
+  return {
+    status: "ready",
+    visible: prepared.visible,
+    quoted: prepared.quoted,
+    text: prepared.text,
+    blockedImages: prepared.blockedImages,
+    places,
+    imagesFailed,
+    drawn: new Set(prepared.images.flatMap((image) => ("cid" in image ? [image.cid] : []))),
+  };
+}
+
+const nowhere = (images: readonly ImageSource[], which: (image: ImageSource) => boolean): Record<string, string> =>
+  Object.fromEntries(images.flatMap((image, index) => (which(image) ? [[String(index), ""]] : [])));
+
+/** Signed by the account's server, that is the only one they are asked of. */
+async function findRemote(
+  images: readonly ImageSource[],
+  source: PartSource | undefined,
+  server: string,
+  signal: AbortSignal,
+): Promise<Readonly<Record<string, string>>> {
+  const urls = images.flatMap((image) => ("remote" in image ? [image.remote] : []));
+  if (urls.length === 0) return {};
+  if (source === undefined) throw new Error("There is no server to ask.");
+  const signed = new Map<string, string>();
+  for (let at = 0; at < urls.length; at += SIGN_AT_ONCE) {
+    for (const [url, path] of await signImageProxyUrls(source.client, urls.slice(at, at + SIGN_AT_ONCE), signal)) {
+      signed.set(url, path);
+    }
+  }
+  return Object.fromEntries(
+    images.flatMap((image, index) => {
+      if (!("remote" in image)) return [];
+      const path = signed.get(image.remote);
+      // The server refused this one. It stays without a picture.
+      return [[String(index), path === undefined ? "" : pageAddress(`${server}${path}`)]];
+    }),
+  );
+}
+
+async function findInline(
+  images: readonly ImageSource[],
+  parts: readonly EmailBodyPart[],
+  source: PartSource | undefined,
+  put: (found: Readonly<Record<string, string>>) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const wanted = images.flatMap((image, index) => ("cid" in image ? [{ cid: image.cid, index }] : []));
+  const chosen = new Map(
+    partsToInline(wanted.map(({ cid }) => cid), parts, INLINE_LIMITS).map(({ cid, part }) => [cid, part]),
+  );
+  const next = async (): Promise<void> => {
+    for (let item = wanted.shift(); item !== undefined; item = wanted.shift()) {
+      const part = chosen.get(item.cid);
+      const path =
+        part === undefined || source === undefined
+          ? ""
+          : await download(part, source, undefined, signal).catch(() => "");
+      put({ [String(item.index)]: path });
+    }
+  };
+  await Promise.all(Array.from({ length: DOWNLOADS_AT_ONCE }, next));
+}

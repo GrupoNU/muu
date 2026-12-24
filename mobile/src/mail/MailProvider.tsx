@@ -12,10 +12,12 @@ import {
 } from "react";
 import { AppState } from "react-native";
 
+import { nativeMail } from "../../modules/muu-mail";
 import { Mailroom } from "../accounts/mailroom";
 import type { SignInOutcome, SignIns } from "../accounts/signIns";
 import { demoConnections } from "../demo/connections";
 import { LiveMail } from "../live/liveMail";
+import type { MailFiles } from "../reader/files";
 import type { Account, Trouble } from "../state/accounts";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
@@ -37,6 +39,7 @@ export type Stage = "starting" | "welcome" | "mail" | "storageFailed";
 interface MailContextValue {
   readonly store: MailStore;
   readonly signIns: SignIns | undefined;
+  readonly files: MailFiles | undefined;
   readonly stage: Stage;
   readonly demo: Demo;
   /** How a sign-in that went on after the app was closed ended, if it failed. */
@@ -51,13 +54,15 @@ export interface MailProviderProps {
   readonly signIns?: SignIns;
   /** Tests hand in a store that is already open. */
   readonly store?: MailStore;
+  /** Where attachments go; tests bring a folder in memory. */
+  readonly files?: MailFiles | undefined;
 }
 
 const NO_SIGN_INS = { loaded: true, signIns: [] } as const;
 const never = (): (() => void) => () => undefined;
 
 /** Holds the mail of every account, real or invented. */
-export function MailProvider({ children, signIns, store: given }: MailProviderProps) {
+export function MailProvider({ children, signIns, store: given, files = nativeMail }: MailProviderProps) {
   const [store] = useState(() => given ?? new MailStore());
   const [demoOn, setDemoOn] = useState(signIns === undefined);
   const [offline, setOffline] = useState(false);
@@ -127,11 +132,12 @@ export function MailProvider({ children, signIns, store: given }: MailProviderPr
     () => ({
       store,
       signIns,
+      files,
       stage,
       resumed,
       demo: { on: demoOn, enter, leave, offline: demoOn && offline, setOffline, reset },
     }),
-    [store, signIns, stage, resumed, demoOn, enter, leave, offline, reset],
+    [store, signIns, files, stage, resumed, demoOn, enter, leave, offline, reset],
   );
   return (
     <MailContext value={value}>
@@ -174,6 +180,8 @@ function useMailContext(): MailContextValue {
 }
 
 export const useMailStore = (): MailStore => useMailContext().store;
+/** Undefined on a phone where the app cannot keep files yet. */
+export const useMailFiles = (): MailFiles | undefined => useMailContext().files;
 export const useDemo = (): Demo => useMailContext().demo;
 export const useStage = (): Stage => useMailContext().stage;
 export const useResumed = (): SignInOutcome | undefined => useMailContext().resumed;

@@ -147,12 +147,6 @@ describe("the reader", () => {
     });
   });
 
-  it("never draws HTML", async () => {
-    await open(/Cinco casas/);
-    expect(screen.getByText(/tiene un diseño/)).toBeTruthy();
-    expect(screen.queryByText(/<h1>/)).toBeNull();
-  });
-
   it("archives and goes back", async () => {
     await open(PLANS);
     await fireEvent.press(screen.getByRole("button", { name: "Archivar" }));

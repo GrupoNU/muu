@@ -20,6 +20,8 @@ export interface SettingRowProps {
   readonly onPress?: (() => void) | undefined;
   readonly role?: "button" | "link";
   readonly hint?: string;
+  /** One of several, of which one is chosen. */
+  readonly chosen?: boolean;
 }
 
 export function SettingRow({
@@ -33,6 +35,7 @@ export function SettingRow({
   onPress,
   role = "button",
   hint,
+  chosen,
 }: SettingRowProps) {
   const { colors } = useTheme();
   const content = (
@@ -52,6 +55,7 @@ export function SettingRow({
             {value}
           </Text>
         )}
+        {chosen === true && <Icon name="check" color="accent" />}
         {end}
       </View>
     </>
@@ -65,7 +69,8 @@ export function SettingRow({
   }
   return (
     <Pressable
-      accessibilityRole={role}
+      accessibilityRole={chosen === undefined ? role : "radio"}
+      accessibilityState={chosen === undefined ? {} : { checked: chosen }}
       accessibilityHint={hint}
       android_ripple={{ color: colors.line }}
       onPress={onPress}

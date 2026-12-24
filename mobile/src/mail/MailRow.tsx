@@ -5,6 +5,7 @@ import { memo } from "react";
 import { Pressable, StyleSheet, View, type AccessibilityActionEvent } from "react-native";
 
 import type { Translator } from "../i18n/useStrings";
+import { fileName } from "../reader/files";
 import type { Account } from "../state/accounts";
 import type { RowAction } from "../state/mailStore";
 import { isRowStarred, isRowUnread, rowLabels, rowText, type Row } from "../state/rows";
@@ -186,7 +187,7 @@ export const MailRow = memo(function MailRow({
                 <View style={[styles.file, { borderColor: colors.outline }]}>
                   <FileIcon type={file.type} size={17} />
                   <Text size="section" lines={1} style={styles.fileName}>
-                    {file.name}
+                    {fileName(file)}
                   </Text>
                 </View>
               )}

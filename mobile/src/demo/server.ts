@@ -4,6 +4,8 @@ import { CAP_PREFS } from "@muu/core/mail/prefs";
 import { CAP_TRIAGE } from "@muu/core/mail/triage";
 import type { Email, Mailbox, MailboxRole } from "@muu/core/mail/types";
 
+import { demoPart } from "./parts";
+
 /**
  * A JMAP server in memory, for the demonstration mode and the tests.
  *
@@ -64,6 +66,7 @@ class MethodFailure extends Error {
 interface AccountState {
   readonly info: DemoAccount;
   readonly emails: Map<string, DemoEmail>;
+  prefs: Readonly<Record<string, unknown>>;
   version: number;
 }
 
@@ -75,6 +78,7 @@ export class DemoServer {
       this.accounts.set(info.id, {
         info,
         emails: new Map(info.emails.map((email) => [email.id, email])),
+        prefs: info.prefs,
         version: 1,
       });
     }
@@ -90,6 +94,9 @@ export class DemoServer {
     let answer = json({ status: 404 }, 404);
     if (method === "GET" && url.pathname === SESSION_ENDPOINT) answer = json(this.session());
     if (method === "GET" && url.pathname === "/branding") answer = json(this.data.branding);
+    if (method === "GET" && url.pathname.startsWith("/jmap/download/")) {
+      answer = new Response(demoPart(url.searchParams.get("type") ?? ""));
+    }
     if (method === "POST" && url.pathname === "/jmap/api") {
       const request = JSON.parse(init?.body as string) as { methodCalls: Invocation[] };
       answer = json(this.handle(request.methodCalls));
@@ -157,7 +164,12 @@ export class DemoServer {
       case "Thread/get":
         return found(state, args, threadsOf(state));
       case "Prefs/get":
-        return found(state, args, [{ id: "singleton", ...state.info.prefs }]);
+        return found(state, args, [{ id: "singleton", ...state.prefs }]);
+      case "Prefs/set": {
+        const { singleton } = args.update as { readonly singleton: Args };
+        state.prefs = { ...state.prefs, ...singleton };
+        return { accountId: state.info.id, updated: { singleton: null } };
+      }
       case "Identity/get": {
         const { ownerName: name, address: email } = state.info;
         const identity = { id: "primary", name, email };
