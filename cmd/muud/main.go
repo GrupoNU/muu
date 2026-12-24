@@ -137,7 +137,13 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	hub := newCredentialHub(ctx, logger, m)
 
 	startCtx, cancelStart := context.WithTimeout(ctx, syncStartTimeout)
-	components, err := startSync(startCtx, cfg, logger, m, broker, hub)
+	// Server push comes before the two components it joins.
+	pushComp, err := startPush(startCtx, cfg, logger, m)
+	if err != nil {
+		cancelStart()
+		return fmt.Errorf("starting push: %w", err)
+	}
+	components, err := startSync(startCtx, cfg, logger, m, broker, hub, pushComp.arrivals())
 	if err != nil {
 		cancelStart()
 		return fmt.Errorf("starting sync: %w", err)
@@ -158,7 +164,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		nudger = components.supervisor
 	}
 
-	jmapComp, err := startJMAP(startCtx, cfg, logger, m, broker, nudger, fail, hub)
+	jmapComp, err := startJMAP(startCtx, cfg, logger, m, broker, nudger, fail, hub, pushComp)
 	if err != nil {
 		cancelStart()
 		return fmt.Errorf("starting jmap: %w", err)
@@ -176,6 +182,8 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("starting operational server: %w", err)
 	}
+
+	pushComp.start()
 
 	logger.Info("muud is running",
 		"http_addr", cfg.HTTPAddr,
@@ -215,6 +223,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	// the stores they write to close.
 	hub.wait()
 	jmapComp.shutdown(shutdownCtx)
+	pushComp.shutdown(shutdownCtx)
 
 	if err := shutdown(shutdownCtx, logger); err != nil {
 		return fmt.Errorf("shutdown: %w", err)

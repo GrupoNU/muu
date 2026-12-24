@@ -72,6 +72,9 @@ type Config struct {
 
 	// Accounts is the per-domain accounts API's configuration (M1).
 	Accounts AccountsConfig
+
+	// Push is server push's configuration.
+	Push PushConfig
 }
 
 // AccountsConfig is what the accounts API reads from the environment
@@ -254,6 +257,12 @@ func Load() (Config, error) {
 	}
 	c.Accounts = accounts
 
+	push, err := loadPush()
+	if err != nil {
+		return Config{}, err
+	}
+	c.Push = push
+
 	return c, c.Validate()
 }
 
@@ -386,9 +395,9 @@ func (c Config) String() string {
 	}
 	return fmt.Sprintf(
 		"log_level=%s log_format=%s http_addr=%s metrics_token=%s database_url=%s shutdown_timeout=%s "+
-			"migrate_on_start=%t %s %s %s",
+			"migrate_on_start=%t %s %s %s%s",
 		c.LogLevel, c.LogFormat, c.HTTPAddr, metricsToken, redactDSN(c.DatabaseURL), c.ShutdownTimeout,
-		c.MigrateOnStart, c.Sync.String(), c.JMAP.String(), c.Submit.String(),
+		c.MigrateOnStart, c.Sync.String(), c.JMAP.String(), c.Submit.String(), c.Push.String(),
 	)
 }
 
