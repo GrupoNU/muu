@@ -261,6 +261,13 @@ var (
 	// credential: Dovecot's [UNAVAILABLE] tempfail, a BYE, a SERVERBUG.
 	ErrAuthUnavailable = errors.New("imap: the server could not complete authentication")
 
+	// ErrAuthMalformed means the server called the LOGIN itself malformed (a
+	// BAD): something in the name or the password cannot be sent. It comes
+	// together with ErrAuthUnavailable, because it is no verdict either; a
+	// caller that was handed the password by a stranger needs to know that the
+	// stranger can bring it about.
+	ErrAuthMalformed = errors.New("imap: the server could not read the credential")
+
 	// ErrNoMailboxSelected is returned by a method that needs a selected
 	// mailbox when none is.
 	ErrNoMailboxSelected = errors.New("imap: no mailbox selected")

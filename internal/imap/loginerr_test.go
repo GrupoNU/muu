@@ -68,3 +68,19 @@ func TestLoginErrorClassification(t *testing.T) {
 		})
 	}
 }
+
+// A BAD is no verdict, but it is something whoever typed the password can cause
+// at will, so it can be told from an outage.
+func TestMalformedLoginIsTold(t *testing.T) {
+	bad := loginError(&goimap.Error{Type: goimap.StatusResponseTypeBad, Text: "Invalid characters in a secret value"})
+	if !errors.Is(bad, ErrAuthMalformed) || !errors.Is(bad, ErrAuthUnavailable) || errors.Is(bad, ErrAuthRejected) {
+		t.Errorf("%v", bad)
+	}
+	if strings.Contains(bad.Error(), "secret value") {
+		t.Errorf("the server's text leaked: %v", bad)
+	}
+	down := loginError(&goimap.Error{Type: goimap.StatusResponseTypeNo, Code: goimap.ResponseCodeUnavailable})
+	if errors.Is(down, ErrAuthMalformed) {
+		t.Errorf("%v", down)
+	}
+}

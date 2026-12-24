@@ -87,3 +87,39 @@ func TestCountLiveDevices(t *testing.T) {
 		t.Errorf("%d devices, want 2 (%v)", n, err)
 	}
 }
+
+func TestSigninAddresses(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	other := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	month := now.AddDate(0, 0, -30)
+	home, old := hashOf(t), hashOf(t)
+	known := func(email string, address []byte) bool {
+		t.Helper()
+		ok, err := s.KnownSigninAddress(ctx, email, address, month)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	for _, at := range []struct {
+		address []byte
+		when    time.Time
+	}{{old, now.AddDate(0, 0, -31)}, {home, now.AddDate(0, 0, -31)}, {home, now}} {
+		if err := s.RememberSigninAddress(ctx, acct.ID, at.address, at.when, now.AddDate(0, 0, -32)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !known(acct.Email, home) || known(acct.Email, old) || known(other.Email, home) || known("nobody@example.test", home) {
+		t.Error("the history does not answer for this mailbox and address, within the month")
+	}
+	if err := s.RememberSigninAddress(ctx, other.ID, home, now, month); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM signin_addresses WHERE account_id = $1`, acct.ID).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d addresses kept, want 1 (%v)", n, err)
+	}
+}
