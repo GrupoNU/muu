@@ -1,12 +1,13 @@
-import { formatBytes, formatFullDate } from "@muu/core/mail/format";
+import { formatFullDate } from "@muu/core/mail/format";
 import { formatAddress, recipientSummary } from "@muu/core/mail/recipientSummary";
 import { isFromSelf, senderLabel } from "@muu/core/mail/threading";
-import type { Email, EmailAddress } from "@muu/core/mail/types";
-import { useState, type ReactNode } from "react";
+import { checkSender } from "@muu/core/mail/senderCheck";
+import { isSuspicious, type Email, type EmailAddress, type EmailBodyPart } from "@muu/core/mail/types";
+import { normalizeCid } from "@muu/core/mail/html/cid";
+import { useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
-import { FileIcon } from "../mail/MailRow";
 import type { Account } from "../state/accounts";
 import { rowDate } from "../state/rows";
 import { useTheme } from "../theme/ThemeProvider";
@@ -16,7 +17,13 @@ import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { MORE_ICON } from "../ui/ScreenHeader";
 import { Text } from "../ui/Text";
-import { paragraphs, plainBody } from "./plainText";
+import { Attachments } from "./Attachments";
+import { Caution } from "./cautions";
+import { contentOf } from "./content";
+import type { PartSource } from "./files";
+import { MailHtml } from "./MailHtml";
+import { paragraphs } from "./plainText";
+import { QuotedToggle } from "./QuotedToggle";
 
 export interface MessageViewProps {
   readonly email: Email;
@@ -28,8 +35,18 @@ export interface MessageViewProps {
   readonly onToggle: () => void;
   readonly onReply: () => void;
   readonly onMore: () => void;
-  readonly onAttachment: () => void;
+  /** Says something that cannot be seen: a file nobody opens, a link nobody follows. */
+  readonly onNotice: (text: string) => void;
+  readonly onSpam: () => void;
+  /** The message is in the Spam folder. */
+  readonly inSpam: boolean;
+  /** The account asks before showing images from outside. */
+  readonly askImages: boolean;
+  /** Where its parts come from. */
+  readonly source: PartSource | undefined;
 }
+
+const NO_PARTS: readonly EmailBodyPart[] = [];
 
 export function MessageView(props: MessageViewProps) {
   const { email, account, ownName, expanded } = props;
@@ -39,6 +56,9 @@ export function MessageView(props: MessageViewProps) {
   const names = { shown: own ? t("phone.meAlone") : sender, avatar: own ? ownName : sender };
   return expanded ? <OpenMessage {...props} names={names} /> : <FoldedMessage {...props} names={names} />;
 }
+
+const LOGO_BYTES = 100_000;
+const NOTHING_DRAWN: ReadonlySet<string> = new Set();
 
 interface Names {
   readonly names: { readonly shown: string; readonly avatar: string };
@@ -84,17 +104,34 @@ function OpenMessage({
   onToggle,
   onReply,
   onMore,
-  onAttachment,
+  onNotice,
+  onSpam,
+  inSpam,
+  askImages,
+  source,
 }: MessageViewProps & Names) {
   const { colors, largeText } = useTheme();
   const { t, region } = useStrings();
   const [details, setDetails] = useState(false);
   const [quoted, setQuoted] = useState(false);
+  const check = useMemo(() => checkSender(email), [email]);
+  const unverified = check === "unverified";
   const date = rowDate(email.receivedAt, region, new Date(), t("phone.yesterday"));
   const to = recipientSummary(email, account.ownAddresses, t("reader.me")) ?? t("list.noRecipients");
+  // Whoever it says it is, this is the address it came with.
+  const line = unverified ? (email.from?.[0]?.email ?? "") : `${t("reader.toPhrase")} ${to}`;
   const summary = `${t("reader.toPhrase")} ${to}`;
-  const body = plainBody(email);
-  const files = email.attachments ?? [];
+  const content = useMemo(() => contentOf(email), [email]);
+  const body = content.plain;
+  const attachments = email.attachments ?? NO_PARTS;
+  const [drawn, setDrawn] = useState<ReadonlySet<string>>(NOTHING_DRAWN);
+  // A picture already in the message is not a file apart, unless it came as one
+  // and is more than the logo of a signature.
+  const files = attachments.filter(
+    ({ cid, disposition, size }) =>
+      cid === null || (disposition === "attachment" && size > LOGO_BYTES) || !drawn.has(normalizeCid(cid)),
+  );
+  const suspicious = isSuspicious(email);
 
   return (
     <View style={[styles.open, { borderTopColor: colors.line }]}>
@@ -102,13 +139,13 @@ function OpenMessage({
         <Pressable
           disabled={last}
           accessibilityRole={last ? "header" : "button"}
-          accessibilityLabel={`${names.shown}, ${date}`}
+          accessibilityLabel={[names.shown, date, ...(unverified ? [t("phone.unverifiedSender")] : [])].join(", ")}
           accessibilityHint={last ? undefined : t("phone.collapseMessage")}
           accessibilityState={last ? {} : { expanded: true }}
           onPress={onToggle}
           style={styles.who}
         >
-          <Avatar name={names.avatar} />
+          <Avatar name={names.avatar} unknown={unverified} />
         </Pressable>
         <View style={styles.fill}>
           <View style={styles.name}>
@@ -133,7 +170,7 @@ function OpenMessage({
             style={styles.summary}
           >
             <Text size="note" color="muted" lines={1} style={styles.shrink}>
-              {largeText ? `${date} · ${summary}` : summary}
+              {largeText ? `${date} · ${line}` : line}
             </Text>
             <Icon name="keyboard_arrow_down" size={18} color="muted" />
           </Pressable>
@@ -151,69 +188,67 @@ function OpenMessage({
         </View>
       )}
 
+      {suspicious && !inSpam ? (
+        <Caution title={t("reader.suspiciousBanner")} body={t("reader.suspiciousBannerBody")} />
+      ) : (
+        unverified && (
+          <Caution
+            title={t("phone.unverified")}
+            body={t("phone.unverifiedBody")}
+            actions={[
+              {
+                label: t(details ? "reader.hideDetails" : "phone.seeDetails"),
+                onPress: () => {
+                  setDetails(!details);
+                },
+              },
+              ...(inSpam ? [] : [{ label: t("action.spam"), onPress: onSpam }]),
+            ]}
+          />
+        )
+      )}
+
+      {/* Before the text: its end can be a hundred screens away. */}
+      {content.truncated && (
+        <Text size="note" color="muted" style={styles.cut}>
+          {t("phone.cutShort")}
+        </Text>
+      )}
+      {content.html !== undefined && (
+        <MailHtml
+          html={content.html}
+          attachments={attachments}
+          source={source}
+          server={account.ref.server}
+          images={inSpam || suspicious ? "never" : askImages || check !== "confirmed" ? "ask" : "show"}
+          links={!inSpam}
+          onNotice={onNotice}
+          onDrawn={setDrawn}
+          fallback={(text) => <Paragraphs text={body.text || text || (email.preview ?? "")} />}
+        />
+      )}
       <View style={styles.body}>
-        {email.bodyValues === undefined ? (
+        {content.html !== undefined ? null : email.bodyValues === undefined ? (
           <ActivityIndicator accessibilityLabel={t("reader.loading")} color={colors.muted} />
-        ) : body.htmlOnly ? (
-          <>
-            <Text size="message">{email.preview}</Text>
-            <Text size="note" color="muted">
-              {t("phone.htmlLater")}
-            </Text>
-          </>
         ) : body.text === "" ? (
           <Text color="muted">{t("reader.emptyBody")}</Text>
         ) : (
           <Paragraphs text={body.text} />
         )}
-        {body.quoted !== undefined && (
+        {content.html === undefined && body.quoted !== undefined && (
           <>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t(quoted ? "reader.hideTrimmed" : "reader.showTrimmed")}
-              accessibilityState={{ expanded: quoted }}
-              hitSlop={12}
+            <QuotedToggle
+              open={quoted}
               onPress={() => {
                 setQuoted(!quoted);
               }}
-              style={[styles.dots, { backgroundColor: colors.field }]}
-            >
-              <Icon name="more_horiz" size={22} />
-            </Pressable>
+            />
             {quoted && <Paragraphs text={body.quoted} muted />}
           </>
         )}
       </View>
 
-      {files.length > 0 && (
-        <View style={styles.files}>
-          {files.map((file, index) => (
-            <Pressable
-              key={file.blobId ?? index}
-              accessibilityRole="button"
-              accessibilityLabel={`${file.name ?? ""}, ${formatBytes(file.size, region)}`}
-              android_ripple={{ color: colors.line }}
-              onPress={onAttachment}
-              style={[styles.file, { borderColor: colors.outline }]}
-            >
-              <View style={[styles.picture, { backgroundColor: colors.field }]}>
-                <FileIcon type={file.type} size={40} />
-              </View>
-              <View style={styles.caption}>
-                <FileIcon type={file.type} size={19} />
-                <View style={styles.fill}>
-                  <Text size="note" color="strong" lines={1}>
-                    {file.name}
-                  </Text>
-                  <Text size="time" color="muted" style={styles.bytes}>
-                    {formatBytes(file.size, region)}
-                  </Text>
-                </View>
-              </View>
-            </Pressable>
-          ))}
-        </View>
-      )}
+      <Attachments files={files} source={source} onNotice={onNotice} />
     </View>
   );
 }
@@ -268,18 +303,6 @@ const styles = StyleSheet.create({
   name: { flexDirection: "row", alignItems: "baseline", gap: 8 },
   summary: { flexDirection: "row", alignItems: "center" },
   details: { marginHorizontal: MARGIN, marginBottom: 14, padding: 14, borderRadius: 14, gap: 4 },
+  cut: { paddingHorizontal: MARGIN, paddingBottom: 12 },
   body: { paddingHorizontal: MARGIN, gap: 12 },
-  dots: {
-    width: 44,
-    height: 26,
-    borderRadius: 13,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: 2,
-  },
-  files: { flexDirection: "row", flexWrap: "wrap", gap: 12, paddingHorizontal: MARGIN, paddingTop: 18 },
-  file: { flexGrow: 1, flexBasis: "45%", maxWidth: 260, borderWidth: 1, borderRadius: 14, overflow: "hidden" },
-  picture: { height: 92, alignItems: "center", justifyContent: "center" },
-  caption: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 9, paddingHorizontal: 10 },
-  bytes: { lineHeight: 16 },
 });

@@ -24,6 +24,7 @@ import type { Pause } from "@muu/core/api/patience";
 import type { HeldKey, KeyRing } from "../device/keys";
 import type { Vault } from "../device/vault";
 import { addressOf } from "../net/fetchAdapter";
+import { safe, type MailFiles } from "../reader/files";
 import { accountKey, type Account } from "../state/accounts";
 import type { Connection } from "../state/mailStore";
 import { Records, type Ended, type Farewell, type SignInRecord } from "./records";
@@ -35,6 +36,8 @@ export interface Phone {
   readonly crypto: DeviceCrypto;
   readonly keys: KeyRing;
   readonly vault: Vault;
+  /** Attachments and pictures of the mail somebody opened, by sign-in. */
+  readonly files?: Pick<MailFiles, "erase" | "clean"> | undefined;
   /** The system's browser sheet. Resolves to the address it came back with, or undefined when it was closed. */
   readonly openPage: (url: string, redirectUri: string) => Promise<string | undefined>;
   readonly resolveSrv?: SrvResolver;
@@ -133,6 +136,9 @@ export class SignIns {
   /** Reads what is on the phone, and finishes erasing what a crash interrupted. */
   async load(): Promise<void> {
     let signIns = await this.records.load();
+    // What messages brought is kept while the app is open, and no longer. Before
+    // anybody can open one again.
+    await this.phone.files?.clean(0).catch(() => undefined);
     if (this.phone.isNewInstall?.() === true) {
       for (const item of signIns) {
         await this.leaveBehind(item);
@@ -589,6 +595,7 @@ export class SignIns {
       this.tokens.delete(id);
       await this.phone.keys.erase(id);
       await this.records.eraseTokens(id);
+      if ((await this.phone.files?.erase(safe(id))) === false) return false;
       return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
     } catch {
       return false;

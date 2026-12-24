@@ -13,7 +13,7 @@ The package is private and is not published to npm.
 |---|---|
 | `api/` | The JMAP client, the scoped-token manager, the error kinds and their messages |
 | `mail/` | Mailboxes, threads, labels, preferences, triage, drafts and sending, search grammar and filters, snooze and schedule, the outbox queue, quoting |
-| `mail/html/` | The sanitizing policy, the message document and its CSP, quoted-tail split, inline images, height estimate |
+| `mail/html/` | The sanitizing policy, the message document and its CSP, quoted-tail split, inline images, height estimate; for the phone, a message's colours on a dark screen |
 | `branding/` | The brand document and the palette derived from its colour, with the WCAG AA guarantee |
 | `i18n/` | The Spanish and English tables, and `createTranslation` |
 | `keyboard/` | The shortcut table and its resolver |
@@ -66,6 +66,7 @@ Some modules take what they need as an argument:
 |---|---|---|
 | `KeyValueStore` (`storage.ts`) | Recent searches, label colours | `localStorage` |
 | `HtmlParser` (`mail/html/htmlParser.ts`) | Quoting, HTML to text | `DOMParser` |
+| `ImageRules` (`mail/html/elementRules.ts`) | What an image of a message shows instead of a remote address or a content-id, and which answers are acceptable | The signed proxy path, a `data:` URL |
 | `PushOptions.eventSourceImpl` (`mail/push.ts`) | The JMAP event stream | `EventSource` |
 | `JmapClientOptions.baseUrl`, `fetchImpl` | Requests | Same origin, the global `fetch` |
 | `DiscoveryOptions` (`signin/discovery.ts`) | `fetchImpl`, `resolveSrv`, `isOnline` | Not used |

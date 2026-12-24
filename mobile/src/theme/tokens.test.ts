@@ -19,6 +19,9 @@ const PAIRS: readonly (readonly [text: keyof Colors, ground: keyof Colors])[] = 
   ["link", "raised"],
   ["onAccent", "accent"],
   ["danger", "background"],
+  ["text", "caution"],
+  ["strong", "caution"],
+  ["text", "field"],
   ["onSnack", "snack"],
   ["onArchive", "archive"],
 ];

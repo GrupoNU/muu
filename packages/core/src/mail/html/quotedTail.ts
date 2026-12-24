@@ -321,17 +321,32 @@ function tokenBoundaries(html: string): (offset: number) => boolean {
   };
 }
 
-/** The first match of `pattern` that starts at a token boundary. */
+/** The first match of `pattern` that starts at a token boundary, and where `accepts` agrees. */
 function firstAtBoundary(
   html: string,
   pattern: RegExp,
   isBoundary: (offset: number) => boolean,
+  accepts: (offset: number) => boolean = () => true,
 ): number | undefined {
   const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
-  for (const match of html.matchAll(new RegExp(pattern.source, flags))) {
-    if (match.index !== undefined && isBoundary(match.index)) return match.index;
+  const search = new RegExp(pattern.source, flags);
+  for (let match = search.exec(html); match !== null; match = search.exec(html)) {
+    if (isBoundary(match.index) && accepts(match.index)) return match.index;
+    // From the next character on, and not from the end of what was refused: the
+    // real line may be inside it.
+    search.lastIndex = match.index + 1;
   }
   return undefined;
+}
+
+/**
+ * True when nothing but space comes before `offset` in its line. An attribution
+ * is a line of its own; the "el" of "nos vemos el martes" is the author's, and
+ * cutting there hid what they wrote.
+ */
+function opensLine(html: string, offset: number): boolean {
+  const before = html.slice(Math.max(0, offset - 200), offset).replace(/(?:[ \t\r]|&nbsp;|&#160;)+$/i, "");
+  return before === "" || before.endsWith(">") || before.endsWith("\n");
 }
 
 /**
@@ -347,7 +362,7 @@ export function findQuotedTailOffset(html: string): number | undefined {
   const candidates: number[] = [];
 
   for (const pattern of ATTRIBUTION_PATTERNS) {
-    const at = firstAtBoundary(html, pattern, isBoundary);
+    const at = firstAtBoundary(html, pattern, isBoundary, (offset) => opensLine(html, offset));
     if (at !== undefined) candidates.push(backUpToTagStart(html, at));
   }
 

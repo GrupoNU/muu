@@ -1,6 +1,7 @@
 import { encodeLabelKeyword } from "@muu/core/mail/labels";
 import type { EmailAddress, EmailBodyPart } from "@muu/core/mail/types";
 
+import { HOUSE_ID, NEWSLETTER } from "./parts";
 import type { DemoAccount, DemoEmail, DemoMailbox, DemoServerData } from "./server";
 
 /**
@@ -28,6 +29,8 @@ interface Draft {
   readonly files?: readonly (readonly [name: string, type: string, size: number])[];
   /** The message only has this HTML part; `body` is then its preview. */
   readonly html?: string;
+  /** The content-id of a picture inside it. */
+  readonly picture?: string;
 }
 
 const HOUR = 60;
@@ -94,9 +97,14 @@ function build(prefix: string, me: Person, drafts: readonly Draft[], now: number
       },
       textBody: [body],
       htmlBody: [body],
-      attachments: (draft.files ?? []).map(([name, fileType, size], n) =>
-        part({ blobId: `blob-${id}-${n}`, name, type: fileType, size, disposition: "attachment", charset: null }),
-      ),
+      attachments: [
+        ...(draft.files ?? []).map(([name, fileType, size], n) =>
+          part({ blobId: `blob-${id}-${n}`, name, type: fileType, size, disposition: "attachment", charset: null }),
+        ),
+        ...(draft.picture === undefined
+          ? []
+          : [part({ blobId: `blob-${id}-picture`, name: "casa.png", type: "image/png", size: 1500, disposition: "inline", cid: draft.picture, charset: null })]),
+      ],
     };
   });
 }
@@ -226,7 +234,8 @@ const AURORA_MAIL: readonly Draft[] = [
     from: ["Boletín de diseño", "boletin@revista.example.org"],
     subject: "Cinco casas con patio",
     body: "Cinco casas con patio. La selección de diciembre.",
-    html: "<h1>Cinco casas con patio</h1><p>La selección de diciembre.</p>",
+    html: NEWSLETTER,
+    picture: HOUSE_ID,
     ago: 3 * DAY,
   },
   {

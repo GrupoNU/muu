@@ -22,3 +22,10 @@ describe("the phone's string tables", () => {
     }
   });
 });
+
+describe("the note under the settings", () => {
+  it.each(["en", "es"] as const)("names the one that can be changed, as its row does (%s)", (locale) => {
+    const words = mobileLocales[locale];
+    expect(words["phone.set.later"]).toContain(words["phone.set.images"]);
+  });
+});

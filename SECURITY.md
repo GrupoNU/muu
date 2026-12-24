@@ -341,6 +341,28 @@ A domain's own administrator can edit their host's brand from the webmail.
 - Writes are atomic, validated by the same code as the CLI, budgeted at 10 per
   minute per user, and audited. `MUU_BRANDING_ADMIN=0` switches the API off.
 
+### Mail in the phone app (in development)
+
+- **The same three layers.** The server's, then the same policy over an HTML5
+  parser, then a WebView with JavaScript off, a `sandbox` header and no network:
+  the app hands it the document and its images, and refuses every other request.
+  If any of that cannot be set, or the phone's WebView is older than Chromium 117,
+  the message is shown as text.
+- **Images come from the account's own server**, or from the message. The
+  document names them by number, and holds neither their address nor the signed
+  one. They show by themselves only when the sender's domain confirms the message
+  (DMARC), and never load in Spam or on what the spam filter flagged. One that
+  would take too much memory to draw is not drawn.
+- **A link whose text shows another host than its own asks first**, and says which
+  one it opens.
+- **An image that is not meant to be seen is not asked for**, not even through
+  the proxy.
+- **Attachments are downloaded when somebody opens one**, to the app's private
+  storage, one file at a time is lent to the app that opens it, and all of them
+  go when the app starts again and when the account leaves the phone. Those that
+  run or install something are not downloaded, and pages, SVG and certificates are
+  shared but never opened.
+
 ### Phone notifications (in development, off by default)
 
 Nothing of this runs unless `MUU_PUSH_ENABLED` is set, and no released app uses

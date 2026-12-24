@@ -167,6 +167,12 @@ describe("refusing to trim", () => {
     expect(findQuotedTailOffset(html)).toBeUndefined();
   });
 
+  it("does not hide the author's own line because it has an 'el' or an 'on' in it", () => {
+    const own = "<div>Muchas gracias por todo, nos vemos el martes a las nueve.</div>";
+    const quote = "<div>El lun, 21 dic 2026, Ana escribió:</div><blockquote>¿Puede ser?</blockquote>";
+    expect(splitQuotedTail(own + quote)).toEqual({ visible: own, quoted: quote });
+  });
+
   it("does not treat a lone From: in prose as an Outlook divider", () => {
     const html =
       "<p>The label should read From: the archive, not From the archive.</p>";

@@ -11,6 +11,8 @@ export interface AvatarProps {
   readonly selected?: boolean;
   /** The person using the app: in the accent, not in grey. */
   readonly own?: boolean;
+  /** Nobody could check who this is. */
+  readonly unknown?: boolean;
   readonly style?: StyleProp<ViewStyle>;
 }
 
@@ -18,7 +20,7 @@ export interface AvatarProps {
  * A person: a grey circle with initials. Companies are rounded squares, and
  * the only colour on screen is theirs (see CompanyLogo).
  */
-export function Avatar({ name, size = 40, selected = false, own = false, style }: AvatarProps) {
+export function Avatar({ name, size = 40, selected = false, own = false, unknown = false, style }: AvatarProps) {
   const { colors } = useTheme();
   return (
     <View
@@ -38,7 +40,7 @@ export function Avatar({ name, size = 40, selected = false, own = false, style }
           color={own ? "onAccent" : "onAvatar"}
           style={{ fontSize: size * 0.35, lineHeight: size * 0.5 }}
         >
-          {initialsFor(name).toLocaleUpperCase()}
+          {unknown ? "?" : initialsFor(name).toLocaleUpperCase()}
         </Text>
       )}
     </View>

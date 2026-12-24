@@ -10,7 +10,7 @@ import {
   metadataFromPrefs,
   type Label,
 } from "@muu/core/mail/labelStore";
-import { fetchPrefs, sessionHasPrefs } from "@muu/core/mail/prefs";
+import { DEFAULT_PREFS, fetchPrefs, savePrefs, sessionHasPrefs, type ImagesPolicy } from "@muu/core/mail/prefs";
 import { fetchScheduled } from "@muu/core/mail/scheduled";
 import { snoozeMailboxName } from "@muu/core/mail/triage";
 import { isFlagged, isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
@@ -54,6 +54,8 @@ export interface AccountMail {
   readonly scheduled: number;
   /** The person's name, as their mail is signed; the address when unknown. */
   readonly ownName: string;
+  /** Whether images from outside are shown at once, or when the person asks. */
+  readonly imagesPolicy: ImagesPolicy;
 }
 
 export interface UndoOffer {
@@ -417,6 +419,25 @@ export class MailStore {
 
   account(key: AccountKey | undefined): Account | undefined {
     return key === undefined ? undefined : this.runtimes.get(key)?.account;
+  }
+
+  /** A preference of the account, and so also of the webmail. True when the server took it. */
+  async setImagesPolicy(key: AccountKey, imagesPolicy: ImagesPolicy): Promise<boolean> {
+    const runtime = this.runtimes.get(key);
+    const before = this.state.mail[key];
+    if (runtime === undefined || before === undefined) return false;
+    const paint = (policy: ImagesPolicy): void => {
+      const mail = this.state.mail[key];
+      if (mail !== undefined) this.patch({ mail: { ...this.state.mail, [key]: { ...mail, imagesPolicy: policy } } });
+    };
+    paint(imagesPolicy);
+    try {
+      await savePrefs(runtime.client, runtime.account.ref.accountId, { imagesPolicy });
+      return true;
+    } catch {
+      paint(before.imagesPolicy);
+      return false;
+    }
   }
 
   private activeRuntimes(view: View): readonly AccountRuntime[] {
@@ -904,17 +925,18 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
   const mailboxes = await fetchMailboxes(client, accountId);
   const session = client.currentSession;
   // Labels and their colours are a nicety: without them the mail still reads.
-  const [labels, scheduled, identities] = await Promise.all([
+  const [{ labels, imagesPolicy }, scheduled, identities] = await Promise.all([
     sessionHasPrefs(session, accountId)
       ? fetchPrefs(client, accountId).then(
           ({ prefs }) => {
             const metadata = metadataFromPrefs(prefs.labels);
             const known = Object.keys(metadata).filter(isLabelKeyword);
-            return deriveLabels([], { known, metadata });
+            return { labels: deriveLabels([], { known, metadata }), imagesPolicy: prefs.imagesPolicy };
           },
-          () => [],
+          // Nobody knows what the person chose: ask.
+          () => ({ labels: [], imagesPolicy: "ask" as const }),
         )
-      : Promise.resolve([]),
+      : Promise.resolve({ labels: [], imagesPolicy: DEFAULT_PREFS.imagesPolicy }),
     fetchScheduled(client, accountId, { now: Date.now(), undoWindowSeconds: 30 }).then(
       (sends) => sends.length,
       () => 0,
@@ -927,5 +949,6 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
     snoozeMailboxName: snoozeMailboxName(session),
     scheduled,
     ownName: identities[0]?.name || account.address,
+    imagesPolicy,
   };
 }

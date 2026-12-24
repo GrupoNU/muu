@@ -400,9 +400,16 @@ export class JmapClient {
     type: string,
     signal?: AbortSignal,
   ): Promise<Blob> {
-    const url = this.downloadUrlFor(accountId, blobId, name, type);
-    const response = await this.request(url, { method: "GET" }, signal);
+    const response = await this.download(accountId, blobId, name, type, signal);
     return await response.blob();
+  }
+
+  /**
+   * The same download, before its bytes: for a client that writes them to a
+   * file as they arrive, and never holds a whole attachment in memory.
+   */
+  download(accountId: string, blobId: string, name: string, type: string, signal?: AbortSignal): Promise<Response> {
+    return this.request(this.downloadUrlFor(accountId, blobId, name, type), { method: "GET" }, signal);
   }
 
   /**

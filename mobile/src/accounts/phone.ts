@@ -2,6 +2,7 @@ import * as Network from "expo-network";
 import { Platform, Settings } from "react-native";
 
 import native from "../../modules/muu-device";
+import { nativeMail } from "../../modules/muu-mail";
 import { APP_ID, APP_VERSION, CLIENT_NAME } from "../build/appInfo";
 import { nativeKeyRing } from "../device/keys";
 import { systemSrv } from "../device/srv";
@@ -24,6 +25,7 @@ export const thisPhone: Phone = {
   crypto: { sha256: (text) => native.sha256(text), random: (bytes) => native.random(bytes) },
   keys: nativeKeyRing(native),
   vault: secureVault,
+  files: nativeMail,
   openPage,
   resolveSrv: systemSrv(native),
   isNewInstall,

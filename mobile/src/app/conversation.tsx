@@ -1,14 +1,15 @@
 import { displaySubject, senderLabel } from "@muu/core/mail/threading";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useStrings } from "../i18n/useStrings";
-import { useMail, useMailStore, useOffline } from "../mail/MailProvider";
+import { useMail, useMailFiles, useMailStore, useOffline } from "../mail/MailProvider";
 import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import { MessageView } from "../reader/MessageView";
 import { MoreSheet } from "../reader/MoreSheet";
+import { Nearness, NearnessProvider } from "../reader/nearness";
 import { useConversation } from "../reader/useConversation";
 import type { AccountKey } from "../state/accounts";
 import type { RowAction } from "../state/mailStore";
@@ -42,7 +43,24 @@ export default function ConversationScreen() {
   const [notice, setNotice] = useState<string>();
   const [starred, setStarred] = useState<boolean>();
 
+  const files = useMailFiles();
+  const [nearness] = useState(() => new Nearness());
+
   const owner = store.account(account);
+  const client = store.client(account);
+  const signInId = owner?.ref.signInId;
+  const accountId = owner?.ref.accountId;
+  const source = useMemo(
+    () =>
+      client === undefined || files === undefined || signInId === undefined || accountId === undefined
+        ? undefined
+        : { client, files, signInId, accountId },
+    [client, files, signInId, accountId],
+  );
+  const { height } = useWindowDimensions();
+  useEffect(() => {
+    nearness.resize(height);
+  }, [nearness, height]);
   const latest = messages.find((email) => email.id === params.email) ?? messages[messages.length - 1];
   const newest = messages[messages.length - 1];
   const back = (): void => {
@@ -101,7 +119,15 @@ export default function ConversationScreen() {
         <IconButton icon="mark_email_unread" label={t("action.markUnread")} onPress={() => { leave("markUnread"); }} />
         <IconButton icon={MORE_ICON} label={t("action.more")} onPress={() => { setMore(true); }} />
       </ScreenHeader>
-      <ScrollView style={styles.fill} contentContainerStyle={styles.page}>
+      <NearnessProvider value={nearness}>
+      <ScrollView
+        style={styles.fill}
+        contentContainerStyle={styles.page}
+        scrollEventThrottle={100}
+        onScroll={() => {
+          nearness.changed();
+        }}
+      >
         {offline && <OfflineBanner />}
         <View style={styles.subject}>
           <View style={styles.titleLine}>
@@ -165,12 +191,17 @@ export default function ConversationScreen() {
             onMore={() => {
               setMore(true);
             }}
-            onAttachment={() => {
-              setNotice(t("phone.attachmentLater"));
+            onNotice={setNotice}
+            onSpam={() => {
+              later(t("action.spam"));
             }}
+            inSpam={mail?.mailboxes.some(({ id, role }) => role === "junk" && email.mailboxIds?.[id] === true) ?? false}
+            askImages={mail?.imagesPolicy === "ask"}
+            source={source}
           />
         ))}
       </ScrollView>
+      </NearnessProvider>
       {notice !== undefined && <Notice text={notice} onClose={() => { setNotice(undefined); }} />}
       {owner.readOnly ? (
         <ReadOnlyBanner bottom={insets.bottom + 10} />
