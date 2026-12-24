@@ -123,7 +123,8 @@ describe("adding an account", () => {
     await again.load();
     expect(await again.resume("com.example.muu:/oauth/callback?code=1&state=old&iss=x")).toBeUndefined();
     const back = aurora.signInAt(url, ANA);
-    expect(await again.resume(back)).toMatchObject({ kind: "done" });
+    const both = await Promise.all([again.resume(back), again.resume(back)]);
+    expect(both).toEqual([expect.objectContaining({ kind: "done" }), undefined]);
     expect((await openMail(again)).getState().accounts).toHaveLength(1);
     // The same answer, delivered twice, is not a second sign-in.
     expect(await again.resume(back)).toBeUndefined();

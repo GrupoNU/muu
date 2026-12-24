@@ -12,6 +12,8 @@ import { companyMuu, TestPhone } from "./test/phone";
 
 const mockRouter = { push: jest.fn(), back: jest.fn(), dismissAll: jest.fn() };
 let mockParams: Record<string, string> = {};
+/** The address the system opened the app with. */
+let mockAnswer: string | null = null;
 jest.mock("expo-router", () => ({
   useRouter: () => mockRouter,
   useLocalSearchParams: () => mockParams,
@@ -19,7 +21,8 @@ jest.mock("expo-router", () => ({
 }));
 jest.mock("expo-linking", () => ({
   addEventListener: () => ({ remove: () => undefined }),
-  getInitialURL: () => Promise.resolve(null),
+  getLinkingURL: () => mockAnswer,
+  clearInitialURL: () => undefined,
 }));
 jest.mock("expo-network", () => ({ useNetworkState: () => ({ isConnected: true }) }));
 jest.mock("expo-localization", () => ({
@@ -40,6 +43,7 @@ let signIns: SignIns;
 beforeEach(() => {
   jest.clearAllMocks();
   mockParams = {};
+  mockAnswer = null;
   Dimensions.set({ window: { width: 412, height: 892, scale: 2, fontScale: 1 } });
   jest.spyOn(AccessibilityInfo, "getRecommendedTimeoutMillis").mockResolvedValue(8000);
   start(companyMuu(0), companyMuu(1));
@@ -188,6 +192,31 @@ describe("adding an account", () => {
     await press("Abrir la página");
     await title("Agregá tu cuenta y listo");
     expect(screen.getByLabelText("Tu dirección de correo").props.value).toBe(ANA);
+  });
+});
+
+describe("a phone with little memory", () => {
+  /** The system closes the app behind the page; the page answers afterwards. */
+  async function closedBehindThePage(answer: (url: string) => string): Promise<void> {
+    const found = await signIns.discover(ANA, new AbortController().signal);
+    if (!("server" in found)) throw new Error(found.status);
+    phone.person = () => new Promise(() => undefined);
+    void signIns.signIn(found.server, ANA);
+    await waitFor(() => { expect(phone.pages).toHaveLength(1); });
+    mockAnswer = answer(phone.pages[0]!);
+    signIns = new SignIns(phone);
+  }
+
+  it("goes on where it was when the page answers", async () => {
+    await closedBehindThePage((url) => aurora.signInAt(url, ANA));
+    await renderWith(undefined, <FirstScreen />, signIns);
+    await waitFor(() => button(PLANS), { timeout: 5000 });
+  });
+
+  it("says what went wrong, also when there is other mail to show", async () => {
+    await closedBehindThePage((url) => aurora.refuseAt(url, "server_error"));
+    await renderWith(undefined, <FirstScreen />, signIns);
+    await title("El servidor está ocupado");
   });
 });
 

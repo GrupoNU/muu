@@ -247,14 +247,17 @@ export class SignIns {
       this.opened.resolve(url);
       return undefined;
     }
+    // The system may deliver the same address twice, at the same time.
     if (this.busy) return undefined;
-    const pending = await this.records.pending();
-    if (pending === undefined || readCallback(url, pending.request).kind === "notOurs") return undefined;
     this.busy = true;
+    let id: string | undefined;
     try {
+      const pending = await this.records.pending();
+      if (pending === undefined || readCallback(url, pending.request).kind === "notOurs") return undefined;
+      ({ id } = pending);
       return await this.finish(url);
     } catch (error) {
-      await this.abandon(pending.id);
+      if (id !== undefined) await this.abandon(id);
       return { kind: "failed", problem: problemOf(error) };
     } finally {
       this.busy = false;

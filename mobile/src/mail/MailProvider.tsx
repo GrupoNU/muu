@@ -71,9 +71,11 @@ export function MailProvider({ children, signIns, store: given }: MailProviderPr
   // app behind.
   useEffect(() => {
     if (signIns === undefined) return undefined;
+    const loaded = signIns.load();
     const answer = (url: string | null): void => {
       if (url === null) return;
-      signIns.resume(url).then(
+      // Not before knowing which accounts there are.
+      loaded.then(() => signIns.resume(url)).then(
         (outcome) => {
           if (outcome?.kind === "failed") setResumed(outcome);
         },
@@ -83,10 +85,13 @@ export function MailProvider({ children, signIns, store: given }: MailProviderPr
     const subscription = Linking.addEventListener("url", ({ url }) => {
       answer(url);
     });
-    signIns.load().then(
+    loaded.then(
       () => {
         mailroom?.open();
-        void Linking.getInitialURL().then(answer);
+        // Not getInitialURL: when Android closed the app behind the browser, it
+        // opens it again as it was first opened, and the answer comes after.
+        answer(Linking.getLinkingURL());
+        Linking.clearInitialURL();
       },
       () => {
         setFailed(true);

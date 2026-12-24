@@ -4,6 +4,7 @@ import { AccessibilityInfo, ActivityIndicator, BackHandler, StyleSheet, View } f
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AddAccount } from "../accounts/AddAccount";
+import { wordsFor } from "../accounts/problems";
 import { TroubleView } from "../accounts/TroubleView";
 import { useStrings } from "../i18n/useStrings";
 import { AccountSwitcher } from "../mail/AccountSwitcher";
@@ -14,6 +15,7 @@ import {
   useMail,
   useMailStore,
   useOffline,
+  useResumed,
   useStage,
   useTrouble,
 } from "../mail/MailProvider";
@@ -59,6 +61,7 @@ function ListScreen() {
   const account = useActiveAccount();
   const offline = useOffline();
   const trouble = useTrouble(account);
+  const resumed = useResumed();
   const state = useMail((current) => current);
   const [overlay, setOverlay] = useState<"menu" | "accounts">();
   const { view, selection, undo, failedAction } = state;
@@ -162,6 +165,16 @@ function ListScreen() {
             header={
               <>
                 {offline ? <OfflineBanner /> : state.list.error !== undefined && <NotUpdatedBanner />}
+                {resumed?.kind === "failed" && (
+                  <Banner
+                    icon="error"
+                    title={t(wordsFor(resumed.problem).title)}
+                    body={t(wordsFor(resumed.problem).body)}
+                    onPress={() => {
+                      go("/accounts/add");
+                    }}
+                  />
+                )}
                 {missing.map(({ key, name, address }) => (
                   <Banner
                     key={key}
