@@ -191,3 +191,44 @@ func (s *Store) listSessions(ctx context.Context, which string, accountID int64,
 	}
 	return out, nil
 }
+
+// DeviceNotice is a message owed to a mailbox about a session of its own.
+type DeviceNotice struct {
+	SessionID int64
+	PublicID  string
+	// AccountID is 0, and Email empty, once the account is gone.
+	AccountID  int64
+	Email      string
+	Host       string
+	DeviceName string
+	ClientName string
+	CreatedAt  time.Time
+}
+
+// PendingDeviceNotices lists what is owed, by session, after the given one. The
+// debt is written with the session itself (ExchangeOAuthCode).
+func (s *Store) PendingDeviceNotices(ctx context.Context, afterID int64, limit int) ([]DeviceNotice, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.id, public_id, COALESCE(account_id, 0), COALESCE(a.email, ''), COALESCE(host, ''),
+		       COALESCE(device_name, ''), COALESCE(client_name, ''), s.created_at
+		  FROM sessions s LEFT JOIN accounts a ON a.id = s.account_id
+		 WHERE notice_state = 'pending' AND s.id > $1
+		 ORDER BY s.id LIMIT $2`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing the notices of new devices: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[DeviceNotice])
+	if err != nil {
+		return nil, fmt.Errorf("listing the notices of new devices: %w", err)
+	}
+	return out, nil
+}
+
+// SettleDeviceNotice records what became of one.
+func (s *Store) SettleDeviceNotice(ctx context.Context, sessionID int64, state string) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET notice_state = $2 WHERE id = $1 AND notice_state = 'pending'`, sessionID, state); err != nil {
+		return fmt.Errorf("settling the notice of session %d: %w", sessionID, err)
+	}
+	return nil
+}

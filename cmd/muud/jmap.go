@@ -17,6 +17,7 @@ import (
 	"github.com/GrupoNU/muu/internal/jmap/mail"
 	"github.com/GrupoNU/muu/internal/jmaphttp"
 	"github.com/GrupoNU/muu/internal/metrics"
+	"github.com/GrupoNU/muu/internal/notice"
 	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 	"github.com/GrupoNU/muu/internal/submit"
@@ -312,11 +313,17 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, err
 	}
 
+	var notices *notice.Worker
+	var srv *jmaphttp.Server
 	if oauthCfg != nil {
 		oauthCfg.ClockDoubtful = clock.Doubtful
+		// Server push takes this over when it lands (docs/specs/L2-push.md §12).
+		oauthCfg.Notices = session.NopNoticeSink{}
+		notices = newDeviceNotices(cfg.JMAP.OAuth, st, writer, func(host string) string { return srv.BrandName(host) }, m, logger)
+		oauthCfg.NewDevice = notices.Wake
 	}
 	sweepSoon := make(sweepSignal, 1)
-	srv, err := jmaphttp.New(jmaphttp.Config{
+	srv, err = jmaphttp.New(jmaphttp.Config{
 		BaseURL:        cfg.JMAP.ExternalURL,
 		AllowedOrigins: cfg.JMAP.CORSOrigins,
 		Limits:         limits,
@@ -466,6 +473,9 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		installSessionCollectors(m, st, logger)
 	}
 	go sweeper.run(sweepCtx)
+	if notices != nil {
+		go notices.Run(sweepCtx)
+	}
 
 	logger.Info("jmap server listening",
 		"addr", ln.Addr().String(),
