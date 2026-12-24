@@ -377,6 +377,8 @@ export interface DraftAttachment {
   readonly name: string;
   readonly type: string;
   readonly size: number;
+  /** A picture inside the HTML, which refers to it by this name. */
+  readonly cid?: string;
 }
 
 /** Everything a draft carries. The server assembles the MIME from this. */
@@ -394,6 +396,12 @@ export interface DraftSpec {
   readonly attachments: readonly DraftAttachment[];
   readonly inReplyTo?: readonly string[];
   readonly references?: readonly string[];
+  /**
+   * A Message-ID of the client's own, without angle brackets, to recognise the
+   * message by when the answer to its creation is lost (delivery.ts). Without
+   * one, the server gives it.
+   */
+  readonly messageId?: string;
   /** The keywords the draft carries; `$draft` is added by {@link draftObject}. */
   readonly keywords?: readonly string[];
 }
@@ -444,7 +452,9 @@ export function draftObject(spec: DraftSpec): Record<string, unknown> {
       blobId: attachment.blobId,
       type: attachment.type,
       name: attachment.name,
-      disposition: "attachment",
+      ...(attachment.cid === undefined
+        ? { disposition: "attachment" }
+        : { disposition: "inline", cid: attachment.cid }),
     }));
   }
   if (spec.inReplyTo !== undefined && spec.inReplyTo.length > 0) {
@@ -453,6 +463,7 @@ export function draftObject(spec: DraftSpec): Record<string, unknown> {
   if (spec.references !== undefined && spec.references.length > 0) {
     object.references = [...spec.references];
   }
+  if (spec.messageId !== undefined) object.messageId = [spec.messageId];
   return object;
 }
 

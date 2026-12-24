@@ -652,3 +652,25 @@ describe("setIdentityName", () => {
     expect(firstFailureMessage(outcome)).toBe("name must be a string");
   });
 });
+
+describe("what a phone adds to a draft", () => {
+  const spec: DraftSpec = {
+    mailboxId: "m1",
+    from: [],
+    to: [],
+    cc: [],
+    bcc: [],
+    subject: "",
+    text: "",
+    attachments: [{ blobId: "b1", name: "logo.png", type: "image/png", size: 3, cid: "logo@x" }],
+  };
+
+  it("is its own Message-ID, and pictures inside the text", () => {
+    const object = draftObject({ ...spec, messageId: "one@example.com" });
+    expect(object.messageId).toEqual(["one@example.com"]);
+    expect(object.attachments).toEqual([
+      { blobId: "b1", type: "image/png", name: "logo.png", disposition: "inline", cid: "logo@x" },
+    ]);
+    expect(draftObject(spec)).not.toHaveProperty("messageId");
+  });
+});
