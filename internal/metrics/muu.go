@@ -163,6 +163,16 @@ type Metrics struct {
 	// OAuth* constants).
 	OAuthAuthorize *Counter
 
+	// OAuthToken counts what the token endpoint did, by grant ("code",
+	// "refresh", "other") and result. A first request without a nonce is part of
+	// every sign-in and only counts below.
+	OAuthToken *Counter
+
+	// DPoPProofs counts the proofs apps sent, by where ("token", "resource") and
+	// result. A rising "replay" is somebody repeating requests; a rising "skew",
+	// phones with the wrong time.
+	DPoPProofs *Counter
+
 	// SigninFloorExceeded counts refused passwords that took longer than the
 	// floor, by where ("basic", "authorize"). Each is one whose duration could
 	// say whether the mailbox exists; a steady rate means the floor is too low
@@ -391,6 +401,10 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Kinds of secret presented at new sign-ins, by where and result (mailbox_password, app_password, app_password_scope, remembered, unverifiable, rate_limited)."),
 		OAuthAuthorize: r.Counter("muu_oauth_authorize_total",
 			"Sign-ins on the page for apps, by result (ok, invalid_credentials, rate_limited, account, app_password, unverifiable, client_invalid, backend)."),
+		OAuthToken: r.Counter("muu_oauth_token_total",
+			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, invalid, account, reuse, dpop, rate_limited, backend)."),
+		DPoPProofs: r.Counter("muu_dpop_proof_total",
+			"DPoP proofs of apps, by where (token, resource) and result (ok, nonce, replay, invalid, key_mismatch, skew, full)."),
 		SigninFloorExceeded: r.Counter("muu_signin_floor_exceeded_total",
 			"Refused passwords that took longer than the floor meant to hide how long they take, by where (basic, authorize)."),
 
@@ -600,6 +614,41 @@ const (
 // IncOAuthAuthorize counts one outcome of the sign-in page for apps. It
 // satisfies jmaphttp.OAuthRecorder.
 func (m *Metrics) IncOAuthAuthorize(result string) { m.OAuthAuthorize.Inc(Labels{"result": result}) }
+
+// The labels of muu_oauth_token_total, besides OAuthOK, OAuthAccount,
+// OAuthRateLimited and OAuthBackend, and those of muu_dpop_proof_total. Pinned
+// by cmd/muud too.
+const (
+	OAuthGrantCode    = "code"
+	OAuthGrantRefresh = "refresh"
+	OAuthGrantOther   = "other"
+
+	OAuthInvalid = "invalid"
+	OAuthReuse   = "reuse"
+	OAuthDPoP    = "dpop"
+
+	DPoPAtToken    = "token"
+	DPoPAtResource = "resource"
+
+	DPoPOK          = "ok"
+	DPoPNonce       = "nonce"
+	DPoPReplay      = "replay"
+	DPoPInvalid     = "invalid"
+	DPoPKeyMismatch = "key_mismatch"
+	DPoPSkew        = "skew"
+	DPoPFull        = "full"
+)
+
+// IncOAuthToken counts one answer of the token endpoint. It is part of
+// jmaphttp.OAuthRecorder, like IncDPoPProof.
+func (m *Metrics) IncOAuthToken(grant, result string) {
+	m.OAuthToken.Inc(Labels{"grant": grant, "result": result})
+}
+
+// IncDPoPProof counts one proof.
+func (m *Metrics) IncDPoPProof(where, result string) {
+	m.DPoPProofs.Inc(Labels{"where": where, "result": result})
+}
 
 // IncSigninFloorExceeded counts one refusal slower than the floor. It satisfies
 // jmaphttp.FloorRecorder.

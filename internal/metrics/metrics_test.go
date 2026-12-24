@@ -461,11 +461,15 @@ func TestOAuthAuthorizeMetrics(t *testing.T) {
 	m := metrics.New()
 	m.IncOAuthAuthorize(metrics.OAuthInvalidCredentials)
 	m.IncSigninFloorExceeded("basic")
+	m.IncOAuthToken(metrics.OAuthGrantCode, metrics.OAuthReuse)
+	m.IncDPoPProof(metrics.DPoPAtResource, metrics.DPoPReplay)
 
 	got := render(t, m.Registry())
 	for _, want := range []string{
 		`muu_oauth_authorize_total{result="invalid_credentials"} 1`,
 		`muu_signin_floor_exceeded_total{where="basic"} 1`,
+		`muu_oauth_token_total{grant="code",result="reuse"} 1`,
+		`muu_dpop_proof_total{result="replay",where="resource"} 1`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("exposition is missing %q; got:\n%s", want, got)
