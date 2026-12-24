@@ -141,6 +141,18 @@ func evaluateMuteHatches(addresses []byte, own map[string]bool) MuteDecision {
 	return MuteDecision{Reason: MuteHatchExplicitRecipient}
 }
 
+// MuteSilences reports whether a message of a muted conversation stays silent:
+// true unless one of the hatches lets it through. It is the archiver's own
+// decision, for whoever has to make it again (internal/push): the archiving may
+// have failed, and the mail be in the inbox regardless.
+func MuteSilences(addresses []byte, own []string) bool {
+	set := make(map[string]bool, len(own))
+	for _, a := range own {
+		set[strings.ToLower(a)] = true
+	}
+	return evaluateMuteHatches(addresses, set).Archive
+}
+
 // addressEmails pulls one header's addresses out of the stored JSON.
 //
 // The shape is the one the parser writes and the JMAP adapter reads:

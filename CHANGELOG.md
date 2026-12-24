@@ -261,8 +261,12 @@ it. Your Mailcow is never modified.
 #### Phone notifications (in development)
 
 - First pieces of push notifications for a future phone app
-  ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` does not send any
-  yet. `muuctl push probe` encrypts a test notification and sends it to a push
+  ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` can encrypt and
+  deliver them, but this is off (`MUU_PUSH_ENABLED`) and of no use yet: there
+  is no app, and no relay is published. `muuctl key rotate` covers what it
+  stores, and `muuctl push status`, `test` and `vapid` operate it. With it on
+  there are metrics for it, alerts in `deploy/prometheus/alerts.yml` and an audit
+  line for each subscription. `muuctl push probe` encrypts a test notification and sends it to a push
   endpoint, and `muu-relay`, a separate program, carries encrypted notifications
   to Apple and Google without being able to read them
   ([guide](deploy/relay/README.md)). The relay is not part of the released

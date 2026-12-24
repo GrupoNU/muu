@@ -1352,6 +1352,7 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `MuuCredentialNeedsAction` | `sum by (state) (muu_account_credential_state{state=~"revoked\|needs-scope\|mailbox-inactive"}) > 0` | An account whose credential Mailcow refuses; the log names the account and the command (needs the write key) |
 | `MuuExportQueueStuck` | `muu_pending_exports > 0` for 1 h | The export runner is not draining (accounts API) |
 | `MuuMailcowSilentForPhones` | `muu_session_credential_check_total` counts `unknown` and nothing else for 2 h | Mailcow's API does not answer muud. After a day of it phones stop (section 4.8) |
+| `MuuPushRefused`, `MuuPushServiceDown`, `MuuPushStuck`, `MuuPushNotRecorded`, `MuuPushServiceRetiring` | see the file | Phone notifications (section 4.9). Silent while they are off |
 
 #### The catalogue
 
@@ -1400,8 +1401,6 @@ stack are up, and deliberately does not check the database — a health check
 that failed on a PostgreSQL blip would make Docker restart a healthy daemon
 into a crash loop. Store problems show as rising `muu_sync_lag_seconds` and in
 the log.
-
----
 
 ### 4.8 Sign-in for native apps (in development)
 
@@ -1520,6 +1519,60 @@ is public**: whoever can name a domain learns whether this Muu serves it and at
 which host. It takes no mailbox, gives no list, and answers 30 times a minute per
 address. `MUU_DISCOVERY=0` turns it off, and apps then cannot find this server by
 an address. `muu_discovery_total{status}` counts the answers.
+
+---
+
+### 4.9 Phone notifications (leave them off)
+
+`MUU_PUSH_ENABLED` exists and is off. **Do not turn it on**: this version has no
+app that could sign in and names no relay to deliver through, so it would do
+nothing for anybody. The design is in
+[`docs/specs/L2-push.md`](../docs/specs/L2-push.md). What follows is for whoever
+develops against it.
+
+- **`MUU_PUSH_ALLOW` is the list of push services muud may connect to**, and the
+  log line `server push is on` names their hosts at start. A mistake in it stops
+  muud like any other wrong setting; every other problem of push is logged and
+  leaves it off.
+- **What a push service learns** is that some phone got a notification, and when.
+  The sender and the subject travel encrypted for that phone;
+  `MUU_PUSH_CONTENT=none` does not send them at all. No text of a mail is ever
+  sent, and nothing here logs or shows a phone's endpoint: it is an address.
+- `PushSubscription/get` always answers `verificationCode: null`, because only a
+  hash of the code is kept: `muu:state` says whether it was accepted.
+
+```bash
+docker compose exec muud muuctl push status                  # phones by service, and the queue
+docker compose exec muud muuctl push test user@example.com   # a test notification to each of their phones
+docker compose exec muud muuctl push vapid show              # the public key that signs notifications
+docker compose exec muud muuctl push vapid rotate            # replace it; asks first
+```
+
+`push test` answers `accepted` when the push service took the notification;
+whether the phone showed it, only the phone can say. **`push vapid rotate`
+silences every phone until its app is opened again**: do it if the key may have
+leaked, never as a routine. To retire the master key, `muuctl key rotate`
+(section 5.8) is enough.
+
+With push on, `/metrics` also has:
+
+| Metric | Meaning |
+|---|---|
+| `muu_push_subscriptions{state,service}` | Subscribed phones. `suspended`: the service refused five notifications of it in a row, so it gets one at a time |
+| `muu_push_sent_total{class,service,result}` | Requests to a push service, `visible` (a notification) or `silent` (the counter): `ok`, `gone` (the phone no longer exists there), `auth` (our signature is refused), `rejected` (the notification is), `rate_limited` (one phone), `rate_limited_key` (this whole installation), `error` |
+| `muu_push_latency_seconds{class}` | From a mail reaching the store to the service taking its notification |
+| `muu_push_pending`, `muu_push_oldest_pending_seconds` | What waits to be told. The second leaves out what waits for one phone's own trouble |
+| `muu_push_origin_breaker_open{service}` | 1 from when a service fails for everybody until it takes something again |
+| `muu_push_candidate_errors_total` | Mail that was stored but could not be noted as news. The mail is fine; nobody was told |
+| `muu_push_suppressed_total{reason}` | Mails a phone was not told about: `read`, `folder`, `filter`, `muted`, `own_copy`, `old`, `gone`, `account` |
+| `muu_push_dropped_total{reason}` | Notifications given up after four refusals: `bad_request`, `too_large` |
+| `muu_push_verifications_total{result}` | `ok`, `wrong_code`, `refused` (the service does not know the endpoint), `error` (the service failed) |
+| `muu_push_subscriptions_destroyed_total{reason}` | `client`, `gone`, `key_mismatch`, `dead`, `verify_failed`, `expired`, or `session:` and why the session ended. Those of a key rotation are in the audit: `muuctl` exports nothing |
+| `muu_push_relay_sunset_timestamp_seconds{service}` | The date a service has announced for its retirement |
+
+`prometheus/alerts.yml` has the alerts, which stay quiet while push is off. Every
+subscription made, verified or destroyed leaves a line in the `account_audit`
+table with the address, the device, the service and the reason.
 
 ---
 
@@ -1693,13 +1746,17 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. If
-  0018 is the newest migration applied (the query below answers `18`), it can
-  be undone in place, keeping everything written since. No `muuctl` command is
-  involved. With the **new** release's files still checked out:
+  the query below answers `19`, 0019 goes before it: it only adds the tables of
+  phone notifications, which nothing older knows. Both can be undone in place,
+  keeping everything written since, except the notification subscriptions of
+  phones. No `muuctl` command is involved. With the **new** release's files still
+  checked out (if the query answers `18`, leave the first two lines out):
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0019_push.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 19;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 18;'
   } | docker compose exec -T postgres sh -c \
       'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 -f -'
@@ -1741,7 +1798,9 @@ docker compose up -d --force-recreate muud
 ```
 
 Back up the new key before step 2. If `key rotate` reports a failure, keep the
-old key loaded and re-run it. Use the next unused id each time (1–255).
+old key loaded and re-run it. Re-run it also if muud was not recreated in step 1:
+until it is, it seals new phone subscriptions with the old key. Use the next
+unused id each time (1–255).
 
 **Metrics token:** replace the file, `docker compose up -d --force-recreate
 muud`, update the scraper.

@@ -21,18 +21,24 @@ import (
 	"github.com/GrupoNU/muu/internal/webpush"
 )
 
-// pushCommand groups the notification commands. Only the probe exists so far:
-// it needs no store and no daemon, which is the point — it proves the path from
-// here to a phone before anything else is built on it.
+// pushCommand groups the notification commands. The probe needs no store and no
+// daemon, which is the point: it proves the path from here to a phone. The
+// others are in push_ops.go.
 func pushCommand(ctx context.Context, e *env, args []string) error {
 	if len(args) == 0 {
-		return usageErrorf("push needs a subcommand (want probe)")
+		return usageErrorf("push needs a subcommand (want status, vapid, test or probe)")
 	}
 	switch args[0] {
 	case "probe":
 		return pushProbe(ctx, e, args[1:])
+	case "status":
+		return pushStatus(ctx, e, args[1:])
+	case "vapid":
+		return pushVAPID(ctx, e, args[1:])
+	case "test":
+		return pushTest(ctx, e, args[1:])
 	default:
-		return usageErrorf("unknown push subcommand %q (want probe)", args[0])
+		return usageErrorf("unknown push subcommand %q (want status, vapid, test or probe)", args[0])
 	}
 }
 

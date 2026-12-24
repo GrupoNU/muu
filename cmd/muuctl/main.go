@@ -194,6 +194,9 @@ Commands:
   service-account revoke  revoke an accounts-API key
   discovery print-dns <domain>
                           print the DNS record that lets apps find a domain's Muu
+  push status             show how many phones are subscribed, and whether they are reached
+  push vapid show|rotate  show the key that signs notifications, or replace it (every phone has to subscribe again)
+  push test <email>       send a test notification to every phone of an account
   push probe              send one encrypted test notification to a push endpoint
   session list            show the phones and portals signed in
   session revoke          end the session of a phone, or of every phone of a mailbox

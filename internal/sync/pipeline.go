@@ -155,7 +155,7 @@ func (s *Syncer) fetchAndStore(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		writeStat, writeErr = s.writeStage(pipeCtx, account, mb, uidValidity, parsedCh, phase)
+		writeStat, writeErr = s.writeStage(pipeCtx, account, mb, uidValidity, parsedCh, phase, len(wanted))
 		if writeErr != nil {
 			cancel()
 		}
@@ -344,15 +344,17 @@ func (s *Syncer) writeStage(
 	uidValidity uint32,
 	in <-chan parsedMessage,
 	phase Phase,
+	passSize int,
 ) (phaseStats, error) {
 	var stats phaseStats
 	batch := make([]parsedMessage, 0, s.opts.BatchSize)
+	hooks := s.arrivalHooks(phase, account.ID, mb.row.ID, passSize)
 
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
-		n, failed, err := s.commitBatch(ctx, account, mb, uidValidity, batch)
+		n, failed, err := s.commitBatch(ctx, account, mb, uidValidity, batch, hooks)
 		if err != nil {
 			return err
 		}
@@ -424,6 +426,7 @@ func (s *Syncer) commitBatch(
 	mb syncMailbox,
 	uidValidity uint32,
 	batch []parsedMessage,
+	hooks []store.InsertHook,
 ) (stored, failed int, err error) {
 	// Sorted in place: the caller's slice is a scratch buffer it clears after
 	// this returns, and the order within a batch carries no meaning — every
@@ -440,7 +443,7 @@ func (s *Syncer) commitBatch(
 		}
 	}
 
-	ids, err := s.insertWithRetry(ctx, rows, mb)
+	ids, err := s.insertWithRetry(ctx, rows, mb, hooks)
 	if err != nil {
 		// The batch failed as a unit. If the cause is a per-row DATA error, one
 		// message is poisoning the other ninety-nine and retrying the same batch
@@ -449,7 +452,7 @@ func (s *Syncer) commitBatch(
 		if !isDataError(err) {
 			return 0, 0, err
 		}
-		degraded, derr := s.insertDegraded(ctx, account, mb, rows, batch)
+		degraded, derr := s.insertDegraded(ctx, account, mb, rows, batch, hooks)
 		if derr != nil {
 			return 0, 0, derr
 		}
@@ -479,6 +482,11 @@ func (s *Syncer) commitBatch(
 	// treats every failure as "the reply stays in the inbox", which is the
 	// pre-feature state rather than a corruption.
 	s.applyMutes(ctx, account.ID, mb, ids, assigned)
+	// After the mute hook, for the same reason it runs after threading: whether
+	// this is news depends on what both decided.
+	if len(hooks) > 0 {
+		s.opts.Arrivals.Ready(ids)
+	}
 	return countInserted(ids), failed, nil
 }
 
@@ -600,6 +608,7 @@ func (s *Syncer) insertDegraded(
 	mb syncMailbox,
 	rows []store.NewMessage,
 	batch []parsedMessage,
+	hooks []store.InsertHook,
 ) ([]int64, error) {
 	s.opts.Logger.Warn("batch insert failed with a data error; degrading to per-message inserts",
 		"account_id", account.ID, "mailbox", mb.info.Name, "batch_size", len(rows))
@@ -611,7 +620,7 @@ func (s *Syncer) insertDegraded(
 			return nil, err
 		}
 
-		got, err := s.store.InsertMessages(ctx, rows[i:i+1])
+		got, err := s.store.InsertMessages(ctx, rows[i:i+1], hooks...)
 		if err == nil {
 			ids[i] = got[0]
 			continue
@@ -633,7 +642,7 @@ func (s *Syncer) insertDegraded(
 			"error", err)
 
 		stripped := quarantineRow(rows[i])
-		got, err = s.store.InsertMessages(ctx, []store.NewMessage{stripped})
+		got, err = s.store.InsertMessages(ctx, []store.NewMessage{stripped}, hooks...)
 		if err != nil {
 			// Nothing more this package can do for this message. The blob is
 			// durable, so the bytes survive for a later re-derivation; the run
@@ -739,10 +748,10 @@ func countInserted(ids []int64) int {
 // other writer taking the same rows by a different route. It is safe because a
 // deadlock abort rolls the whole transaction back — the retry repeats work that
 // was never committed.
-func (s *Syncer) insertWithRetry(ctx context.Context, rows []store.NewMessage, mb syncMailbox) ([]int64, error) {
+func (s *Syncer) insertWithRetry(ctx context.Context, rows []store.NewMessage, mb syncMailbox, hooks []store.InsertHook) ([]int64, error) {
 	var lastErr error
 	for attempt := range blobRefRetries {
-		ids, err := s.store.InsertMessages(ctx, rows)
+		ids, err := s.store.InsertMessages(ctx, rows, hooks...)
 		if err == nil {
 			return ids, nil
 		}

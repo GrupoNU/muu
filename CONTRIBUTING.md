@@ -95,7 +95,7 @@ make test-short
 
 # Phase 2 — the database-backed suites
 export MUU_TEST_DATABASE_URL='postgres://muu:muu@localhost:5433/muu?sslmode=disable'
-go test -race -count=1 -p 1 ./internal/store/... ./internal/blob/... ./internal/sync/...
+go test -race -count=1 -p 1 ./internal/store/... ./internal/blob/... ./internal/sync/... ./internal/push/... ./cmd/muud/...
 ```
 
 **`-p 1` is not optional here.** Those packages share the one database, and
