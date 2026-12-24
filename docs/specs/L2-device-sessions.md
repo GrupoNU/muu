@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.4, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1 y S2 (registro de cambios al final).
+> **Estado:** v2.5, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2 y S3 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -307,7 +307,7 @@ Respuesta: `303` a `redirect_uri?code=…&state=…&iss=https%3A%2F%2Fmail.examp
 
 `POST /oauth/token`, `application/x-www-form-urlencoded`. Límite: 60/min por IP y 30/min por sesión. **Todo error es `400`**, también `invalid_client` (perfil §6.2); las únicas excepciones son `429` y `503`. Parámetros repetidos: `invalid_request`.
 
-**Canje:** `grant_type=authorization_code`, `code`, `code_verifier`, `client_id`, `redirect_uri`, `resource`. Se vuelve a comprobar el estado de la cuenta y el vínculo de host. La sesión, los avisos pendientes y la fila de auditoría nacen en **una transacción**.
+**Canje:** `grant_type=authorization_code`, `code`, `code_verifier`, `client_id`, `redirect_uri` y, si viene, `resource` (perfil §6.1: opcional; sin él vale para lo autorizado, que es el único recurso que hay). Se vuelve a comprobar el estado de la cuenta y el vínculo de host. La sesión, los avisos pendientes y la fila de auditoría nacen en **una transacción**.
 
 **Prueba DPoP** (RFC 9449 §4.3), en este orden:
 1. Exactamente un header `DPoP` (más de uno: `invalid_dpop_proof`); JWT ≤ 4 KiB; `typ = dpop+jwt`; `alg = ES256`; `jwk` EC P-256, punto sobre la curva, sin parte privada.
@@ -318,6 +318,8 @@ Respuesta: `303` a `redirect_uri?code=…&state=…&iss=https%3A%2F%2Fmail.examp
 6. `jti` de 16 a 64 caracteres, no visto para ese thumbprint en la ventana del nonce. Se guarda su hash.
 7. Thumbprint (RFC 7638) igual al `dpop_jkt` del código o de la sesión. Si no: en el endpoint de tokens, `invalid_dpop_proof` / `dpop_key_mismatch`; **en un recurso, `invalid_token`** (RFC 9449 §7.1).
 8. En recursos: `ath` = SHA-256 del access token.
+
+El `jti` se anota recién después de 7 y 8 (RFC 9449 §4.3 deja el orden libre): así solo la clave de un código o de una sesión puede ocupar memoria, y solo la suya.
 
 **Nonce.** `base64url(época ‖ HMAC(clave, época))`, época de 5 min; valen la actual y la anterior. Clave aleatoria por proceso, distinta para tokens y recursos. Toda respuesta trae `DPoP-Nonce` vigente.
 
@@ -776,7 +778,7 @@ La app cierra su sesión: `POST /oauth/revoke` con `token=mrt1_…&token_type_hi
 | `invalid_grant` | `refresh_reuse` | La sesión se cerró por seguridad | Pedir ingreso |
 | `invalid_grant` | `session_revoked` | Con `muu_reason` y `muu_wipe` | §5.14 |
 | `invalid_grant` | `session_expired` | Inactividad o techo | Pedir ingreso |
-| `invalid_grant` | `account_unavailable` | Con `muu_reason`: `suspended`, `disabled`, `deleting`, `not_provisioned`, `wrong_host`, `credential_revoked` | Mostrar el motivo; no borrar |
+| `invalid_grant` | `account_unavailable` | Con `muu_reason`: `suspended`, `disabled`, `deleting`, `not_provisioned`, `wrong_host`, `credential_revoked`, `too_many_devices` | Mostrar el motivo; no borrar |
 | `invalid_dpop_proof` | `dpop_invalid` | La prueba no verifica | Regenerar |
 | `invalid_dpop_proof` | `dpop_key_mismatch` | Otra clave que la de la sesión | Pedir ingreso |
 | `invalid_dpop_proof` | `clock_skew` | Reloj muy corrido | "Revisá la fecha y la hora" |
@@ -801,6 +803,7 @@ La app cierra su sesión: `POST /oauth/revoke` con `token=mrt1_…&token_type_hi
 | 401 | `sessionRevoked` | Con `reason` y `wipe` | §5.14 |
 | 401 | `dpopNonce` | `WWW-Authenticate: DPoP error="use_dpop_nonce"` | Reintentar con el nonce |
 | 401 | `dpopInvalid` | La prueba no verifica o falta | Regenerar |
+| 401 | `clockSkew` | Reloj muy corrido | "Revisá la fecha y la hora" |
 | 403 | `insufficientScope` | | Ocultar la función |
 | 403 | `appPasswordScope` | Basic con una app password que no alcanza (§5.21) | Explicar |
 | 403 | `suspended`, `disabled`, `notProvisioned`, `wrongHost` | Los de hoy | Mostrar el motivo |
@@ -896,7 +899,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 
 | Variable | Defecto | Qué hace |
 |---|---|---|
-| `MUU_OAUTH` | **`0`** hasta que S3 funcione: antes, lo único que podría hacer es pedir contraseñas. S3 lo pasa a `1`. Con `1` hace falta `MUU_TRUSTED_PROXIES`; si no, `muud` no arranca | `0`: todo contesta el 404 genérico |
+| `MUU_OAUTH` | **`0`** hasta que S3 funcione: antes, lo único que podría hacer es pedir contraseñas. Con S3 se puede encender para casillas de prueba; pasa a `1` por defecto cuando estén S4 y S5. Con `1` hace falta `MUU_TRUSTED_PROXIES`; si no, `muud` no arranca | `0`: todo contesta el 404 genérico |
 | `MUU_OAUTH_HOSTS` | vacío | Hosts emisores además de los declarados por una marca y el de `MUU_JMAP_EXTERNAL_URL` |
 | `MUU_OAUTH_UNVERIFIED_SIGNIN` | `refuse` | `limited`: sesiones atadas con techo de 7 días cuando no se puede clasificar el secreto (D-S8) |
 | `MUU_OAUTH_ACCESS_TTL` | `1h` | Entre `10m` y `24h`. Las sesiones atadas usan `15m` |
@@ -1246,4 +1249,31 @@ Encontrado al rehacer el diseño para la v2:
 | "Mostrar que el cliente no está verificado" y los alcances (perfil §9, SHOULD) | El texto aprobado no lo hace. Desviación declarada | §5.5 |
 | `oauth_codes` | Alcanzó como estaba. La 0018 gana la tabla `signin_addresses` | §5.10 |
 
-**Citas comprobadas al construir** (texto vivo, 2026-12-23): el perfil -08, §1 a §6.1, §9 y §10.1; RFC 6749 §3.1 y §4.1.2, 7591 §3.2, 7636 §4, 8252 §7.1 y §7.3, 8414 §3.2, 8707 §2 (`invalid_target`), 9207 §2, 9449 §5.2, §7.1 y §10, 9700 §4.11.2, §4.12 y §4.16, 9728 §3 y §5.1, 3986 §3.1; CSP3 §2.3.1; Fetch, encabezado `Origin`. **V-2 en parte:** Chromium (build 1234 de Playwright) acepta un esquema privado en `form-action` y sigue el `303` hasta pedir la app. Faltan Safari, `ASWebAuthenticationSession`, Auth Tab y Samsung Internet.
+### De la v2.4 a la v2.5 (construir S3)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| `resource` en el canje | El perfil §6.1 lo hace opcional y dice qué significa omitirlo. Se acepta sin él; con otro valor, `invalid_target` | §5.7 |
+| `jti` antes que la clave (paso 6 antes que 7) | Al revés. Anotarlo antes dejaba que cualquiera llenara memoria con claves inventadas | §5.7 |
+| Qué ocupa lugar entre S3 y S4 | Sin refresco, una sesión con 90 días de inactividad quedaba viva sin que nadie pudiera usarla ni cerrarla, y a los 20 ingresos la casilla no admitía más. La inactividad es la del access token hasta S4. Por eso al vencer la app recibe `sessionRevoked` / `idle_expired`, no `tokenExpired` | §5.8, §11 |
+| Refresh token en la respuesta | Va (el perfil §6.2 lo exige y la app se escribe una vez), con la forma de §5.8 y generación 0, pero usarlo da `unsupported_grant_type` hasta S4 | §5.7, §5.8 |
+| Códigos sin canjear al cerrar las sesiones de una cuenta | Se borran. Si no, un ingreso empezado antes de suspender servía al reanudar | §5.6, §5.13 |
+| Tope de dispositivos | Se cuenta otra vez dentro de la transacción del canje, con la cuenta bloqueada: varios códigos a la vez lo pasaban. `muu_reason: too_many_devices` | §6.3 |
+| App password de una sesión atada que ya no sirve al canjear | `code_invalid`: la app empieza de nuevo y la página se lo explica a la persona. Si Mailcow no contesta, `503` `verification_unavailable` y el código sigue sirviendo | §5.19 |
+| Segundo canje repetido byte por byte | Lo frena el `jti` antes de llegar a revocar: repetir el pedido de otro no cierra nada | §5.6 |
+| Otra clave con un código **ya usado** | `code_invalid`, no `dpop_key_mismatch`: no se le confirma nada a quien no puede canjear | §6.3 |
+| Reloj corrido en un recurso | Código nuevo `clockSkew`; la tabla solo lo tenía para el canje | §6.3 |
+| Dos `Authorization` | `400` (RFC 9449 §7.2) | §5.9 |
+| `Bearer mat1_…` | `401` `tokenInvalid` con desafío DPoP; el resto del camino delegado no cambia | §5.9 |
+| Dos desafíos DPoP en el 401 de `/.well-known/jmap` | Uno solo: `resource_metadata` se agrega al que dice el error | §5.2 |
+| Tokens cortos de un teléfono | Adelantado de S5: mueren con su sesión, también si la cerró otro proceso | §5.9 |
+| `Pragma: no-cache` en la respuesta de tokens | RFC 6749 §5.1 lo exige | §5.7 |
+| `MUU_OAUTH` | Sigue en `0` por defecto | §9 |
+| Vectores de RFC 7638 | El único del RFC es una clave RSA, que acá no se admite. Se usa la clave EC de RFC 9449 y su thumbprint (§6.1) | §11 |
+| Queda para S4 | R3 (confirmar con el uso), fin de la observación, inactividad de 90 días, `muuctl key rotate` sobre `rt_key_sealed`, el límite de 30/min por sesión | §5.8 |
+| Queda para S5 | `wipe_signaled_at`, `muu_sessions_*`, y anotar la IP (`MUU_SESSIONS_RECORD_IP`; hoy `created_ip` queda vacío) | §5.14, §9 |
+| Queda para S6 | `notice_state = pending` ya nace en la transacción, y nadie lo atiende: S6 no tiene que avisar de sesiones ya terminadas | §5.16 |
+
+La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4.2, §4.3, §5, §6.1, §7.1, §7.2, §8, §8.2, §9, §10, §11.1 a §11.3; 7636 §4.1, §4.5 y §4.6; 6749 §4.1.3, §5.1 y §5.2; el perfil -08 §5.5, §6 y §7.
+
+**Citas comprobadas al construir S2** (texto vivo, 2026-12-23): el perfil -08, §1 a §6.1, §9 y §10.1; RFC 6749 §3.1 y §4.1.2, 7591 §3.2, 7636 §4, 8252 §7.1 y §7.3, 8414 §3.2, 8707 §2 (`invalid_target`), 9207 §2, 9449 §5.2, §7.1 y §10, 9700 §4.11.2, §4.12 y §4.16, 9728 §3 y §5.1, 3986 §3.1; CSP3 §2.3.1; Fetch, encabezado `Origin`. **V-2 en parte:** Chromium (build 1234 de Playwright) acepta un esquema privado en `form-action` y sigue el `303` hasta pedir la app. Faltan Safari, `ASWebAuthenticationSession`, Auth Tab y Samsung Internet.
