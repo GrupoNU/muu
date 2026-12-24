@@ -192,7 +192,12 @@ it. Your Mailcow is never modified.
   a table in migration 0018.
 - **One address cannot use up everyone's sign-in attempts.** With
   `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
-  logins Muu allows itself every ten minutes, and then waits alone.
+  logins Muu allows itself every ten minutes, and then waits alone. Every limit
+  per address now counts an IPv6 address by its /64.
+- **A busy server no longer looks like a failed sign-in.** When the server says to
+  come back later, or is restarting, the webmail waits and tries again. Before, a
+  reload could show the sign-in form, and a session opened from a portal ended
+  and lost its offline mail.
 
 #### Sign-in for native apps (in development)
 
