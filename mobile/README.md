@@ -124,12 +124,24 @@ layers, as in the PWA, and each one assumes that the others failed:
 | Network | None. `blockNetworkLoads`, the policy, and every request answered by the app with the document, an image, or a 403 |
 | Images | The document has `https://image.invalid/3`. The app knows which one that is, and gets it from the image proxy of the account's server, or from a part of the message. Neither the sender's address nor the signed one is in the document |
 | Files, cookies, storage, cache | Off |
-| Links | The WebView never leaves its document. A tap reaches `MailHtml.tsx`, which opens web, mail and telephone addresses in another app, and nothing else. The other app is not told where the link was |
+| Links | The WebView never leaves its document. A tap reaches `MailHtml.tsx`, which opens web, mail and telephone addresses in another app, and nothing else. When the text of a link shows another host than the one it goes to, it says so and asks. The other app is not told where the link was |
 | Anything that does not close | Nothing is drawn, and the message is shown as text |
 
 An image that would be one or two points, or hidden, is not asked for at all.
-Images wait when the account prefers it and whenever the server could not check
-the sender (`@muu/core/mail/senderCheck`), and never load in Spam.
+Images show by themselves when the domain of the message confirms it (DMARC, read
+by `@muu/core/mail/senderCheck`) and the account does not prefer to be asked.
+Otherwise they wait for a tap, and in Spam they never load. Before one reaches
+the WebView, its size is read from its header (`ImageSize.kt`): 17 million pixels
+at most, and 50 million for a whole message.
+
+**Under Chromium 117 there is only text.** A message brings its images, and the
+WebP decoder of the WebViews before that one could be taken over by one
+(CVE-2023-4863). Every Android this app runs on can have a newer WebView: the last
+one for Android 7 is 119.
+
+An attached page, SVG or certificate is shared and never opened: a browser would
+run what a stranger wrote. `@muu/core/mail/openingFiles` lists what is opened, and
+`OpenableFiles.kt`, that holds the same list, decides.
 
 Mail is written for a page 600 pixels wide. Fixed widths give way so that the
 text keeps its size, and what still does not fit, such as a table of twelve
@@ -151,6 +163,22 @@ node modules/muu-mail/android-test/run.mjs --mutate   # opens each barrier, and 
 Run both after touching `modules/muu-mail/`, on Android 7 (its WebView is from
 2016) and on a recent one. It answers what no document does for sure: a `<meta>`
 policy does apply in a WebView, in both.
+
+**Which address reader?** Every rule about links and images rests on `URL`. In the
+app it is the one of `whatwg-url-minimum`, that Expo installs over React Native's
+incomplete one, and Hermes runs it. `tools/engine-check/` holds eleven hundred
+hostile addresses. `npm test` compares what our rules make of them with that class
+and with Node's. To ask a phone's own engine, after a change of Expo or of React
+Native:
+
+```sh
+EXPO_PUBLIC_MUU_ENGINE_CHECK=1 npm run apk   # install it and open it
+adb logcat -d -s ReactNativeJS:V > engine.log
+MUU_ENGINE_LOG=$PWD/engine.log npx jest tools/engine-check
+```
+
+**A very long message** arrives cut at 512 KB for each part, and the reader shows
+it up to there and says so.
 
 **On iOS** none of the native half exists yet. Messages are shown as text and
 attachments are not opened.
