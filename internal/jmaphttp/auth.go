@@ -14,6 +14,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/authn"
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -72,9 +73,14 @@ type Identity struct {
 	session sessionKey
 	tokenID string
 
-	// MailOnly marks a caller who signed in with an app password: it may use
-	// the mailbox, not administer anything (L2-device-sessions §5.21).
-	MailOnly bool
+	// Session is what the rest of the server may know about the session that
+	// authenticated the request, also reachable with session.FromContext. Nil
+	// for Basic and for a query-string token.
+	Session *session.Info
+
+	// scopes is what this caller may do (scopes.go). Each authentication path
+	// sets it; one that forgot would authenticate a caller who may do nothing.
+	scopes []string
 }
 
 // SecretClassifier tells an app password from the mailbox password.
@@ -432,7 +438,7 @@ func (a *Authenticator) admit(ctx context.Context, w http.ResponseWriter, userKe
 				"the mailbox password, or change it if it is the same text as an app password")
 		return nil, false
 	}
-	id.MailOnly = g == grantMail
+	id.scopes = basicScopes(g)
 	return id, true
 }
 

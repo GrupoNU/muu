@@ -145,6 +145,16 @@ func (s *Server) sessionObject(base string, id *Identity) map[string]any {
 		primaryAccounts[jmap.CapFilters] = id.AccountID
 	}
 
+	// Only what this caller may use, by the same rule the engine applies to
+	// "using": advertised == accepted, per caller.
+	for _, set := range []map[string]any{capabilities, accountCapabilities, primaryAccounts} {
+		for uri := range set {
+			if !id.HasScope(capabilityScopes[uri]) {
+				delete(set, uri)
+			}
+		}
+	}
+
 	return map[string]any{
 		"capabilities": capabilities,
 		"accounts": map[string]any{
@@ -513,16 +523,24 @@ func (s *Server) sessionState(r *http.Request, id *Identity) string {
 // the string changes exactly when the object would (§2: "If the value of any
 // other property on the Session object changes, this string will change"):
 // the account row (email/state/updatedAt), the URLs' base, the advertised
-// limits, and the server build (a deploy may change capabilities).
+// limits, the capabilities this caller may use, and the server build (a deploy
+// may change capabilities).
 func (s *Server) sessionState0(base string, id *Identity) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%d\x00%+v\x00%s",
+	var usable []string
+	for _, uri := range supportedCapabilities(&s.cfg) {
+		if id.HasScope(capabilityScopes[uri]) {
+			usable = append(usable, uri)
+		}
+	}
+	_, _ = fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%d\x00%+v\x00%s\x00%s",
 		base,
 		id.Account.ID,
 		id.Account.Email,
 		id.Account.State,
 		id.Account.UpdatedAt.UTC().UnixNano(),
 		s.cfg.Limits,
+		usable,
 		version.Get().Version,
 	)
 	return hex.EncodeToString(h.Sum(nil))[:16]

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -439,6 +440,9 @@ func (s *Server) requireAuthOrToken(scope TokenScope, next http.HandlerFunc) htt
 			return
 		}
 		id.session, id.tokenID = grant.session, tokenID
+		// The token already limits itself to the routes of its own scope. It was
+		// minted at a route that requires the mail scope, and carries that one.
+		id.scopes = []string{session.ScopeMail}
 		// A token minted on one host is refused on a host its mailbox may not
 		// use, exactly as the credential that minted it would be.
 		if !s.admitHost(w, r, id) {

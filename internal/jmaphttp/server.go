@@ -349,6 +349,7 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 	// The capability set the engine accepts in "using" is exactly the set the
 	// session advertises — one list, used twice, so they cannot drift.
 	engine := jmap.NewEngine(registry, cfg.Limits, supportedCapabilities(&cfg), cfg.Logger)
+	engine.SetGate(jmapGate)
 
 	maxSSE := cfg.MaxSSEPerAccount
 	if maxSSE <= 0 {

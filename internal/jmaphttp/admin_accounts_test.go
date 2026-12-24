@@ -1205,7 +1205,7 @@ func TestM1e_ReadOnlyTravelsOnTheCaller(t *testing.T) {
 
 	var seen jmap.Caller
 	var got bool
-	s.Registry().Register("Test/peek", jmap.CapCore,
+	s.Registry().Register("Test/peek", jmap.CapMail,
 		func(ctx context.Context, _ json.RawMessage) (any, *jmap.MethodError) {
 			seen, got = jmap.CallerFromContext(ctx)
 			return map[string]any{}, nil

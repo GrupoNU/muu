@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/authn"
+	"github.com/GrupoNU/muu/internal/session"
 )
 
 // E2 on the Basic path (docs/specs/L2-device-sessions.md §5.21).
@@ -104,17 +105,19 @@ func problemCode(t *testing.T, w *httptest.ResponseRecorder) string {
 // classification: nothing is asked of Mailcow on the warm path.
 func TestBasicGrantsWhatTheSecretIsWorth(t *testing.T) {
 	t.Parallel()
+	mailOnly := []string{session.ScopeMail}
+	full := []string{session.ScopeMail, session.ScopeDevices, session.ScopeBrandAdmin}
 	cases := []struct {
-		name     string
-		c        authn.Classification
-		status   int
-		mailOnly bool
-		result   string
+		name   string
+		c      authn.Classification
+		status int
+		scopes []string
+		result string
 	}{
-		{"mailbox password", mailboxPassword, http.StatusOK, false, "basic/mailbox_password"},
-		{"app password with the three protocols", fullAppPassword, http.StatusOK, true, "basic/app_password"},
-		{"app password without them", imapAppPassword, http.StatusForbidden, false, "basic/app_password_scope"},
-		{"could not be verified: as before", unverifiable, http.StatusOK, false, "basic/unverifiable"},
+		{"mailbox password", mailboxPassword, http.StatusOK, full, "basic/mailbox_password"},
+		{"app password with the three protocols", fullAppPassword, http.StatusOK, mailOnly, "basic/app_password"},
+		{"app password without them", imapAppPassword, http.StatusForbidden, nil, "basic/app_password_scope"},
+		{"could not be verified: as before", unverifiable, http.StatusOK, full, "basic/unverifiable"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,8 +128,8 @@ func TestBasicGrantsWhatTheSecretIsWorth(t *testing.T) {
 				if w.Code != tc.status {
 					t.Fatalf("request %d: %d %s, want %d", i, w.Code, w.Body, tc.status)
 				}
-				if tc.status == http.StatusOK && id.MailOnly != tc.mailOnly {
-					t.Fatalf("request %d: MailOnly = %t", i, id.MailOnly)
+				if tc.status == http.StatusOK && !slices.Equal(id.scopes, tc.scopes) {
+					t.Fatalf("request %d: scopes %v, want %v", i, id.scopes, tc.scopes)
 				}
 				if tc.status != http.StatusOK && (id != nil || problemCode(t, w) != "appPasswordScope") {
 					t.Fatalf("request %d: %+v %s", i, id, w.Body)
@@ -150,7 +153,7 @@ func TestBasicWithoutAClassifierIsAsBefore(t *testing.T) {
 	t.Parallel()
 	a, _, _, _ := setupAuth(t, nil)
 	id, w := signIn(a)
-	if id == nil || id.MailOnly {
+	if id == nil || !id.HasScope(session.ScopeBrandAdmin) {
 		t.Fatalf("%+v %d", id, w.Code)
 	}
 }
@@ -245,7 +248,7 @@ func TestConcurrentSignInsClassifyOnce(t *testing.T) {
 	close(fc.gate)
 	wg.Wait()
 	for range 8 {
-		if id := <-results; id == nil || !id.MailOnly {
+		if id := <-results; id == nil || !slices.Equal(id.scopes, []string{session.ScopeMail}) {
 			t.Errorf("a coalesced caller got %+v", id)
 		}
 	}

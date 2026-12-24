@@ -41,9 +41,11 @@ import (
 // The Bearer path resolves to the same Identity the Basic path does, through
 // the same per-request store consultation (requireProvisionedByID), so
 // everything downstream — the JMAP session object, method dispatch, push and
-// blob tokens, uploads, the brand admin — is unchanged and unaware. That is
-// the design's whole economy: one new credential type, zero new code paths
-// below the authenticator.
+// blob tokens, uploads — is unchanged and unaware. That is the design's whole
+// economy: one new credential type, zero new code paths below the
+// authenticator. What differs is what the Identity may do: a delegated session
+// holds the mail scope and no other (scopes.go), so a portal, or whoever steals
+// a session from one, cannot administer the brand or the owner's devices.
 //
 // # Why an opaque session token and not the JWT itself
 //
@@ -351,7 +353,7 @@ func (d *delegatedAPI) issueSession(ctx context.Context, acct store.Account, hos
 		AccountID:         acct.ID,
 		Host:              host,
 		Issuer:            issuer,
-		Scopes:            []string{session.ScopeMail},
+		Scopes:            grantableScopes(session.KindDelegated, store.AuthnDelegated),
 		CreatedAt:         now,
 		ExpiresAt:         expires,
 		AbsoluteExpiresAt: absolute,
@@ -560,6 +562,8 @@ func (s *Server) authenticateBearer(w http.ResponseWriter, r *http.Request) (*Id
 		return nil, false
 	}
 	id.Delegated = &sess
+	id.Session = infoOf(sess)
+	id.scopes = effectiveScopes(sess)
 	id.session = sessionKeyOf(sess)
 	d.touch(r.Context(), sess)
 	return id, true
