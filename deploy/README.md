@@ -1614,7 +1614,8 @@ docker compose up -d --force-recreate muud
 
 Back up the new key before step 2. If `key rotate` reports a failure, keep the
 old key loaded and re-run it. Re-run it also if muud was not recreated in step 1:
-until it is, it seals new phone subscriptions with the old key. Use the next unused id each time (1–255).
+until it is, it seals new phone subscriptions with the old key. Use the next
+unused id each time (1–255).
 
 **Metrics token:** replace the file, `docker compose up -d --force-recreate
 muud`, update the scraper.
