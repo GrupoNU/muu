@@ -419,7 +419,7 @@ Migración 0018: `ALTER TABLE delegated_sessions RENAME TO sessions` y columnas 
 | `hook_done_at` | timestamptz NULL | §7 | §7 |
 | `notice_state` | text | — | `pending` \| `sent` \| `failed` \| `skipped` |
 
-Restricciones: `account_id IS NOT NULL OR revoked_at IS NOT NULL`; `kind = 'device'` exige `host`, `rt_key_sealed`, `dpop_jkt` y `client_hash`; `kind = 'delegated'` exige `issuer` y `absolute_expires_at` (lo que la 0013 decía con `NOT NULL`). `kind`, `scopes`, `authn` y `public_id` no tienen valor por defecto: olvidarlos es un error. Tablas nuevas: `oauth_codes` (hash, vínculos de §5.6, expires_at, used_at, session_id) y, con la rebanada del QR, `oauth_pairings`. `delegated_jti` no cambia.
+Restricciones: `account_id IS NOT NULL OR revoked_at IS NOT NULL`; `kind = 'device'` exige `host`, `rt_key_sealed`, `dpop_jkt` y `client_hash`; `kind = 'delegated'` exige `issuer` y `absolute_expires_at` (lo que la 0013 decía con `NOT NULL`), y solo a esa clase se le aplica `expires_at <= absolute_expires_at + 60 s`: el access token de un dispositivo puede vencer después del techo de su sesión. Dos índices parciales, `sessions_ended` y `sessions_hook_pending`, sirven a la purga y al barrido del hook. `kind`, `scopes`, `authn` y `public_id` no tienen valor por defecto: olvidarlos es un error. Tablas nuevas: `oauth_codes` (hash, vínculos de §5.6, expires_at, used_at, session_id) y, con la rebanada del QR, `oauth_pairings`. `delegated_jti` no cambia.
 
 **Borrar una cuenta.** Con `SET NULL` y esa restricción, borrar una cuenta que tiene una sesión **sin revocar** falla. Por eso el borrado **revoca todas las sesiones de la cuenta en la misma transacción que el `DELETE`** (razón `account_deleted`), tanto en la purga de `muud` como en `muuctl`. No depende de que la revocación previa de H9 haya funcionado (que junta errores y sigue). Vale también para las delegadas, que hoy se van por cascade.
 
@@ -474,7 +474,7 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 | `muuctl session revoke [-wipe]` | `admin_revoked` | según `-wipe` |
 | Suspender la cuenta (`cmd/muud/accounts.go:338`) | `account_suspended` | no |
 | Borrar la cuenta (misma transacción, §5.10) | `account_deleted` | sí |
-| Pasar a solo lectura (`internal/accounts`, `ReadOnly`): cierra las sesiones delegadas, como hoy. Qué hace con los teléfonos se decide en S5 | `admin_revoked` | no |
+| Pasar a solo lectura (`internal/accounts`, `ReadOnly`): cierra todas las sesiones, por el mismo camino que suspender; la persona puede volver a entrar | `admin_revoked` | no |
 | Deshabilitar (`muuctl account disable`): el barrido, en ≤ 5 min; cada request ya se rechaza con `disabled` (`auth.go:294`) | `account_disabled` | no |
 | Diagnóstico `revoked` de la credencial de Muu (`diagnose.go:411`) | `credential_revoked` | no |
 | Cambió la contraseña de la casilla | `password_changed` | no |
@@ -874,7 +874,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 - **Las sesiones delegadas vivas siguen vivas** (test con una fila real). Pierden el acceso a las rutas de marca (§5.11): va al registro de cambios del contrato de cuentas.
 - **Los usuarios de Basic** notan una sola cosa, y solo con E2: una app password de solo-IMAP deja de servir para entrar a la web (§5.21).
 - **`account_audit`** gana acciones `session.*` y `pairing.*`; la dirección se copia en la fila.
-- **Vuelta atrás:** el `Down` **borra primero las filas `kind <> 'delegated'`** (si no, no puede restaurar `issuer NOT NULL`), después deshace columnas y renombre. Los teléfonos vuelven a ingresar; las delegadas sobreviven.
+- **Vuelta atrás:** el binario anterior arranca con la 0018 aplicada pero no sirve al portal, así que hay que deshacerla (`deploy/README.md` §5.7). El `Down` **borra primero las filas `kind <> 'delegated'`** (si no, no puede restaurar `issuer NOT NULL`), después deshace columnas y renombre. Los teléfonos vuelven a ingresar; las delegadas sobreviven.
 - **Orden de despliegue:** la web (service worker con los prefijos nuevos) **antes** de publicar la app (§5.1).
 - **Documentación:** `deploy/README.md` gana "Apps en el teléfono" (qué se abre, DNS, cómo apagar cada cosa, **la desviación del perfil por DPoP**, el riesgo del modo manual) y la tabla de §9; `SECURITY.md` nombra la superficie nueva.
 
@@ -1196,6 +1196,10 @@ Encontrado al rehacer el diseño para la v2:
 | Sucesos sin razón asignada | El portal que cierra (§3.6 del contrato) y el logout: `user_signed_out`. Pasar a solo lectura: `admin_revoked` | §5.13 |
 | Host de una sesión delegada | Se guarda el del canje y la renovación lo copia, pero **no se compara** en cada request: hoy no se compara y su cable no cambia. La ata a una puerta el vínculo de dominio | §5.9, §5.10 |
 | `oauth_codes` | Además de lo de §5.6 guarda `app_password_id`, `pw_marker` y `device_platform`: el canje los necesita y no vuelven a viajar | §5.10 |
-| Lápida de una cuenta borrada | Hoy ninguna fila de `sessions` se purga; hasta S5 las lápidas se acumulan, como ya se acumulaban las delegadas vencidas | §5.14 |
-| Un dispositivo ya revocado cuando se borra la cuenta | Conserva su primera razón y su `wipe`: si se había suspendido antes, **no** recibe la orden de borrado. Lo decide S5 | §5.13 |
+| Sesión renovada mientras se revoca | Dos agujeros. La renovación insertaba la fila nueva sin mirar otra vez la vieja: ahora es una transacción que bloquea la vieja. Y una revocación por cuenta espera ese bloqueo pero no ve la fila recién insertada: `RevokeSessions` repite hasta no encontrar nada. El logout nombra el ingreso entero (cuenta, emisor, techo), no una fila | §5.13 |
+| Suspender y después borrar | Al borrar, un dispositivo ya revocado **sin** orden de borrado pasa a `account_deleted` con `wipe = true`, con fecha nueva y otra vez pendiente para el hook. El que ya tenía la orden no se toca | §5.13 |
+| Todas las clases | Suspender, borrar, pasar a solo lectura y la credencial revocada cierran sesiones de toda clase, también sin inicio de sesión delegado configurado | §5.13 |
+| Adelantado de S5 | La purga con sus reglas (30 días; 90 si la orden de borrado no se entregó; nunca con el hook pendiente), el vencimiento por inactividad o techo, y el barrido que avisa al hook cada 30 s hasta que acepte, hoy con la implementación nula. Las filas delegadas vencidas se purgan a los 30 días | §5.14, §7-3 |
+| Queda para S5 | Avisar al hook **en el acto** (hoy, en el siguiente barrido), `MUU_SESSION_TOMBSTONE` y `MUU_DEVICE_SESSION_IDLE` (hoy son constantes; con otra inactividad configurada la purga tiene que usarla), métricas, `muuctl session`, y grabar `wipe_signaled_at` | §5.13, §5.14, §9 |
+| Binario viejo con la 0018 aplicada | **Arranca**, `/healthz` da 200 y el correo anda; los ingresos por portal dan 503 y no se puede borrar una cuenta con una sesión del portal. Comprobado con el binario. Volver atrás exige deshacer la 0018 | §8 |
 | `ActiveDevice` y `DevicesOfAccount` | Quedaron implementados sobre la tabla (`store.SessionDirectory`); nadie los llama todavía | §7-4 |

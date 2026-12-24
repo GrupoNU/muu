@@ -1537,9 +1537,11 @@ docker compose logs -f muud                  # "database migrations applied", th
   accounts, preferences, outgoing mail — are lost. Mail itself is resynced from
   Dovecot.
 - **Undoing migration 0018 without a restore.** 0018 renames
-  `delegated_sessions` to `sessions`, which an older muud does not know: it
-  would start and serve mail, but every portal sign-in (section 4.6) would
-  answer `503`, and an account with a portal session could not be deleted. If
+  `delegated_sessions` to `sessions`, which an older muud does not know. **It does
+  start**, `/healthz` answers `200` and mail works, so nothing on the surface
+  says that anything is wrong; but every portal sign-in (section 4.6) answers
+  `503` (`relation "delegated_sessions" does not exist` in the log), and an
+  account with a portal session cannot be deleted. Undo 0018 first. If
   0018 is the newest migration applied (the query below answers `18`), it can
   be undone in place, keeping everything written since. No `muuctl` command is
   involved. With the **new** release's files still checked out:

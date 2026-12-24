@@ -421,7 +421,8 @@ the ACCOUNT says which screen to show:
   The PWA renews when `renewAfter` passes and on wake-up after sleep. Refused with 401
   once `absoluteExpiresAt` is reached.
 - `POST /auth/delegated/logout` with the session → 204, always (an already-dead session
-  answers 204 too). Revokes the session and the push/blob tokens it minted.
+  answers 204 too). Revokes the session, every renewal of the same sign-in, and the push/blob
+  tokens it minted.
 
 ### 3.6 Revocation by the issuer
 
@@ -592,6 +593,13 @@ in their interface. This is recorded here rather than silently deferred because 
 correctly identified that the decision belongs to the contract, not to them.
 
 ## 9. Change log
+
+- 2026-12-23 — **Fix: a renewal that crosses a revocation no longer survives it.** A session
+  renewed at the very moment it was revoked (logout, §3.6, suspension, read-only) could leave
+  the renewed one alive for up to 12 h. Such a renewal now answers the 401 of a revoked
+  session, or its new session is revoked too, and logout ends every renewal of the sign-in
+  whichever of its tokens is presented. No shape changes; `{"revoked": n}` still counts the
+  sessions that were alive.
 
 - 2026-12-23 — **Change: a delegated session no longer reaches the brand-admin routes.**
   §3.4 listed `/branding/admin*` among the routes that accept a session token, so a portal
