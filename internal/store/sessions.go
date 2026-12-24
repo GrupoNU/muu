@@ -60,6 +60,30 @@ type Session struct {
 	// Wipe asks the device to erase what it holds of this session.
 	Wipe       bool
 	LastSeenAt *time.Time
+
+	// The rest is only of a device session.
+
+	// IdleExpiresAt is the inactivity limit. Zero means none.
+	IdleExpiresAt time.Time
+	// DPoPJKT is the thumbprint of the key every request has to prove.
+	DPoPJKT string
+	// TrustedAt is when the session stopped being under observation (§5.19-5);
+	// nil means that it still is.
+	TrustedAt *time.Time
+	// Platform is what the app said it runs on. Not verified.
+	Platform string
+}
+
+// Over reports whether a device session has ended by itself, and why: one of the
+// session.Reason codes, or "". That its access token expired is another matter.
+func (s Session) Over(now time.Time) string {
+	switch {
+	case !s.AbsoluteExpiresAt.IsZero() && !s.AbsoluteExpiresAt.After(now):
+		return session.ReasonMaxLifetime
+	case !s.IdleExpiresAt.IsZero() && !s.IdleExpiresAt.After(now):
+		return session.ReasonIdleExpired
+	}
+	return ""
 }
 
 // What a person proved to get a session (sessions.authn).
@@ -73,11 +97,21 @@ const (
 
 const sessionColumns = `id, public_id, kind, token_hash, COALESCE(account_id, 0),
 	COALESCE(host, ''), COALESCE(issuer, ''), scopes, authn, created_at, expires_at,
-	absolute_expires_at, revoked_at, COALESCE(revoked_reason, ''), wipe, last_seen_at`
+	absolute_expires_at, revoked_at, COALESCE(revoked_reason, ''), wipe, last_seen_at,
+	idle_expires_at, COALESCE(dpop_jkt, ''), trusted_at, COALESCE(device_platform, '')`
 
-// delegatedPublicIDPrefix starts the public id of a delegated session; device
-// sessions use "dv_".
-const delegatedPublicIDPrefix = "ss_"
+// What the public id of a session starts with, by its kind.
+const (
+	delegatedPublicIDPrefix = "ss_"
+	devicePublicIDPrefix    = "dv_"
+)
+
+// NewDeviceID returns the public id for a device session about to be created. It
+// is drawn before the row because the refresh token is made from it.
+func NewDeviceID() (session.DeviceID, error) {
+	id, err := newPublicID(devicePublicIDPrefix)
+	return session.DeviceID(id), err
+}
 
 // newPublicID returns prefix plus 128 random bits, never reused.
 func newPublicID(prefix string) (string, error) {
@@ -170,6 +204,31 @@ func (s *Store) GetDelegatedSession(ctx context.Context, tokenHash []byte) (Sess
 	return out, nil
 }
 
+// GetDeviceSession looks a DEVICE session up by the hash of its access token,
+// whatever its state: a revoked one has something to tell its device.
+// ErrNotFound when no device row carries the hash, including when a row of
+// another kind does: each credential scheme resolves one kind (§5.9).
+func (s *Store) GetDeviceSession(ctx context.Context, tokenHash []byte) (Session, error) {
+	out, err := scanSession(s.pool.QueryRow(ctx, `
+		SELECT `+sessionColumns+` FROM sessions WHERE token_hash = $1 AND kind = $2`,
+		tokenHash, session.KindDevice))
+	if err != nil {
+		return Session{}, notFound(err, "device session")
+	}
+	return out, nil
+}
+
+// GetDeviceSessionByID is GetDeviceSession for what a device session left open:
+// a stream, a short-lived token.
+func (s *Store) GetDeviceSessionByID(ctx context.Context, id int64) (Session, error) {
+	out, err := scanSession(s.pool.QueryRow(ctx, `
+		SELECT `+sessionColumns+` FROM sessions WHERE id = $1 AND kind = $2`, id, session.KindDevice))
+	if err != nil {
+		return Session{}, notFound(err, fmt.Sprintf("device session %d", id))
+	}
+	return out, nil
+}
+
 // TouchSession records that the session was used. Best-effort and throttled by
 // the caller; a failure here never fails a request.
 func (s *Store) TouchSession(ctx context.Context, id int64, now time.Time) error {
@@ -208,6 +267,10 @@ type SessionFilter struct {
 // It repeats until it finds nothing to revoke. A renewal in progress holds the
 // old row, so the first pass waits for it, but does not see the row it added:
 // the pass after does (RenewDelegatedSession).
+//
+// Ending what an account has also withdraws the authorization codes nobody
+// exchanged yet: each is a session about to begin. They go first, because an
+// exchange in progress holds its code, so that its session is there to be found.
 func (s *Store) RevokeSessions(ctx context.Context, f SessionFilter, reason string, wipe bool, now time.Time) (int64, error) {
 	if f.ID == 0 && f.AccountID == 0 {
 		return 0, errors.New("revoking sessions: the filter names neither a session nor an account")
@@ -215,6 +278,12 @@ func (s *Store) RevokeSessions(ctx context.Context, f SessionFilter, reason stri
 	var absolute *time.Time
 	if !f.AbsoluteExpiresAt.IsZero() {
 		absolute = &f.AbsoluteExpiresAt
+	}
+	if f.AccountID != 0 && f.ID == 0 && f.Issuer == "" && f.Kind != session.KindDelegated {
+		if _, err := s.pool.Exec(ctx, `
+			DELETE FROM oauth_codes WHERE account_id = $1 AND used_at IS NULL`, f.AccountID); err != nil {
+			return 0, fmt.Errorf("withdrawing the authorization codes of account %d: %w", f.AccountID, err)
+		}
 	}
 	var total int64
 	for {
@@ -318,12 +387,16 @@ func (s *Store) ConsumeDelegatedJTI(ctx context.Context, issuer, jti string, ret
 
 func scanSession(row scanner) (Session, error) {
 	var d Session
-	var absolute *time.Time
+	var absolute, idle *time.Time
 	err := row.Scan(&d.ID, &d.PublicID, &d.Kind, &d.TokenHash, &d.AccountID,
 		&d.Host, &d.Issuer, &d.Scopes, &d.Authn, &d.CreatedAt, &d.ExpiresAt,
-		&absolute, &d.RevokedAt, &d.RevokedReason, &d.Wipe, &d.LastSeenAt)
+		&absolute, &d.RevokedAt, &d.RevokedReason, &d.Wipe, &d.LastSeenAt,
+		&idle, &d.DPoPJKT, &d.TrustedAt, &d.Platform)
 	if absolute != nil {
 		d.AbsoluteExpiresAt = *absolute
+	}
+	if idle != nil {
+		d.IdleExpiresAt = *idle
 	}
 	return d, err
 }
