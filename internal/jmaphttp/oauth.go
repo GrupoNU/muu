@@ -16,6 +16,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/branding"
 	"github.com/GrupoNU/muu/internal/oauth"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -74,6 +75,11 @@ type OAuthStore interface {
 	GetDeviceSession(ctx context.Context, tokenHash []byte) (store.Session, error)
 	GetDeviceSessionByID(ctx context.Context, id int64) (store.Session, error)
 	TouchSession(ctx context.Context, id int64, now time.Time) error
+	// UpdateDevice has decide say what becomes of a session, and writes it, one
+	// decision at a time. ConfirmDevice records that a session's newest access
+	// token is in use, and reports whether it still works.
+	UpdateDevice(ctx context.Context, id session.DeviceID, now time.Time, decide func(store.Device) (store.DeviceChange, error)) error
+	ConfirmDevice(ctx context.Context, tokenHash []byte, now, previousUntil time.Time) (bool, error)
 	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)
 }
 
@@ -86,6 +92,9 @@ type OAuthRecorder interface {
 	// (oauth_token.go has their labels).
 	IncOAuthToken(grant, result string)
 	IncDPoPProof(where, result string)
+	// IncOAuthRefreshReuse counts one session ended because its refresh tokens
+	// were copied, by the rule that noticed (oauth_refresh.go).
+	IncOAuthRefreshReuse(rule string)
 }
 
 // The closed label set of muu_oauth_authorize_total, pinned against
@@ -173,6 +182,7 @@ type oauthAPI struct {
 	accessTTL      time.Duration
 	tokenRequests  *ipRateLimiter
 	unknownTokens  *ipRateLimiter
+	refreshes      *ipRateLimiter
 	tokenNonces    *oauth.Nonces
 	resourceNonces *oauth.Nonces
 	tokenProofs    *oauth.Replays
@@ -230,6 +240,7 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 		accessTTL:      accessTTL,
 		tokenRequests:  newIPRateLimiter(tokenRequestsPerMinute, time.Minute, now),
 		unknownTokens:  newIPRateLimiter(unknownTokensPerMinute, time.Minute, now),
+		refreshes:      newIPRateLimiter(refreshesPerMinute, time.Minute, now),
 		tokenNonces:    tokenNonces,
 		resourceNonces: resourceNonces,
 		tokenProofs:    oauth.NewReplays(),

@@ -246,6 +246,39 @@ func (a *testApp) signIn(address, password string) {
 	}
 }
 
+func (a *testApp) refreshForm() url.Values {
+	return url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.tokens.Refresh}, "client_id": {a.clientID}} // secret-guard:allow
+}
+
+// refresh gets new tokens. The refresh token is kept before the access token is
+// used for anything: the other way round, an app that dies in between has
+// neither (spec §5.20-1).
+func (a *testApp) refresh() answer {
+	a.t.Helper()
+	got := a.askToken(a.refreshForm(), a.tokenProof())
+	if got.status == http.StatusBadRequest && got.json(a.t)["error"] == "use_dpop_nonce" {
+		got = a.askToken(a.refreshForm(), a.tokenProof())
+	}
+	a.keep(got)
+	return got
+}
+
+// refreshUnanswered is a refresh whose answer never arrives.
+func (a *testApp) refreshUnanswered() (lost answer) {
+	a.t.Helper()
+	kept := a.tokens
+	lost = a.refresh()
+	a.tokens = kept
+	return lost
+}
+
+func (a *testApp) keep(got answer) {
+	a.t.Helper()
+	if got.status == http.StatusOK {
+		mustJSON(a.t, got.body, &a.tokens)
+	}
+}
+
 // prove signs a request with the access token and the last nonce.
 func (a *testApp) prove(r *http.Request) {
 	a.t.Helper()

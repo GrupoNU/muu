@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.5, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2 y S3 (registro de cambios al final).
+> **Estado:** v2.6, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3 y S4 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -371,7 +371,7 @@ Sin `accountId`, a propósito (A-M7). `muu_limited: true` marca una sesión atad
 | **R5** | Sesión revocada o vencida | `invalid_grant` / `session_revoked` o `session_expired`, con la señal de §5.14. |
 | **R6** — reintentos repetidos | Al pasar de generación con la anterior "resuelta con R2": `rt_retry_streak += 1`. Al llegar a **3** | Revoca (`refresh_reuse`). Es la regla del perfil §9: reintentos del token anterior en rotaciones sucesivas son indicio de copia. |
 
-Orden: R0, R5, R4, luego DPoP, cliente (`client_id` abre y su hash coincide) y estado de la cuenta; al final R1 o R2, y R6 al avanzar. La respuesta se escribe después del commit; si el commit falla, `503`.
+Orden: R0, R4 (si la sesión sigue viva), DPoP, R5, host, cliente (`client_id` abre y su hash coincide) y estado de la cuenta; al final R1 o R2, y R6 al avanzar. La respuesta se escribe después del commit; si el commit falla, `503`.
 
 **Por qué R6 y la anulación de R2.** Sin ellas, quien copió token y clave puede refrescar antes que el dueño, no usar su access token, dejar que el dueño caiga en R2 y quedar los dos con el mismo token para siempre, sin que R4 dispare nunca. Con R2 anulando el token del R1, el ladrón pierde su acceso cada vez que el dueño refresca; con R6, a la tercera rotación seguida así, la sesión se cierra. Tres respuestas perdidas en tres rotaciones seguidas es rarísimo en un cliente legítimo; cuando pase, vuelve a ingresar.
 
@@ -393,7 +393,7 @@ DPoP: eyJ0eXAiOiJkcG9wK2p3dCIsI…
 
 **Cada esquema resuelve un solo `kind`:** `DPoP mat1_…` solo filas `device`; `Bearer mds1_…` solo filas `delegated`. Un token de un kind presentado por el otro esquema es `tokenInvalid`. (Así el código delegado de hoy nunca lee una fila de dispositivo con `absolute_expires_at` NULL.)
 
-En orden: hash → fila; revocada o vencida ⇒ §5.14; **host de la fila = host del request**; prueba DPoP; estado de la cuenta (`refuseAccountLifecycle`, sin cambios); vínculo de dominio (`admitHost`, sin cambios); alcance (§5.11); R3; `last_seen_at` con el límite de una escritura por minuto.
+En orden: hash → fila; **host de la fila = host del request**; prueba DPoP; revocada o vencida ⇒ §5.14; estado de la cuenta (`refuseAccountLifecycle`, sin cambios); vínculo de dominio (`admitHost`, sin cambios); alcance (§5.11); R3; `last_seen_at` con el límite de una escritura por minuto.
 
 - "Vencida" para una fila de dispositivo es: el access token presentado venció (`tokenExpired`, refrescar) o la sesión pasó su inactividad o su techo (`sessionRevoked` con `idle_expired` / `max_lifetime`). `sessions.expires_at` es el vencimiento del **access token**, no de la sesión.
 - La sesión válida se sirve aunque el presupuesto de rechazos de su IP esté agotado (`delegated.go:500-506`).
@@ -524,7 +524,7 @@ Content-Type: application/problem+json
 {"error":"invalid_grant","muu_code":"session_revoked","muu_reason":"user_revoked","muu_wipe":true}
 ```
 
-- Alcanza con reconocer el token (no exige una prueba DPoP válida).
+- Exige la prueba DPoP: quien solo tiene el token no se entera ni de que la sesión se cerró. El teléfono que perdió el nonce recibe primero `dpopNonce`, y después la señal.
 - La primera vez que se sirve se graba `wipe_signaled_at`. La web muestra "**Señal de borrado entregada el …**" o "**Pendiente: ese dispositivo todavía no se conectó**". Nunca "borrado verificado", y nunca "al instante".
 - `wipe` es un booleano aparte de `reason` (A-M8); ausente es `false`.
 - **Cuánto dura la lápida.** `MUU_SESSION_TOMBSTONE` (30 días), con dos excepciones: una lápida con `wipe = true` y `wipe_signaled_at` NULL no se purga antes de la inactividad configurada (90 días): la señal no puede degradarse antes que una sesión normal; y **ninguna lápida se purga mientras `hook_done_at` sea NULL** (§7).
@@ -783,7 +783,7 @@ grant_type=refresh_token&refresh_token=mrt1_AAEC…&client_id=mc1_AQ3f…
  "scope":"urn:ietf:params:oauth:scope:mail https://github.com/GrupoNU/muu/ns/scope/devices https://github.com/GrupoNU/muu/ns/scope/push"}
 ```
 
-La app cierra su sesión: `POST /oauth/revoke` con `token=mrt1_…&token_type_hint=refresh_token&client_id=…` → 200, siempre.
+La app cierra su sesión: `POST /oauth/revoke` con `token=mrt1_…&token_type_hint=refresh_token&client_id=…` → 200, también si no había nada que cerrar (salvo `429`, `503` y un pedido mal formado).
 
 ### 6.2 Reglas de los códigos (A-M8)
 
@@ -1306,6 +1306,25 @@ Encontrado al rehacer el diseño para la v2:
 | Queda para S6 | `notice_state = pending` ya nace en la transacción, y nadie lo atiende: S6 no tiene que avisar de sesiones ya terminadas | §5.16 |
 
 La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4.2, §4.3, §5, §6.1, §7.1, §7.2, §8, §8.2, §9, §10, §11.1 a §11.3; 7636 §4.1, §4.5 y §4.6; 6749 §4.1.3, §5.1 y §5.2; el perfil -08 §5.5, §6 y §7.
+
+### De la v2.5 a la v2.6 (construir S4, y la auditoría de S3)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| El estado de la sesión se contestaba antes de mirar la prueba | Al revés, en los recursos y en el refresco: un token suelto no dice que la sesión se cerró, por qué, ni si hay orden de borrar. R4 sigue antes que todo, porque el perfil lo exige | §5.8, §5.9, §5.14 |
+| Un token corto de un teléfono valía en cualquier puerta genérica | Solo en el host de su sesión | §5.9 |
+| "R2 cierra los streams abiertos con el token anulado" | No hay ninguno que cerrar. Un pedido se atiende recién después de confirmar su token (R3), y R2 solo existe mientras nadie confirmó. Si el token se anuló entre que se lo buscó y se lo confirmó, el pedido se rechaza | §5.8, §5.9 |
+| R3 se evalúa tras la prueba y el estado de la cuenta | Antes que el vínculo de dominio y el alcance: que el token llegó a manos de quien tiene la clave ya está probado | §5.9 |
+| R4 sobre una sesión ya cerrada | No la cierra otra vez ni cambia su razón; sigue el orden normal | §5.8 |
+| `/oauth/revoke` | Un refresh token auténtico alcanza, sin prueba. Con un `client_id` que no abre (clave maestra rotada) cierra igual; con uno de otra app, `invalid_client`. Un access token, `unsupported_token_type`: quien encuentre uno no puede cerrar el teléfono | §6.1 |
+| `session_expired` | También cuando el barrido ya marcó la fila con `idle_expired` o `max_lifetime` | §6.3 |
+| 30 refrescos/min por sesión | Se cuentan después de probar la clave: antes, quien tuviera solo el token dejaba sin refresco al dueño | §5.7 |
+| `muu_oauth_refresh_retry_total` | Es `muu_oauth_token_total{result="retry"}` | §10 |
+| Clave maestra que falta al abrir `rt_key_sealed` | `503`, no `invalid_grant`: la app no tiene que tirar su token por un error del operador | §5.8 |
+| Tope de 4096 pruebas por nonce | Queda. Está escrito para la app y para el operador, con su métrica; medirlo con la app real | §5.7 |
+| Queda para S5 | **Ninguna sesión se cierra todavía al cambiar la contraseña o borrar la app password**, y ahora duran 90 días: hasta S5, solo casillas de prueba. `deploy/README.md` §4.8 dice cómo cerrarlas. `MUU_DEVICE_SESSION_IDLE` y `MUU_DEVICE_SESSION_MAX` | §5.13, §5.19 |
+
+**Citas comprobadas** (texto vivo, 2026-12-24): el perfil -08 §6.3 a §6.5 y §9; RFC 7009 §2 a §2.2.1; 6749 §6.
 
 ### Construir S7
 

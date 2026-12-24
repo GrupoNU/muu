@@ -96,7 +96,7 @@ func TestExchangeGivesASession(t *testing.T) {
 	}
 	sess := fx.store.session(1)
 	if sess.Host != oaHost || sess.DPoPJKT != a.key.Thumbprint() || !bytes.Equal(sess.TokenHash, oauth.AccessTokenHash(tok.Access)) ||
-		!sess.AbsoluteExpiresAt.IsZero() || !sess.IdleExpiresAt.Equal(sess.ExpiresAt) || sess.TrustedAt != nil {
+		!sess.AbsoluteExpiresAt.IsZero() || !sess.IdleExpiresAt.Equal(fx.clock.Now().Add(90*24*time.Hour)) || sess.TrustedAt != nil {
 		t.Errorf("%+v", sess)
 	}
 	if want := []string{"code/ok"}; !slices.Equal(fx.counter.tokens, want) {
@@ -140,7 +140,8 @@ func TestTokenRequestsAreRefused(t *testing.T) {
 		code   string
 		muu    string
 	}{
-		"a refresh":            {url.Values{"grant_type": {"refresh_token"}}, a.tokenProof, "unsupported_grant_type", ""},
+		"a password":           {url.Values{"grant_type": {"implicit"}}, a.tokenProof, "unsupported_grant_type", ""}, // secret-guard:allow
+		"a refresh of nothing": {url.Values{"grant_type": {"refresh_token"}}, a.tokenProof, "invalid_request", "malformed"},
 		"no verifier":          {url.Values{"code_verifier": {""}}, a.tokenProof, "invalid_request", "malformed"},
 		"code twice":           {url.Values{"code": {a.code, a.code}}, a.tokenProof, "invalid_request", "malformed"},
 		"an unknown client":    {url.Values{"client_id": {"mc1_AAAA"}}, a.tokenProof, "invalid_client", "client_unknown"},
@@ -657,10 +658,14 @@ func TestDeviceIsToldWhyItsSessionEnded(t *testing.T) {
 		fx := newOAuthFixture(t, nil)
 		a := fx.signedIn(t)
 		fx.store.change(1, func(s *store.Session) { tc.change(fx, s) })
-		// Recognizing the token is enough: a phone that lost its key is told too.
+		// Only the phone is told. Whoever has nothing but the token learns nothing.
 		r := a.request(http.MethodGet, oaIssuer+PathWellKnown, "", nil)
 		r.Header.Set("Authorization", "DPoP "+a.tokens.Access)
-		got := a.send(r)
+		wantDenied(t, name+", without a proof", a.send(r), http.StatusUnauthorized, "dpopInvalid")
+		thief := *a
+		thief.key = oauthtest.NewKey(t)
+		wantDenied(t, name+", by another key", thief.get(PathWellKnown), http.StatusUnauthorized, "tokenInvalid")
+		got := a.get(PathWellKnown)
 		wantDenied(t, name, got, http.StatusUnauthorized, tc.code)
 		m := got.json(t)
 		if reason, _ := m["reason"].(string); reason != tc.reason {
@@ -676,18 +681,17 @@ func TestDeviceIsToldWhyItsSessionEnded(t *testing.T) {
 	}
 }
 
-// Until there is a refresh, a session ends with its access token (§11, S3).
-func TestSessionLivesAsLongAsItsToken(t *testing.T) {
+// An access token runs out in an hour; the session, after 90 days without a
+// refresh.
+func TestAnExpiredTokenIsNotTheEndOfTheSession(t *testing.T) {
 	t.Parallel()
 	fx := newOAuthFixture(t, nil)
 	a := fx.signedIn(t)
-	fx.clock.Advance(time.Hour - time.Second)
-	if got := a.get(PathWellKnown); got.status != http.StatusOK {
-		t.Fatalf("%d %s", got.status, got.body)
-	}
-	fx.clock.Advance(time.Second)
+	fx.clock.Advance(time.Hour)
+	wantDenied(t, "after an hour", a.get(PathWellKnown), http.StatusUnauthorized, "tokenExpired")
+	fx.clock.Advance(90*24*time.Hour - time.Hour)
 	got := a.get(PathWellKnown)
-	wantDenied(t, "after an hour", got, http.StatusUnauthorized, "sessionRevoked")
+	wantDenied(t, "after 90 days", got, http.StatusUnauthorized, "sessionRevoked")
 	if got.json(t)["reason"] != "idle_expired" {
 		t.Errorf("%s", got.body)
 	}
@@ -927,6 +931,21 @@ func (f fakeSealer) Seal(plaintext, aad []byte) ([]byte, error) {
 	return append(slices.Clone(aad), plaintext...), f.err
 }
 
+func (f fakeSealer) Open(sealed, aad []byte) ([]byte, error) {
+	if !bytes.HasPrefix(sealed, aad) {
+		return nil, errors.New("sealed for something else")
+	}
+	return sealed[len(aad):], f.err
+}
+
+// fakeTokens is what a row has besides its store.Session.
+type fakeTokens struct {
+	clientHash, sealed []byte
+	rotation           store.Rotation
+	previous           []byte
+	previousExpires    time.Time
+}
+
 // The sessions of fakeOAuthStore, numbered from 1.
 
 func (f *fakeOAuthStore) session(id int64) store.Session {
@@ -981,6 +1000,10 @@ func (f *fakeOAuthStore) ExchangeOAuthCode(ctx context.Context, g store.DeviceGr
 		IdleExpiresAt: g.IdleExpiresAt, AbsoluteExpiresAt: g.AbsoluteExpiresAt, DPoPJKT: c.DPoPJKT, Platform: c.DevicePlatform,
 	}
 	f.sessions = append(f.sessions, s)
+	if f.tokens == nil {
+		f.tokens = map[int64]*fakeTokens{}
+	}
+	f.tokens[s.ID] = &fakeTokens{clientHash: c.ClientHash, sealed: g.SealedKey}
 	for i := range f.codes {
 		if bytes.Equal(f.codes[i].Hash, g.CodeHash) {
 			f.codes[i].UsedAt, f.codes[i].SessionID = &g.CreatedAt, s.ID
@@ -992,7 +1015,81 @@ func (f *fakeOAuthStore) ExchangeOAuthCode(ctx context.Context, g store.DeviceGr
 // GetDeviceSession answers by the hash alone: that the row is a device's is for
 // the caller to see too.
 func (f *fakeOAuthStore) GetDeviceSession(_ context.Context, hash []byte) (store.Session, error) {
-	return f.find(func(s store.Session) bool { return bytes.Equal(s.TokenHash, hash) })
+	s, err := f.find(func(s store.Session) bool {
+		return bytes.Equal(s.TokenHash, hash) || bytes.Equal(f.tokens[s.ID].previous, hash)
+	})
+	if err != nil {
+		return s, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tok := f.tokens[s.ID]
+	s.Unconfirmed = !tok.rotation.Confirmed
+	if !bytes.Equal(s.TokenHash, hash) {
+		s.Previous, s.TokenHash, s.ExpiresAt = true, hash, tok.previousExpires
+	}
+	return s, nil
+}
+
+func (f *fakeOAuthStore) UpdateDevice(ctx context.Context, id session.DeviceID, now time.Time, decide func(store.Device) (store.DeviceChange, error)) error {
+	found, err := f.find(func(s store.Session) bool { return s.PublicID == string(id) })
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, tok := &f.sessions[found.ID-1], f.tokens[found.ID]
+	d := store.Device{Session: *s, ClientHash: tok.clientHash, SealedKey: tok.sealed, Rotation: tok.rotation}
+	if s.AccountID != 0 {
+		if d.Account, err = f.accounts.GetAccount(ctx, s.AccountID); err != nil {
+			return err
+		}
+	}
+	c, err := decide(d)
+	switch {
+	case err != nil:
+		return err
+	case c.Revoke != "":
+		s.RevokedAt, s.RevokedReason = &now, c.Revoke
+		return f.updateErr
+	case c.KeepNewest:
+		tok.previous, tok.previousExpires = s.TokenHash, s.ExpiresAt
+	}
+	tok.rotation = c.Rotation
+	s.TokenHash, s.ExpiresAt, s.IdleExpiresAt = c.TokenHash, c.ExpiresAt, c.IdleExpiresAt
+	if c.Trusted && s.TrustedAt == nil {
+		s.TrustedAt = &now
+	}
+	return f.updateErr
+}
+
+func (f *fakeOAuthStore) ConfirmDevice(_ context.Context, hash []byte, _, until time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, f.err
+	}
+	for _, s := range f.sessions {
+		if tok := f.tokens[s.ID]; bytes.Equal(s.TokenHash, hash) {
+			tok.rotation.Confirmed = true
+			if tok.previousExpires.After(until) {
+				tok.previousExpires = until
+			}
+			return true, nil
+		} else if bytes.Equal(tok.previous, hash) {
+			// The real one leaves it as it is; that the caller does not ask is
+			// for the tests of the caller to see.
+			tok.rotation.Confirmed = true
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeOAuthStore) rotation(id int64) store.Rotation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tokens[id].rotation
 }
 
 func (f *fakeOAuthStore) GetDeviceSessionByID(_ context.Context, id int64) (store.Session, error) {
@@ -1042,6 +1139,12 @@ func (c *oauthCounter) IncOAuthToken(grant, result string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.tokens = append(c.tokens, grant+"/"+result)
+}
+
+func (c *oauthCounter) IncOAuthRefreshReuse(rule string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reuses = append(c.reuses, rule)
 }
 
 func (c *oauthCounter) IncDPoPProof(where, result string) {

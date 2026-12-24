@@ -463,7 +463,7 @@ func (s *Server) requireAuthOrToken(scope TokenScope, next http.HandlerFunc) htt
 		}
 		// Nor does a token outlive the phone's session that minted it, whoever
 		// ended that and in whatever process.
-		if over, err := s.deviceOver(r.Context(), grant.session); err != nil {
+		if over, err := s.deviceOver(r.Context(), grant.session, resolveBrandingHost(r.Host)); err != nil {
 			s.log.Error("jmaphttp: session lookup failed", "error", err)
 			writeGenericProblem(w, http.StatusServiceUnavailable, "session lookup failed")
 			return
