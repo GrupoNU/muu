@@ -57,6 +57,7 @@ internal class MailWebView(context: Context, private val listener: Listener) : W
   private class Page(val document: ByteArray, val images: ImageProvider)
 
   @Volatile private var page: Page? = null
+  private var lastY = 0f
 
   init {
     lockDown()
@@ -142,11 +143,7 @@ internal class MailWebView(context: Context, private val listener: Listener) : W
   private inner class Client : WebViewClient() {
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) = answer(request)
 
-    /** Nothing moves this view from its document. */
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-      if (request.isForMainFrame && request.hasGesture()) listener.onLink(request.url.toString())
-      return true
-    }
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = stay(request)
 
     /** The text is there. Its images may take a while, and the height grows with them. */
     override fun onPageCommitVisible(view: WebView, url: String) = listener.onReady()
@@ -170,6 +167,12 @@ internal class MailWebView(context: Context, private val listener: Listener) : W
     return if (index == null) refuse() else current.images.open(index)
   }
 
+  /** Nothing moves this view from its document. Only a finger can say that somebody wanted to go. */
+  internal fun stay(request: WebResourceRequest): Boolean {
+    if (request.isForMainFrame && request.hasGesture()) listener.onLink(request.url.toString())
+    return true
+  }
+
   private fun documentOf(page: Page) = WebResourceResponse(
     "text/html",
     "utf-8",
@@ -187,12 +190,15 @@ internal class MailWebView(context: Context, private val listener: Listener) : W
 
   /**
    * The conversation scrolls, and this view only sideways or enlarged. Then the
-   * finger is this view's until it is lifted.
+   * finger is this view's, until it gets to the end of the message.
    */
   @SuppressLint("ClickableViewAccessibility")
   override fun onTouchEvent(event: MotionEvent): Boolean {
+    val towards = if (event.y < lastY) 1 else -1
+    val moves = event.actionMasked == MotionEvent.ACTION_DOWN || event.y == lastY || canScrollVertically(towards)
     val enlarged = computeVerticalScrollRange() > height + resources.displayMetrics.density
-    if (event.pointerCount > 1 || enlarged) parent?.requestDisallowInterceptTouchEvent(true)
+    lastY = event.y
+    parent?.requestDisallowInterceptTouchEvent(event.pointerCount > 1 || (enlarged && moves))
     return super.onTouchEvent(event)
   }
 }

@@ -248,20 +248,22 @@ class Attacks : Activity() {
         check("alone: the reader refuses $url", answer(url, false).statusCode == 403)
       }
       check("alone: and another document", answer("${canary.url}/x", true).statusCode == 403)
+      check("alone: it stays", ui { view.stay(request("https://example.com/", true)) })
+      check("alone: a page that moves by itself is not a link", links.isEmpty(), links)
       gone()
     }
   }
 
-  private fun Mail.answer(url: String, main: Boolean): WebResourceResponse {
-    val request = object : WebResourceRequest {
-      override fun getUrl() = android.net.Uri.parse(url)
-      override fun isForMainFrame() = main
-      override fun isRedirect() = false
-      override fun hasGesture() = false
-      override fun getMethod() = "GET"
-      override fun getRequestHeaders() = emptyMap<String, String>()
-    }
-    return view.answer(request)
+  private fun Mail.answer(url: String, main: Boolean): WebResourceResponse = view.answer(request(url, main))
+
+  /** One that nobody touched. */
+  private fun request(url: String, main: Boolean) = object : WebResourceRequest {
+    override fun getUrl() = android.net.Uri.parse(url)
+    override fun isForMainFrame() = main
+    override fun isRedirect() = false
+    override fun hasGesture() = false
+    override fun getMethod() = "GET"
+    override fun getRequestHeaders() = emptyMap<String, String>()
   }
 
   private fun tap() {

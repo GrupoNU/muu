@@ -4,6 +4,7 @@
  *
  *   node modules/muu-mail/android-test/run.mjs [--serial emulator-5554]
  *   ... --mutate       opens each barrier in turn, and expects somebody to notice
+ *   ... --match redirect  only the barriers with that in their name
  *   ... --only build   or "run": apart, for a machine that cannot hold Gradle and
  *                      an emulator at once
  *
@@ -20,7 +21,7 @@ const mobile = resolve(here, "../../..");
 const sources = resolve(here, "../android/src/main/java/expo/modules/muumail/webview");
 const out = join(mobile, "build", "mail-test");
 const { values } = parseArgs({
-  options: { serial: { type: "string" }, mutate: { type: "boolean", default: false }, only: { type: "string" }, gradle: { type: "string" } },
+  options: { serial: { type: "string" }, mutate: { type: "boolean", default: false }, only: { type: "string" }, match: { type: "string", default: "" }, gradle: { type: "string" } },
 });
 const windows = process.platform === "win32";
 const adb = join(process.env.ANDROID_HOME ?? "", "platform-tools", windows ? "adb.exe" : "adb");
@@ -73,7 +74,7 @@ const MUTATIONS = {
   "a weaker policy": [["default-src 'none'; img-src data: $IMAGES_URL", "default-src *; img-src *"]],
   "a policy without its sandbox": [["'none'; sandbox\"", "'none'\""]],
   "requests that go to the network": [["= answer(request)", ": WebResourceResponse? = null"]],
-  "links that are followed": [["(request.url.toString())\n      return true", "(request.url.toString())\n      return false"]],
+  "links that are followed": [["(request.url.toString())\n    return true", "(request.url.toString())\n    return false"]],
   "links without a tap": [["request.isForMainFrame && request.hasGesture()", "request.isForMainFrame"]],
   "images from anywhere": [["proxy.isNotEmpty() && where.startsWith(proxy)", `where.startsWith("http")`]],
   "a proxy that redirects": [["instanceFollowRedirects = false", "instanceFollowRedirects = true"]],
@@ -82,7 +83,7 @@ const MUTATIONS = {
 };
 
 mkdirSync(out, { recursive: true });
-const jobs = values.mutate ? Object.entries(MUTATIONS) : [["as it is", []]];
+const jobs = values.mutate ? Object.entries(MUTATIONS).filter(([name]) => name.includes(values.match)) : [["as it is", []]];
 const apkOf = (index) => join(out, `${values.mutate ? "mutant" : "real"}-${index}.apk`);
 
 if (values.only !== "run") {

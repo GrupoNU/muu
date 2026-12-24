@@ -11,7 +11,7 @@ import expo.modules.muumail.webview.MailWebView
 import kotlin.math.ceil
 
 /** Taller than this, the message scrolls inside itself. */
-private const val MAX_HEIGHT_DP = 20_000
+private const val MAX_HEIGHT_DP = 60_000
 
 /**
  * MailWebView as a component. It says how tall its document is, and is as tall
@@ -84,10 +84,15 @@ class MailView(context: Context, appContext: AppContext) :
 
   // React Native lays out this view and nothing inside it. The WebView asks for
   // it each time its document changes size: an image arrived, somebody zoomed.
+  // This view has to go through a layout of its own each time: while it has one
+  // pending, Android does not tell it of another.
   override fun requestLayout() {
     super.requestLayout()
-    post(::layoutWeb)
+    post(::measureAndLayout)
   }
+
+  override fun onMeasure(widthSpec: Int, heightSpec: Int) =
+    setMeasuredDimension(MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec))
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = layoutWeb()
 
