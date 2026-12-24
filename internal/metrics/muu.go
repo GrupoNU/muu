@@ -152,6 +152,13 @@ type Metrics struct {
 	// those are unbounded, and the log line carries them.
 	WrongHostRefusals *Counter
 
+	// SigninClassifications counts what the secrets of new sign-ins turned out
+	// to be, by where they were typed ("basic") and result
+	// ("mailbox_password", "app_password", "app_password_scope" — refused —,
+	// "remembered", "unverifiable"). A rising "unverifiable" is Mailcow's API
+	// not answering, and with it the protection being off.
+	SigninClassifications *Counter
+
 	// --- Triage (L3 epic E4)
 
 	// SnoozesWoken counts snoozed messages returned to their origin folder by
@@ -370,6 +377,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Delegated sessions that are currently live."),
 		WrongHostRefusals: r.Counter("muu_auth_wrong_host_total",
 			"Authenticated requests refused because the mailbox signs in through another host, by reason (other_host, unbound, conflict)."),
+		SigninClassifications: r.Counter("muu_signin_classification_total",
+			"Kinds of secret presented at new sign-ins, by where and result (mailbox_password, app_password, app_password_scope, remembered, unverifiable)."),
 
 		SnoozesWoken: r.Counter("muu_snoozes_woken_total",
 			"Snoozed messages returned to their origin folder by the waker."),
@@ -559,6 +568,12 @@ func (m *Metrics) SetDelegatedSessionsActive(n int64) {
 // the request recorder; cmd/muud pins the assertion at compile time.
 func (m *Metrics) IncWrongHost(reason string) {
 	m.WrongHostRefusals.Inc(Labels{"reason": reason})
+}
+
+// IncSigninClassification counts one classified sign-in. It satisfies
+// jmaphttp.SigninRecorder.
+func (m *Metrics) IncSigninClassification(where, result string) {
+	m.SigninClassifications.Inc(Labels{"where": where, "result": result})
 }
 
 // IncSievePush counts one managed-script push (E6). result: "ok"/"error".

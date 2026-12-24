@@ -237,6 +237,12 @@ func (s *Server) brandAdminRoute(next func(http.ResponseWriter, *http.Request, b
 			writeGenericProblem(w, http.StatusInternalServerError, "authentication context missing")
 			return
 		}
+		if id.MailOnly {
+			// An app password reads and sends mail; it does not administer,
+			// whoever's it is (L2-device-sessions §5.21).
+			writeGenericProblem(w, http.StatusNotFound, "not found")
+			return
+		}
 		call, ok := s.brandAdmin.authorize(r.Context(), r.Host, id.Account.Email)
 		if !ok {
 			// The same body an unknown resource gets anywhere on this server:

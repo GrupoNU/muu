@@ -914,9 +914,16 @@ func (l *ipRateLimiter) take(key string) (bool, time.Duration) {
 	return false, l.wait(e)
 }
 
-// peek reports whether a token is available WITHOUT spending it. The bearer
-// path no longer gates on it (a valid session is never budget-refused); it
-// remains for inspecting a bucket.
+// refund returns a token taken for work that did not happen.
+func (l *ipRateLimiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.refill(key)
+	e.tokens = math.Min(l.capacity, e.tokens+1)
+}
+
+// peek reports whether a token is available WITHOUT spending it: the
+// check before an attempt that may turn out not to deserve the charge.
 func (l *ipRateLimiter) peek(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

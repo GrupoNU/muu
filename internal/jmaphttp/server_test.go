@@ -729,7 +729,7 @@ func TestCredentialCachePerUserCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range maxCachedCredentialsPerUser + 3 {
-		cache.put("u", fmt.Sprintf("pw%d", i))
+		cache.put("u", fmt.Sprintf("pw%d", i), grantFull)
 	}
 	cache.mu.Lock()
 	n := len(cache.entries["u"])
@@ -738,7 +738,7 @@ func TestCredentialCachePerUserCap(t *testing.T) {
 		t.Fatalf("bucket grew to %d entries, cap is %d", n, maxCachedCredentialsPerUser)
 	}
 	// The newest credential must still be cached.
-	if !cache.check("u", fmt.Sprintf("pw%d", maxCachedCredentialsPerUser+2)) {
+	if _, ok := cache.check("u", fmt.Sprintf("pw%d", maxCachedCredentialsPerUser+2)); !ok {
 		t.Fatal("latest credential evicted instead of the oldest")
 	}
 }

@@ -445,3 +445,14 @@ func TestEventSourceClosedMetric(t *testing.T) {
 		t.Errorf("exposition is missing %q; got:\n%s", want, got)
 	}
 }
+
+// Sign-in classifications: labeled by where and result only.
+func TestSigninClassificationMetric(t *testing.T) {
+	m := metrics.New()
+	m.IncSigninClassification("basic", "unverifiable")
+
+	got := render(t, m.Registry())
+	if want := `muu_signin_classification_total{result="unverifiable",where="basic"} 1`; !strings.Contains(got, want) {
+		t.Errorf("exposition is missing %q; got:\n%s", want, got)
+	}
+}
