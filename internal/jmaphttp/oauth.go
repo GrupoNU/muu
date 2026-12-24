@@ -82,6 +82,8 @@ type OAuthStore interface {
 	ConfirmDevice(ctx context.Context, tokenHash []byte, now, previousUntil, idleUntil time.Time) (bool, error)
 	// EndDevices ends the live device sessions a filter names and returns them.
 	EndDevices(ctx context.Context, f store.DeviceFilter, reason string, wipe bool, actor string, now time.Time) ([]int64, error)
+	// DevicePasswordMarkers lists the markers its live sessions were born under.
+	DevicePasswordMarkers(ctx context.Context, accountID int64) ([]string, error)
 	// MarkWipeSignaled records the first time a device was told to erase.
 	MarkWipeSignaled(ctx context.Context, sessionID int64, now time.Time) error
 	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)
@@ -218,6 +220,7 @@ type oauthAPI struct {
 	standing       CredentialStanding
 	keepOnChange   bool
 	grace          time.Duration
+	unanswered     unanswered
 	tokenRequests  *ipRateLimiter
 	unknownTokens  *ipRateLimiter
 	refreshes      *ipRateLimiter

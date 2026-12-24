@@ -1,10 +1,13 @@
 package jmaphttp
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +31,13 @@ func (f *fakeStanding) Standing(_ context.Context, who authn.Subject, id int64) 
 	}
 	f.asked = append(f.asked, id)
 	return f.says
+}
+
+// unchanged is a Mailcow where nothing happened since the last sign-in.
+type unchanged struct{ api *fakeExaminer }
+
+func (u unchanged) Standing(context.Context, authn.Subject, int64) authn.Standing {
+	return authn.Standing{PasswordMarker: u.api.ev.PasswordMarker, MarkerKnown: true, AppPassword: authn.AppPasswordHolds}
 }
 
 func newStandingFixture(t *testing.T, mutate func(*OAuthConfig)) (*oauthFixture, *fakeStanding, *int) {
@@ -148,10 +158,119 @@ func TestCredentialChecksFailOpenThenPause(t *testing.T) {
 	if fx.store.session(2).RevokedAt != nil {
 		t.Fatal("an outage ended the session")
 	}
-	wantServed(t, "a session of the mailbox password", full.refresh())
+	wantRefusal(t, "a session of the mailbox password", full.refresh(), http.StatusServiceUnavailable, "temporarily_unavailable", "verification_unavailable")
 	mailcow.says = authn.Standing{PasswordMarker: "marker-1", MarkerKnown: true, AppPassword: authn.AppPasswordHolds} // secret-guard:allow
 	wantServed(t, "when Mailcow is back", a.refresh())
 	wantServed(t, "and on", a.get(PathWellKnown))
+}
+
+// Audit of S5, M-1, mutation: going on for ever while nobody can say whether the
+// password changed. A day, then waiting, and on again by itself.
+func TestUnknownPasswordPausesAfterADay(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		silent authn.Standing
+		mutate func(*OAuthConfig)
+		waits  bool
+	}{
+		"Mailcow does not answer":         {waits: true},
+		"it keeps no password any more":   {silent: authn.Standing{MarkerKnown: true}},
+		"the operator said to leave them": {mutate: func(c *OAuthConfig) { c.KeepOnPasswordChange = true }},
+	} {
+		fx, mailcow, _ := newStandingFixture(t, tc.mutate)
+		good := mailcow.says
+		a := fx.signedIn(t)
+		fx.clock.Advance(time.Hour)
+		wantServed(t, name+": the last time it was known", a.refresh())
+		mailcow.says = tc.silent
+		fx.clock.Advance(24*time.Hour - time.Second)
+		wantServed(t, name+": almost a day", a.refresh())
+		wantServed(t, name+": in use", a.get(PathWellKnown))
+		fx.clock.Advance(time.Second)
+		got := a.refresh()
+		if !tc.waits {
+			wantServed(t, name+": a day", got)
+			continue
+		}
+		wantRefusal(t, name+": a day", got, http.StatusServiceUnavailable, "temporarily_unavailable", "verification_unavailable")
+		fx.clock.Advance(7 * 24 * time.Hour)
+		wantRefusal(t, name+": a week", a.refresh(), http.StatusServiceUnavailable, "temporarily_unavailable", "verification_unavailable")
+		if s := fx.store.session(1); s.RevokedAt != nil || s.Wipe {
+			t.Fatalf("%s: the session was ended", name)
+		}
+		mailcow.says = good
+		wantServed(t, name+": once it answers", a.refresh())
+		wantServed(t, name+": and on", a.get(PathWellKnown))
+	}
+	// A key that was taken away.
+	fx, _, _ := newStandingFixture(t, nil)
+	a := fx.signedIn(t)
+	wantServed(t, "in use", a.get(PathWellKnown))
+	fx.srv.oauth.standing = nil
+	fx.clock.Advance(24 * time.Hour)
+	wantRefusal(t, "without a key", a.refresh(), http.StatusServiceUnavailable, "temporarily_unavailable", "verification_unavailable")
+}
+
+// Audit of S5, M-1: the operator knows long before the phones do, and is not told
+// for a hiccup, nor every minute.
+func TestSilentMailcowIsLogged(t *testing.T) {
+	t.Parallel()
+	var u unanswered
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	at := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	silent, heard, nothingToAsk := credentialVerdict{passwordUnknown: true}, credentialVerdict{heard: true}, credentialVerdict{}
+	for _, step := range []struct {
+		after   time.Duration
+		v       credentialVerdict
+		waiting bool
+		want    int
+	}{
+		{0, silent, false, 0},
+		{59 * time.Minute, silent, false, 0},
+		{time.Minute, nothingToAsk, false, 0},
+		{0, silent, false, 1}, // an hour
+		{59 * time.Minute, silent, false, 1},
+		{time.Minute, silent, false, 2},
+		{time.Hour, heard, false, 2},
+		{time.Hour, silent, false, 2},
+		{time.Minute, silent, true, 3}, // after a restart, say
+		{time.Minute, silent, true, 3},
+	} {
+		at = at.Add(step.after)
+		u.note(log, step.v, step.waiting, at)
+		if n := strings.Count(buf.String(), "level=ERROR"); n != step.want {
+			t.Fatalf("at %s: %d lines, want %d", at.Format(time.TimeOnly), n, step.want)
+		}
+	}
+	// And it is told.
+	fx, mailcow, _ := newStandingFixture(t, nil)
+	a := fx.signedIn(t)
+	mailcow.says = authn.Standing{}
+	a.refresh()
+	if fx.srv.oauth.unanswered.since.IsZero() {
+		t.Error("nobody took note of a refresh without an answer")
+	}
+}
+
+// Audit of S5, b-2, mutation: comparing text. The same instant written otherwise
+// is the same password, also for the phones that did not ask.
+func TestMarkerWrittenOtherwise(t *testing.T) {
+	t.Parallel()
+	const first, sameOne, second = "2026-12-01 10:00:00", "2026-12-01T10:00:00.000Z", "2026-12-20 10:00:00"
+	fx, mailcow, _ := newStandingFixture(t, nil)
+	born := func(marker string) *testApp {
+		fx.api.ev.PasswordMarker = marker
+		return fx.signedIn(t)
+	}
+	old, a, twin := born(second), born(first), born(sameOne)
+	mailcow.says.PasswordMarker = sameOne
+	wantServed(t, "the same instant", a.refresh())
+	if got := old.refresh(); got.status != http.StatusBadRequest {
+		t.Errorf("another instant: %d", got.status)
+	}
+	wantServed(t, "one written as it was", a.refresh())
+	wantServed(t, "one written as it is", twin.refresh())
 }
 
 // Mailcow is asked for whoever has proven to be the phone, and for nobody else.

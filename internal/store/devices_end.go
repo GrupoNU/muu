@@ -19,9 +19,9 @@ import (
 type DeviceFilter struct {
 	ID        session.DeviceID
 	AccountID int64
-	// PasswordNot is for the sessions born under another mailbox password than
-	// the one of this marker. One whose marker is not known is not among them.
-	PasswordNot string
+	// PasswordMarker is for the sessions born under the mailbox password of this
+	// marker, letter by letter (DevicePasswordMarkers).
+	PasswordMarker string
 	// AppPasswordID is for the sessions tied to one app password.
 	AppPasswordID int64
 	// Disabled and Suspended are for every account in that state.
@@ -41,14 +41,14 @@ func (s *Store) EndDevices(ctx context.Context, f DeviceFilter, reason string, w
 	}
 	// An account that is suspended is stored as disabled too.
 	const narrow = `($2::bigint = 0 OR account_id = $2)
-		AND ($3::text = '' OR (pw_marker IS NOT NULL AND pw_marker <> $3))
+		AND ($3::text = '' OR pw_marker = $3)
 		AND ($4::bigint = 0 OR app_password_id = $4)
 		AND (NOT $5 OR account_id IN (SELECT id FROM accounts WHERE state = 'disabled' AND NOT suspended AND deleting_since IS NULL))
 		AND (NOT $6 OR account_id IN (SELECT id FROM accounts WHERE suspended))`
 	if f.ID == "" {
 		// First, as RevokeSessions does: an exchange in progress holds its code.
 		if _, err := s.pool.Exec(ctx, `DELETE FROM oauth_codes WHERE $1::text = '' AND used_at IS NULL AND `+narrow,
-			"", f.AccountID, f.PasswordNot, f.AppPasswordID, f.Disabled, f.Suspended); err != nil {
+			"", f.AccountID, f.PasswordMarker, f.AppPasswordID, f.Disabled, f.Suspended); err != nil {
 			return nil, fmt.Errorf("withdrawing authorization codes (%s): %w", reason, err)
 		}
 	}
@@ -59,7 +59,7 @@ func (s *Store) EndDevices(ctx context.Context, f DeviceFilter, reason string, w
 			RETURNING id, public_id, account_id),
 		`+auditEnded+`
 		SELECT id FROM ended`,
-		string(f.ID), f.AccountID, f.PasswordNot, f.AppPasswordID, f.Disabled, f.Suspended, now, reason, wipe, actor)
+		string(f.ID), f.AccountID, f.PasswordMarker, f.AppPasswordID, f.Disabled, f.Suspended, now, reason, wipe, actor)
 	if err != nil {
 		return nil, fmt.Errorf("ending device sessions (%s): %w", reason, err)
 	}
@@ -68,6 +68,24 @@ func (s *Store) EndDevices(ctx context.Context, f DeviceFilter, reason string, w
 		return nil, fmt.Errorf("ending device sessions (%s): %w", reason, err)
 	}
 	return ids, nil
+}
+
+// DevicePasswordMarkers lists the markers of the mailbox passwords that the live
+// device sessions of an account, and its codes nobody exchanged yet, were born
+// under. What was born without knowing one is not in it.
+func (s *Store) DevicePasswordMarkers(ctx context.Context, accountID int64) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT pw_marker FROM sessions WHERE account_id = $1 AND kind = 'device' AND revoked_at IS NULL AND pw_marker <> ''
+		 UNION
+		SELECT pw_marker FROM oauth_codes WHERE account_id = $1 AND used_at IS NULL AND pw_marker <> ''`, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the password markers of account %d: %w", accountID, err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("listing the password markers of account %d: %w", accountID, err)
+	}
+	return out, nil
 }
 
 // auditEnded writes one line for each row of `ended`, with the reason in $8, the

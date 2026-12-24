@@ -218,7 +218,12 @@ it. Your Mailcow is never modified.
   `muu_oauth_refresh_reuse_total{rule}`, the audit actions `session.create` and
   `session.reuse_detected`.
 - **`muuctl session list` and `session revoke [-wipe]`**: who is signed in from a
-  phone or a portal, and ending one phone or all of a mailbox's.
+  phone or a portal, and ending one phone or all of a mailbox's. `-wipe` asks
+  first, unless `-yes`.
+- **Without an answer from Mailcow for a day, phones wait** instead of going on
+  with a password that may have changed. They are not signed out, and go on when it
+  answers. There is an error in the log from the first hour, and a new alert rule,
+  `MuuMailcowSilentForPhones`.
 - **A clock that jumps ahead by days signs nobody out.** New settings:
   `MUU_DEVICE_SESSION_IDLE`, `MUU_DEVICE_SESSION_MAX`, `MUU_SESSION_TOMBSTONE`,
   `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE`, `MUU_APP_PASSWORD_CHECK_GRACE`,

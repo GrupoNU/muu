@@ -175,7 +175,7 @@ for a log.
 | `invalid_scope` | `scope_not_granted` | More than the session has | A bug |
 | `invalid_request` | `malformed` | Something missing, or twice | A bug |
 | `rate_limited` (**429**) | `rate_limited` | With `Retry-After` | Wait that long |
-| `temporarily_unavailable` (**503**) | `backend_unavailable`, `verification_unavailable` | Nothing was decided, or nobody knows | Repeat the same request with a new proof, waiting longer each time. Discard nothing |
+| `temporarily_unavailable` (**503**) | `backend_unavailable`, `verification_unavailable` | Nothing was decided, or nobody knows | Repeat the same request with a new proof, waiting longer each time. Discard nothing. `verification_unavailable` can last hours, until the person's mail server answers: go on showing what is on the phone |
 
 ## 6. Answers of everything else
 

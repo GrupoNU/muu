@@ -31,6 +31,7 @@ func TestEndDevicesByWhatHappened(t *testing.T) {
 	portal := insertDelegated(t, s, acct.ID, now)
 	oldCode := issuedCode(t, s, acct.ID, now, func(c *store.OAuthCode) { c.PasswordMarker = "one" })
 	newCode := issuedCode(t, s, acct.ID, now, func(c *store.OAuthCode) { c.PasswordMarker = "two" })
+	issuedCode(t, s, acct.ID, now, func(c *store.OAuthCode) { c.PasswordMarker = "four" })
 	end := func(f store.DeviceFilter, reason string) []int64 {
 		t.Helper()
 		ids, err := s.EndDevices(ctx, f, reason, false, "muud", now)
@@ -40,11 +41,16 @@ func TestEndDevicesByWhatHappened(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
+	markers, err := s.DevicePasswordMarkers(ctx, acct.ID)
+	slices.Sort(markers)
+	if want := []string{"four", "one", "two"}; err != nil || !slices.Equal(markers, want) {
+		t.Errorf("markers %v, want %v (%v)", markers, want, err)
+	}
 	if got := end(store.DeviceFilter{AccountID: acct.ID, AppPasswordID: 3}, session.ReasonAppPasswordRevoked); !slices.Equal(got, []int64{tied.ID}) {
 		t.Errorf("by app password: %v", got)
 	}
-	if got := end(store.DeviceFilter{AccountID: acct.ID, PasswordNot: "two"}, session.ReasonPasswordChanged); !slices.Equal(got, []int64{old.ID}) {
-		t.Errorf("by password: %v, want only the one known to be older", got)
+	if got := end(store.DeviceFilter{AccountID: acct.ID, PasswordMarker: "one"}, session.ReasonPasswordChanged); !slices.Equal(got, []int64{old.ID}) {
+		t.Errorf("by password: %v, want only the one of that password", got)
 	}
 	if _, err := s.GetOAuthCode(ctx, oldCode.Hash); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a sign-in half done with the old password: %v", err)
@@ -72,7 +78,7 @@ func TestEndDevicesByWhatHappened(t *testing.T) {
 			t.Errorf("the session %s was ended", name)
 		}
 	}
-	if _, err := s.EndDevices(ctx, store.DeviceFilter{PasswordNot: "x"}, "x", false, "x", now); err == nil {
+	if _, err := s.EndDevices(ctx, store.DeviceFilter{PasswordMarker: "x"}, "x", false, "x", now); err == nil {
 		t.Error("a filter without an account was taken for everybody")
 	}
 }
@@ -146,11 +152,22 @@ func TestTombstoneWaitsForHook(t *testing.T) {
 	acct := newAccount(t, s)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if at, err := s.LastSessionTrace(ctx); err != nil || !at.IsZero() {
+	if at, err := s.ClockTrace(ctx); err != nil || !at.IsZero() {
 		t.Errorf("a trace of nobody: %s %v", at, err)
 	}
 	sess, _ := newDevice(t, s, acct.ID, now)
-	if at, err := s.LastSessionTrace(ctx); err != nil || !at.Equal(now) {
+	if at, err := s.ClockTrace(ctx); err != nil || !at.Equal(now) {
+		t.Errorf("the last trace: %s %v", at, err)
+	}
+	// Audit of S5, b-1: from then on, only a time that was believed counts, and not
+	// the one of a sign-in with the clock wrong.
+	for _, at := range []time.Time{now.Add(-2 * time.Hour), now.Add(-time.Hour)} {
+		if err := s.RecordClock(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newDevice(t, s, newAccount(t, s).ID, now.Add(90*24*time.Hour))
+	if at, err := s.ClockTrace(ctx); err != nil || !at.Equal(now.Add(-time.Hour)) {
 		t.Errorf("the last trace: %s %v", at, err)
 	}
 	if _, err := s.EndDevices(ctx, store.DeviceFilter{AccountID: acct.ID}, session.ReasonAdminRevoked, false, "x", now); err != nil {

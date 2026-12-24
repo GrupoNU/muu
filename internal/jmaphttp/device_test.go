@@ -1047,7 +1047,7 @@ func (f *fakeOAuthStore) UpdateDevice(ctx context.Context, id session.DeviceID, 
 	defer f.mu.Unlock()
 	s, tok := &f.sessions[found.ID-1], f.tokens[found.ID]
 	d := store.Device{Session: *s, ClientHash: tok.clientHash, SealedKey: tok.sealed, Rotation: tok.rotation,
-		PasswordMarker: tok.marker, AppPasswordID: tok.appPasswordID, AppPasswordCheckedAt: tok.checkedAt}
+		PasswordMarker: tok.marker, AppPasswordID: tok.appPasswordID, CredentialsCheckedAt: tok.checkedAt}
 	if s.AccountID != 0 {
 		if d.Account, err = f.accounts.GetAccount(ctx, s.AccountID); err != nil {
 			return err
@@ -1064,7 +1064,7 @@ func (f *fakeOAuthStore) UpdateDevice(ctx context.Context, id session.DeviceID, 
 		tok.previous, tok.previousExpires = s.TokenHash, s.ExpiresAt
 	}
 	tok.rotation = c.Rotation
-	if c.AppPasswordHolds {
+	if c.CredentialsChecked {
 		tok.checkedAt = now
 	}
 	s.TokenHash, s.ExpiresAt, s.IdleExpiresAt = c.TokenHash, c.ExpiresAt, c.IdleExpiresAt
@@ -1137,6 +1137,18 @@ func (f *fakeOAuthStore) MarkWipeSignaled(_ context.Context, id int64, now time.
 	return nil
 }
 
+func (f *fakeOAuthStore) DevicePasswordMarkers(_ context.Context, accountID int64) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, s := range f.sessions {
+		if m := f.tokens[s.ID].marker; s.AccountID == accountID && s.RevokedAt == nil && m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out, f.err
+}
+
 func (f *fakeOAuthStore) EndDevices(_ context.Context, filter store.DeviceFilter, reason string, wipe bool, _ string, now time.Time) ([]int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1147,7 +1159,7 @@ func (f *fakeOAuthStore) EndDevices(_ context.Context, filter store.DeviceFilter
 	for i := range f.sessions {
 		s, tok := &f.sessions[i], f.tokens[f.sessions[i].ID]
 		if s.RevokedAt == nil && s.AccountID == filter.AccountID &&
-			(filter.PasswordNot == "" || tok.marker != "" && tok.marker != filter.PasswordNot) &&
+			(filter.PasswordMarker == "" || tok.marker == filter.PasswordMarker) &&
 			(filter.AppPasswordID == 0 || tok.appPasswordID == filter.AppPasswordID) {
 			s.RevokedAt, s.RevokedReason, s.Wipe = &now, reason, wipe
 			ids = append(ids, s.ID)

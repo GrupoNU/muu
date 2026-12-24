@@ -18,7 +18,8 @@ const (
 	// sessionSweepInterval is how late a revocation written by another process
 	// (muuctl) may reach the hook.
 	sessionSweepInterval = 30 * time.Second
-	// sessionPurgeInterval is how often what nobody needs any more is deleted.
+	// sessionPurgeInterval is how often what nobody needs any more is deleted, and
+	// the time written down for the next start to compare its clock with.
 	sessionPurgeInterval = time.Hour
 	// sessionHookTimeout is what the hook is given for one session.
 	sessionHookTimeout = 5 * time.Second
@@ -33,6 +34,7 @@ type sessionSweepStore interface {
 	PendingRevocations(ctx context.Context, afterID int64, limit int) ([]session.DeviceRevoked, error)
 	AcknowledgeRevocation(ctx context.Context, ev session.DeviceRevoked, now time.Time) error
 	PurgeSessions(ctx context.Context, now time.Time, keep store.SessionRetention) (int64, error)
+	RecordClock(ctx context.Context, now time.Time) error
 }
 
 var _ sessionSweepStore = (*store.Store)(nil)
@@ -85,6 +87,9 @@ func (s *sessionSweeper) run(ctx context.Context) {
 		s.announce(ctx)
 		if now := s.now(); now.Sub(purged) >= sessionPurgeInterval && !s.clockInDoubt() {
 			s.purge(ctx)
+			if err := s.st.RecordClock(ctx, now); err != nil {
+				s.warn(ctx, "leaving a trace of the clock failed", err)
+			}
 			purged = now
 		}
 		select {

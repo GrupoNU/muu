@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GrupoNU/muu/internal/authn"
 	"github.com/GrupoNU/muu/internal/crypto"
 	"github.com/GrupoNU/muu/internal/oauth"
 	"github.com/GrupoNU/muu/internal/session"
@@ -101,7 +100,7 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 	// asked between two passes over the row, not while holding it, and only for a
 	// request that has everything else right: the first pass stops there.
 	var asked *credentialVerdict
-	proven, wiped := false, int64(0)
+	proven, waited, wiped := false, false, int64(0)
 	pass := func(d store.Device) (store.DeviceChange, error) {
 		none := store.DeviceChange{}
 		key, step, err := o.recognize(d, req.Token)
@@ -146,14 +145,15 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 		if asked == nil {
 			return none, askFirst{d}
 		}
-		if d.AppPasswordID != 0 && asked.appPassword == authn.AppPasswordUnknown && now.Sub(d.AppPasswordCheckedAt) >= o.grace {
+		if !o.mayGoOn(d, *asked, now) {
 			// Nobody can say, and it has been too long to go on assuming. The
 			// session waits; it does not end.
+			waited = true
 			return none, unavailable(cannotVerify)
 		}
 
 		change := store.DeviceChange{
-			KeepNewest: step == oauth.StepAdvance, AppPasswordHolds: asked.appPassword == authn.AppPasswordHolds,
+			KeepNewest: step == oauth.StepAdvance, CredentialsChecked: asked.complete(),
 		}
 		if step == oauth.StepAdvance {
 			next, ok := rotation.Advance()
@@ -201,6 +201,7 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 		}
 		asked = &verdict
 		err = update()
+		o.unanswered.note(o.log, verdict, waited, now)
 	}
 
 	var refused *refusal

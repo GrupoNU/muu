@@ -588,16 +588,32 @@ func (d SessionDirectory) DevicesOfAccount(ctx context.Context, accountID int64)
 	return out, nil
 }
 
-// LastSessionTrace is the last moment any session was created, used or ended,
-// zero if there never was one: what the clock is compared with when muud starts.
-func (s *Store) LastSessionTrace(ctx context.Context) (time.Time, error) {
+// ClockTrace is what the clock is compared with when muud starts: what it said
+// the last time it was believed. Before there is any, the last moment a session
+// was created, used or ended; zero if there never was one.
+//
+// Only the first is reliable. A phone can sign in while the clock is wrong, and
+// the date of that must not vouch for the clock.
+func (s *Store) ClockTrace(ctx context.Context) (time.Time, error) {
 	var at *time.Time
 	if err := s.pool.QueryRow(ctx, `
-		SELECT max(GREATEST(created_at, last_seen_at, revoked_at, hook_done_at)) FROM sessions`).Scan(&at); err != nil {
-		return time.Time{}, fmt.Errorf("reading the last trace of a session: %w", err)
+		SELECT COALESCE((SELECT believed_at FROM clock_trace),
+		                (SELECT max(GREATEST(created_at, last_seen_at, revoked_at, hook_done_at)) FROM sessions))`).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("reading the last trace of the clock: %w", err)
 	}
 	if at == nil {
 		return time.Time{}, nil
 	}
 	return *at, nil
+}
+
+// RecordClock leaves the trace that ClockTrace reads. Only for a time that is
+// believed.
+func (s *Store) RecordClock(ctx context.Context, now time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO clock_trace (believed_at) VALUES ($1)
+		ON CONFLICT (one) DO UPDATE SET believed_at = excluded.believed_at`, now); err != nil {
+		return fmt.Errorf("recording what the clock says: %w", err)
+	}
+	return nil
 }

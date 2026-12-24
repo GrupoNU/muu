@@ -9,7 +9,7 @@
 //
 // A clock cannot be checked against itself. Two things can speak against it: how
 // long this process has been running, which no setting of the clock changes, and,
-// at start, the last trace that somebody left. Time that went by without either
+// at start, what the clock said the last time it was believed. Time that went by without either
 // is doubted for a day, and then believed: long enough for the time service or
 // a person to put it right, and no longer, because a server may really have been
 // off for a month.
@@ -44,8 +44,8 @@ type Guard struct {
 	since    time.Duration
 }
 
-// New starts a guard. lastTrace is the last moment something is known to have
-// happened here, zero if nothing is.
+// New starts a guard. lastTrace is what the clock said the last time it was
+// believed, zero if nobody knows (store.ClockTrace).
 func New(lastTrace time.Time, logger *slog.Logger) *Guard {
 	start := time.Now()
 	return newGuard(lastTrace, logger, func() (time.Time, time.Duration) {

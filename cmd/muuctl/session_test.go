@@ -69,6 +69,22 @@ func TestSessionList(t *testing.T) {
 	}
 }
 
+// Audit of S5, b-4: what cannot be taken back is asked about.
+func TestSessionWipeAsks(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"", "\n", "yes\n", "ERASE\n"} {
+		code, _, stderr := runCLI(t, answer, "session", "revoke", "-account", "ana@example.test", "-wipe")
+		if code != exitFailure || !strings.Contains(stderr, "EVERY phone of ana@example.test") || !strings.Contains(stderr, "nothing was changed") {
+			t.Errorf("%q: exit %d\n%s", answer, code, stderr)
+		}
+	}
+	for _, answer := range []string{"erase\n", " erase ", "erase"} {
+		if err := confirmWipe(&env{stdin: strings.NewReader(answer), stderr: &bytes.Buffer{}}, "dv_one", ""); err != nil {
+			t.Errorf("%q: %v", answer, err)
+		}
+	}
+}
+
 func TestSessionRevoke(t *testing.T) {
 	t.Parallel()
 	st := &fakeSessions{ended: []int64{1, 2}}

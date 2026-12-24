@@ -25,6 +25,12 @@ type fakeSweepStore struct {
 	purges  int
 	keep    store.SessionRetention
 	devices []store.DeviceFilter
+	clock   []time.Time
+}
+
+func (f *fakeSweepStore) RecordClock(_ context.Context, now time.Time) error {
+	f.clock = append(f.clock, now)
+	return nil
 }
 
 func (f *fakeSweepStore) EndDevices(_ context.Context, filter store.DeviceFilter, _ string, _ bool, _ string, _ time.Time) ([]int64, error) {
@@ -194,8 +200,8 @@ func TestSweepWithTheClockInDoubt(t *testing.T) {
 	s.doubtful = func() bool { return true }
 	s.announce(t.Context())
 	s.run(ctx)
-	if st.ended != 0 || st.purges != 0 {
-		t.Errorf("%d sweeps of idle sessions and %d purges", st.ended, st.purges)
+	if st.ended != 0 || st.purges != 0 || len(st.clock) != 0 {
+		t.Errorf("%d sweeps of idle sessions, %d purges, and the time written down %d times", st.ended, st.purges, len(st.clock))
 	}
 	if len(st.acked) != 1 || len(st.devices) == 0 {
 		t.Errorf("a revocation waited for the clock: %v, %v", st.acked, st.devices)
@@ -214,8 +220,8 @@ func TestSweepRunsAtOnceAndStops(t *testing.T) {
 	if st.keep.Tombstone != 30*24*time.Hour || st.keep.UnsignaledWipe != 90*24*time.Hour {
 		t.Errorf("%+v", st.keep)
 	}
-	if st.ended != 1 || st.purges != 1 {
-		t.Errorf("first sweep: %d ended, %d purges", st.ended, st.purges)
+	if st.ended != 1 || st.purges != 1 || len(st.clock) != 1 {
+		t.Errorf("first sweep: %d ended, %d purges, the time written down %d times", st.ended, st.purges, len(st.clock))
 	}
 }
 

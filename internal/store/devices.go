@@ -36,10 +36,11 @@ type Device struct {
 	// PasswordMarker is Mailcow's record of the last change of the mailbox
 	// password as it was at the sign-in; empty if it was not known.
 	PasswordMarker string
-	// AppPasswordID is the app password the session is tied to, 0 for none, and
-	// AppPasswordCheckedAt when it was last seen to hold.
-	AppPasswordID        int64
-	AppPasswordCheckedAt time.Time
+	// AppPasswordID is the app password the session is tied to, 0 for none.
+	AppPasswordID int64
+	// CredentialsCheckedAt is when Mailcow last said that all of the above is as
+	// it was.
+	CredentialsCheckedAt time.Time
 }
 
 // DeviceChange is what a refresh leaves written.
@@ -62,8 +63,9 @@ type DeviceChange struct {
 	IdleExpiresAt time.Time
 	// Trusted ends the observation (§5.19-5), if it was still on.
 	Trusted bool
-	// AppPasswordHolds records that the app password was seen to hold now.
-	AppPasswordHolds bool
+	// CredentialsChecked records that Mailcow has just said that what the session
+	// was opened with still holds.
+	CredentialsChecked bool
 }
 
 // UpdateDevice reads a device session, has decide say what becomes of it, and
@@ -76,10 +78,10 @@ func (s *Store) UpdateDevice(ctx context.Context, id session.DeviceID, now time.
 		var err error
 		if d.Session, err = scanSession(tx.QueryRow(ctx, `
 			SELECT `+sessionColumns+`, client_hash, rt_key_sealed, rt_gen, rt_confirmed, rt_gen_retried, rt_retry_streak,
-			       COALESCE(pw_marker, ''), COALESCE(app_password_id, 0), COALESCE(app_password_checked_at, created_at)
+			       COALESCE(pw_marker, ''), COALESCE(app_password_id, 0), COALESCE(credentials_checked_at, created_at)
 			  FROM sessions WHERE public_id = $1 AND kind = $2 FOR UPDATE`, string(id), session.KindDevice),
 			&d.ClientHash, &d.SealedKey, &d.Rotation.Generation, &d.Rotation.Confirmed, &d.Rotation.Retried, &d.Rotation.Streak,
-			&d.PasswordMarker, &d.AppPasswordID, &d.AppPasswordCheckedAt); err != nil {
+			&d.PasswordMarker, &d.AppPasswordID, &d.CredentialsCheckedAt); err != nil {
 			return notFound(err, "device session")
 		}
 		// Read, not locked. Whatever suspends the account ends its sessions
@@ -104,10 +106,10 @@ func (s *Store) UpdateDevice(ctx context.Context, id session.DeviceID, now time.
 			       token_hash = $3, token_gen = $4, expires_at = $5,
 			       rt_gen = $4, rt_confirmed = $6, rt_gen_retried = $7, rt_retry_streak = $8,
 			       idle_expires_at = $9, trusted_at = CASE WHEN $10 THEN COALESCE(trusted_at, $11) ELSE trusted_at END,
-			       app_password_checked_at = CASE WHEN $12 THEN $11 ELSE app_password_checked_at END
+			       credentials_checked_at = CASE WHEN $12 THEN $11 ELSE credentials_checked_at END
 			 WHERE id = $1 AND revoked_at IS NULL`,
 			d.ID, c.KeepNewest, c.TokenHash, c.Rotation.Generation, c.ExpiresAt,
-			c.Rotation.Confirmed, c.Rotation.Retried, c.Rotation.Streak, c.IdleExpiresAt, c.Trusted, now, c.AppPasswordHolds)
+			c.Rotation.Confirmed, c.Rotation.Retried, c.Rotation.Streak, c.IdleExpiresAt, c.Trusted, now, c.CredentialsChecked)
 		if err != nil {
 			return fmt.Errorf("refreshing session %d: %w", d.ID, err)
 		}

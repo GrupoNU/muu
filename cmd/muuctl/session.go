@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -39,7 +42,7 @@ const sessionUsage = `muuctl session — the phones and portals signed in
 
 Usage:
   muuctl session list   [-account <email>] [-all]
-  muuctl session revoke (-id <dv_...> | -account <email>) [-wipe]
+  muuctl session revoke (-id <dv_...> | -account <email>) [-wipe [-yes]]
 
 list shows the sessions that are alive; -all, also what is left of the others.
 What a device and an app are called is what they said, and nobody checked it.
@@ -47,7 +50,8 @@ What a device and an app are called is what they said, and nobody checked it.
 revoke ends one phone, or every phone of a mailbox. The person can sign in again
 with their password: if somebody else has it, change it first. -wipe also asks
 the phone to erase the mail it keeps, which it does the next time it connects;
-messages it had not sent yet are lost. The webmail and portals are not touched.
+messages it had not sent yet are lost. It asks first; -yes is for scripts. The
+webmail and portals are not touched.
 `
 
 // sessionStore is what the commands need of the store.
@@ -139,6 +143,7 @@ func sessionRevoke(ctx context.Context, e *env, args []string) error {
 	id := fs.String("id", "", "one session, as session list shows it")
 	account := fs.String("account", "", "every phone of this mailbox")
 	wipe := fs.Bool("wipe", false, "also ask the phone to erase the mail it keeps")
+	yes := fs.Bool("yes", false, "do not ask before -wipe")
 	fs.Usage = func() { out(e.stderr, sessionUsage) }
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -149,12 +154,35 @@ func sessionRevoke(ctx context.Context, e *env, args []string) error {
 	if *id != "" && !strings.HasPrefix(*id, "dv_") {
 		return usageErrorf("%q is not a phone's session: their ids begin with dv_", *id)
 	}
+	if *wipe && !*yes {
+		if err := confirmWipe(e, *id, *account); err != nil {
+			return err
+		}
+	}
 	st, err := openStore(ctx)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	return runSessionRevoke(ctx, e, st, *id, *account, *wipe, time.Now())
+}
+
+// confirmWipe asks before what cannot be taken back.
+func confirmWipe(e *env, id, account string) error {
+	who := "the phone " + id
+	if account != "" {
+		who = "EVERY phone of " + account
+	}
+	outf(e.stderr, "This ends the session of %s and has it erase the mail it keeps. Messages it had not sent yet are lost.\n"+
+		"Type \"erase\" to go on: ", who)
+	line, err := bufio.NewReader(io.LimitReader(e.stdin, 100)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("reading the answer: %w", err)
+	}
+	if strings.TrimSpace(line) != "erase" {
+		return errors.New("nothing was changed")
+	}
+	return nil
 }
 
 func runSessionRevoke(ctx context.Context, e *env, st sessionStore, id, account string, wipe bool, now time.Time) error {

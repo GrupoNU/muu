@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.7, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4 y S5 (registro de cambios al final).
+> **Estado:** v2.8, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4 y S5 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -422,7 +422,7 @@ Migración 0018: `ALTER TABLE delegated_sessions RENAME TO sessions` y columnas 
 | `scopes` | text[] NOT NULL | `{mail}` (§5.11) | los concedidos |
 | `authn` | text | `delegated` | `mailbox_password` \| `app_password` \| `unverified` \| `pairing` |
 | `app_password_id` | bigint NULL | — | la app password a la que está atada (§5.19) |
-| `app_password_checked_at` | timestamptz NULL | — | última comprobación exitosa |
+| `credentials_checked_at` | timestamptz NULL | — | última vez que Mailcow dijo que aquello con que se entró sigue igual |
 | `trusted_at` | timestamptz NULL | — | fin de la observación (§5.19-5); NULL = todavía en observación |
 | `paired_by` | text NULL | — | quién aprobó el QR |
 | `client_name`, `client_software_id`, `client_hash` | text, text, bytea | — | del registro sellado (§5.3) |
@@ -505,8 +505,9 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 
 **Cambio de contraseña de la casilla.**
 - *Hoy:* nada lo detecta (H19). Basic deja de valer en ≤ 10 min, más los 5 de la caché de Dovecot, salvo mientras falle la verificación de contraseñas de Mailcow (§5.19); las delegadas no se enteran; la credencial de Muu es independiente.
-- *Diseño (A-S14):* Mailcow actualiza `attributes.passwd_update` en sus tres caminos de cambio, solo con `authsource = 'mailcow'` (§13). Cada sesión guarda en `pw_marker` el valor visto al nacer (una sesión por QR copia el valor leído al aprobar). **En cada refresco**, con clave de la API, se lee la casilla (caché de 5 min) y se revocan las sesiones de dispositivo de esa cuenta **cuyo `pw_marker` difiere del valor actual**. Se comparan marcadores, no fechas. Latencia máxima: la vida del access token.
-- API caída o sin clave: no se revoca (`unknown`, métrica). Casillas con proveedor de identidad: sin detección.
+- *Diseño (A-S14):* Mailcow actualiza `attributes.passwd_update` en sus tres caminos de cambio, solo con `authsource = 'mailcow'` (§13). Cada sesión guarda en `pw_marker` el valor visto al nacer (una sesión por QR copia el valor leído al aprobar). **En cada refresco**, con clave de la API, se lee la casilla (caché de 5 min) y se revocan las sesiones de dispositivo de esa cuenta **cuyo `pw_marker` difiere del valor actual**. Se comparan marcadores entre sí, no contra la fecha de la sesión, y como instantes: el mismo instante escrito de otra forma es la misma contraseña.
+- **Cuánto tarda.** Se nota cuando *algún* teléfono de la casilla refresca: hasta la vida del access token (1 h) más los 5 min de memoria. Un stream que un teléfono robado ya tenía abierto sigue hasta entonces. Quien no puede esperar cierra el dispositivo, que es inmediato.
+- API caída o sin clave: no se revoca (`unknown`, métrica). **A las 24 h de no poder saber el marcador, el refresco espera**: `503` `verification_unavailable`, sin cerrar ni borrar nada, y sigue solo cuando Mailcow contesta. Se cuenta por sesión, desde la última vez que se supo. Desde la primera hora hay un error en el registro. Que Mailcow conteste que no guarda la contraseña (proveedor de identidad) es una respuesta: no hay detección y no se espera.
 - `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE=1` (D-S2). Verificado en el código de Mailcow, no en una instalación: V-1.
 
 ### 5.14 La señal de borrado remoto
@@ -1067,7 +1068,7 @@ Ordenadas para que **una app ingrese de verdad lo antes posible**. "Mutación" =
 
 **S5 — Revocación por sucesos.**
 1. Suspender, borrar, deshabilitar y el diagnóstico `revoked` cierran las sesiones de dispositivo con su razón.
-2. Contraseña: marcador distinto ⇒ revoca esas; API caída ⇒ nada; sin clave ⇒ nada y se dice al arrancar.
+2. Contraseña: marcador distinto ⇒ revoca esas; API caída menos de 24 h ⇒ refresca; más ⇒ 503 sin revocar.
 3. Sesión atada: app password borrada, inactiva o sin un protocolo ⇒ revocada; API caída menos que la gracia (6 h) ⇒ refresca; más ⇒ 503 sin revocar.
 4. Señal de §5.14 con `wipe`; `wipe_signaled_at` una vez; los tokens cortos de esa sesión se revocan (el dato viene de E1) y sus streams se cierran, los de otras no.
 5. Hook después del commit, al menos una vez; reintento por barrido; `muud` muerto entre commit y hook. **Con el hook nulo, `hook_done_at` se marca de inmediato** y las lápidas se purgan a su tiempo.
@@ -1343,6 +1344,19 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | La IP de cada teléfono | Apagada por defecto (antes `1`): las pantallas aprobadas no la muestran. Quien la quiera la enciende y lo declara (`deploy/README.md` §1.5) | §5.10, §5.15, §9 |
 | Auditoría | `session.revoke` por cada teléfono que se cierra, con su razón y quién fue (`muud`, `muuctl`, `device`). El borrado de una cuenta ya tiene su renglón | §10 |
 | Queda para S6 | La persona todavía no ve ni cierra sus dispositivos, y no recibe avisos | §5.15, §5.16 |
+
+### De la v2.7 a la v2.8 (auditoría de S5)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| M-1 · Mailcow que no contesta | A las 24 h una sesión de contraseña de casilla espera, como las atadas a las 6 h. Error en el registro desde la primera hora, y regla de alerta | §5.13 |
+| Sin la clave de la API que antes había | Es no poder saber: mismo trato. Las sesiones que nacieron sin marcador no esperan | §5.13 |
+| Un teléfono apagado más de un día | Al volver espera si Mailcow no contesta en ese momento: el plazo corre desde la última vez que se supo de esa sesión | §5.13 |
+| b-1 · Último rastro del reloj | Tabla `clock_trace` de una fila, en la 0018 (sin publicar): la hora en que se creyó por última vez. Se escribe al arrancar y cada hora, nunca con el reloj en duda. La fecha de un ingreso ya no avala al reloj | §5.13 |
+| b-2 · Comparar instantes | `authn.SameMarker`. Entre una fecha sin zona y segundos Unix vale una diferencia de zonas: cuartos de hora enteros, hasta 14 h. Lo que no se puede leer se compara como texto | §5.13 |
+| b-3 · Cuánto tarda en notarse | Escrito | §5.13 |
+| b-4 · `session revoke -wipe` | Pide escribir `erase`; `-yes` para guiones | §5.13 |
+| Columna `app_password_checked_at` | Ahora `credentials_checked_at`, y vale para las dos clases de sesión. **La 0018 cambió: una base de desarrollo que ya la tenía se crea de nuevo** | §5.10 |
 
 ### Construir S7
 

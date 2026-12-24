@@ -280,7 +280,7 @@ func newOAuthFixture(t *testing.T, mutate func(*Config, *AuthConfig)) *oauthFixt
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("192.0.2.0/24")},
 		OAuth: &OAuthConfig{
 			Store: fx.store, ClientKey: bytes.Repeat([]byte{1}, 32), TransactionKey: bytes.Repeat([]byte{2}, 32), Sealer: fakeSealer{},
-			Hosts: []string{"webmail.example.test"}, Classifier: fx.api, Recorder: fx.counter,
+			Hosts: []string{"webmail.example.test"}, Classifier: fx.api, Standing: unchanged{fx.api}, Recorder: fx.counter,
 			now: fx.clock.Now, ownSchemes: []string{"com.example.muu"},
 		},
 	}

@@ -296,7 +296,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	}
 
 	// Read before anything here leaves a trace of its own.
-	lastTrace, err := st.LastSessionTrace(ctx)
+	lastTrace, err := st.ClockTrace(ctx)
 	if err != nil {
 		accountsComp.shutdown(context.Background())
 		writer.Close()
