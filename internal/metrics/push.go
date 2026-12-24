@@ -60,8 +60,8 @@ func (m *Metrics) NewPush(services []string) *Push {
 	return p
 }
 
-// CandidateError, Sent, Latency, Suppressed, Dropped, Verified and Destroyed are
-// push.Recorder.
+// CandidateError counts a mail nobody was told about for a fault of ours. This
+// and the methods below are push.Recorder.
 func (p *Push) CandidateError() { p.candidateErrors.Inc(nil) }
 
 // Sent counts a request.

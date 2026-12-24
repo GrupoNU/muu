@@ -3,6 +3,7 @@ package push
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,7 +175,7 @@ func TestARefusedCounterIsOwed(t *testing.T) {
 		for _, got := range r.round() {
 			last = p.read(got)
 		}
-		if last["@type"] != "EmailCount" || slices.Contains(last["muu:live"].([]any), any(mail.EncodeEmailID(ids[0]))) {
+		if last["@type"] != "EmailCount" || slices.Contains(strings.Fields(strings.Trim(fmt.Sprint(last["muu:live"]), "[]")), mail.EncodeEmailID(ids[0])) {
 			t.Errorf("%s: in the end %v", name, last)
 		}
 		if n := r.count(`SELECT failure_streak + rejected_streak FROM push_subscriptions`); n != 0 {
