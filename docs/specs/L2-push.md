@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.6. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.7. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -99,7 +99,7 @@ Residuos que se aceptan y se declaran (§21): la privacidad frente al relay es d
 | Capability | Valor de sesión | Notas |
 |---|---|---|
 | `urn:ietf:params:jmap:webpush-vapid` (RFC 9749 §3) | `{ "applicationServerKey": "<P-256 sin comprimir, base64url>" }` | Estándar. |
-| `https://github.com/GrupoNU/muu/ns/push` | `{ "emailpushDraft": 6, "bodyBytes": 2048, "contentPolicy": "summary" \| "none", "noticeKinds": ["mail.returned","send.failed","session.revoked","device.added"], "stateChange": false, "pushHosts": ["relay.example.com", …], "maxSubscriptions": 2 }` | `pushHosts` es la allow-list (solo hosts). |
+| `https://github.com/GrupoNU/muu/ns/push` | `{ "emailpushDraft": 6, "bodyBytes": 2048, "contentPolicy": "summary" \| "none", "noticeKinds": ["mail.returned","send.failed","session.revoked","device.added"], "stateChange": false, "pushHosts": ["relay.example.com", …], "maxSubscriptions": 2 }` | `pushHosts` es la allow-list (solo hosts), **sin los marcados `;private`**: el nombre de un host interno no es asunto de un teléfono. |
 | La misma, por cuenta | `{ "filterConditions": ["inMailbox","inMailboxOtherThan"], "maxFilterDepth": 1, "countProperties": null, "emailProperties": ["id","threadId","mailboxIds","receivedAt","from","subject","keywords","hasAttachment"] }` | Nombres y semántica del borrador -06 §2.1. **Sin `preview`** (P-19). |
 
 **Quién las ve.** Ambas se anuncian solo si el push está activo **y la sesión puede suscribirse**: es una sesión de dispositivo con el alcance `https://github.com/GrupoNU/muu/ns/scope/push`. Esto se aparta del perfil OAuth de correo (§10.3.1), que entrega `webpush-vapid` con el alcance `mail`; es deliberado (A-M10).
@@ -121,7 +121,7 @@ No hay rutas HTTP nuevas en `muud`.
 | `deviceClientId` | Obligatorio, 1-255 bytes. No es el id de dispositivo de M1 y no se confía en él; único por sesión. |
 | `url` | `https://`, host en la allow-list, sin usuario, sin fragmento, ≤ 2048 bytes. Inmutable. Nunca se devuelve. |
 | `keys` | **Obligatorio** (P-6): `p256dh` (65 bytes, punto validado sobre la curva) y `auth` (16 bytes). Inmutable. Nunca se devuelve. |
-| `verificationCode` | Nulo al crear; el cliente lo fija con el valor recibido por push. |
+| `verificationCode` | Nulo al crear; el cliente lo fija con el valor recibido por push. **En `/get` es siempre `null`**, también después de verificar: solo se guarda su hash. Se aparta de RFC 8620 §7.2; `muu:state` dice si fue aceptado. |
 | `expires` | **El del cliente, o `null`.** El servidor no lo fija ni lo acota: RFC 8620 §7.2, para credenciales con vida propia, dice "SHOULD NOT set or bound the expiry time" y "MUST expire it when the session expires". La suscripción muere por el gancho de M1 (§12). |
 | `types` | **Debe ser `[]`.** `null` o una lista con tipos se rechaza con `invalidProperties` (ver abajo). |
 | `emailPush` | Mapa `accountId → { filter, properties, urgency }` (borrador §5). `urgency`: `normal` o `high`. |
@@ -378,7 +378,7 @@ emisor: por suscripción, arma y cifra → POST → 2xx: borra push_pending, ano
 - El candidato nace `held` porque todavía no se sabe a qué hilo pertenece ni si el silencio lo archivará; pasa a `ready` cuando `commitBatch` termina. Un `held` de más de 30 s (el proceso murió en el medio) se promueve solo.
 - No se escriben candidatos para cuentas sin suscripciones activas (conjunto en memoria, refrescado cada 5 s y al crear una suscripción).
 - El evaluador y el emisor se despiertan por señal en proceso; un barrido cada 5 s es la red de seguridad.
-- **El emisor no mantiene una transacción abierta durante el POST.** Reclama la suscripción con un arriendo (`lease_until = now() + 15 s`, en un `UPDATE … RETURNING` que salta las arrendadas) y lo libera al terminar: un solo envío en curso por suscripción, en orden, y una que falla no frena a las demás. El gancho de M1 (§12, C-6) nunca espera un bloqueo de fila. Un envío ya en vuelo cuando se revoca la sesión puede completarse: es el único caso, y dura como máximo el tiempo límite de envío.
+- **El emisor no mantiene una transacción abierta durante el POST.** Reclama la suscripción con un arriendo (`lease_until = now()` + dos veces `MUU_PUSH_SEND_TIMEOUT` + 5 s, porque un 401 o 403 se repite con un JWT nuevo, en un `UPDATE … RETURNING` que salta las arrendadas) y lo libera al terminar: un solo envío en curso por suscripción, en orden, y una que falla no frena a las demás. El gancho de M1 (§12, C-6) nunca espera un bloqueo de fila. Un envío ya en vuelo cuando se revoca la sesión puede completarse: es el único caso, y dura como máximo el tiempo límite de envío.
 - **Suscripción destruida a mitad de envío:** sus `push_pending` y `push_alerted` se van por cascade; el resultado del envío en curso se descarta sin error.
 
 ### 8.2 Cabeceras por clase
@@ -477,7 +477,7 @@ Los valores de `muud` quedan **por debajo** de los del relay (§10.6), para que 
 | Suscripciones por cuenta | **2 × `MUU_DEVICE_SESSIONS_PER_ACCOUNT`** (derivado, sin variable propia) | — |
 | Creaciones | 5 por hora por sesión, 20 por hora por cuenta → `rateLimit` | — |
 | Verificaciones salientes | 30 por minuto por host de destino y por cuenta | — |
-| Verificaciones **fallidas**, toda la instalación | 60 por hora; superado, crear una suscripción da `rateLimit` hasta que baje | 100 respuestas de token inválido por hora por origen (§10.6) |
+| Verificaciones **fallidas** | Sin respuesta o 5xx: 60 por hora **por servicio**. Rechazadas (4xx, o un 503 con `Retry-After`): 10 por hora **por cuenta**. Superado, crear una suscripción da `rateLimit` hasta que baje | 100 respuestas de token inválido por hora por origen (§10.6) |
 | Avisos visibles por suscripción | ráfaga de 10, una ficha cada 90 s (**40 por hora**) | ráfaga de 12, 45 por hora |
 | Avisos silenciosos por suscripción | uno cada 5 min (**12 por hora**) | **por dispositivo**, 3 hacia APNs y 12 hacia FCM, por turnos entre sus cuentas (§10.6) |
 
@@ -749,7 +749,7 @@ Una migración, **`0019_push.sql`** (`0017` y `0018` son de M1: la memoria de in
 | `push_subscriptions` | `id`, `session_id` (FK a `sessions.id`, `ON DELETE CASCADE`), `device_client_id`, `address` (la casilla copiada, C-12), `service` (nombre de la entrada de la allow-list), `secret_sealed` (url + `p256dh` + `auth` + secreto del `Topic`, sellados con AAD = id), `vapid_key_id`, `state` (`pending`, `active`, `suspended`, `closing`), `closing_at`, `verification_hash`, `verify_attempts`, `expires_at` (el del cliente, o NULL), `email_push` y `email_count` y `notices` (jsonb), `seq`, `last_count` (jsonb), `count_dirty_at`, `last_silent_at`, `rejected_streak`, `failing_since`, `next_visible_at`, `next_silent_at`, `lease_until`, `visible_budget_at` (el cubo de fichas de §9.3 en un solo instante), `failure_streak`, `not_found_at`, `last_success_at`, `created_at`. |
 | `push_subscription_accounts` | `subscription_id`, `account_id` (FK a `accounts`, `ON DELETE CASCADE`). Índice por cuenta. |
 | `push_candidates` | `id`, `account_id`, `kind` (`delivery`, `notice`), `notice_kind`, `notice_data` (jsonb), `message_id`, `mailbox_id`, `batch_size`, `except_session_id`, `state` (`held`, `ready`), `created_at`. **Sin claves foráneas** (P-21). |
-| `push_pending` | `id`, `subscription_id` (FK, cascade), `account_id` (NULL solo en el aviso final de C-6), `kind`, `notice_kind`, `notice_data`, `message_id`, `raw_sha256`, `internal_date`, `batch_size`, `attempts`, `seq` (el `muu:seq` con el que salió, mientras no se sabe si llegó), `created_at`. Único por (suscripción, `raw_sha256`) para entregas. |
+| `push_pending` | `id`, `subscription_id` (FK, cascade), `account_id` (NULL solo en el aviso final de C-6), `kind`, `notice_kind`, `notice_data`, `message_id`, `raw_sha256`, `internal_date`, `batch_size`, `attempts`, `not_before`, `seq` (el `muu:seq` con el que salió, mientras no se sabe si llegó), `created_at`. Único por (suscripción, `raw_sha256`) para entregas. |
 | `push_alerted` | `subscription_id` (FK, cascade), `account_id`, `message_id`, `raw_sha256`, `alerted_at`. Se borra al dejar de estar vigente o a los 7 días. |
 
 - Tablas nuevas, vacías: la migración es inmediata también sobre un store poblado.
@@ -1204,3 +1204,20 @@ Vale el código. Ninguna se corrige aquí.
 | `verificationCode` en `/get` | Siempre `null`: solo se guarda su hash. `muu:state` dice si fue correcto | §5.2 |
 | El lado de `muud` del consumidor del broker (P-17) | En estos slices no hace falta ninguno: el registro de candidatos despierta al emisor. Entra con el contador, en el slice 8 | §3 |
 | La clave maestra | `muuctl key rotate` ya reescribe lo sellado por push | §5.4, C-11 |
+
+### De la v2.6 a la v2.7 (lo que mostró construir los slices 5b y 6b, y la auditoría del 4 al 6a)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| Tres cuentas podían impedir que cualquiera se suscribiera | El tope de verificaciones fallidas es por servicio y cuenta solo lo que el cliente no provoca a voluntad; lo rechazado se le cuenta a la cuenta. Un 503 con `Retry-After` va con lo rechazado: el relay lo contesta a una cápsula inventada (§10.1) | §9.3 |
+| Un aviso rechazado (400, 413, redirección) no frena a los demás | Espera solo, con `push_pending.not_before`, y se reintenta aparte tres veces antes de descartarse | §8.3, §13 |
+| Suspendida | Ya no descarta nada: un aviso por vez con el más nuevo y la cuenta del resto; la espera se duplica de 1 a 24 h | §8.3 |
+| "Un resumen por cuenta y ciclo" (S-10, S-12) | Una pasada se guarda de a cien mensajes. El resumen espera a que pasen 5 s sin que llegue nada más, y un minuto como mucho | §7.2 |
+| S-7, los 10 minutos | Se miden entre el envío y la llegada, no contra el momento de avisar: si no, un aviso demorado cambiaría de respuesta | §3, P-14 |
+| Un aviso sin respuesta, cuando ya es viejo | Entra en el resumen con un número nuevo. A lo sumo se cuenta dos veces; aparte, serían dos avisos | §8.4 |
+| Si el pedido no llegó a salir | No hay duda de que no llegó: el número queda libre | §8.3 |
+| El interruptor | Por origen exacto (esquema, host y puerto), no por entrada de la lista: con `*.sufijo`, un host elegido por un cliente pausaría a los otros. Tras abrirse se vuelve de a un pedido, y se suma uno por éxito | §8.3 |
+| Borrar una cuenta con push trabajando | Todo lo que toca la cola toma primero la cuenta. El evaluador saltea la que se está borrando, en vez de esperarla | §8.1 |
+| Lo que quedó de una sesión cerrada con push apagado, y lo viejo de una cola que no se entrega | Los borra el barrido | §8.1 |
+| Tras rotar la clave VAPID, `muud` anuncia la vieja hasta 5 s | Se acepta: una suscripción creada en ese lapso falla su verificación y la app la rehace | §5.4 |
+| `muuctl key rotate` | Con `muud` sin reiniciar con la clave nueva, puede quedar algo sellado con la vieja: volver a correrlo antes de retirarla. El comando lo dice | §5.4 |

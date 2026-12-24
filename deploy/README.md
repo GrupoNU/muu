@@ -1376,6 +1376,19 @@ that failed on a PostgreSQL blip would make Docker restart a healthy daemon
 into a crash loop. Store problems show as rising `muu_sync_lag_seconds` and in
 the log.
 
+### 4.8 Phone notifications (leave them off)
+
+`MUU_PUSH_ENABLED` exists and is off. **Do not turn it on**: this version has no
+app that could sign in and names no relay to deliver through, so it would do
+nothing for anybody, and part of it (counters, notices, metrics) is not built.
+The design is in [`docs/specs/L2-push.md`](../docs/specs/L2-push.md).
+
+If you develop against it, two things to know. A mistake in `MUU_PUSH_ALLOW`, the
+list of push services muud may connect to, stops muud at startup like any other
+wrong setting; every other problem of push is logged and leaves it off. And
+`PushSubscription/get` always answers `verificationCode: null`, because only a
+hash of the code is kept: `muu:state` says whether it was accepted.
+
 ---
 
 ## 5. Operating
@@ -1600,7 +1613,8 @@ docker compose up -d --force-recreate muud
 ```
 
 Back up the new key before step 2. If `key rotate` reports a failure, keep the
-old key loaded and re-run it. Use the next unused id each time (1–255).
+old key loaded and re-run it. Re-run it also if muud was not recreated in step 1:
+until it is, it seals new phone subscriptions with the old key. Use the next unused id each time (1–255).
 
 **Metrics token:** replace the file, `docker compose up -d --force-recreate
 muud`, update the scraper.
