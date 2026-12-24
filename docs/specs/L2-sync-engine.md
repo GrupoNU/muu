@@ -82,6 +82,8 @@ Mitigaciones obligatorias, cada una con su test del corpus (`testdata/mime-corpu
 
 **Incremental:** `SELECT (QRESYNC (uidvalidity modseq))` al reconectar → `VANISHED (EARLIER)` + FETCH de cambios (S2 H1). `UID FETCH (CHANGEDSINCE … VANISHED)` en conexión viva. UIDVALIDITY cambiado = invalidar mailbox y resync (el contenido se recupera por sha256 sin re-descargar blobs que ya tenemos).
 
+> **UIDVALIDITY cambiado, corrección (2026-12).** Una restauración o una migración cambian la numeración de una carpeta entera. Los mensajes no se borran: pierden su número (`uidvalidity = 0` en `message_state`) y siguen a la vista; al recorrer la carpeta, el que se reconoce por el sha256 de sus bytes recibe el número nuevo y conserva su id, su conversación y lo que cuelga de ellos. Lo que no apareció se marca borrado recién al terminar. El recorrido usa la conexión de la pasada que notó el cambio: el watcher tiene una sola, y pedir otra lo dejaba esperando para siempre, con toda la cuenta detenida. Si se corta, sigue desde su marca en la pasada siguiente.
+
 **Watcher (1 conexión por cuenta activa — S2):** `NOTIFY SET STATUS (PERSONAL …)` con el encoder parcheado (S2 H4/H5: solo con `STATUS` los cambios de flags en carpetas no seleccionadas son visibles) + loop IDLE de mantenimiento (S2 H9). Evento → encolar FETCH batcheado por mailbox (S2 H7: notification-only). `NOTIFICATIONOVERFLOW` → resync completo de la cuenta. Cuentas sin sesión activa: watcher se apaga tras N min; reconciliación programada.
 
 **Reconciler defensivo:** pasada periódica (configurable, default 6 h) STATUS de todos los mailboxes vs estado local — atrapa cualquier evento perdido (precedente de regresiones NOTIFY en Dovecot — research S2).

@@ -53,9 +53,10 @@
 //
 // SELECT (QRESYNC (uidvalidity modseq)) on reconnect yields VANISHED (EARLIER)
 // plus the changes to fetch (S2 H1); on a live connection, UID FETCH
-// (CHANGEDSINCE … VANISHED). A changed UIDVALIDITY invalidates the mailbox and
-// forces a resync — cheap, because content is recovered by sha256 without
-// re-downloading blobs already held.
+// (CHANGEDSINCE … VANISHED). A changed UIDVALIDITY voids every
+// number of the mailbox and forces a walk of it: the messages stay in their
+// place meanwhile, and each one that is found again by its bytes gets its new
+// number and keeps its id (store.DetachMailbox).
 //
 // One delta is three facts with three different failure modes, applied in a
 // fixed order: tombstones first (an expunge is final and must beat a flag

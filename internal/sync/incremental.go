@@ -120,16 +120,20 @@ func (s *Syncer) incrementalMailbox(
 	}
 
 	// UIDVALIDITY changed: every local UID for this mailbox names a different
-	// message now, so there is no delta to apply — only a rebuild. The blobs
-	// survive, so this is far cheaper than it sounds (S2 H8).
+	// message now, so there is no delta to apply — only a rebuild.
+	//
+	// It runs on THIS connection. The watcher has one for its passes and this
+	// pass is holding it, so a rebuild that asked the pool for another waited for
+	// ever, and with it the whole account.
 	if sel.UIDValidity != known {
-		log.Warn("uidvalidity changed during incremental sync; invalidating and resyncing",
+		log.Warn("uidvalidity changed during incremental sync; resyncing",
 			"mailbox", mb.info.Name, "was", known, "now", sel.UIDValidity)
-		if err := s.resyncMailbox(ctx, account, mb, log); err != nil {
-			return res, err
+		if _, err := s.backfillOn(ctx, c, account, mb, log); err != nil {
+			return res, fmt.Errorf("resyncing %q: %w", mb.info.Name, err)
 		}
 		res.Resynced = true
 		res.Elapsed = time.Since(started)
+		s.opts.Broker.Notify(account.ID)
 		return res, nil
 	}
 
@@ -181,12 +185,18 @@ func (s *Syncer) incrementalMailbox(
 		// would carry is the one the client already holds.
 		s.opts.Broker.Notify(account.ID)
 	}
+
+	// The cursor says what is new, and nothing about a walk that was cut short —
+	// a lost connection in the middle of a resync. It goes on from its watermark.
+	if mb.row.BackfillState != store.BackfillComplete {
+		return res, errMailboxNeedsInitialSync
+	}
 	return res, nil
 }
 
-// errMailboxNeedsInitialSync means the mailbox has no usable cursor, so the
-// incremental path cannot describe its state and E5's machinery must run first.
-var errMailboxNeedsInitialSync = errors.New("sync: mailbox has no sync cursor; initial sync required")
+// errMailboxNeedsInitialSync means that the mailbox's walk has not finished, or
+// not begun: E5's machinery must run, on a connection of its own.
+var errMailboxNeedsInitialSync = errors.New("sync: the mailbox is not complete; initial sync required")
 
 // mailboxDelta is everything one pass learned about a mailbox before any of it
 // is written.
@@ -493,38 +503,6 @@ func newUIDCandidates(row store.Mailbox, delta mailboxDelta) []imap.UID {
 	}
 
 	return out
-}
-
-// resyncMailbox invalidates a mailbox whose UIDVALIDITY changed and re-runs
-// E5's initial sync over it.
-//
-// It reuses E5's machinery rather than reimplementing a fresh pull: the phases
-// already know how to walk a mailbox in resumable windows, and a second
-// implementation of "fetch everything" is a second place for the idempotency
-// rules to be subtly wrong.
-func (s *Syncer) resyncMailbox(ctx context.Context, account store.Account, mb syncMailbox, log *slog.Logger) error {
-	if err := s.store.InvalidateMailbox(ctx, mb.row.ID); err != nil {
-		return fmt.Errorf("invalidating %q: %w", mb.info.Name, err)
-	}
-	// The checkpoint has to go with it: a watermark that survives describes UIDs
-	// that no longer exist, and the backfill would skip everything below it.
-	if err := s.saveMailboxCheckpoint(ctx, account.ID, mb.row.ID, mailboxCheckpoint{}); err != nil {
-		return err
-	}
-
-	fresh, err := s.store.GetMailbox(ctx, mb.row.ID)
-	if err != nil {
-		return fmt.Errorf("reloading %q: %w", mb.info.Name, err)
-	}
-	mb.row = fresh
-
-	// backfillMailbox acquires its own connection from the pool, so the caller's
-	// connection is not reused here — which also means the caller's selected
-	// mailbox is left alone.
-	if _, err := s.backfillMailbox(ctx, account, mb, log); err != nil {
-		return fmt.Errorf("resyncing %q: %w", mb.info.Name, err)
-	}
-	return nil
 }
 
 // mailboxCursor reads a mailbox row's QRESYNC resume point.
