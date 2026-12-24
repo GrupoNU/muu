@@ -24,11 +24,6 @@ import (
 // phones subscribe. nil is push off, and every method below then answers what
 // the daemon did before push existed.
 
-// deviceSessionsPerAccount is the default of MUU_DEVICE_SESSIONS_PER_ACCOUNT,
-// which arrives with the devices' sign-in (L2-device-sessions §9). An account
-// may have two subscriptions for each.
-const deviceSessionsPerAccount = 20
-
 type pushComponents struct {
 	store *store.Store
 	svc   *push.Service
@@ -93,8 +88,10 @@ func buildPush(ctx context.Context, cfg config.Config, allow push.Allowlist, key
 		Allow: allow, Content: cfg.Push.Content, AlertTTL: cfg.Push.AlertTTL,
 		SilentTTL: cfg.Push.SilentTTL, SilentInterval: cfg.Push.SilentInterval, CatchUpMaxAge: cfg.Push.CatchUpMaxAge,
 		FreshWindow: cfg.Push.FreshWindow, BulkThreshold: cfg.Push.BulkThreshold,
-		SendTimeout: cfg.Push.SendTimeout, DeadAfter: cfg.Push.DeadAfter, Workers: cfg.Push.Workers, MaxPerAccount: 2 * deviceSessionsPerAccount,
-		Logger: logger,
+		SendTimeout: cfg.Push.SendTimeout, DeadAfter: cfg.Push.DeadAfter, Workers: cfg.Push.Workers,
+		// Each device may have a subscription and, while it renews it, another.
+		MaxPerAccount: 2 * cfg.JMAP.OAuth.DevicesPerAccount,
+		Logger:        logger,
 	}
 	var measured *metrics.Push
 	if m != nil {

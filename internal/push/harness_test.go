@@ -352,15 +352,15 @@ func (r *rig) count(query string, args ...any) (n int) {
 	return n
 }
 
-// phone is a signed-in device. THIS IS THE SEAM the milestone is reached
-// through: no released binary can create such a session yet, so it is written
-// here as the token exchange will write it, and put in the request's context as
-// the authenticator will.
+// phone is a signed-in device. Most tests need many, on a clock of their own, and
+// write the session as the token exchange does. The one that goes all the way
+// (endtoend_test.go) signs an app in instead.
 type phone struct {
 	r         *rig
 	sessionID int64
 	info      *session.Info
 	keys      *webpushtest.Receiver
+	app       *realApp // or nil
 }
 
 func (r *rig) phone() *phone { return r.phoneOf(r.account) }
@@ -389,6 +389,16 @@ func (r *rig) phoneOf(acct store.Account) *phone {
 // the error.
 func (p *phone) call(method string, args any) map[string]any {
 	p.r.t.Helper()
+	if p.app != nil {
+		body := marshal(map[string]any{"using": []string{jmap.CapCore, jmap.CapPush}, "methodCalls": []any{[]any{method, args, "c1"}}})
+		answers, _ := p.app.call(http.MethodPost, p.app.api, string(body), http.StatusOK)["methodResponses"].([]any)
+		if len(answers) != 1 {
+			p.r.t.Fatalf("%d answers to one call", len(answers))
+		}
+		call, _ := answers[0].([]any)
+		out, _ := call[1].(map[string]any)
+		return out
+	}
 	return p.r.callAs(session.NewContext(context.Background(), p.info), method, args)
 }
 

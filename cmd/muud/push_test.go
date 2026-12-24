@@ -31,6 +31,7 @@ func pushConfig(t *testing.T, dsn string) config.Config {
 	t.Setenv(crypto.EnvMasterKey, crypto.EncodeKey(material))
 	return config.Config{DatabaseURL: dsn,
 		Sync: config.SyncConfig{Enabled: true, WatcherEnabled: true, BlobRoot: t.TempDir()},
+		JMAP: config.JMAPConfig{OAuth: config.OAuthConfig{DevicesPerAccount: 1}},
 		Push: config.PushConfig{Enabled: true, Allow: "test=relay.example.test;private", Content: config.PushContentSummary,
 			AlertTTL: time.Hour, SilentTTL: time.Hour, SilentInterval: time.Minute, CatchUpMaxAge: time.Hour, FreshWindow: time.Minute, BulkThreshold: 20, SendTimeout: time.Second, DeadAfter: time.Hour, Workers: 1}}
 }

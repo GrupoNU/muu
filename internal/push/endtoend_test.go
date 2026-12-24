@@ -33,17 +33,19 @@ import (
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/jmap/mail"
 	"github.com/GrupoNU/muu/internal/relay"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 	syncengine "github.com/GrupoNU/muu/internal/sync"
 	"github.com/GrupoNU/muu/internal/webpush"
 )
 
 // Milestone 2 (docs/specs/L2-push.md §18): a mail that arrives becomes a
-// notification a phone can read.
+// notification a phone can read. The phone signs in the way an app does, and the
+// last thing it hears is that it was signed out.
 //
-// Everything of ours is the real thing: the sync engine with its watcher, this
-// service, the relay and its APNs client. What is not: the IMAP server, Apple,
-// and the phone's sign-in (see phone in harness_test.go).
+// Everything of ours is the real thing: the sign-in and the JMAP server, the sync
+// engine with its watcher, this service, the relay and its APNs client. What is
+// not: Dovecot, Mailcow and Apple.
 //
 // The relay's APNs client is unmodified too, so it calls Apple by name. This
 // process has a proxy in its environment, which the relay honors and which leads
@@ -364,10 +366,10 @@ func TestAMailReachesAPhone(t *testing.T) {
 		send(fmt.Sprint("Old ", i))
 	}
 
-	// The phone: registers with the relay, subscribes, and proves the endpoint.
-	p := r.phone()
+	// The phone: signs in, registers with the relay, subscribes, and proves the endpoint.
+	p := r.signedInApp()
 	body := must(json.Marshal(map[string]any{"platform": relay.PlatformAPNsSandbox, "app": testApp, "token": testDevice,
-		"vapidKey": r.svc.ApplicationServerKey(), "slot": 0}))
+		"vapidKey": p.app.vapidKey, "slot": 0}))
 	pool := x509.NewCertPool()
 	pool.AddCert(fake.authority)
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: serviceHost}}}
@@ -382,6 +384,7 @@ func TestAMailReachesAPhone(t *testing.T) {
 	_ = resp.Body.Close()
 
 	object := p.wanted(registration.Endpoint)
+	r.noticed()(object)
 	created, refused := p.create(object)
 	if created == nil {
 		t.Fatalf("not created: %v", refused)
@@ -444,6 +447,33 @@ func TestAMailReachesAPhone(t *testing.T) {
 	if n := broker.Subscribers(r.account.ID); n != 0 {
 		t.Errorf("push counts as %d event streams", n)
 	}
+
+	// Signed out from another device. The revocation is committed and then
+	// announced, as muud's sweep of the sessions does.
+	if n, err := r.st.RevokeSessions(t.Context(), store.SessionFilter{ID: p.sessionID}, session.ReasonUserRevoked, true, time.Now()); err != nil || n != 1 {
+		t.Fatalf("revoked %d, %v", n, err)
+	}
+	pending, err := r.st.PendingRevocations(t.Context(), p.sessionID-1, 1)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v, %v", pending, err)
+	}
+	if err := r.svc.DeviceRevoked(t.Context(), pending[0]); err != nil {
+		t.Fatal(err)
+	}
+	send("Too late")
+	last := p.read(received{body: fake.wait(t)})
+	if last["@type"] != "MuuNotice" || last["kind"] != "session.revoked" || last["accountId"] != nil || last["muu:seq"] != 2.0 {
+		t.Errorf("the last notice = %v", last)
+	}
+	fake.quiet(t, time.Second)
+	if n := r.count(`SELECT count(*) FROM push_subscriptions`); n != 0 {
+		t.Errorf("%d subscriptions outlive the session", n)
+	}
+	// A hint, which the server confirms when it is asked.
+	if refused := p.app.call(http.MethodPost, p.app.api, `{}`, http.StatusUnauthorized); refused["code"] != "sessionRevoked" || refused["wipe"] != true {
+		t.Errorf("the server says %v", refused)
+	}
+
 	for name, log := range map[string]string{"muud": r.log.String(), "the relay": relayLog.String()} {
 		for _, secret := range []string{subject, "Ana", registration.Endpoint, strings.TrimPrefix(registration.Endpoint, relayServer.URL), testDevice, p.keys.Auth()} {
 			if strings.Contains(log, secret) {
