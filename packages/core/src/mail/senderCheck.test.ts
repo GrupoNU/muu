@@ -107,6 +107,7 @@ describe("who sent it", () => {
     it.each([
       ["a name that opens a comment", "from a( (b [192.0.2.9]) by mx.example.com with ESMTPS; Tue"],
       ["a name that closes one", "from a) by evil.example ( (b [192.0.2.9]) by mx.example.com with ESMTPS; Tue"],
+      ["a comment without an end", "from a (b) by mx.example.com (Postcow with ESMTPS; Tue"],
       ["a name of two words", "from a b (c) by mx.example.com with ESMTPS; Tue"],
       ["nothing where the host goes", "from a (b)"],
     ])("doubts %s", (_what, line) => {

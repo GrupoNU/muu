@@ -164,6 +164,12 @@ describe("a link", () => {
     expect(openURL.mock.calls).toEqual([["https://example.com/a"], ["mailto:ana@example.com"], ["tel:0342"]]);
   });
 
+  it("opens as it was approved, and not as the WebView wrote it", async () => {
+    await read({ html: `<a href="https://example.com/a">a</a>` });
+    await tap("HTTPS:\\\\Example.com:443/a");
+    expect(openURL.mock.calls).toEqual([["https://example.com/a"]]);
+  });
+
   it("goes nowhere else, even if the WebView let it out", async () => {
     await read({ html: "<p>Hola</p>" });
     for (const url of ["javascript:alert(1)", "intent://x#Intent;end", "file:///data", "com.example.muu:/oauth/callback?code=1", "content://x/y"]) {
