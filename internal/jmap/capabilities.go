@@ -119,4 +119,14 @@ const (
 	// vendor-URI reasoning as CapPrefs; a client that never opts in is
 	// unaffected.
 	CapFilters = vendorNS + "filters"
+
+	// CapPush is Muu's VENDOR capability for what a push subscription can ask
+	// for beyond RFC 8620 §7.2: mail notifications, counters and notices
+	// (docs/specs/L2-push.md §5.1). The object model is that of
+	// draft-ietf-jmap-emailpush; the URI is ours until it is an RFC, because an
+	// installed app cannot be corrected from here when the draft changes.
+	CapPush = vendorNS + "push"
+
+	// CapWebPushVAPID announces the application server key (RFC 9749 §3).
+	CapWebPushVAPID = "urn:ietf:params:jmap:webpush-vapid" //nolint:gosec // G101: a capability URI, not a credential
 )

@@ -18,7 +18,6 @@ import (
 	"github.com/GrupoNU/muu/internal/jmaphttp"
 	"github.com/GrupoNU/muu/internal/metrics"
 	"github.com/GrupoNU/muu/internal/notice"
-	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 	"github.com/GrupoNU/muu/internal/submit"
 	syncengine "github.com/GrupoNU/muu/internal/sync"
@@ -56,7 +55,7 @@ type jmapComponents struct {
 // engine's: the two components have independent lifecycles (either may be
 // disabled) and independent pool needs. Two pgx pools against one PostgreSQL
 // are cheap; consolidating them is a J4 (deploy) decision, with numbers.
-func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *metrics.Metrics, broker *syncengine.Broker, nudger accounts.SyncNudger, fatal func(error), hub *credentialHub) (*jmapComponents, error) {
+func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *metrics.Metrics, broker *syncengine.Broker, nudger accounts.SyncNudger, fatal func(error), hub *credentialHub, pushComp *pushComponents) (*jmapComponents, error) {
 	if !cfg.JMAP.Enabled {
 		logger.Info("jmap server disabled", "hint", "MUU_JMAP_ENABLED=1 enables it")
 		return nil, nil //nolint:nilnil // "disabled" is a valid, non-error outcome
@@ -317,8 +316,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	var srv *jmaphttp.Server
 	if oauthCfg != nil {
 		oauthCfg.ClockDoubtful = clock.Doubtful
-		// Server push takes this over when it lands (docs/specs/L2-push.md §12).
-		oauthCfg.Notices = session.NopNoticeSink{}
+		oauthCfg.Notices = pushComp.notices()
 		notices = newDeviceNotices(cfg.JMAP.OAuth, st, writer, func(host string) string { return srv.BrandName(host) }, m, logger)
 		oauthCfg.NewDevice = notices.Wake
 	}
@@ -389,6 +387,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		}(),
 		// M1: nil when the feature is off, which is the default.
 		Accounts: accountsCfg,
+		// Server push: nil when it is off.
+		Push: pushComp.advertiser(),
 	}, auth)
 	if err != nil {
 		accountsComp.shutdown(context.Background())
@@ -421,6 +421,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		mail.RegisterFilterMethods(srv.Registry(), deps)
 		mail.RegisterQuotaMethods(srv.Registry(), deps)
 	}
+	// PushSubscription, registered exactly when advertised.
+	pushComp.register(srv.Registry(), limits)
 
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -451,7 +453,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	// the HTTP server drains.
 	raws, _ := deps.Emails.(submit.RawSource)
 	outbox, err := startOutbox(cfg, st, transport,
-		writer, raws, broker, blobs, submissionMetrics{m}, logger)
+		writer, raws, broker, blobs, submissionMetrics{m}, pushComp.sendFailed(), logger)
 	if err != nil {
 		_ = httpSrv.Close()
 		accountsComp.shutdown(context.Background())
@@ -465,7 +467,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		go classifier.Run(sweepCtx)
 		go watchSignin(sweepCtx, classifier, st, signinCheckRetry, logger)
 	}
-	sweeper := newSessionSweeper(st, session.NopRevocationHook{}, logger)
+	sweeper := newSessionSweeper(st, pushComp.hook(), logger)
 	sweeper.soon, sweeper.ended, sweeper.doubtful = sweepSoon, srv.SessionEnded, clock.Doubtful
 	sweeper.keep = store.SessionRetention{Tombstone: cfg.JMAP.OAuth.Tombstone, UnsignaledWipe: cfg.JMAP.OAuth.DeviceIdle}
 	if m != nil {

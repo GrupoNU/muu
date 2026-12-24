@@ -95,12 +95,15 @@ make test-short
 
 # Phase 2 — the database-backed suites
 export MUU_TEST_DATABASE_URL='postgres://muu:muu@localhost:5433/muu?sslmode=disable'
-go test -race -count=1 -p 1 ./internal/store/... ./internal/blob/... ./internal/sync/...
+go test -race -count=1 -p 1 ./internal/store/... ./internal/blob/... ./internal/sync/... ./internal/push/... ./cmd/muud/...
 ```
 
 **`-p 1` is not optional here.** Those packages share the one database, and
 `blob`'s global GC sweep collides with anything running concurrently against it.
 Without it you get failures that look like flakes and are not.
+
+One test of the notification relay runs a real Caddy and skips without it:
+point `MUU_TEST_CADDY` at a `caddy` binary to run it.
 
 The `internal/imap` integration suite talks to a real Dovecot and is gated the
 same way — `make test-imap-integration` names the variables it needs. Its

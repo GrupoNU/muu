@@ -74,6 +74,11 @@ type WakerOptions struct {
 
 	// Observer, when set, is told once per successful wake.
 	Observer SnoozeObserver
+
+	// Returned, when set, is told of each mail that came back, by its new id,
+	// for the phones (L2-push §7.3). It must not block for long. A mail the user
+	// brings back by hand is not reported: they are looking at it.
+	Returned func(ctx context.Context, accountID, messageID int64)
 }
 
 // Waker returns snoozed messages to their origin folders when their time
@@ -176,9 +181,15 @@ func (w *Waker) wakeOne(ctx context.Context, sn store.Snooze) {
 		return
 	}
 
-	if _, err := w.exec.wakeMessage(ctx, sn.AccountID, messageID, sn.OriginMailbox); err != nil {
+	woken, err := w.exec.wakeMessage(ctx, sn.AccountID, messageID, sn.OriginMailbox)
+	if err != nil {
 		w.fail(ctx, sn, err)
 		return
+	}
+	// Before the row is closed: if that fails, the next pass finds nothing to
+	// wake, and this has been said once and only once.
+	if w.opts.Returned != nil {
+		w.opts.Returned(ctx, sn.AccountID, woken.MessageID)
 	}
 	if err := w.store.MarkSnoozeWoken(ctx, sn.ID); err != nil {
 		// The message IS back in the inbox; only the bookkeeping failed. The

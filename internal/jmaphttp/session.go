@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 
@@ -144,6 +145,12 @@ func (s *Server) sessionObject(base string, id *Identity) map[string]any {
 		capabilities[jmap.CapFilters] = filtersCapability()
 		accountCapabilities[jmap.CapFilters] = map[string]any{}
 		primaryAccounts[jmap.CapFilters] = id.AccountID
+	}
+
+	if s.cfg.Push != nil {
+		maps.Copy(capabilities, s.cfg.Push.SessionCapabilities())
+		accountCapabilities[jmap.CapPush] = s.cfg.Push.AccountCapability()
+		primaryAccounts[jmap.CapPush] = id.AccountID
 	}
 
 	// Only what this caller may use, by the same rule the engine applies to
@@ -557,5 +564,8 @@ func (s *Server) sessionState0(base string, id *Identity) string {
 		usable,
 		version.Get().Version,
 	)
+	if s.cfg.Push != nil && id.HasScope(capabilityScopes[jmap.CapPush]) {
+		_, _ = fmt.Fprintf(h, "\x00%s\x00%v", s.cfg.Push.ApplicationServerKey(), s.cfg.Push.SessionCapabilities())
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }

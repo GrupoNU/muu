@@ -1,0 +1,129 @@
+# A notification relay (muu-relay) and its TLS proxy. README.md in this
+# directory is the guide; most Muu operators do not need any of this.
+#
+#   cp env.example .env && $EDITOR .env    # then create the files in secrets/
+#   docker compose up -d --build
+
+name: muu-relay
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  muu-relay:
+    # Built from this checkout: the relay is not among the released images yet.
+    image: ${RELAY_IMAGE:-muu-relay:local}
+    build:
+      context: ../..
+      target: relay
+    restart: unless-stopped
+
+    networks:
+      - front        # the proxy, and the way out to Apple and Google
+      - monitoring   # Prometheus, if you attach one
+
+    environment:
+      GOMEMLIMIT: 440MiB   # collect garbage earlier rather than reach mem_limit
+      RELAY_ADDR: ":8080"
+      RELAY_PUBLIC_URL: https://${RELAY_HOST:?set RELAY_HOST in .env (e.g. relay.example.com)}
+      RELAY_SEAL_KEYS_FILE: /run/secrets/seal_keys
+      RELAY_MAC_KEY_FILE: /run/secrets/mac_key
+      RELAY_DENY_KEYS_FILE: /run/secrets/deny_keys
+      RELAY_REVOCATIONS_FILE: /var/lib/muu-relay/revocations
+      RELAY_TRUSTED_PROXIES: ${RELAY_FRONT_SUBNET:-172.31.254.0/24}
+      RELAY_SUNSET: ${RELAY_SUNSET:-}
+
+      # Each platform is optional; one is needed.
+      RELAY_APNS_TEAM_ID: ${RELAY_APNS_TEAM_ID:-}
+      RELAY_APNS_KEYS: ${RELAY_APNS_KEYS:-}
+      RELAY_APNS_TOPICS: ${RELAY_APNS_TOPICS:-}
+      RELAY_FCM_PROJECT_ID: ${RELAY_FCM_PROJECT_ID:-}
+      RELAY_FCM_CREDENTIALS_FILE: ${RELAY_FCM_CREDENTIALS_FILE:-}
+      RELAY_FCM_SECONDARY_CREDENTIALS_FILE: ${RELAY_FCM_SECONDARY_CREDENTIALS_FILE:-}
+      RELAY_FCM_PACKAGES: ${RELAY_FCM_PACKAGES:-}
+
+      # Published nowhere: only the monitoring network reaches it, with a token.
+      RELAY_METRICS_ADDR: ":9090"
+      RELAY_METRICS_TOKEN_FILE: /run/secrets/metrics_token
+
+    volumes:
+      # The whole directory: the platform keys have names of your choosing.
+      - ./secrets:/run/secrets:ro  # secret-guard:allow (a folder, no key in it)
+      - revocations:/var/lib/muu-relay
+
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # A million phones an hour take about 125 MB of quotas. Under the worst attack
+    # they take about 300 MB, and stop there (TestLimitersFitInTheContainer).
+    mem_limit: ${RELAY_MEM_LIMIT:-512m}
+    pids_limit: 256
+
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/muu-relay", "-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    # Longer than the relay's own grace period for deliveries in flight.
+    stop_grace_period: 20s
+    logging: *logging
+
+  proxy:
+    # The same Caddy, by digest, as the muu-web image (web/Dockerfile).
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on:
+      muu-relay:
+        condition: service_healthy
+
+    networks:
+      - front
+
+    environment:
+      RELAY_HOST: ${RELAY_HOST:?set RELAY_HOST in .env (e.g. relay.example.com)}
+      RELAY_ACME_EMAIL: ${RELAY_ACME_EMAIL:?set RELAY_ACME_EMAIL in .env (the certificate account contact)}
+
+    ports:
+      - "${RELAY_PUBLISH_ADDRESS:-0.0.0.0}:80:80/tcp"
+      - "${RELAY_PUBLISH_ADDRESS:-0.0.0.0}:443:443/tcp"
+      - "${RELAY_PUBLISH_ADDRESS:-0.0.0.0}:443:443/udp"
+
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy_data:/data
+      - proxy_config:/config
+
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${RELAY_PROXY_MEM_LIMIT:-256m}
+    pids_limit: 256
+    stop_grace_period: 15s
+    logging: *logging
+
+networks:
+  # The subnet is fixed because the relay must know which peer is its proxy: the
+  # client address the proxy reports is believed only from here. Change it if it
+  # collides with another network on this host.
+  front:
+    ipam:
+      config:
+        - subnet: ${RELAY_FRONT_SUBNET:-172.31.254.0/24}
+  monitoring:
+    internal: true
+
+volumes:
+  revocations:
+  proxy_data:
+  proxy_config:

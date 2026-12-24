@@ -1376,7 +1376,7 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | Idioma del aviso | El de la cuenta. Si la cuenta sigue al del navegador, que el servidor no conoce, en castellano y en inglés | §5.16 |
 | Repetidos | El `Message-ID` sale de la sesión: si el mensaje llegó y `muud` murió antes de anotarlo, no se escribe otro | §5.16 |
 | Remitente | `no-reply@` el host, con el nombre de la marca. No se envía nada: es un APPEND | §5.16 |
-| `device.added` | `{"deviceId":"dv_…"}`, después del commit, con 2 s como mucho. Nulo hasta que se una M2 | §5.16, §7-6 |
+| `device.added` | `{"deviceId":"dv_…"}`, después del commit, con 2 s como mucho. Conectado a M2 (`cmd/muud/push.go`, `notices`) | §5.16, §7-6 |
 | Sin probar | El APPEND contra un Dovecot real, y la pantalla en un navegador real | S8 |
 
 ### Construir S7

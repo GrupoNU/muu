@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/GrupoNU/muu/internal/netguard"
 )
 
 // The remote-image proxy (ADR-001 §5, W-A4 layer 3's supply line).
@@ -215,7 +217,7 @@ func newImageProxy(deny []netip.Prefix) (*imageProxy, error) {
 		key: key,
 		now: time.Now,
 	}
-	p.lookupIP = p.defaultLookupIP
+	p.lookupIP = netguard.LookupIP
 	p.vet = vetIP
 	if len(deny) > 0 {
 		denied := append([]netip.Prefix(nil), deny...)
@@ -234,14 +236,6 @@ func newImageProxy(deny []netip.Prefix) (*imageProxy, error) {
 	}
 	p.client = p.newClient()
 	return p, nil
-}
-
-func (p *imageProxy) defaultLookupIP(ctx context.Context, host string) ([]netip.Addr, error) {
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return nil, err
-	}
-	return addrs, nil
 }
 
 // newClient builds the outbound HTTP client whose EVERY connection passes
@@ -281,9 +275,9 @@ func (p *imageProxy) newClient() *http.Client {
 
 // dialVetted resolves addr's host, refuses every non-public answer, and dials
 // the vetted IP it just checked — the resolve-check-dial sequence is one
-// operation, which is what closes the DNS-rebinding TOCTOU.
+// operation (netguard.Dialer), which is what closes the DNS-rebinding TOCTOU.
 func (p *imageProxy) dialVetted(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
+	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("imgproxy: malformed dial address %q: %w", addr, err)
 	}
@@ -291,39 +285,11 @@ func (p *imageProxy) dialVetted(ctx context.Context, network, addr string) (net.
 		return nil, fmt.Errorf("imgproxy: port %s refused", port)
 	}
 
-	var candidates []netip.Addr
-	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-		candidates = []netip.Addr{ip}
-	} else {
-		resolved, lookupErr := p.lookupIP(ctx, host)
-		if lookupErr != nil {
-			return nil, fmt.Errorf("imgproxy: resolving %q: %w", host, lookupErr)
-		}
-		candidates = resolved
+	conn, err := netguard.Dialer{Lookup: p.lookupIP, Vet: p.vet}.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, fmt.Errorf("imgproxy: %w", err)
 	}
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("imgproxy: %q resolved to no addresses", host)
-	}
-
-	// ALL answers must be public, not just the one dialed: a hostname mixing
-	// a public and a private A record is under the attacker's control, and
-	// which answer a retry would dial is not.
-	for _, ip := range candidates {
-		if vetErr := p.vet(ip); vetErr != nil {
-			return nil, fmt.Errorf("imgproxy: refusing %q: %w", host, vetErr)
-		}
-	}
-
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	var lastErr error
-	for _, ip := range candidates {
-		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-		if dialErr == nil {
-			return conn, nil
-		}
-		lastErr = dialErr
-	}
-	return nil, lastErr
+	return conn, nil
 }
 
 func (p *imageProxy) checkPort(u *url.URL) error {
@@ -336,62 +302,10 @@ func (p *imageProxy) checkPort(u *url.URL) error {
 	return nil
 }
 
-// forbiddenPrefixes are the address ranges vetIP refuses beyond what netip's
-// own predicates cover. Each entry names its reason, because a bare CIDR list
-// is unreviewable.
-var forbiddenPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),       // "This network" (RFC 791); Linux dials 0.x as local.
-	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT — and the Tailscale VPN this VPS is on.
-	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments.
-	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1.
-	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2.
-	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3.
-	netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking.
-	netip.MustParsePrefix("192.88.99.0/24"),  // Deprecated 6to4 relay anycast.
-	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved, incl. 255.255.255.255 broadcast.
-	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 — embeds an IPv4 address.
-	netip.MustParsePrefix("64:ff9b:1::/48"),  // Local-use NAT64.
-	netip.MustParsePrefix("2001:db8::/32"),   // IPv6 documentation.
-	netip.MustParsePrefix("2002::/16"),       // 6to4 — embeds an IPv4 address.
-	netip.MustParsePrefix("2001::/32"),       // Teredo — embeds an IPv4 address.
-	netip.MustParsePrefix("::/96"),           // IPv4-compatible (::a.b.c.d, deprecated) — embeds an IPv4 address.
-	netip.MustParsePrefix("100::/64"),        // IPv6 discard-only.
-	netip.MustParsePrefix("2001:10::/28"),    // ORCHID (deprecated).
-	netip.MustParsePrefix("2001:20::/28"),    // ORCHIDv2 — not globally routed.
-	netip.MustParsePrefix("fec0::/10"),       // Site-local (deprecated) — private by intent.
-}
-
-// vetIP refuses every address that is not plausibly "a public image host".
-// It fails CLOSED: anything weird is refused, and the caller treats refusal
-// as a generic upstream failure so the response is not an address oracle.
-func vetIP(addr netip.Addr) error {
-	// ::ffff:10.0.0.1 must be judged as 10.0.0.1, not as an exotic IPv6.
-	ip := addr.Unmap()
-	if !ip.IsValid() {
-		return errors.New("invalid address")
-	}
-	switch {
-	case ip.IsLoopback():
-		return errors.New("loopback address")
-	case ip.IsPrivate():
-		return errors.New("private address")
-	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast():
-		return errors.New("link-local address")
-	case ip.IsUnspecified():
-		return errors.New("unspecified address")
-	case ip.IsMulticast(), ip.IsInterfaceLocalMulticast():
-		return errors.New("multicast address")
-	case !ip.IsGlobalUnicast():
-		// Fail closed on whatever the cases above did not name.
-		return errors.New("not a global unicast address")
-	}
-	for _, prefix := range forbiddenPrefixes {
-		if prefix.Contains(ip) {
-			return fmt.Errorf("address in refused range %s", prefix)
-		}
-	}
-	return nil
-}
+// vetIP refuses every address that is not plausibly "a public image host"
+// (netguard.VetPublic). The caller treats refusal as a generic upstream failure
+// so the response is not an address oracle.
+func vetIP(addr netip.Addr) error { return netguard.VetPublic(addr) }
 
 // ---- signing ----
 

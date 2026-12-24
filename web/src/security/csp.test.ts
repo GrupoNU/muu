@@ -31,7 +31,8 @@ const deployDir = resolve(webRoot, "../deploy");
 const CADDYFILES = [
   "../deploy/Caddyfile",
   ...readdirSync(deployDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
+    // relay/ is the edge of the notification relay, which serves no webmail.
+    .filter((entry) => entry.isDirectory() && entry.name !== "relay")
     .flatMap((dir) =>
       readdirSync(resolve(deployDir, dir.name))
         .filter((file) => file.startsWith("Caddyfile"))

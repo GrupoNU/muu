@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -36,12 +37,18 @@ var headersNeverLogged = map[string]string{
 // generic one baked into the muu-web release image, plus any private
 // deployment overlay in the checkout (deploy/<name>/Caddyfile*; those
 // directories are git-ignored, so an operator's own edge config is pinned too).
+//
+// deploy/relay is left out: that edge is muu-relay's, not muud's, and it writes
+// no access log at all (internal/relay, TestExampleProxyLogsNoRequest).
 func caddyfiles(t *testing.T) []string {
 	t.Helper()
 	overlays, err := filepath.Glob("../../deploy/*/Caddyfile*")
 	if err != nil {
 		t.Fatal(err)
 	}
+	overlays = slices.DeleteFunc(overlays, func(path string) bool {
+		return filepath.Base(filepath.Dir(path)) == "relay"
+	})
 	return append([]string{"../../deploy/Caddyfile"}, overlays...)
 }
 

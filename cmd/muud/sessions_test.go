@@ -234,13 +234,14 @@ func TestServerIsGivenTheSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	given, swept := false, false
-	wired := map[string]bool{"SessionsEnded": false, "ClockDoubtful": false, "soon": false, "ended": false, "doubtful": false, "keep": false}
+	wired := map[string]bool{"SessionsEnded": false, "ClockDoubtful": false, "soon": false, "ended": false, "doubtful": false, "keep": false,
+		"NewDevice": false, "Notices": false}
 	ast.Inspect(file, func(n ast.Node) bool {
 		if a, ok := n.(*ast.AssignStmt); ok {
 			for _, l := range a.Lhs {
 				if sel, ok := l.(*ast.SelectorExpr); ok {
 					if _, known := wired[sel.Sel.Name]; known {
-						wired[sel.Sel.Name] = true
+						wired[sel.Sel.Name] = sel.Sel.Name != "Notices" || callsPushNotices(a.Rhs[0])
 					}
 				}
 			}
@@ -279,4 +280,15 @@ type recordingSessions struct {
 func (r *recordingSessions) RevokeSessions(_ context.Context, f store.SessionFilter, reason string, wipe bool, _ time.Time) (int64, error) {
 	r.filter, r.reason, r.wipe = f, reason, wipe
 	return 1, nil
+}
+
+// callsPushNotices reports whether an expression is pushComp.notices(): anything
+// else would leave the other devices without device.added, and nothing would fail.
+func callsPushNotices(e ast.Expr) bool {
+	c, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	f, ok := c.Fun.(*ast.SelectorExpr)
+	return ok && f.Sel.Name == "notices"
 }
