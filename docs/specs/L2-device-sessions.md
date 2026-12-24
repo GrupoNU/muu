@@ -750,6 +750,8 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 
 ## 6. Cable
 
+> Para quien escribe una app, lo mismo contado como receta y en inglés: [app-sign-in-contract.md](app-sign-in-contract.md). Se mantienen juntos.
+
 ### 6.1 De punta a punta
 
 ```

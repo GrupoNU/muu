@@ -1428,6 +1428,8 @@ and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
   is Muu's: at most, that it "introduces itself as Muu". Any other is "an app this
   mail service does not know", with the name it gives itself and a warning. None
   can register with a name that could be taken for your brand's.
+- **Writing an app?** The requests and every answer are in
+  [`docs/specs/app-sign-in-contract.md`](../docs/specs/app-sign-in-contract.md).
 - **Apps must support DPoP** (RFC 9449): every request is signed with a key that
   stays in the phone, so a token copied from a log or a backup opens nothing. The
   IETF profile this follows (draft-ietf-mailmaint-oauth-public) does not let a
