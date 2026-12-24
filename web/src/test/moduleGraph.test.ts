@@ -112,6 +112,13 @@ const NOT_APP_CODE = [
    * Request as "[object Object]" and pass for the wrong reason.
    */
   "@muu/core/testing/delegatedFetch.ts",
+  /*
+   * M1's discovery: how the phone app finds the server of a mail address. The
+   * web app is already at its server and must never import it. A third kind, and
+   * a temporary one: it leaves this list when `mobile/` and its entry point
+   * arrive (see "The shared package" above).
+   */
+  "@muu/core/signin/discovery.ts",
 ];
 
 /** Extensions a bare specifier may resolve to, in the order Vite tries them. */

@@ -37,6 +37,10 @@ type OAuthConfig struct {
 	// says nothing.
 	FailureFloor time.Duration
 
+	// Discovery lets anyone ask whether a mail domain signs in at a host
+	// (MUU_DISCOVERY). On by default; it needs Enabled.
+	Discovery bool
+
 	// AllowLoopback accepts apps that receive their answer on the person's own
 	// machine (MUU_OAUTH_LOOPBACK). For developers.
 	AllowLoopback bool
@@ -72,6 +76,9 @@ func loadOAuth() (OAuthConfig, error) {
 		return OAuthConfig{}, err
 	}
 	if o.AllowLoopback, err = ParseBool("MUU_OAUTH_LOOPBACK", false); err != nil {
+		return OAuthConfig{}, err
+	}
+	if o.Discovery, err = ParseBool("MUU_DISCOVERY", true); err != nil {
 		return OAuthConfig{}, err
 	}
 	for _, h := range strings.Split(os.Getenv("MUU_OAUTH_HOSTS"), ",") {
@@ -117,6 +124,7 @@ func loadOAuth() (OAuthConfig, error) {
 // String renders the settings for logging. Nothing here is a secret.
 func (o OAuthConfig) String() string {
 	return fmt.Sprintf("oauth=%t oauth_hosts=%s oauth_limit_unverified=%t oauth_devices_per_account=%d "+
-		"oauth_access_ttl=%s oauth_failure_floor=%s oauth_loopback=%t oauth_allow_http=%t",
-		o.Enabled, orUnset(strings.Join(o.Hosts, ",")), o.LimitUnverified, o.DevicesPerAccount, o.AccessTTL, o.FailureFloor, o.AllowLoopback, o.AllowHTTP)
+		"oauth_access_ttl=%s oauth_failure_floor=%s oauth_discovery=%t oauth_loopback=%t oauth_allow_http=%t",
+		o.Enabled, orUnset(strings.Join(o.Hosts, ",")), o.LimitUnverified, o.DevicesPerAccount,
+		o.AccessTTL, o.FailureFloor, o.Discovery, o.AllowLoopback, o.AllowHTTP)
 }

@@ -173,6 +173,10 @@ type Metrics struct {
 	// phones with the wrong time.
 	DPoPProofs *Counter
 
+	// Discovery counts the questions about a mail domain, by status (the
+	// Discovery* constants).
+	Discovery *Counter
+
 	// SigninFloorExceeded counts refused passwords that took longer than the
 	// floor, by where ("basic", "authorize"). Each is one whose duration could
 	// say whether the mailbox exists; a steady rate means the floor is too low
@@ -409,6 +413,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, invalid, account, reuse, dpop, rate_limited, backend)."),
 		DPoPProofs: r.Counter("muu_dpop_proof_total",
 			"DPoP proofs of apps, by where (token, resource) and result (ok, nonce, replay, invalid, key_mismatch, skew, full)."),
+		Discovery: r.Counter("muu_discovery_total",
+			"Questions from apps about whether a mail domain signs in here, by status (here, elsewhere, unknown, malformed, rate_limited, backend)."),
 		SigninRefusal: r.Histogram("muu_signin_refusal_seconds",
 			"How long Dovecot took to refuse a password, by where (basic, authorize).",
 			[]float64{1, 2, 2.25, 2.5, 3, 3.5, 4, 5, 6, 8, 10, 15}),
@@ -656,6 +662,21 @@ func (m *Metrics) IncOAuthToken(grant, result string) {
 func (m *Metrics) IncDPoPProof(where, result string) {
 	m.DPoPProofs.Inc(Labels{"where": where, "result": result})
 }
+
+// The closed label set of muu_discovery_total, equal to the Discovery constants
+// of internal/jmaphttp (pinned by a test in cmd/muud).
+const (
+	DiscoveryHere        = "here"
+	DiscoveryElsewhere   = "elsewhere"
+	DiscoveryUnknown     = "unknown"
+	DiscoveryMalformed   = "malformed"
+	DiscoveryRateLimited = "rate_limited"
+	DiscoveryBackend     = "backend"
+)
+
+// IncDiscovery counts one question about a mail domain. It satisfies
+// jmaphttp.DiscoveryRecorder.
+func (m *Metrics) IncDiscovery(status string) { m.Discovery.Inc(Labels{"status": status}) }
 
 // ObserveSigninRefusal records how long one refusal took. With
 // IncSigninFloorExceeded it satisfies jmaphttp.FloorRecorder.

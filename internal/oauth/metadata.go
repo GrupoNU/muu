@@ -11,6 +11,7 @@ const (
 	PathRegister         = "/oauth/register"
 	PathAuthorize        = "/oauth/authorize"
 	PathToken            = "/oauth/token" // #nosec G101 -- a route, not a credential; secret-guard:allow
+	PathDiscovery        = "/oauth/discovery"
 )
 
 // dpopAlgorithms: Secure Enclave and StrongBox are both P-256 (spec A-S4).
@@ -18,9 +19,9 @@ var dpopAlgorithms = []string{"ES256"}
 
 // ServerMetadata is the RFC 8414 document of one issuer.
 //
-// The revocation endpoint and the discovery one (spec §5.2) are not in it yet:
-// each joins with the slice that builds it. token_endpoint is there already
-// because the profile requires it (§3.2).
+// The revocation endpoint (spec §5.2) is not in it yet: it joins with the slice
+// that builds it. token_endpoint is there already because the profile requires
+// it (§3.2).
 type ServerMetadata struct {
 	Issuer                string   `json:"issuer"`
 	AuthorizationEndpoint string   `json:"authorization_endpoint"`
@@ -35,6 +36,8 @@ type ServerMetadata struct {
 	Scopes                []string `json:"scopes_supported"`
 	ProtectedResources    []string `json:"protected_resources"`
 	DPoPRequired          bool     `json:"muu_dpop_required"`
+	// DiscoveryEndpoint is absent where the operator turned discovery off.
+	DiscoveryEndpoint string `json:"muu_discovery_endpoint,omitempty"`
 }
 
 // NewServerMetadata describes issuer.

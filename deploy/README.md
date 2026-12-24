@@ -1445,6 +1445,28 @@ and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
 - `MUU_OAUTH_LOOPBACK=1` is for developers: apps may then receive their answer at
   `http://127.0.0.1/` or `http://[::1]/`.
 
+**How an app finds this server.** A person types their mail address and the app
+looks for the Muu of its domain. For a domain that a host declares (section 4.1),
+
+```bash
+docker compose exec muud muuctl discovery print-dns example.com
+```
+
+prints the DNS record to publish and the redirect for the domain's own web server.
+It changes nothing. **Publish both if you can**: either one spares the person a
+question when the host is inside the domain (`mail.example.com`), and the redirect
+is the only one an app can trust for a host outside it, which it still asks about.
+With neither, the app tries `mail.` and `webmail.` and asks. The redirect must be
+served over HTTPS with a valid certificate, go straight to the address printed and
+keep its path; `http://` is not followed.
+
+Before showing a sign-in page the app asks the host, at
+`/oauth/discovery?domain=example.com`, whether the domain signs in there. **That
+is public**: whoever can name a domain learns whether this Muu serves it and at
+which host. It takes no mailbox, gives no list, and answers 30 times a minute per
+address. `MUU_DISCOVERY=0` turns it off, and apps then cannot find this server by
+an address. `muu_discovery_total{status}` counts the answers.
+
 ---
 
 ## 5. Operating

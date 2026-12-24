@@ -37,6 +37,12 @@ func TestOAuthResultConstantsAgree(t *testing.T) {
 		{jmaphttp.DPoPResultKeyMismatch, metrics.DPoPKeyMismatch},
 		{jmaphttp.DPoPResultSkew, metrics.DPoPSkew},
 		{jmaphttp.DPoPResultFull, metrics.DPoPFull},
+		{jmaphttp.DiscoveryHere, metrics.DiscoveryHere},
+		{jmaphttp.DiscoveryElsewhere, metrics.DiscoveryElsewhere},
+		{jmaphttp.DiscoveryUnknown, metrics.DiscoveryUnknown},
+		{jmaphttp.DiscoveryMalformed, metrics.DiscoveryMalformed},
+		{jmaphttp.DiscoveryRateLimited, metrics.DiscoveryRateLimited},
+		{jmaphttp.DiscoveryBackend, metrics.DiscoveryBackend},
 	} {
 		if p[0] != p[1] {
 			t.Errorf("jmaphttp has %q, metrics has %q", p[0], p[1])
@@ -61,11 +67,15 @@ func TestOAuthWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A typed nil in either would be taken for the real thing.
-	if on.Classifier != nil || on.Recorder != nil {
+	if on.Classifier != nil || on.Recorder != nil || on.Discovery != nil {
 		t.Errorf("%+v", on)
 	}
 	if on.Sealer == nil || on.AccessTTL != 20*time.Minute {
 		t.Errorf("%+v", on)
+	}
+	on, err = buildOAuthConfig(config.OAuthConfig{Enabled: true, Discovery: true}, &store.Store{}, kr, nil, nil)
+	if err != nil || on.Discovery == nil || on.Discovery.Directory == nil || on.Discovery.Recorder != nil {
+		t.Errorf("%+v %v", on, err)
 	}
 	if bytes.Equal(on.ClientKey, on.TransactionKey) || len(on.ClientKey) != 32 {
 		t.Error("one key for two purposes")
