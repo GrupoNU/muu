@@ -4,11 +4,22 @@ import { readFileSync } from "node:fs";
 import { ADDRESSES, plain, readings } from "./addresses";
 
 /**
- * Names of the kind "xn--" that no decoder can read. The phone's class lets
- * them through, and Node's does not. Such a host has the same name in both, and
- * no browser opens it.
+ * Where the class of the phone may answer something else than Node's, by address.
+ * Node's follows the standard of its own release, and these are the places that
+ * changed or that a small class leaves out. They cannot be used against anybody:
+ * what is opened is what the phone's class wrote, and nobody reads the other.
+ *
+ *   - Names "xn--" that no decoder can read. The phone's class lets them through as
+ *     they are, and Node takes them for no address. No browser opens them.
+ *   - "\u1e9e", capital sharp s: "ss" before 2024 and "\u00df" since, two different names.
+ *   - "^" in a path: written "%5E" since 2023, and as it is before.
  */
-const UNREADABLE = /^\["https:\/\/xn--(?:|a|a-ecp\.ru)\/"/;
+const MAY_DIFFER: ReadonlySet<string> = new Set([
+  "https://xn--/", "https://xn--a/", "https://xn--a-ecp.ru/", "https://\u1e9e.example/", "https://a.example/x^y",
+]);
+
+const differing = (these: readonly string[], node: readonly string[]): string[] =>
+  these.filter((line, i) => line !== node[i] && !MAY_DIFFER.has(ADDRESSES[i] ?? ""));
 
 describe("the address reader of the phone", () => {
   it("decides as Node's, that the other tests run on", () => {
@@ -23,7 +34,15 @@ describe("the address reader of the phone", () => {
     }
     expect(phone).toHaveLength(node.length);
     expect(phone.length).toBeGreaterThan(1100);
-    expect(phone.filter((line, i) => line !== node[i] && !UNREADABLE.test(line))).toEqual([]);
+    expect(differing(phone, node)).toEqual([]);
+    // And these, written down: what the phone answers does not depend on Node.
+    expect(phone.filter((_, i) => MAY_DIFFER.has(ADDRESSES[i] ?? "")).map((line) => (JSON.parse(line) as unknown[]).slice(1, 3))).toEqual([
+      ["web", "https://xn--/"],
+      ["web", "https://xn--a/"],
+      ["web", "https://xn--a-ecp.ru/"],
+      ["web", "https://xn--zca.example/"],
+      ["web", "https://a.example/x%5Ey"],
+    ]);
   });
 
   it("is asked nothing twice", () => {
@@ -54,6 +73,6 @@ const LOG = process.env.MUU_ENGINE_LOG as string | undefined;
     const node = readings().map(plain);
     const phone = lines.map((line) => decodeURIComponent(line));
     expect(phone).toHaveLength(node.length);
-    expect(phone.filter((line, i) => line !== node[i] && !UNREADABLE.test(line))).toEqual([]);
+    expect(differing(phone, node)).toEqual([]);
   });
 });
