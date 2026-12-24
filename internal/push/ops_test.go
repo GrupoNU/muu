@@ -62,17 +62,21 @@ func TestEveryEndIsAudited(t *testing.T) {
 			r.svc.sweep(r.t.Context())
 		}, "expired"},
 		"gone": {func(r *rig, _ *phone, _ string) {
+			takes := r.living()
 			r.push.status(410)
 			r.deliver(r.inbox, "One")
 			r.round()
 			r.clock.advance(time.Hour)
+			takes()
 			r.round()
 		}, "gone"},
 		"wrong key": {func(r *rig, _ *phone, _ string) {
-			r.push.answer(func(received) (int, map[string]string, string) { return 403, nil, `{"code":"relay.key_mismatch"}` })
+			takes := r.living()
+			r.push.answer(answers(403, codeKeyMismatch))
 			r.deliver(r.inbox, "One")
 			r.round()
 			r.clock.advance(time.Hour)
+			takes()
 			r.round()
 		}, "key_mismatch"},
 	} {
@@ -81,13 +85,13 @@ func TestEveryEndIsAudited(t *testing.T) {
 			p := r.phone()
 			id := p.subscribed(r.endpoint("one"))
 			c.end(r, p, id)
-			if n := r.count(`SELECT count(*) FROM push_subscriptions`); n != 0 {
+			if n := r.count(`SELECT count(*) FROM push_subscriptions WHERE address = $1`, r.account.Email); n != 0 {
 				t.Fatal("the subscription is still there")
 			}
 			if got := strings.Join(r.audit(r.account.Email), " "); got != existed+"push.destroy "+c.want {
 				t.Errorf("audit = %q, want the reason %q", got, c.want)
 			}
-			if got := r.recorder.take(); got["destroyed "+c.want] != 1 || got["verified ok"] != 1 {
+			if got := r.recorder.take(); got["destroyed "+c.want] != 1 || got["verified ok"] == 0 {
 				t.Errorf("counted %v", got)
 			}
 		})

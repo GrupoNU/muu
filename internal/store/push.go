@@ -395,7 +395,8 @@ func (s *Store) DetachPushAccount(ctx context.Context, subscriptionID, accountID
 // SweepPush deletes what has run its course: subscriptions nobody verified by
 // pendingBefore, subscriptions past the expiry their client set, queued mail
 // received before queuedBefore, and the memory of notifications older than
-// alertedBefore.
+// alertedBefore, unless their mail is still unread: the phone may be showing
+// them.
 //
 // It also deletes the subscriptions of sessions that ended while push was off:
 // their revocation was announced to nobody. One that has yet to be announced is
@@ -424,7 +425,8 @@ func (s *Store) SweepPush(ctx context.Context, now, pendingBefore, queuedBefore,
 		{`WITH acc AS (SELECT id FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE internal_date < $1)
 		               ORDER BY id FOR KEY SHARE SKIP LOCKED)
 		  DELETE FROM push_pending q USING acc WHERE q.account_id = acc.id AND q.internal_date < $1`, queuedBefore},
-		{`DELETE FROM push_alerted WHERE alerted_at < $1`, alertedBefore},
+		{`DELETE FROM push_alerted q WHERE alerted_at < $1 AND NOT EXISTS (
+		         SELECT 1 FROM message_state ms WHERE ms.message_id = q.message_id AND ` + stillUnread + `)`, alertedBefore},
 	} {
 		if _, err := s.pool.Exec(ctx, q.sql, q.arg); err != nil {
 			return destroyed, fmt.Errorf("sweeping push subscriptions: %w", err)

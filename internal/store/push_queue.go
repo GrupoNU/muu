@@ -395,12 +395,16 @@ func (s *Store) ClaimPushCount(ctx context.Context, now time.Time, wait, lease t
 	return p, nil
 }
 
+// stillUnread is true of a message_state row ms that a notification can still be
+// about.
+const stillUnread = `ms.deleted_at IS NULL AND ms.flags & 1 = 0`
+
 // AlertedPushMessages lists what a subscription was told of an account's mail,
-// as it is now, the latest first.
+// as it is now, the latest first, leaving out what has been read or is not there.
 func (s *Store) AlertedPushMessages(ctx context.Context, subscriptionID, accountID int64, limit int) ([]PushMessage, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+pushMessageColumns+` FROM push_alerted q `+pushMessageJoins+`
-		 WHERE q.subscription_id = $1 AND q.account_id = $2
+		 WHERE q.subscription_id = $1 AND q.account_id = $2 AND `+stillUnread+`
 		 ORDER BY q.alerted_at DESC, q.message_id DESC LIMIT $3`, subscriptionID, accountID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing told messages: %w", err)
@@ -626,7 +630,7 @@ func (s *Store) FailPush(ctx context.Context, p *PushSubscription, seq int64, f 
 			UPDATE push_subscriptions
 			   SET lease_until = NULL, next_visible_at = COALESCE($3, next_visible_at), next_silent_at = COALESCE($4, next_silent_at),
 			       `+oneMoreFailure("$5", "$6")+`,
-			       not_found_at = CASE WHEN $7 THEN $5 ELSE not_found_at END,
+			       not_found_at = CASE WHEN $7 THEN COALESCE(not_found_at, $5) ELSE not_found_at END,
 			       rejected_streak = rejected_streak + CASE WHEN $8 THEN 1 ELSE 0 END,
 			       count_dirty_at = CASE WHEN $9 THEN COALESCE(LEAST(count_dirty_at, created_at), created_at) ELSE count_dirty_at END
 			 WHERE id = $1 AND lease_until = $2`,
@@ -701,21 +705,22 @@ func (s *Store) DiscardPush(ctx context.Context, p *PushSubscription, ids []int6
 }
 
 // PushServiceWorked reports whether a service took anything since then, of
-// whichever subscription.
+// whichever subscription. One that was made and proved since is a sign as well.
 func (s *Store) PushServiceWorked(ctx context.Context, service string, since time.Time) (worked bool, err error) {
 	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM push_subscriptions WHERE service = $1 AND last_success_at > $2)`,
+		SELECT EXISTS (SELECT 1 FROM push_subscriptions WHERE service = $1
+		       AND (last_success_at > $2 OR state = 'active' AND created_at > $2))`,
 		service, since).Scan(&worked); err != nil {
 		return false, fmt.Errorf("looking for a push service's last success: %w", err)
 	}
 	return worked, nil
 }
 
-// PushServiceMissing counts the subscriptions a service has disowned or been
+// PushServiceMissing counts the subscriptions a service disowns or has been
 // failing since then, and all it has. One failure is anybody's.
 func (s *Store) PushServiceMissing(ctx context.Context, service string, since time.Time) (missing, all int64, err error) {
 	if err := s.pool.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE not_found_at >= $2 OR (last_failure_at >= $2 AND failure_streak >= 3)), count(*)
+		SELECT count(*) FILTER (WHERE not_found_at IS NOT NULL OR (last_failure_at >= $2 AND failure_streak >= 3)), count(*)
 		  FROM push_subscriptions WHERE service = $1 AND state IN ('active', 'suspended')`, service, since).Scan(&missing, &all); err != nil {
 		return 0, 0, fmt.Errorf("counting missing endpoints: %w", err)
 	}

@@ -230,7 +230,7 @@ Relleno: tras el JSON va el delimitador `0x02` y ceros hasta completar (RFC 8188
   "muu:live": ["M9c21"], "muu:liveTruncated": false }
 ```
 
-  `muu:live` son los correos de esa cuenta ya avisados a esta suscripción que siguen sin leer y en su carpeta (tope 40). El teléfono quita todo aviso de esa cuenta que no esté en la lista; si `muu:liveTruncated` es verdadero, no quita nada y sincroniza. El cliente ignora un `EmailCount` cuyo `updated` no sea posterior al último procesado (borrador §4).
+  `muu:live` son los correos de esa cuenta ya avisados a esta suscripción que siguen sin leer y en su carpeta (tope 40; se miran los últimos 500 avisados que siguen sin leer). El teléfono quita todo aviso de esa cuenta que no esté en la lista; si `muu:liveTruncated` es verdadero, no quita nada y sincroniza. El cliente ignora un `EmailCount` cuyo `updated` no sea posterior al último procesado (borrador §4).
 - El contador es de **un** buzón por cuenta (`EmailCountConfig.mailboxId`, como el borrador). Con una sola carpeta avisada, Recibidos, que es el caso por defecto, coincide con lo que pide el canon 08. Limitación declarada en §21.
 
 ### 6.5 `MuuNotice` y códigos estables (A-M8)
@@ -410,7 +410,8 @@ emisor: por suscripción, arma y cifra → POST → 2xx: borra push_pending, ano
 | Otros 5xx, error de red, tiempo agotado (10 s) | la suscripción (las dos clases) y, si se repite, el origen | Reintento con espera creciente. |
 | Redirección | el envío | No se sigue nunca; cuenta como 400. |
 
-- **Regla general: nada se destruye por la palabra de un relay que en ese momento les falla a muchas.** Destruir no se deshace hasta que cada persona abre la app. Por eso toda destrucción por respuesta (404, 410, clave ajena, un mes de fallos) mira antes el servicio: si en los últimos 90 minutos desconoció o les viene fallando a **más de tres** de sus suscripciones **y a más del 10 %**, contando las ya destruidas, no se destruye ninguna: se espera y se registra un error. Con tres suscripciones o menos no hay con qué distinguir, y queda solo la segunda palabra.
+- **Regla general: nada se destruye por la palabra de un relay que en ese momento les falla a muchas.** Destruir no se deshace hasta que cada persona abre la app. Por eso toda destrucción por respuesta (404, 410, clave ajena, un mes de fallos) mira antes el servicio: si en los últimos 90 minutos desconoció o les viene fallando a **más de tres** de sus suscripciones **y a más del 10 %**, contando las ya destruidas, no se destruye ninguna: se espera y se registra un error.
+- **Y nada se destruye por la palabra de un relay que no le acepta nada a nadie.** La segunda palabra (404, 410, clave ajena) vale solo si, desde la primera, ese servicio le aceptó algo a otra suscripción, o se verificó una nueva. Si no, puede ser el relay entero, y eso no depende de cuántas suscripciones haya: la mayoría de las instalaciones tiene una o dos. No se destruye ninguna, se vuelve a preguntar **una vez por día**, con un error en el registro, y recién a los **7 días** de lo mismo se destruye. Un teléfono muerto entre otros vivos se va como siempre, apenas alguno de los otros recibe algo.
 - **Rechazos a varias.** Si el servicio rechaza (400, 413, redirección) a tres suscripciones distintas sin aceptarle nada a nadie en el medio, el defecto es suyo: todos los cuerpos miden lo mismo y son ilegibles, así que no hay nada en ellos que rechazar. Se abre el interruptor y no se descarta nada más.
 - **Las esperas se guardan por clase.** Cada suscripción tiene dos relojes, `next_visible_at` y `next_silent_at`. Un 429 mueve solo el de su clase; una falla de red o un 5xx, los dos. Sigue habiendo un solo envío en curso por suscripción.
 - **Espera creciente:** 5 s, 15 s, 1 min, 5 min, 15 min, 1 h (tope), con ±20 % de azar; un `Retry-After` la reemplaza.
@@ -752,7 +753,7 @@ Una migración, **`0019_push.sql`** (`0017` y `0018` son de M1: la memoria de in
 | `push_subscription_accounts` | `subscription_id`, `account_id` (FK a `accounts`, `ON DELETE CASCADE`). Índice por cuenta. |
 | `push_candidates` | `id`, `account_id`, `kind` (`delivery`, `notice`), `notice_kind`, `notice_data` (jsonb), `message_id`, `mailbox_id`, `batch_size`, `except_session_id`, `state` (`held`, `ready`), `created_at`. **Sin claves foráneas** (P-21). |
 | `push_pending` | `id`, `subscription_id` (FK, cascade), `account_id` (NULL solo en el aviso final de C-6), `kind`, `notice_kind`, `notice_data`, `message_id`, `raw_sha256`, `internal_date`, `batch_size`, `attempts`, `not_before`, `seq` (el `muu:seq` con el que salió, mientras no se sabe si llegó), `created_at`. Único por (suscripción, `raw_sha256`) para entregas. |
-| `push_alerted` | `subscription_id` (FK, cascade), `account_id`, `message_id`, `raw_sha256`, `alerted_at`. Se borra a los 7 días; lo que dejó de estar vigente se filtra al armar la foto. |
+| `push_alerted` | `subscription_id` (FK, cascade), `account_id`, `message_id`, `raw_sha256`, `alerted_at`. Se borra a los 7 días, salvo mientras el correo siga sin leer; lo que dejó de estar vigente se filtra al armar la foto. |
 
 - Tablas nuevas, vacías: la migración es inmediata también sobre un store poblado.
 - **Borrado seguro** (RFC 8620 §7.2): destruir es `DELETE`, y lo secreto estaba sellado; lo que quede en WAL o en un backup es ilegible sin la clave maestra.
@@ -1241,7 +1242,10 @@ Vale el código. Ninguna se corrige aquí.
 | Tema | Cambio o lectura | Dónde |
 |---|---|---|
 | `Topic` del contador | Uno por suscripción **y cuenta**. Con uno por suscripción, la foto de una cuenta reemplazaría en el servicio a la de otra que todavía no se entregó | P-8, §8.2 |
-| Lo ya avisado | Se guarda 7 días aunque deje de estar vigente: es también lo que impide avisar dos veces el mismo contenido | §13 |
+| Lo ya avisado | Se guarda 7 días aunque deje de estar vigente: es también lo que impide avisar dos veces el mismo contenido. Lo que sigue sin leer se guarda mientras siga así: si no, el teléfono quitaría un aviso todavía válido. Si hay más de lo que se puede mirar (500), la foto lo dice con `muu:liveTruncated` | §6.4, §13 |
+| Un relay que desconoce a las tres únicas suscripciones, o a la única | No se destruye ninguna por una semana; se pregunta una vez por día. El costo: si el relay se recupera, un teléfono puede tardar hasta un día en volver a recibir avisos | §8.3 |
+| Suscripciones por cuenta | El doble de `MUU_DEVICE_SESSIONS_PER_ACCOUNT` | §9.3 |
+| Hito 2 | El test de punta a punta ingresa como una app, sin costura: se registra, ingresa, canjea, se suscribe, lee el aviso y recibe el de sesión cerrada | §18 |
 | Un contador que no sale | Un 429 a un silencioso no es una falla de la suscripción. Un contador rechazado espera; nunca descarta nada ni suspende. Una suscripción suspendida no recibe contadores | §7.4, §8.3 |
 | `emailCount` dentro de un `EmailPush` | Lleva solo el número. No saca nada de la pantalla, así que un cambio en lo vigente sigue debiendo su `EmailCount` | §6.4 |
 | `mail.returned` | Lo origina el despertador, no quien trae el correo a mano: esa persona lo está mirando. Si el correo ya no está al salir, no avisa. Después cuenta como vigente, igual que una entrega | §6.5, §7.3 |

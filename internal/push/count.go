@@ -24,8 +24,8 @@ import (
 const (
 	// maxLive is how many live notifications a picture lists.
 	maxLive = 40
-	// alertedRead is how many of the last notifications are looked through for
-	// them.
+	// alertedRead is how many of the last notifications about unread mail are
+	// looked through for them.
 	alertedRead = 500
 )
 
@@ -105,6 +105,8 @@ func (s *Service) picture(ctx context.Context, p *store.PushSubscription, accoun
 		return nil, cfg, err
 	}
 	mailCfg, _ := s.emailConfig(p, accountID)
+	// There may be more. The phone takes nothing away on a picture that says so.
+	out.Truncated = len(alerted) == alertedRead
 	for _, m := range alerted {
 		if notCurrent(mailCfg, &m) != "" {
 			continue

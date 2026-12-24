@@ -385,6 +385,21 @@ func (r *rig) phoneOf(acct store.Account) *phone {
 	return p
 }
 
+// living subscribes a phone of another account, whose notifications the service
+// goes on taking: each call of the result is one it took now.
+func (r *rig) living() (takes func()) {
+	r.t.Helper()
+	acct := r.newAccount("living")
+	p := r.phoneOf(acct)
+	p.subscribed(r.endpoint("living"), func(o map[string]any) {
+		cfg, _ := dig(o, "emailPush", jmap.EncodeAccountID(acct.ID)).(map[string]any)
+		cfg["filter"] = nil
+	})
+	return func() {
+		r.exec(`UPDATE push_subscriptions SET last_success_at = $2 WHERE session_id = $1`, p.sessionID, r.clock.now())
+	}
+}
+
 // call makes one JMAP call as the phone and returns its arguments, or those of
 // the error.
 func (p *phone) call(method string, args any) map[string]any {
@@ -409,7 +424,13 @@ func (r *rig) callAs(ctx context.Context, method string, args any) map[string]an
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	ctx = jmap.WithCaller(ctx, jmap.Caller{AccountID: r.account.ID, Email: r.account.Email})
+	caller := r.account
+	if info, ok := session.FromContext(ctx); ok && info.PrincipalAccountID != caller.ID {
+		if caller, err = r.st.GetAccount(ctx, info.PrincipalAccountID); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	ctx = jmap.WithCaller(ctx, jmap.Caller{AccountID: caller.ID, Email: caller.Email})
 	resp, rerr := r.engine.Process(ctx, body, "state")
 	if rerr != nil {
 		r.t.Fatal(rerr)

@@ -215,3 +215,34 @@ func TestUpdatedOnlyGrows(t *testing.T) {
 		t.Errorf("a minute later: %s", got)
 	}
 }
+
+// What the live set does not know about is said, so that the phone does not take
+// it away: too many to look through. And an old one that is still unread is not
+// forgotten.
+func TestLiveSaysWhatItCannotKnow(t *testing.T) {
+	r := newRig(t)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"), r.counted)
+	unread, read := r.deliver(r.inbox, "Unread"), r.deliver(r.inbox, "Read")
+	r.round()
+	r.clock.advance(8 * 24 * time.Hour)
+	r.read(read)
+	r.svc.sweep(t.Context())
+	c := p.read(r.changed()[0])
+	if fmt.Sprint(c["muu:live"]) != wireIDs(unread) || c["muu:liveTruncated"] != false {
+		t.Errorf("after eight days: %v", c)
+	}
+	if n := r.count(`SELECT count(*) FROM push_alerted`); n != 1 {
+		t.Errorf("%d told mails remembered, want only the unread one", n)
+	}
+
+	// Five hundred later ones, unread in a folder nobody is told about.
+	elsewhere := r.deliver(r.mailbox(r.account, "Projects", ""), "Moved")
+	r.exec(`INSERT INTO push_alerted (subscription_id, raw_sha256, account_id, message_id, alerted_at)
+		SELECT s.id, sha256(convert_to(n::text, 'UTF8')), $1, $2, $3 FROM push_subscriptions s, generate_series(1, $4::int) n`,
+		r.account.ID, elsewhere, r.clock.now(), alertedRead)
+	c = p.read(r.changed()[0])
+	if fmt.Sprint(c["muu:live"]) != "[]" || c["muu:liveTruncated"] != true {
+		t.Errorf("with more than can be looked through: %v", c)
+	}
+}

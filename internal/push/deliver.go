@@ -41,6 +41,11 @@ const (
 	// together: past the longest wait for a second word, so that they are all
 	// still there when the first of them gets it.
 	disownedMemory = 90 * time.Minute
+	// disownedByAll is how long a service has to go on disowning a subscription,
+	// while it accepts nothing for anybody, before it is believed; meanwhile it is
+	// asked every disownedRetry.
+	disownedByAll = 7 * 24 * time.Hour
+	disownedRetry = 24 * time.Hour
 	// deadStreak failures at least, and not only days, make a subscription dead.
 	deadStreak = 10
 	// maxRejections is how many times a refused notification is tried again.
@@ -603,8 +608,12 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 
 	full := a.verdict() == originFull
 	doubt, condemned := a.condemns()
+	believed := false
+	if condemned {
+		believed, doubt = s.believes(ctx, p, doubt, now)
+	}
 	switch {
-	case condemned && s.confirmed(ctx, p, doubt, now),
+	case believed,
 		!full && !a.everyone && s.dead(ctx, p, now):
 		s.destroyed.add(p.Service, now)
 		reason := store.PushEndDead
@@ -747,16 +756,31 @@ func (a answer) condemns() (wait time.Duration, yes bool) {
 	return 0, false
 }
 
-// confirmed decides whether a subscription may be destroyed on the word of its
-// service. It cannot be undone until its owner opens the app, so the service
-// must have said so before, at least wait ago; and it must not be saying it of
-// many, or be failing: that is a service restored from an old copy, or without
-// its key, and not a crowd of phones that died together (§8.3).
-func (s *Service) confirmed(ctx context.Context, p *store.PushSubscription, wait time.Duration, now time.Time) bool {
+// believes decides whether a subscription is destroyed on the word of its
+// service, or else when to ask again. It cannot be undone until its owner opens
+// the app (§8.3).
+//
+// The service must have said so before, at least wait ago, and have taken
+// something for another phone since: one that says it of everybody has been
+// restored from an old copy, or has lost its key, and it is the installation
+// with one phone that would not notice. It may not be saying it of many, either.
+func (s *Service) believes(ctx context.Context, p *store.PushSubscription, wait time.Duration, now time.Time) (yes bool, again time.Duration) {
 	if p.NotFoundAt == nil || now.Sub(*p.NotFoundAt) < wait {
-		return false
+		return false, wait
 	}
-	return s.trusted(ctx, p.Service, now)
+	worked, err := s.opts.Store.PushServiceWorked(ctx, p.Service, *p.NotFoundAt)
+	switch {
+	case err != nil:
+		s.warn(ctx, "looking for the service's last success failed", err)
+		return false, wait
+	case worked:
+		return s.trusted(ctx, p.Service, now), wait
+	case now.Sub(*p.NotFoundAt) >= disownedByAll:
+		return true, 0
+	}
+	s.log.Error("push: the service disowns a subscription and accepts nothing for any other; none is destroyed for a week",
+		"service", p.Service, "subscription_id", p.ID, "since", p.NotFoundAt.UTC().Format(time.DateTime))
+	return false, disownedRetry
 }
 
 // trusted reports whether a service's word is good at the moment: at most three

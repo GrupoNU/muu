@@ -245,6 +245,7 @@ func TestAnswers(t *testing.T) {
 	r := newRig(t)
 	p := r.phone()
 	exists := func() bool { return len(p.states()) == 1 }
+	takes := r.living()
 
 	p.subscribed(r.endpoint("one"))
 	// A phone that is gone lingers ten minutes and no more.
@@ -257,6 +258,7 @@ func TestAnswers(t *testing.T) {
 		t.Error("asked again before the ten minutes")
 	}
 	r.clock.advance(time.Minute)
+	takes()
 	if len(r.round()) != 1 || exists() {
 		t.Error("the second 410 does not destroy the subscription")
 	}
@@ -274,6 +276,7 @@ func TestAnswers(t *testing.T) {
 		t.Error("asked again before the hour")
 	}
 	r.clock.advance(time.Minute)
+	takes()
 	if len(r.round()) != 1 || exists() {
 		t.Error("the second 404 does not destroy the subscription")
 	}
@@ -354,6 +357,7 @@ func TestManyNotFoundFromOneRelayDestroyNothing(t *testing.T) {
 		}
 		for try, wait := range []time.Duration{0, c.doubt, c.doubt} {
 			r.clock.advance(wait)
+			r.exec(`UPDATE push_subscriptions SET last_success_at = $1 WHERE not_found_at IS NULL`, r.clock.now()) // the others go on
 			if got := r.round(); len(got) != 4 {
 				t.Fatalf("%s, try %d: %d requests, want 4", name, try, len(got))
 			}
@@ -372,6 +376,7 @@ func TestManyNotFoundFromOneRelayDestroyNothing(t *testing.T) {
 	}
 
 	// They need not come all at once: what is destroyed goes on counting.
+	r.exec(`UPDATE push_subscriptions SET last_success_at = $1`, r.clock.now().Add(24*time.Hour)) // the others go on
 	r.push.status(410)
 	for i := range 6 {
 		r.deliver(inboxes[i], "one after the other")
@@ -385,6 +390,106 @@ func TestManyNotFoundFromOneRelayDestroyNothing(t *testing.T) {
 	}
 	if left != 17 {
 		t.Errorf("%d subscriptions left, want 17: three may go, and no more", left)
+	}
+}
+
+// Most installations have a phone or two. A relay that disowns all of them, with
+// nobody left to say that it is the relay, is asked once a day for a week.
+func TestDisowningEveryPhoneDestroysNoneForAWeek(t *testing.T) {
+	for name, c := range map[string]struct {
+		status, phones int
+		code           string
+	}{"one phone": {410, 1, ""}, "two": {404, 2, "relay.endpoint_unknown"}, "three": {403, 3, codeKeyMismatch}, "five": {410, 5, ""}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			var phones []*phone
+			for i := range c.phones {
+				p := r.phone()
+				p.subscribed(r.endpoint(fmt.Sprint(i)))
+				phones = append(phones, p)
+			}
+			left := func() int { return r.count(`SELECT count(*) FROM push_subscriptions`) }
+			r.deliver(r.inbox, "Before")
+			if got := r.round(); len(got) != c.phones {
+				t.Fatalf("%d requests", len(got))
+			}
+			r.push.answer(answers(c.status, c.code))
+			start := r.clock.now()
+			mail := func() {
+				r.deliver(r.inbox, "Anybody there?")
+				r.svc.sweep(t.Context()) // what is a day old is not told any more
+			}
+			mail()
+			r.round()
+			r.clock.advance(time.Hour)
+			if got := r.round(); len(got) != c.phones {
+				t.Fatalf("%d requests for the second word", len(got))
+			}
+			for r.clock.now().Sub(start) < 7*24*time.Hour-time.Hour {
+				if left() != c.phones {
+					t.Fatalf("%d subscriptions left after %s", left(), r.clock.now().Sub(start))
+				}
+				r.clock.advance(12 * time.Hour)
+				mail()
+				if got := r.round(); len(got) != 0 {
+					t.Fatal("asked more than once a day")
+				}
+				r.clock.advance(12 * time.Hour)
+				mail()
+				if got := r.round(); len(got) != c.phones {
+					t.Fatalf("%d requests in a day, want %d", len(got), c.phones)
+				}
+			}
+			if left() != 0 {
+				t.Errorf("%d subscriptions left after a week", left())
+			}
+		})
+	}
+}
+
+// It was the relay, and it comes back: nobody has to open the app.
+func TestTheRelayThatDisownedEveryoneComesBack(t *testing.T) {
+	r := newRig(t)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"))
+	r.push.status(410)
+	r.deliver(r.inbox, "One")
+	r.round()
+	r.clock.advance(10 * time.Minute)
+	r.round()
+	r.push.answer(nil)
+	r.clock.advance(23 * time.Hour)
+	r.deliver(r.inbox, "Two")
+	r.clock.advance(time.Hour)
+	expect(t, "once it is back", p.told(), "Two")
+	// Its first word was withdrawn with that.
+	r.push.status(410)
+	r.deliver(r.inbox, "Three")
+	r.round()
+	if n := r.count(`SELECT count(*) FROM push_subscriptions WHERE not_found_at = $1`, r.clock.now()); n != 1 {
+		t.Error("the old word still counts")
+	}
+}
+
+// The person installed the app again: the old subscription answers 410, and the
+// new one is the sign that the relay works.
+func TestANewPhoneIsASignOfLife(t *testing.T) {
+	r := newRig(t)
+	old, fresh := r.phone(), r.phone()
+	old.subscribed(r.endpoint("old"))
+	r.push.answer(func(got received) (int, map[string]string, string) {
+		if strings.HasSuffix(got.path, "/old") {
+			return 410, nil, ""
+		}
+		return 201, nil, ""
+	})
+	r.deliver(r.inbox, "One")
+	r.round()
+	r.clock.advance(10 * time.Minute)
+	fresh.subscribed(r.endpoint("new"))
+	r.round()
+	if len(old.states()) != 0 || len(fresh.states()) != 1 {
+		t.Errorf("old %v, new %v", old.states(), fresh.states())
 	}
 }
 

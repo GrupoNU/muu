@@ -360,6 +360,7 @@ it yet.
   the session was closed, which names no account. It is a hint: no notification
   can order an app to erase anything.
 - **A failing push service destroys nothing.** Its word that a phone is gone is
-  believed the second time, and not while it says so of many at once.
+  believed the second time, and not while it says so of many at once; if it
+  accepts nothing for anybody, not before a week.
 
 Thank you for helping keep Muu and its users safe.
