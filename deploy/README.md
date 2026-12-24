@@ -1369,7 +1369,7 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_auth_wrong_host_total{reason}` | Correct credentials presented on a host that does not serve the mailbox's domain (section 4.1, *Binding mail domains to a host*): `other_host` (the domain is bound elsewhere), `unbound` (a bound host reached by a domain nobody claims), `conflict` (two hosts claim the domain, so everyone of it is refused — an operator error worth alerting on). A burst after binding a domain is users still on the old address |
 | `muu_signin_classification_total{where,result}` | What was typed at new sign-ins: `mailbox_password`, `app_password` (with the three protocols), `app_password_scope` (refused), `remembered` (an app password known from before that is no longer listed, or that Mailcow could not confirm), `unverifiable`. A rising `unverifiable` means Mailcow's API is not answering and app passwords are not being told apart. `where` is `basic` (the webmail) or `authorize` (the page for apps), which also counts `rate_limited` |
 | `muu_oauth_authorize_total{result}` | The sign-in page for apps: `ok`, `invalid_credentials`, `rate_limited`, `account` (not served, another host, too many devices), `app_password` (not enough), `unverifiable`, `client_invalid` (a bad request or an expired page), `backend` |
-| `muu_oauth_authorize_floor_exceeded_total` | Failed sign-ins of that page that took longer than `MUU_OAUTH_FAILURE_FLOOR`. Their duration could tell whether a mailbox exists; if it keeps growing, raise the floor |
+| `muu_signin_floor_exceeded_total{where}` | Refused passwords that took longer than the 3 seconds every refusal is held for (`basic`, the webmail), or than `MUU_OAUTH_FAILURE_FLOOR` (`authorize`, the page for apps). Their duration could tell whether a mailbox exists; a few are normal, a steady rate means this Dovecot is slower than the floor |
 | `muu_build_info{version,commit,go}` | Always 1; identifies the running build |
 
 `/healthz` is a **liveness** probe: it reports that the process and its HTTP
@@ -1403,13 +1403,19 @@ and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
   changed because it leaked, empty Dovecot's cache too (section 4.4). Do it as
   well after deleting a mailbox and creating it again for somebody else, which
   Muu cannot tell from a new one.
-- **"Wrong address or password" can also be Mailcow failing to check it.** The
-  page does not say so, because it could only say it for mailboxes that exist.
+- **Any app can ask, and the page says who is asking.** Only Muu's own app, which
+  this version knows by an address compiled into it (none yet), is called "the
+  app Muu". Any other is "an app this mail service does not know", with the name
+  it gives itself and a warning. An app cannot register with a name that could be
+  taken for Muu or for one of your brands.
 - **Apps must support DPoP.** The IETF profile this follows
   (draft-ietf-mailmaint-oauth-public) does not let a server require it; Muu does.
-- With it on, a guess at a mailbox Muu does not serve spends the global budget of
-  failed logins, in the webmail too (section 6.3). Set `MUU_TRUSTED_PROXIES`, as
-  the compose file does, so that one address cannot spend all of it.
+- **It needs `MUU_TRUSTED_PROXIES`** (section 6.4; the compose file sets it), and
+  muud does not start without it. With the sign-in on, a guess at a mailbox Muu
+  does not serve spends the global budget of failed logins, in the webmail too
+  (section 6.3), and this is what keeps one address from spending all of it.
+- `MUU_OAUTH_LOOPBACK=1` is for developers: apps may then receive their answer at
+  `http://127.0.0.1/` or `http://[::1]/`.
 
 ---
 
@@ -1706,7 +1712,13 @@ matters:
 - **A global budget of failed upstream logins**, so an attacker rotating
   accounts cannot make muud the address Mailcow's fail2ban bans. It is global
   by nature: a distributed attacker can spend it and push uncached logins into
-  `429` for a while; signed-in sessions keep working.
+  `429` for a while; signed-in sessions keep working, and so do sign-ins from an
+  address the mailbox used in the last 30 days (kept as an HMAC, never in
+  clear), which are held only by the two limits per address.
+- **Every refused password takes 3 seconds**, whether or not the mailbox exists.
+- **Mailcow failing to check passwords is not a wrong password**: it answers `503`,
+  strikes no lockout and spends no budget. A mailbox Muu does not serve gets the
+  same `503`, going by how the last real login of anybody went.
 - **Guesses at mailboxes Muu does not serve never reach Dovecot**: they get
   the same `401` as a wrong password and spend nothing from the global budget
   (with the sign-in for apps on, they spend what a wrong password does).

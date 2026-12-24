@@ -262,6 +262,7 @@ services:
       MUU_OAUTH_UNVERIFIED_SIGNIN: ${MUU_OAUTH_UNVERIFIED_SIGNIN:-refuse}
       MUU_DEVICE_SESSIONS_PER_ACCOUNT: ${MUU_DEVICE_SESSIONS_PER_ACCOUNT:-20}
       MUU_OAUTH_FAILURE_FLOOR: ${MUU_OAUTH_FAILURE_FLOOR:-3s}
+      MUU_OAUTH_LOOPBACK: ${MUU_OAUTH_LOOPBACK:-0}
 
       # --- Operational HTTP: /healthz and /metrics, on their own listener.
       # /metrics demands this bearer token (INFRA-8): muud also sits on

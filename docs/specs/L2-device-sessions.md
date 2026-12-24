@@ -199,9 +199,10 @@ web/               — "Tus dispositivos"; "Agregar a tu teléfono" (con la reba
 Registro dinámico abierto (RFC 7591, perfil §4.1): no hay lista de apps permitidas. La app oficial se registra igual que un build comunitario.
 
 - Obligatorios: `redirect_uris`, `token_endpoint_auth_method: "none"`, `grant_types`, `response_types`, `scope`, `client_name`, y `dpop_bound_access_tokens: true` (sin él: `invalid_client_metadata` / `dpop_required`). Opcionales: `software_id`, `software_version`, `client_uri`, `tos_uri`, `policy_uri`. `logo_uri` se ignora.
-- **Redirects** (perfil §4.2): esquema privado, o `http://127.0.0.1/…` y `http://[::1]/…`. El esquema cumple **la gramática exacta** `ALPHA *(ALPHA / DIGIT / "+" / "-" / ".")` (RFC 3986 §3.1), en minúsculas, con al menos un punto, sin `..`, de hasta 64 caracteres; el URI no lleva fragmento. `https` y todo lo demás: `invalid_redirect_uri`. La gramática importa porque el esquema termina dentro de una cabecera CSP (§5.5).
+- **Redirects** (perfil §4.2): esquema privado; `http://127.0.0.1/…` y `http://[::1]/…` **solo con `MUU_OAUTH_LOOPBACK=1`**, para desarrollo (el perfil los pide siempre: desviación declarada). El esquema cumple **la gramática exacta** `ALPHA *(ALPHA / DIGIT / "+" / "-" / ".")` (RFC 3986 §3.1), en minúsculas, con al menos un punto, sin `..`, de hasta 64 caracteres; el URI no lleva fragmento. `https` y todo lo demás: `invalid_redirect_uri`. La gramática importa porque el esquema termina dentro de una cabecera CSP (§5.5).
 - **`client_id` = `mc1_` + base64url(AEAD(metadata aceptada, canónica))** bajo `Derive("oauth-client-v1")`. No se guarda nada. La metadata aceptada no pasa de 2 KiB. Nunca se emite secreto.
-- **La metadata es hostil:** se escapa al mostrarla, se le quitan caracteres de control y de dirección de texto, `client_name` se corta a 40. Nunca se descarga una URL del registro (perfil §9).
+- **La metadata es hostil:** se escapa al mostrarla, se le quitan caracteres de control y de dirección de texto. Nunca se descarga una URL del registro (perfil §9).
+- **Nombres ajenos** (`invalid_client_metadata` / `name_taken`): una app que no es la oficial no puede registrarse con un nombre confundible con "Muu" o con el nombre o el nombre corto de cualquier marca del servidor (sin mayúsculas, acentos ni signos, y con letras parecidas de otros alfabetos). La página lo vuelve a mirar contra la marca de su host.
 - La sesión guarda en su fila el nombre de la app, el `software_id` y el **hash de la metadata**. El refresco exige un `client_id` que abra y cuyo hash coincida, no el mismo texto.
 - **Tras rotar la clave maestra** los `client_id` viejos dejan de abrir: `invalid_client`, la app se registra de nuevo (perfil §4.5) y, como la metadata es la misma, sus sesiones siguen.
 - Alcances desconocidos se descartan; la respuesta devuelve los aceptados. Límite: 30 registros/min por IP (es una operación sin estado).
@@ -243,7 +244,11 @@ La app es **un binario**; cada operador tiene **un host distinto** que el binari
 
 **Qué muestra** (texto aprobado):
 - Marca del host.
-- "**Vas a abrir tu correo en {device_name}, con la app {client_name}.** Si no fuiste vos, cerrá esta página." Los dos nombres los informa la app; la frase no afirma que estén verificados y le pide a la persona que los reconozca. Con el teclado abierto se achican el encabezado y los márgenes; **la frase queda entera**, porque es el momento en que se va a escribir la contraseña.
+- **Qué app pide.** Solo la app oficial es "la app Muu", y se la reconoce por el esquema de su redirect, en una lista compilada (`internal/oauth/names.go`; vacía hasta D-S1). El nombre que registra no se muestra:
+  - Oficial: "Vas a abrir tu correo en «{device_name}», con la app Muu. Si no fuiste vos, cerrá esta página."
+  - Cualquier otra: "Vas a abrir tu correo en «{device_name}», con **una app que este correo no conoce**, que dice llamarse «{client_name}». Si no fuiste vos, cerrá esta página.", y un aviso con borde: "Entrá solo si la instalaste vos y confiás en ella: va a poder leer y enviar tu correo."
+  - Los dos nombres van entre comillas, con letras, dígitos, espacio y `-_'()`, hasta 30 caracteres: alcanza para un nombre y no para una frase. Sin nombre de dispositivo: "este teléfono" o "este dispositivo".
+  - Con el teclado abierto se achican el encabezado y los márgenes; **la frase queda entera**, porque es el momento en que se va a escribir la contraseña.
 - Dirección (precargada con `login_hint`), contraseña, botón "Entrar".
 - "**¿Necesitás ayuda?**" (un `<details>`, sin script): ahí va "Si tu casilla usa verificación en dos pasos o entrás con la cuenta de tu organización, usá una contraseña de aplicación con acceso a correo, envío y filtros", y el contacto de soporte de la marca si existe.
 - **Nada depende de si la dirección existe**: ni avatar ni nombre antes de probar la contraseña.
@@ -266,9 +271,12 @@ Cross-Origin-Opener-Policy: same-origin
 **Validación.** Por el mismo mecanismo que Basic (H12), expuesto como función que no escribe HTTP: bloqueo por IP+cuenta, presupuesto global, store antes que Dovecot, coalescencia. No usa la caché de credenciales. Después de un LOGIN correcto, **clasifica el secreto** (§5.19).
 
 **Fallos indistinguibles.** "Dirección o contraseña incorrectas" es una sola respuesta para contraseña incorrecta, casilla no aprovisionada y dirección mal formada. Además:
-- **Tiempo:** todo fallo se entrega no antes de `MUU_OAUTH_FAILURE_FLOOR` (3 s); una métrica cuenta las veces que el fallo real tardó más.
+- **Tiempo:** todo fallo se entrega no antes de `MUU_OAUTH_FAILURE_FLOOR` (3 s); una métrica cuenta las veces que el fallo real tardó más. **Vale también para Basic**, siempre y con 3 s fijos: en el mismo host, un 401 más rápido para la casilla que no existe anulaba lo de la página. No se demora el 401 de un pedido sin credenciales.
+  *De dónde salen los 3 s* (2026-12-24, solo lectura): un rechazo de Dovecot no baja de 2 s (`auth_failure_delay = 2 secs`), a lo que se suma verificar la contraseña. Eso se acotó con los ingresos correctos del registro del borde (sep–dic, 4.974 respuestas de más de 50 ms): p50 0,11 s, p99 0,70 s, máximo 1,40 s. Suma: 2,7 s. Los rechazos reales son pocos: 23 en el registro de Dovecot, de 2 s (12), 3 s (6) y 4 a 6 s (5), contando lo que tardó el cliente en cortar. **Es una estimación, no un p99 medido**; la métrica lo comprueba en marcha.
+- **Falla de la verificación de Mailcow** (`NO [UNAVAILABLE]`): `backend_unavailable`, sin golpe ni descuento; por Basic, 503. La casilla que no existe responde lo mismo, guiada por **cómo salió el último LOGIN real de cualquiera**, sin plazo. Queda un caso: el intento que descubre el cambio; una casilla por cada vez que la verificación se cae o vuelve. No se hace un LOGIN de prueba con un usuario inventado, porque contaría como fallo contra la IP de `muud`. Un LOGIN que Dovecot llama mal formado (`BAD`) cuenta como rechazo: lo provoca quien elige la contraseña.
 - **Presupuesto** (corrige H13): el intento contra una casilla no aprovisionada **descuenta del presupuesto global lo mismo** que una contraseña incorrecta. Si no, se puede llevar el presupuesto al borde y leer en él si una dirección existe. El cambio va en la función compartida, así que vale también para Basic.
 - **Parte por IP:** como ahora cualquier dirección inventada descuenta, una sola IP podría vaciar el presupuesto de todos con 20 pedidos. Una IP no puede gastar más de **5 de los 20**; al llegar recibe `429` ella sola, sin descontar más, sea cual sea el motivo del fallo (así el tope no distingue casilla inexistente de contraseña incorrecta). Solo rige cuando `MUU_TRUSTED_PROXIES` permite conocer la IP real; sin eso todas las IP son una (`clientip.go:13-25`) y el tope dejaría el presupuesto en 5 para todos.
+- **Dirección habitual:** un ingreso desde una IP con la que esa casilla ya entró en los últimos 30 días **no depende del presupuesto global**; siguen valiendo el bloqueo y la parte por IP. Sin eso, 20 fallos de desconocidos (4 direcciones) dejaban a todos afuera. Se guarda el HMAC de la IP (`signin_addresses`, migración 0018; un IPv6 cuenta por su /64). Lo que queda: quien entra por primera vez desde un lugar nuevo durante un ataque espera.
 
 **Después de un secreto correcto** (y solo entonces):
 
@@ -677,7 +685,7 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 
 **Regla de S2: qué exige la página de ingreso antes de dar una sesión.** Muu no puede ver si Dovecot contestó desde su caché ni obligarlo a verificar de verdad: la clave de la caché es servicio, usuario y contraseña, y quien tuvo la contraseña vieja pudo dejar entradas en todos los servicios. Sondear con una contraseña falsa gastaría el presupuesto de fallos que protege a Muu del bloqueo de Mailcow. Entonces, solo para `/oauth/authorize` (Basic revalida cada 10 min):
 1. **Dos LOGIN con una lista fresca en el medio.** LOGIN correcto → lista creíble de la API, pedida en ese momento (la misma de la clasificación, sin la respuesta de 60 s) → **segundo LOGIN** correcto. Una falla temporal o un plazo agotado en cualquiera de los tres pasos es `unverifiable`, y no hay sesión completa. Una entrada vencida solo pasa si la verificación falla en los dos LOGIN y la API contesta bien entre ambos.
-2. **Contraseña cambiada hace poco ⇒ sesión limitada.** Si `passwd_update` tiene menos de **7 días**, la sesión nace limitada como la `unverified` (sin `devices`, sin emparejar, techo absoluto de 7 días), aunque los tres pasos salgan bien. No cuenta la contraseña con la que se **creó** la casilla: Mailcow también la fecha, pero no hay una anterior que Dovecot pueda seguir aceptando. Se la reconoce porque su fecha es la de `created` (a lo sumo 1 min después; las escribe el mismo reloj, en el mismo pedido). Al vencer, la persona vuelve a ingresar y, pasado el plazo, obtiene la completa.
+2. **Contraseña cambiada hace poco ⇒ sesión limitada.** Si `passwd_update` tiene menos de **7 días**, la sesión nace limitada como la `unverified` (sin `devices`, sin emparejar, techo absoluto de 7 días), aunque los tres pasos salgan bien. No cuenta la contraseña con la que se **creó** la casilla: Mailcow también la fecha, pero no hay una anterior que Dovecot pueda seguir aceptando. Se la reconoce porque su fecha es la de `created` (a lo sumo 1 min después; las escribe el mismo reloj, en el mismo pedido) y Muu no la atendía desde antes. Al vencer, la persona vuelve a ingresar y, pasado el plazo, obtiene la completa.
 3. **El `pw_marker` se lee en el paso de la API**, ni antes ni después, y queda en la auditoría de `session.create`. Si se leyera después, un cambio ocurrido durante el ingreso quedaría anotado como ya visto.
 4. **Nota al operador** (en `deploy/README.md`): después de forzar un cambio de contraseña por una filtración, vaciar la caché de autenticación de Dovecot. Es lo único que cierra el caso del todo.
 
@@ -762,7 +770,7 @@ La app cierra su sesión: `POST /oauth/revoke` con `token=mrt1_…&token_type_hi
 | `invalid_request` | `malformed` | Falta, sobra o se repite un parámetro | Reportar |
 | `invalid_client` | `client_unknown` | El `client_id` no abre (clave rotada, dañado) | Registrarse de nuevo y reintentar |
 | `invalid_redirect_uri` | `redirect_not_allowed` | Redirect fuera del perfil | Reportar |
-| `invalid_client_metadata` | `metadata_invalid` / `dpop_required` | Registro incompleto o sin DPoP | Reportar |
+| `invalid_client_metadata` | `metadata_invalid` / `dpop_required` / `name_taken` | Registro incompleto, sin DPoP, o con un nombre confundible | Reportar |
 | `invalid_grant` | `code_invalid` | Código inexistente, vencido, usado, o que no coincide (una sola respuesta) | Empezar de nuevo |
 | `invalid_grant` | `token_invalid` | Refresh token irreconocible | Pedir ingreso |
 | `invalid_grant` | `refresh_reuse` | La sesión se cerró por seguridad | Pedir ingreso |
@@ -888,7 +896,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 
 | Variable | Defecto | Qué hace |
 |---|---|---|
-| `MUU_OAUTH` | **`0`** hasta que S3 funcione: antes, lo único que podría hacer es pedir contraseñas. S3 lo pasa a `1` | `0`: todo contesta el 404 genérico |
+| `MUU_OAUTH` | **`0`** hasta que S3 funcione: antes, lo único que podría hacer es pedir contraseñas. S3 lo pasa a `1`. Con `1` hace falta `MUU_TRUSTED_PROXIES`; si no, `muud` no arranca | `0`: todo contesta el 404 genérico |
 | `MUU_OAUTH_HOSTS` | vacío | Hosts emisores además de los declarados por una marca y el de `MUU_JMAP_EXTERNAL_URL` |
 | `MUU_OAUTH_UNVERIFIED_SIGNIN` | `refuse` | `limited`: sesiones atadas con techo de 7 días cuando no se puede clasificar el secreto (D-S8) |
 | `MUU_OAUTH_ACCESS_TTL` | `1h` | Entre `10m` y `24h`. Las sesiones atadas usan `15m` |
@@ -899,6 +907,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 | `MUU_DEVICE_SESSIONS_PER_ACCOUNT` | `20` | |
 | `MUU_OAUTH_FAILURE_FLOOR` | `3s` | Entre `2s` y `30s` |
 | `MUU_OAUTH_ALLOW_HTTP` | `0` | Solo desarrollo |
+| `MUU_OAUTH_LOOPBACK` | `0` | Acepta redirects a la propia máquina. Solo desarrollo |
 | `MUU_DISCOVERY` | `1` | |
 | `MUU_NEW_DEVICE_NOTICE` | `1` | |
 | `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE` | `1` | Requiere clave de la API |
@@ -915,7 +924,7 @@ Sin dependencias nuevas. Etiquetas de conjunto cerrado; constantes pinneadas por
 | Métrica | Etiquetas |
 |---|---|
 | `muu_oauth_authorize_total` | `result` = ok, invalid_credentials, rate_limited, account, app_password, unverifiable, client_invalid, backend |
-| `muu_oauth_authorize_floor_exceeded_total` | — |
+| `muu_signin_floor_exceeded_total` | `where` = basic, authorize |
 | `muu_oauth_token_total` | `grant` = code, refresh, pairing · `result` = ok, retry, invalid, reuse, revoked, dpop, backend |
 | `muu_oauth_refresh_retry_total` | — (cada R2) |
 | `muu_oauth_refresh_reuse_total` | `rule` = r4, r6 (alertable) |
@@ -1226,11 +1235,15 @@ Encontrado al rehacer el diseño para la v2:
 | Con Dovecot caído, solo la casilla existente decía "probá más tarde" | Para la que no existe se comprueba que Dovecot conteste, sin LOGIN | §5.5 |
 | El presupuesto por casilla inexistente vale también para Basic | Solo con `MUU_OAUTH=1`: apagado, la instalación se comporta como antes | §5.5 |
 | `passwd_update` tiene dos formas | Fecha en la zona horaria de la base (`NOW()`) o segundos Unix (`time()`, al crear). Se leen las dos, con 12 h de margen por la zona; una forma desconocida cuenta como reciente | §5.19 |
-| Una casilla **recién creada** también tiene `passwd_update` de hace menos de 7 días | No cuenta como cambio si coincide con `created`. Queda un caso: una casilla borrada y vuelta a crear con la misma dirección; la contraseña de la anterior podría seguir en la caché de Dovecot y Muu no tiene cómo saberlo | §5.19 |
-| Falla temporal de la verificación de contraseñas de Mailcow en el primer LOGIN | Dice "dirección o contraseña incorrectas", aunque Dovecot la distingue (`NO [UNAVAILABLE]`). Decir otra cosa delataría qué casillas existen: para una que no existe no hay LOGIN, y no hay forma de saber que la verificación falla sin gastar un intento fallido contra Mailcow | §5.5 |
+| Una casilla **recién creada** también tiene `passwd_update` de hace menos de 7 días | No cuenta como cambio si las dos fechas son de la misma forma y `passwd_update` es la de `created` (a lo sumo 1 min después). En un Mailcow 2026-12a real eran iguales al segundo en las 109 casillas sin cambios y distintas en las 5 cambiadas. **No** vale para una casilla recreada con la misma dirección, que se reconoce porque Muu la atendía desde antes de `created`. Como la base no dice su zona, el margen es de 14 h: una recreada dentro de esas horas se escapa | §5.19 |
+| Lo que tiene que estar antes de encenderlo | Falla temporal separada del rechazo; nombre de la app desconocida; proxies de confianza obligatorios y dirección habitual; piso de tiempo en Basic | §5.3, §5.5, §9 |
+| Abrir la página sin límite | 30/min por IP, y hasta 5 cookies de página por navegador (se borran las más viejas) | §5.5 |
+| La transacción se puede reenviar durante sus 10 min | Aceptado: no da nada sin la contraseña, y un ingreso correcto borra la cookie | §5.5 |
+| Un esquema privado ajeno se puede registrar | Inocuo **solo si S3 exige siempre `code_verifier` y la clave de `dpop_jkt`**, sin excepción | §5.7 |
+| Loopback | Apagado salvo `MUU_OAUTH_LOOPBACK=1`. Desviación del perfil §4.2 | §5.3 |
 | Contraseña cambiada hace poco | Se guarda como `authn = unverified`. S3 la acepta aunque `MUU_OAUTH_UNVERIFIED_SIGNIN` sea `refuse` | §5.10 |
 | Ojo para mostrar la contraseña (láminas 1b y 11) | No está: necesita JavaScript | §5.5 |
 | "Mostrar que el cliente no está verificado" y los alcances (perfil §9, SHOULD) | El texto aprobado no lo hace. Desviación declarada | §5.5 |
-| `oauth_codes` | Alcanzó como estaba | §5.10 |
+| `oauth_codes` | Alcanzó como estaba. La 0018 gana la tabla `signin_addresses` | §5.10 |
 
 **Citas comprobadas al construir** (texto vivo, 2026-12-23): el perfil -08, §1 a §6.1, §9 y §10.1; RFC 6749 §3.1 y §4.1.2, 7591 §3.2, 7636 §4, 8252 §7.1 y §7.3, 8414 §3.2, 8707 §2 (`invalid_target`), 9207 §2, 9449 §5.2, §7.1 y §10, 9700 §4.11.2, §4.12 y §4.16, 9728 §3 y §5.1, 3986 §3.1; CSP3 §2.3.1; Fetch, encabezado `Origin`. **V-2 en parte:** Chromium (build 1234 de Playwright) acepta un esquema privado en `form-action` y sigue el `303` hasta pedir la app. Faltan Safari, `ASWebAuthenticationSession`, Auth Tab y Samsung Internet.
