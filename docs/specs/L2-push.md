@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.4. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; la v2.2, la v2.3 y la v2.4 incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.5. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -85,7 +85,7 @@ Qué puede saber o hacer cada actor. "Contenido" es remitente, asunto, carpeta, 
 | **Observador de red** junto al teléfono | Actividad en la conexión permanente con APNs o FCM. | A qué app o cuenta corresponde. |
 | **Operador malicioso** | Todo el correo (es su servidor). El endpoint y las claves públicas del dispositivo. Puede mandar avisos falsos pero válidos a sus propios usuarios, y seguir avisando a un dispositivo que quitó la cuenta hasta que el endpoint venza o se revoque (§10.4). | Los tokens de APNs o FCM (van sellados). Avisar a dispositivos que no se registraron con su clave. Hacerse pasar por **otro** servidor en el mismo teléfono, **si la app cumple §6.9** (un par de claves por suscripción). |
 | **Cliente malicioso** que registra un endpoint hostil | Hacer que Muu mande **un** POST cifrado a una URL de un host de la allow-list, y más solo si demuestra que la recibe. El cuerpo no lo controla. | Apuntar fuera de la allow-list, a direcciones privadas o a otros puertos (§9). Recibir avisos de cuentas a las que su sesión no accede. Superar los topes. |
-| **Quien conoce el token de dispositivo de otra persona** | Registrarlo en el relay con una clave propia y mostrar en ese teléfono avisos de relleno, hasta 60 por hora (§10.3, residuo declarado). | Leer nada; el token no es público y `muud` nunca lo ve. |
+| **Quien conoce el token de dispositivo de otra persona** | Registrarlo en el relay con una clave propia y mostrar en ese teléfono avisos de relleno, hasta 765 por hora con muchas claves (17 cupos de 45, §10.6); y dejar sin avisos a una cuenta que no tenga su lugar en ese teléfono (§10.3, residuo declarado). | Leer nada; el token no es público y `muud` nunca lo ve. |
 | **Quien conoce un Message-ID de la víctima** | Nada (P-14, P-18). | Suprimir un aviso. |
 | **Ladrón del estado del relay** | No hay base de dispositivos. Con la clave de sellado **y** endpoints (que solo guardan los Muu, cifrados): tokens. Con además la clave de APNs o FCM: avisos de relleno. | Correo, direcciones, hosts, contenido de avisos. |
 | **Ladrón de la base de un Muu** | Lo que ya implica esa base (el correo). Las suscripciones están selladas con la clave maestra. | Tokens de dispositivo. |
@@ -561,7 +561,7 @@ Residuo declarado. Quien tenga el token de otro:
 
 - puede **molestarlo** con relleno, dentro de esos topes, hasta que el publicador bloquee su clave;
 - **no puede tocar los avisos del servidor que ya tiene su lugar** en ese teléfono, es decir, el que mandó algo en las últimas 24 horas, con ninguna cantidad de claves;
-- **sí puede dejar sin avisos a uno que no lo tiene**: una cuenta recién agregada, una que no recibió correo en un día, o cualquiera después de reiniciar el relay. Le alcanza con ocupar antes los 16 lugares (cuatro claves con sus cuatro `slot`) y agotar el que comparten los demás. El teléfono estaría mostrando cientos de avisos de relleno por hora;
+- **sí puede dejar sin avisos a uno que no lo tiene**: una cuenta recién agregada, una que no recibió correo en un día, o cualquiera después de reiniciar el relay. Le alcanza con ocupar antes los 16 lugares (cuatro claves con sus cuatro `slot`) y agotar el que comparten los demás. **Los 16 lugares se ocupan con solo registrarse, sin mandar nada**: hasta ahí el dueño no nota nada. Lo visible empieza al agotar el compartido, que exige 45 avisos de relleno por hora, y sigue mientras dure;
 - **sí puede gastar el presupuesto silencioso** (3 por hora en iOS) con tres claves: el techo es de Apple y no se puede ampliar. El dueño pierde puntualidad en la insignia y en el descarte, no avisos. Con el mismo `slot` puede además pisarle en Android una actualización silenciosa pendiente.
 
 Se corta bloqueando las claves, reinstalando la app (cambia el token) y, el día que exista, con la prueba de posesión.
@@ -630,20 +630,38 @@ Con una sola instancia, los límites en memoria son exactos.
 | Avisos visibles **por cuenta en un dispositivo** (clave VAPID + `slot` + token) | ráfaga de 12, 45 por hora: un poco más de lo que manda `muud` (§9.3) |
 | Avisos visibles **por dispositivo** | **16 lugares, cada uno con su propio cupo, más uno que comparten todos los demás.** No hay un fondo común, así que nadie puede gastar lo de otro. El techo es estricto: 17 × 45 = 765 por hora, por debajo de lo que FCM admite. Un lugar se conserva 24 horas sin uso |
 | Avisos silenciosos **por dispositivo** | APNs: 3 por hora. FCM: 12 por hora (por debajo de su reposición de colapsables, 20 por hora). Es un techo estricto; las cuentas del teléfono se turnan (abajo) |
-| Pedidos por clave VAPID | 5 por segundo sostenidos, ráfaga de 300: con los supuestos de §10.7, unos 8.000 dispositivos activos por servidor. Es el tope de uso de D-P3 y se publica como política; superarlo da `relay.rate_limited_key`. |
-| Registro | 10 por hora por dirección (en IPv6, por /64, y 100 por hora por /48); 4 por hora por cuenta en un dispositivo, con los mismos 17 lugares: techo estricto de 68 por hora por dispositivo, sin que nadie le impida renovar a quien tiene su lugar; y 60 por minuto en total para todos los clientes cuya dirección el relay no ve |
+| Pedidos por clave VAPID | 5 por segundo sostenidos, ráfaga de 300: con los supuestos de §10.7, unos 8.000 dispositivos activos por servidor. Es el tope de uso de D-P3 y se publica como política; superarlo da `relay.rate_limited_key`. Ese código hace que `muud` frene **toda** la instalación, así que se responde solo a la clave que gastó lo suyo (abajo, "Nadie paga por otro") |
+| Pedidos de entrega por dirección | 10 por segundo, ráfaga de 600 (en IPv6, por /64). Está por encima del tope de una clave, porque una dirección puede tener varios servidores; superarlo da `relay.rate_limited`, que demora ese aviso y no frena la instalación. Para los clientes cuya dirección el relay no ve: 500 por segundo entre todos, ráfaga de 5.000 |
+| Registro | 10 seguidos y 10 por hora por dirección (en IPv6, por /64, y 100 por /48); 4 por hora por cuenta en un dispositivo, con los mismos 17 lugares: techo estricto de 68 por hora por dispositivo, sin que nadie le impida renovar a quien tiene su lugar; y 60 por minuto en total para todos los clientes cuya dirección el relay no ve |
 | Formato del token al registrar | APNs: pares hexadecimales, cualquier cantidad. Apple pide "Don't make assumptions about device token size", así que **no hay mínimo ni máximo propios**: el único tope es que el endpoint resultante entre en 2048 bytes (§10.1). FCM: 32 a 4096 caracteres del alfabeto de sus tokens. Lo demás, `400`. |
 | Respuestas de token inválido (`BadDeviceToken`, `INVALID_ARGUMENT` sobre el token) | 100 por hora **por dirección de origen**, en memoria; superado, ese origen recibe `relay.rate_limited_key` durante 10 minutos. No se bloquea la clave (ver abajo). |
 | Un token que la plataforma declaró inválido | El relay contesta 410 por su cuenta durante una hora, sin volver a preguntar (por plataforma, app y token) |
 | Tokens inválidos, **toda la plataforma** | 300 por minuto. Superado, durante 10 minutos los endpoints emitidos hace **menos de un día** reciben 429; los demás no lo notan. Apple no publica cuántos tolera: el número es nuestro |
 | Entregas en vuelo | 128 **por plataforma** (sandbox aparte); pasado el tope, 503. Una plataforma que se cuelga no ocupa los lugares de la otra |
-| Capacidad y memoria | Los cupos por dispositivo viven en tablas de tamaño fijo: no se llenan y nunca rechazan a alguien por ser nuevo. Medido: **un millón de teléfonos activos en la misma hora ocupan unos 100 MB y a ninguno se le rechaza un aviso visible**. Al crecer, dos teléfonos pueden compartir registro: en los visibles no se nota; en los silenciosos comparten las 3 por hora (el 17 % de los teléfonos con 100.000 activos por hora, el 85 % con un millón). Los límites por dirección y por clave recuerdan 65.536 cada uno; llenos, rechazan nuevos **registros**, no avisos |
+| Capacidad y memoria | Los cupos por dispositivo viven en tablas de tamaño fijo: no se llenan y nunca rechazan a alguien por ser nuevo. Medido: **un millón de teléfonos activos en la misma hora ocupan unos 125 MB y a ninguno se le rechaza un aviso visible**. Al crecer, dos teléfonos pueden compartir registro: en los visibles no se nota; en los silenciosos comparten las 3 por hora (el 17 % de los teléfonos con 100.000 activos por hora, el 85 % con un millón). El peor caso medido, con todo ocupado, son 300 MB |
 
 **El presupuesto silencioso y sus números.** El texto de Apple es "don't try to send more than two or three per hour", sin decir por cuenta: habla de lo que el sistema permite a una app. Así que el techo es **tres por dispositivo**, la cifra más alta de las dos, sin importar cuántas cuentas haya. Una *cuenta* es una clave VAPID más un `slot`. Sola, usa las tres.
 
 Con varias, **se turnan**: a quien se le dice que espere conserva su lugar en la fila, y cuando vuelve a haber cupo le toca a la que hace más que no recibe, no a la que pregunta más seguido. Medido con cuatro cuentas insistentes durante doce horas: entre 8 y 10 cada una, sin pasar nunca de tres en ninguna hora. Una cuenta que no vuelve a buscar su turno lo pierde a los diez minutos, así que una que se quitó no retiene nada más de una hora y diez.
 
-**Direcciones que no son de nadie.** Los topes por dirección no se aplican (el registro pasa a tener uno solo para todos, 60 por minuto), y el relay avisa una vez por minuto, si la dirección resulta ser un proxy: uno no declarado, uno que no dice a quién atiende, o la puerta de enlace de Docker, que es lo que se ve de **todos** los clientes IPv6 cuando se publica un puerto IPv6 sobre una red sin IPv6. Una pausa ahí sería una pausa para todos. El ejemplo publica solo en IPv4; la guía lo explica.
+**Nadie paga por otro.** Los cupos por clave y por dirección viven en tablas de tamaño fijo (65.536 lugares, hash con semilla secreta). Cada lugar guarda **la clave entera**, y un pedido se juzga solo por el lugar que tiene exactamente su clave. Cuando no hay lugar, el recién llegado ocupa el de quien menos debe: se pierde una deuda casi saldada, nunca el servicio de alguien. Por eso una colisión no puede rechazar a un inocente, ni darle `relay.rate_limited_key`; no es una probabilidad baja, es que no se compara con otro.
+
+**Todo lo que el relay recuerda, y qué hace cuando no entra más:**
+
+| Qué | Tamaño | Lleno |
+|---|---|---|
+| Pedidos por clave; pedidos, registros y tokens inválidos por dirección; registros por /48 | 65.536 cada uno, fijo | El nuevo entra; se olvida al que menos debía |
+| Direcciones en pausa; tokens declarados inválidos | 65.536 cada uno, fijo | Se olvida lo que vencía antes: se vuelve a preguntar o se deja de pausar |
+| Lugares por dispositivo (visibles y registros) | 262.144 registros de 17 | No se llena; dos teléfonos pueden compartir registro, cada cuenta con su lugar. Pasadas 16 cuentas, las demás comparten el último |
+| Silenciosos por dispositivo | 524.288 registros | No se llena; dos teléfonos pueden compartir las 3 por hora. Responde `relay.rate_limited`, que solo frena la clase silenciosa de esa suscripción |
+| JWT ya verificados | 10.000 | Se vacía y se verifican de nuevo: cuesta procesador, no rechaza |
+| Revocaciones | 500.000 (unos 50 MB) | **Rechaza** nuevas con 503 y la app reintenta; nunca pierde una confirmada. Cada una exigió un registro |
+| Entregas en vuelo | 128 por plataforma | **Rechaza** con 503 y `Retry-After: 5`; se libera en lo que tarda la plataforma |
+| Topes globales (registros y entregas sin dirección visible, tokens inválidos por plataforma) | uno cada uno | Son topes, no tablas: superados, rechazan a todos los que alcanzan |
+| Servidores rechazados seguidos (§10.5) | hasta 3 | Al tercero se pausa y se vacía |
+| Líneas de log por servidor que se excede | 10 seguidas, después una cada 6 s | Se cuenta y no se escribe |
+
+**Direcciones que no son de nadie.** Los topes por dirección no se aplican (quedan uno global de registros, 60 por minuto, y uno de entregas, 500 por segundo), y el relay avisa una vez por minuto, si la dirección resulta ser un proxy: uno no declarado, uno que no dice a quién atiende, o la puerta de enlace de Docker, que es lo que se ve de **todos** los clientes IPv6 cuando se publica un puerto IPv6 sobre una red sin IPv6. Una pausa ahí sería una pausa para todos. El ejemplo publica solo en IPv4; la guía lo explica.
 
 Una clave abusiva entra en `RELAY_DENY_KEYS_FILE` y recibe `relay.key_blocked`. El archivo acepta, una por línea, la clave pública completa **o su huella** (los primeros 32 caracteres hexadecimales del SHA-256 de la clave sin comprimir), que es lo único que el relay registra: quien bloquea no necesita haber visto nunca la clave entera. Para bloquearla alguien tuvo que ver qué clave abusa: el relay cuenta pedidos por huella de clave en memoria y, al superar el tope, registra **la huella** (nunca la IP ni la ruta). La declaración de privacidad lo dice (§10.9).
 
@@ -1019,11 +1037,11 @@ Además, sin ser una decisión de esta spec: **el nombre de host del relay queda
 11. **La insignia cuenta un solo buzón por cuenta.**
 12. **Con la política `none`, y con el contenido oculto, el aviso es solo un número** hasta que exista el token de lectura de C-9.
 13. **`muud` es de una sola instancia.**
-14. **Una inundación de tokens basura desde muchas direcciones demora las altas** de teléfonos nuevos (hasta 10 minutos cada vez). No toca a los que ya estaban. Alcanzan unas 180 direcciones, y dura lo que dure la inundación. Con unas 65.000 direcciones en una hora, además, se rechazan registros nuevos. Y tres servidores del atacante podrían pausar una plataforma por un minuto si encontraran cómo hacer que rechace la credencial del relay: no se conoce ninguna manera.
+14. **Una inundación de tokens basura desde muchas direcciones demora las altas** de teléfonos nuevos (hasta 10 minutos cada vez). No toca a los que ya estaban. Alcanzan unas 180 direcciones, y dura lo que dure la inundación. Y tres servidores del atacante podrían pausar una plataforma por un minuto si encontraran cómo hacer que rechace la credencial del relay: no se conoce ninguna manera.
 15. **Un relay que pierde la clave MAC** no puede revocar lo ya emitido hasta que venza.
 16. **Los cupos viven en memoria.** Reiniciar el relay los borra, y con ellos los lugares ganados en cada teléfono.
 17. **Un teléfono atacado se queda atacado** hasta que el publicador bloquee las claves, una por una, o la persona reinstale la app. No hay forma automática de distinguir al dueño de un extraño que conoce su token: eso lo daría la prueba de posesión.
-18. **Detrás de un proxy mal declarado no hay topes por dirección.** El relay lo avisa, pero sigue funcionando sin esa defensa.
+18. **Detrás de un proxy mal declarado no hay topes por dirección.** El relay lo avisa, pero sigue funcionando con un tope global en su lugar, que un abusador puede agotar para todos.
 
 ## 22. Contradicciones entre documentos y código
 
@@ -1162,3 +1180,12 @@ Vale el código. Ninguna se corrige aquí.
 | Registro sin topes cuando no se ven las direcciones | Un tope global de 60 por minuto | §10.6 |
 | **Muchos 404 de un relay son una falla del relay** | `muud` no destruye ninguna suscripción; un 404 aislado se confirma una hora después | §8.3, slice 6b |
 | Residuos | Declarados | §10.3, §21 |
+
+### De la v2.4 a la v2.5 (ningún límite se puede llenar)
+
+| Tema | Cambio | Dónde |
+|---|---|---|
+| El límite por clave se podía llenar con claves gratis, y lleno frenaba a todo servidor nuevo | Tabla fija que compara la clave entera; el nuevo siempre entra | §10.6 |
+| No había límite de entregas por dirección | 10 por segundo, con un código que no frena la instalación; un tope global si las direcciones no se ven | §10.6 |
+| Inventario de todo lo que el relay recuerda y qué hace lleno | Nuevo; las revocaciones ganan un tope | §10.6 |
+| Correcciones | El techo de relleno es 765 por hora; los 16 lugares se ocupan con solo registrarse | §4, §10.3 |
