@@ -97,7 +97,8 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 	dryRun := fs.Bool("dry-run", false, "report what would be re-sealed without writing anything")
 	fs.Usage = func() {
 		out(e.stderr, "Usage: muuctl key rotate [-dry-run]\n\n"+
-			"Re-seals every stored credential under the primary key of MUU_MASTER_KEY.\n"+
+			"Re-seals every stored credential, and the keys of the phones signed in,\n"+
+			"under the primary key of MUU_MASTER_KEY.\n"+
 			"Load both the new and the old key before running this, and restart muud with\n"+
 			"them first: a muud still running with the old key alone goes on sealing with it.\n\n")
 		fs.PrintDefaults()
@@ -194,8 +195,16 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 	outf(e.stdout, "%s %d credential(s); %d already current, %d without a credential, %d failed.\n",
 		verb, resealed, alreadyCurrent, skipped, failed)
 
-	if failed > 0 {
-		return fmt.Errorf("%d credential(s) could not be rotated; the old key must stay loaded", failed)
+	devices, devicesFailed, err := resealDevices(ctx, e, st, keyring, *dryRun)
+	if err != nil {
+		return fmt.Errorf("the phones signed in: %w; the old key must stay loaded", err)
+	}
+	outf(e.stdout, "%s the keys of %d device session(s); %d failed.\n", verb, devices, devicesFailed)
+	resealed += devices
+
+	if failed+devicesFailed > 0 {
+		return fmt.Errorf("%d credential(s) and %d device session(s) could not be rotated; the old key must stay loaded",
+			failed, devicesFailed)
 	}
 	if !*dryRun && resealed > 0 {
 		outf(e.stdout,
@@ -204,6 +213,45 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 			primary, crypto.EnvMasterKey)
 	}
 	return nil
+}
+
+// deviceKeyStore is the part of the store the keys of the phones need.
+type deviceKeyStore interface {
+	SealedDeviceKeys(ctx context.Context, afterID int64, limit int) ([]store.SealedDeviceKey, error)
+	ResealDeviceKey(ctx context.Context, sessionID int64, was, sealed []byte) error
+}
+
+// deviceKeyPage is how many sessions are read at a time.
+const deviceKeyPage = 500
+
+// resealDevices re-seals what the refresh tokens of each device session are
+// derived from. Without it, taking the old key out would leave every phone
+// unable to refresh. One that cannot be read does not stop the others.
+func resealDevices(ctx context.Context, e *env, st deviceKeyStore, keyring *crypto.Keyring, dryRun bool) (resealed, failed int, err error) {
+	var after int64
+	for {
+		page, err := st.SealedDeviceKeys(ctx, after, deviceKeyPage)
+		if err != nil {
+			return resealed, failed, err
+		}
+		for _, k := range page {
+			after = k.SessionID
+			sealed, changed, err := keyring.Rotate(k.Sealed, crypto.SessionAAD(k.PublicID))
+			if err == nil && changed && !dryRun {
+				err = st.ResealDeviceKey(ctx, k.SessionID, k.Sealed, sealed)
+			}
+			switch {
+			case err != nil:
+				failed++
+				outf(e.stderr, "  device session %s: %v\n", k.PublicID, err)
+			case changed:
+				resealed++
+			}
+		}
+		if len(page) < deviceKeyPage {
+			return resealed, failed, nil
+		}
+	}
 }
 
 // compile-time assertion that the store satisfies what key rotate needs, so a

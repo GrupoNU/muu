@@ -205,14 +205,19 @@ it. Your Mailcow is never modified.
   app finds this server by, its registration, a page of the host's brand where a
   person signs in with their mailbox password, and the exchange that gives the
   app its session. The session is bound to a key in the phone (DPoP, RFC 9449)
-  and opens the same routes a password does, except the brand's. **It lasts an
-  hour and cannot be renewed yet**, and there is no list of devices to close one
-  from; until then it is not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+  and opens the same routes a password does, except the brand's. It lasts until
+  90 days pass without the app refreshing it; every refresh changes its tokens,
+  and a copy of an old one ends it. **There is no list of devices to close one
+  from yet, and changing the password does not end a session**; until then it is
+  not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
   `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
   `MUU_OAUTH_ACCESS_TTL`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both
   for development), `muu_oauth_authorize_total{result}`,
   `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
-  the audit action `session.create`.
+  `muu_oauth_refresh_reuse_total{rule}`, the audit actions `session.create` and
+  `session.reuse_detected`.
+- **`muuctl key rotate` also re-seals the keys of the phones signed in.** Run it
+  before taking an old master key out, or they cannot refresh.
 - **Apps find the server from a mail address.** `GET /oauth/discovery?domain=`
   says whether a mail domain signs in at a host, at another one, or neither; it
   takes no mailbox. On with `MUU_OAUTH`, off with `MUU_DISCOVERY=0`.
@@ -249,8 +254,9 @@ it. Your Mailcow is never modified.
   there are metrics for it, alerts in `deploy/prometheus/alerts.yml` and an audit
   line for each subscription. `muuctl push probe` encrypts a test notification and sends it to a push
   endpoint, and `muu-relay`, a separate program, carries encrypted notifications
-  to Apple without being able to read them. The relay is not part of the
-  released images.
+  to Apple and Google without being able to read them
+  ([guide](deploy/relay/README.md)). The relay is not part of the released
+  images.
 
 #### Operations
 

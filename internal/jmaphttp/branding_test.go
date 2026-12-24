@@ -194,6 +194,7 @@ func TestPublicRouteSetIsExactlyBranding(t *testing.T) {
 		oauth.PathRegister:         true,
 		oauth.PathAuthorize:        true,
 		oauth.PathToken:            true,
+		oauth.PathRevoke:           true,
 		oauth.PathDiscovery:        true,
 		PathOAuthStylesheet:        true,
 	}

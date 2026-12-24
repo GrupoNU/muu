@@ -30,6 +30,7 @@ The files this guide uses, all in this directory:
 | [`secrets/README.md`](secrets/README.md) | The secret files, their owner and mode |
 | [`Caddyfile`](Caddyfile) | The edge configuration baked into the `muu-web` image (reference; you do not edit it) |
 | [`prometheus/`](prometheus/) | Example Prometheus scrape configuration and alert rules |
+| [`relay/`](relay/) | The notification relay: a separate program with its own guide, for whoever publishes their own phone app. Not part of a Muu installation |
 
 ---
 
@@ -1379,7 +1380,8 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_auth_wrong_host_total{reason}` | Correct credentials presented on a host that does not serve the mailbox's domain (section 4.1, *Binding mail domains to a host*): `other_host` (the domain is bound elsewhere), `unbound` (a bound host reached by a domain nobody claims), `conflict` (two hosts claim the domain, so everyone of it is refused — an operator error worth alerting on). A burst after binding a domain is users still on the old address |
 | `muu_signin_classification_total{where,result}` | What was typed at new sign-ins: `mailbox_password`, `app_password` (with the three protocols), `app_password_scope` (refused), `remembered` (an app password known from before that is no longer listed, or that Mailcow could not confirm), `unverifiable`. A rising `unverifiable` means Mailcow's API is not answering and app passwords are not being told apart. `where` is `basic` (the webmail) or `authorize` (the page for apps), which also counts `rate_limited` |
 | `muu_oauth_authorize_total{result}` | The sign-in page for apps: `ok`, `invalid_credentials`, `rate_limited`, `account` (not served, another host, too many devices), `app_password` (not enough), `unverifiable`, `client_invalid` (a bad request or an expired page), `backend` |
-| `muu_oauth_token_total{grant,result}` | Requests of apps to the token endpoint: `ok`, `invalid`, `account` (it cannot sign in now), `reuse` (**a code exchanged twice, and its session ended**: a lost answer now and then, somebody copying codes if it goes on), `dpop`, `rate_limited`, `backend`. `grant` is `code`, `refresh` or `other` |
+| `muu_oauth_token_total{grant,result}` | Requests of apps to the token endpoint: `ok`, `retry` (a refresh whose answer was lost, repeated: normal on bad networks), `invalid`, `account` (it cannot sign in now), `revoked` (the session was over), `reuse` (**a code or a refresh token used twice, and its session ended**), `dpop`, `rate_limited`, `backend`. `grant` is `code`, `refresh` or `other` |
+| `muu_oauth_refresh_reuse_total{rule}` | **Worth an alert.** Sessions ended because their refresh tokens seem to have been copied: `r4` (a replaced one came back; also a phone restored from a backup), `r6` (three answers in a row had to be repeated). `account_audit` has the mailbox, as `session.reuse_detected` |
 | `muu_dpop_proof_total{where,result}` | Signatures of apps, at the token endpoint (`token`) and everywhere else (`resource`): `ok`, `nonce` (asked to repeat with a new one; normal every few minutes), `replay` (a request sent twice), `invalid`, `key_mismatch` (**a token used without its phone**), `skew` (a wrong clock), `full` (more than 4096 requests of one phone in ten minutes) |
 | `muu_signin_refusal_seconds{where}` | How long Dovecot took to refuse a password (`basic`, the webmail; `authorize`, the page for apps). `MUU_SIGNIN_FAILURE_FLOOR` belongs above its 99th percentile |
 | `muu_signin_floor_exceeded_total{where}` | Refusals that took longer than that floor. A few are normal; a steady rate means the floor is too low |
@@ -1394,17 +1396,33 @@ the log.
 ### 4.8 Sign-in for native apps (in development)
 
 **Off by default. Turn it on for test mailboxes, not for people yet.** An app
-can sign in and use the mailbox: read, send, and keep an event stream open. What
-it does not have yet is what a person needs:
+can sign in, use the mailbox and stay signed in: until 90 days pass without it
+refreshing its session, or for seven days if the session is a limited one. What is
+missing is what a person needs to be in control of that:
 
-- **It is signed out within the hour** (`MUU_OAUTH_ACCESS_TTL`; 15 minutes for a
-  limited session). There is no refresh: the refresh token an app receives cannot
-  be used, and the server answers it `unsupported_grant_type`.
-- **Nobody can close one phone.** There is no list of devices, in the webmail or
-  in `muuctl`, no notice when a new one signs in, and the app has no way to sign
-  itself out. Suspending the account ends all of its sessions at once.
-- **Changing the mailbox password, or deleting an app password, does not end a
-  session** that is already open. It ends by itself within the hour.
+- **Changing the mailbox password, or deleting the app password it signed in with,
+  does not end a session.** A lost phone goes on reading and sending mail.
+- **The person cannot close it.** There is no list of devices, in the webmail or in
+  `muuctl`, and no notice when a new one signs in.
+
+**So you have to end them.** For the phones of one mailbox:
+
+```bash
+docker compose exec postgres psql -U muu -d muu -v address=user@example.com <<'SQL'
+BEGIN;
+DELETE FROM oauth_codes WHERE used_at IS NULL
+   AND account_id = (SELECT id FROM accounts WHERE email = :'address');
+UPDATE sessions SET revoked_at = now(), revoked_reason = 'admin_revoked'
+ WHERE kind = 'device' AND revoked_at IS NULL
+   AND account_id = (SELECT id FROM accounts WHERE email = :'address');
+COMMIT;
+SQL
+```
+
+Each phone finds out on its next request, and open streams end within a minute; the
+webmail is not touched, and the person can sign in again. Suspending the mailbox
+(section 4.5) ends its sessions of every kind and keeps them out until it is
+resumed. `MUU_OAUTH=0` and a restart shut every app out at once.
 
 `MUU_OAUTH=1` turns it on; off, every route of it answers the generic 404. The
 other variables are in [`env.example`](env.example); a value out of range stops
@@ -1437,6 +1455,8 @@ and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
   with `clock_skew`; watch `muu_dpop_proof_total{result="skew"}`.
 - **A session belongs to the host it was created on.** Take a host out of
   `MUU_OAUTH_HOSTS` or out of the branding and its phones have to sign in again.
+- **A phone that works hard may be told to wait**: 4096 requests while a nonce
+  lasts, seven a second. `muu_dpop_proof_total{result="full"}` counts them.
 - **One muud process.** What keeps a request from being repeated is in its
   memory. A restart costs each app one extra round trip and nothing else.
 - **It needs `MUU_TRUSTED_PROXIES`** (section 6.4; the compose file sets it), and
