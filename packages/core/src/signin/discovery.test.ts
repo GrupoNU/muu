@@ -133,6 +133,14 @@ describe("what leaves the phone", () => {
     expect(names).toEqual([]);
   });
 
+  it("is nothing for an IP address, in any of the ways a URL can write one", async () => {
+    for (const ip of ["127.0.0.1", "127.0.0.0x1", "0x7f.0x1", "127.0.0.0x", "10.0x7F000001", "127.0.0.01", "1.2.3.4.", "example.0x1", "example.1a"]) {
+      expect(await discoverMuu(`ana@${ip}`, setUp({}, [])), ip).toEqual({ status: "invalidAddress" });
+      expect(brief(await discover({ [APEX]: { status: 404 }, ...muu(ip) }, [srv(ip)])), ip).toBe("none");
+    }
+    expect(requests.every((r) => new URL(r.url).hostname.endsWith("example.test"))).toBe(true);
+  });
+
   it("reads the domain of an address", () => {
     expect(mailDomainOf(` ${ANA} `)).toBe(DOMAIN);
     expect(mailDomainOf(`"a@b.test"@example.test.`)).toBe(DOMAIN);

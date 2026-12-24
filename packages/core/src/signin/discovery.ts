@@ -111,13 +111,14 @@ const HOST_NAME = new RegExp(`^(?:${LABEL}\\.)+${LABEL}$`, "i");
 
 /**
  * A host name as we compare them, or undefined. ASCII only, like the server: an
- * internationalized domain goes in its xn-- form. Not an IP address, whose last
- * part is a number.
+ * internationalized domain goes in its xn-- form. The last part starts with a
+ * letter, as every top-level domain does: a URL takes a name that ends in a
+ * number, also `0x1`, for an IP address.
  */
 function hostName(raw: string): string | undefined {
   const name = raw.endsWith(".") ? raw.slice(0, -1) : raw;
   // Before lower-casing, which turns some other letters into ASCII ones.
-  if (name.length > 253 || !HOST_NAME.test(name) || /\.\d+$/.test(name)) return undefined;
+  if (name.length > 253 || !HOST_NAME.test(name) || !/\.[a-z][^.]*$/i.test(name)) return undefined;
   return name.toLowerCase();
 }
 
