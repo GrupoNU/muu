@@ -107,9 +107,9 @@ func TestParseRefresh(t *testing.T) {
 		"complete":                 {nil, false, "", ""},
 		"with its resource":        {url.Values{"resource": {Resource(testIssuer)}}, false, "", ""},
 		"with a scope it has":      {url.Values{"scope": {session.ScopeMail}}, false, "", ""},
-		"no token":                 {url.Values{"refresh_token": nil}, true, ErrInvalidRequest, CodeMalformed}, // secret-guard:allow
+		"no token":                 {url.Values{"refresh_token": nil}, true, ErrInvalidRequest, CodeMalformed},            // secret-guard:allow
 		"two tokens":               {url.Values{"refresh_token": {token, token}}, true, ErrInvalidRequest, CodeMalformed}, // secret-guard:allow
-		"not a token":              {url.Values{"refresh_token": {"hello"}}, true, ErrInvalidGrant, CodeTokenInvalid}, // secret-guard:allow
+		"not a token":              {url.Values{"refresh_token": {"hello"}}, true, ErrInvalidGrant, CodeTokenInvalid},     // secret-guard:allow
 		"no client":                {url.Values{"client_id": nil}, false, ErrInvalidRequest, CodeMalformed},
 		"two clients":              {url.Values{"client_id": {id, id}}, false, ErrInvalidRequest, CodeMalformed},
 		"a client nobody opens":    {url.Values{"client_id": {"mc1_AAAA"}}, false, ErrInvalidClient, CodeClientUnknown},
