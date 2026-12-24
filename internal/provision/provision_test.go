@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/crypto"
 	"github.com/GrupoNU/muu/internal/imap"
@@ -252,7 +253,7 @@ func (f *fakeStore) CreateAccount(_ context.Context, a store.Account) (store.Acc
 	return a, nil
 }
 
-func (f *fakeStore) DeleteAccount(_ context.Context, accountID int64) error {
+func (f *fakeStore) DeleteAccount(_ context.Context, accountID int64, _ time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for email, a := range f.accounts {

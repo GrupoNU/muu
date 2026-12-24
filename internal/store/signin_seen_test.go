@@ -80,7 +80,7 @@ func TestSigninSeenDiesWithTheAccount(t *testing.T) {
 	if err := s.RecordSigninSeen(ctx, store.SigninSeen{AccountID: acct.ID, SecretMAC: mac, AppPasswordID: 7, LastSeenAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.LookupSigninSeen(ctx, acct.ID, mac, time.Time{}); !errors.Is(err, store.ErrNotFound) {

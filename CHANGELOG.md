@@ -175,6 +175,10 @@ it. Your Mailcow is never modified.
   portal can use the mail and **no longer administers the brand**, whoever's
   mailbox it is: the brand routes answer it 404, as they do anybody who is not
   a brand administrator.
+- **Signing out of a portal session is final.** Signing out, or the portal
+  revoking, at the very moment the session renewed itself could leave the
+  renewed session open for hours. A renewal now loses to a revocation, and
+  signing out ends every renewal of the same sign-in.
 - **One address cannot use up everyone's sign-in attempts.** With
   `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
   logins Muu allows itself every ten minutes, and then waits alone.
@@ -210,6 +214,15 @@ it. Your Mailcow is never modified.
   [`docs/specs/L2-accounts-api-contract.md`](docs/specs/L2-accounts-api-contract.md)
   with an OpenAPI 3.1 description.
 
+#### Phone notifications (in development)
+
+- First pieces of push notifications for a future phone app
+  ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` does not send any
+  yet. `muuctl push probe` encrypts a test notification and sends it to a push
+  endpoint, and `muu-relay`, a separate program, carries encrypted notifications
+  to Apple without being able to read them. The relay is not part of the
+  released images.
+
 #### Operations
 
 - `muuctl`, the operator CLI: master key generation and rotation, account
@@ -224,9 +237,11 @@ it. Your Mailcow is never modified.
   every kind of session, in preparation for the mobile app. Sessions opened by
   a portal stay open. It rewrites that table once (about two seconds for
   100,000 sessions). A deleted account's sessions stay in it, revoked and
-  without an account, so that a device that was offline can still be told.
-  `muud` before this release does not work with the new table: to go back,
-  follow "Rolling back" in [`deploy/README.md`](deploy/README.md).
+  without an account, so that a device that was offline can still be told;
+  sessions that are over are now deleted after 30 days instead of never.
+  `muud` before this release starts on the new table but cannot open a portal
+  session: to go back, follow "Rolling back" in
+  [`deploy/README.md`](deploy/README.md).
 
 ### Known limitations
 

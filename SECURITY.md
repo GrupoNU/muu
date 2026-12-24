@@ -321,7 +321,7 @@ an opaque Muu session.
 - **Sessions end.** A session has a sliding 12-hour idle expiry and an absolute
   ceiling (7 days by default). The issuer can revoke every session of a subject
   with a token signed for that purpose; signing out revokes the session
-  server-side; suspending or deleting the account revokes them all.
+  server-side, with every renewal of it; suspending or deleting the account revokes them all.
 - A refused token is one `401` with one message whatever failed; session tokens
   are never accepted from a query string.
 

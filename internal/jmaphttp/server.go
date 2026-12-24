@@ -16,6 +16,7 @@ import (
 	"github.com/GrupoNU/muu/internal/accounts"
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/jmap/mail"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Timeouts for the *http.Server that mounts Handler. They are exported so
@@ -206,6 +207,11 @@ type Config struct {
 	// oauth.go). nil, the default, leaves its routes answering the generic 404
 	// and everything else exactly as it is without it.
 	OAuth *OAuthConfig
+	// Sessions ends the sessions of an account that is suspended, deleted or
+	// without a credential, whatever kind they are and whether or not delegated
+	// sign-in is on. nil falls back to Delegated's store; with neither, this
+	// server has issued no session to end.
+	Sessions SessionEnder
 	// TrustedProxies are the networks of the reverse proxies in front of
 	// this server (MUU_TRUSTED_PROXIES). Only a request whose TCP peer is in
 	// one of them has its client address taken from X-Forwarded-For — the
@@ -217,6 +223,12 @@ type Config struct {
 	// top of every private and special range it always refuses — in practice
 	// the host's own public addresses (MUU_IMGPROXY_DENY, CONT-8).
 	ImageProxyDeny []netip.Prefix
+}
+
+// SessionEnder is the one thing the server needs from the table of sessions for
+// every kind of them. *store.Store satisfies it.
+type SessionEnder interface {
+	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)
 }
 
 // AccountsAPIConfig is the accounts API's dependency set (contract §2).
@@ -330,6 +342,8 @@ type Server struct {
 	delegated *delegatedAPI
 	// The authorization server for apps. nil when not configured.
 	oauth *oauthAPI
+	// sessions ends sessions of any kind; nil when none can exist.
+	sessions SessionEnder
 }
 
 // New builds a Server over an Authenticator.
@@ -407,6 +421,11 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		return nil, err
 	}
 
+	sessions := cfg.Sessions
+	if sessions == nil && delegated != nil {
+		sessions = delegated.sessions
+	}
+
 	var ipResolver *clientIPResolver
 	if len(cfg.TrustedProxies) > 0 {
 		ipResolver = newClientIPResolver(cfg.TrustedProxies)
@@ -436,6 +455,7 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		accountsAPI:      newAccountsAPI(cfg.Accounts),
 		delegated:        delegated,
 		oauth:            oauthServer,
+		sessions:         sessions,
 	}, nil
 }
 

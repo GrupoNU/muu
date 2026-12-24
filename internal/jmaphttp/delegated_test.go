@@ -210,15 +210,20 @@ func (f *fakeDelegatedStore) TouchSession(_ context.Context, id int64, now time.
 	return nil
 }
 
-func (f *fakeDelegatedStore) SetDelegatedSessionExpiry(_ context.Context, id int64, at time.Time) error {
+// RenewDelegatedSession, like the store's, creates nothing in place of a
+// session that is revoked.
+func (f *fakeDelegatedStore) RenewDelegatedSession(ctx context.Context, oldID int64, next store.Session, grace time.Time) (store.Session, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	s := f.byID(id)
-	if s == nil || s.RevokedAt != nil {
-		return store.ErrNotFound
+	old := f.byID(oldID)
+	if old == nil || old.RevokedAt != nil {
+		f.mu.Unlock()
+		return store.Session{}, store.ErrNotFound
 	}
-	s.ExpiresAt = at
-	return nil
+	if grace.Before(old.ExpiresAt) {
+		old.ExpiresAt = grace
+	}
+	f.mu.Unlock()
+	return f.CreateDelegatedSession(ctx, next)
 }
 
 func (f *fakeDelegatedStore) RevokeSessions(_ context.Context, sf store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error) {
@@ -231,6 +236,7 @@ func (f *fakeDelegatedStore) RevokeSessions(_ context.Context, sf store.SessionF
 	for _, s := range f.sessions {
 		if (sf.ID == 0 || s.ID == sf.ID) && (sf.AccountID == 0 || s.AccountID == sf.AccountID) &&
 			(sf.Kind == "" || s.Kind == sf.Kind) && (sf.Issuer == "" || s.Issuer == sf.Issuer) &&
+			(sf.AbsoluteExpiresAt.IsZero() || s.AbsoluteExpiresAt.Equal(sf.AbsoluteExpiresAt)) &&
 			s.RevokedAt == nil && s.ExpiresAt.After(now) {
 			t := now
 			s.RevokedAt, s.RevokedReason, s.Wipe = &t, reason, wipe
@@ -1105,14 +1111,14 @@ func TestDelegatedIssuerRevoke(t *testing.T) {
 
 // The seam M1's accounts.SessionRevoker wires: suspend/delete end every
 // delegated session AND the account's push/blob tokens.
-func TestRevokeDelegatedSessionsSeam(t *testing.T) {
+func TestRevokeAccountSessionsSeam(t *testing.T) {
 	t.Parallel()
 	fx := newDelegatedFixture(t, nil)
 	a := fx.session(t, tokenSpec{})
 	b := fx.session(t, tokenSpec{claims: map[string]any{"iss": issuerB}})
 	push := mintTestTokens(t, fx.s, "push")["push"]
 
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
+	if err := fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	for _, tok := range []string{a.SessionToken, b.SessionToken} {
@@ -1125,7 +1131,7 @@ func TestRevokeDelegatedSessionsSeam(t *testing.T) {
 	}
 	// Harmless when the feature is off.
 	s, _, _, _ := newTestServer(t, nil)
-	if err := s.RevokeDelegatedSessions(context.Background(), 7, session.ReasonAccountSuspended); err != nil {
+	if err := s.RevokeAccountSessions(context.Background(), 7, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 }

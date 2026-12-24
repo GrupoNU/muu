@@ -65,9 +65,10 @@ func TestDelegatedSessionRoundTrip(t *testing.T) {
 		t.Fatalf("unknown hash: err = %v, want ErrNotFound", err)
 	}
 
-	// The sliding expiry moves (renewal grace) and last-seen records use.
-	if err := s.SetDelegatedSessionExpiry(ctx, created.ID, now.Add(time.Minute)); err != nil {
-		t.Fatalf("SetDelegatedSessionExpiry: %v", err)
+	// A renewal leaves the old token a grace, and last-seen records use.
+	renewed, err := s.RenewDelegatedSession(ctx, created.ID, renewalOf(t, created), now.Add(time.Minute))
+	if err != nil || renewed.ID == created.ID || renewed.PublicID == created.PublicID || renewed.Issuer != created.Issuer {
+		t.Fatalf("RenewDelegatedSession = %+v, %v", renewed, err)
 	}
 	if err := s.TouchSession(ctx, created.ID, now); err != nil {
 		t.Fatalf("TouchSession: %v", err)
@@ -87,10 +88,21 @@ func TestDelegatedSessionRoundTrip(t *testing.T) {
 	if got.RevokedAt == nil {
 		t.Fatal("session not revoked")
 	}
-	// A revoked session's expiry can no longer be moved (a renewal that
-	// raced a revoke must lose).
-	if err := s.SetDelegatedSessionExpiry(ctx, created.ID, now.Add(time.Hour)); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("expiry on revoked session: err = %v, want ErrNotFound", err)
+	// The grace only ever shortens.
+	last := renewalOf(t, renewed)
+	if _, err := s.RenewDelegatedSession(ctx, renewed.ID, last, now.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetDelegatedSession(ctx, renewed.TokenHash); !got.ExpiresAt.Equal(renewed.ExpiresAt) {
+		t.Errorf("a renewal extended the old token to %s", got.ExpiresAt)
+	}
+	// A revoked session is not renewed, and nothing is left behind.
+	orphan := renewalOf(t, created)
+	if _, err := s.RenewDelegatedSession(ctx, created.ID, orphan, now.Add(time.Minute)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("renewing a revoked session: err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetDelegatedSession(ctx, orphan.TokenHash); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the refused renewal created a session: %v", err)
 	}
 }
 
@@ -214,6 +226,14 @@ func insertDelegated(t *testing.T, s *store.Store, accountID int64, now time.Tim
 	return sess
 }
 
+// renewalOf is the session that takes the place of old.
+func renewalOf(t *testing.T, old store.Session) store.Session {
+	t.Helper()
+	next := old
+	next.TokenHash = hashOf(t)
+	return next
+}
+
 // tombstone reads what is left of a session, whatever its kind.
 func tombstone(t *testing.T, s *store.Store, id int64) (accountID *int64, reason string, wipe, revoked bool) {
 	t.Helper()
@@ -263,8 +283,12 @@ func TestDelegatedLookupIgnoresOtherKinds(t *testing.T) {
 	if _, err := s.GetDelegatedSession(ctx, hash); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a device token resolved as a delegated session: %v", err)
 	}
-	if err := s.SetDelegatedSessionExpiry(ctx, id, now); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("a delegated renewal moved a device's expiry: %v", err)
+	like := insertDelegated(t, s, acct.ID, now)
+	if _, err := s.RenewDelegatedSession(ctx, id, renewalOf(t, like), now); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a delegated renewal replaced a device session: %v", err)
+	}
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: like.ID}, session.ReasonUserSignedOut, false, now); err != nil {
+		t.Fatal(err)
 	}
 	if after, _ := s.CountActiveDelegatedSessions(ctx, now); after != before {
 		t.Errorf("a device session is counted as delegated: %d, was %d", after, before)
@@ -289,8 +313,8 @@ func TestRevokeSessionsRecordsWhy(t *testing.T) {
 	if _, reason, wipe, revoked := tombstone(t, s, phone); !revoked || reason != session.ReasonAdminRevoked || !wipe {
 		t.Errorf("phone: revoked=%v reason=%q wipe=%v", revoked, reason, wipe)
 	}
-	if _, _, _, revoked := tombstone(t, s, portal.ID); revoked {
-		t.Error("an expired delegated session was revoked again")
+	if _, _, wipe, revoked := tombstone(t, s, portal.ID); !revoked || wipe {
+		t.Errorf("the expired portal session: revoked=%v wipe=%v; it is marked, not counted, and has nothing to erase", revoked, wipe)
 	}
 	// The first reason stays.
 	if n, err := s.RevokeSessions(ctx, store.SessionFilter{ID: phone}, session.ReasonUserRevoked, false, later); err != nil || n != 0 {
@@ -325,7 +349,7 @@ func TestTombstoneSurvivesAccountDelete(t *testing.T) {
 	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: id}, session.ReasonUserRevoked, true, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	account, reason, wipe, revoked := tombstone(t, s, id)
@@ -353,7 +377,7 @@ func TestAccountDeleteWithLiveSession(t *testing.T) {
 	if _, err := s.Pool().Exec(ctx, `INSERT INTO holds VALUES ($1)`, acct.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); err == nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err == nil {
 		t.Fatal("the held account was deleted")
 	}
 	for _, id := range []int64{portal.ID, phone, stale.ID} {
@@ -365,7 +389,7 @@ func TestAccountDeleteWithLiveSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatalf("deleting an account with live sessions: %v", err)
 	}
 	for id, wantWipe := range map[int64]bool{portal.ID: false, phone: true, stale.ID: false} {
@@ -379,7 +403,7 @@ func TestAccountDeleteWithLiveSession(t *testing.T) {
 	if err != nil || got.RevokedAt == nil || got.AccountID != 0 {
 		t.Errorf("the portal session after the deletion = %+v, %v", got, err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); !errors.Is(err, store.ErrNotFound) {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("second deletion: %v, want ErrNotFound", err)
 	}
 }
@@ -404,7 +428,7 @@ func TestAccountDeleteWaitsForASessionBeingCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	deleted := make(chan error, 1)
-	go func() { deleted <- s.DeleteAccount(ctx, acct.ID) }()
+	go func() { deleted <- s.DeleteAccount(ctx, acct.ID, time.Now()) }()
 	select {
 	case err := <-deleted:
 		t.Fatalf("the deletion did not wait: %v", err)
@@ -526,5 +550,365 @@ func TestSessionDirectory(t *testing.T) {
 	}
 	if alive(first) {
 		t.Error("a revoked session is alive")
+	}
+}
+
+func liveSessions(t *testing.T, s *store.Store, accountID int64) (n int) {
+	t.Helper()
+	if err := s.Pool().QueryRow(context.Background(),
+		`SELECT count(*) FROM sessions WHERE account_id = $1 AND revoked_at IS NULL`, accountID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// M-1. A renewal that has already locked the old session commits a row the
+// revocation could not see when it started. The revocation must not finish
+// without it.
+func TestRevocationWaitsForARenewal(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	old := insertDelegated(t, s, acct.ID, now)
+
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// What RenewDelegatedSession does, stopped before its commit.
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET expires_at = expires_at WHERE id = $1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sessions (public_id, kind, authn, token_hash, account_id, issuer, scopes, created_at, expires_at, absolute_expires_at)
+		SELECT encode($2, 'hex'), kind, authn, $2, account_id, issuer, scopes, created_at, expires_at, absolute_expires_at
+		  FROM sessions WHERE id = $1`, old.ID, hashOf(t)); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		n   int64
+		err error
+	}
+	revoked := make(chan result, 1)
+	go func() {
+		n, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID, Issuer: old.Issuer}, session.ReasonUserSignedOut, false, now)
+		revoked <- result{n, err}
+	}()
+	select {
+	case r := <-revoked:
+		t.Fatalf("the revocation did not wait: %+v", r)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-revoked; r.err != nil || r.n != 2 {
+		t.Errorf("revoked %+v, want the old session and the new one", r)
+	}
+	if n := liveSessions(t, s, acct.ID); n != 0 {
+		t.Errorf("%d sessions are alive after the revocation", n)
+	}
+}
+
+// The same with the real methods, many times over: whichever wins, nobody is
+// left signed in.
+func TestRenewalRacingARevocationLeavesNoLiveSession(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	renewedOnce, refusedOnce := false, false
+	for i := range 100 {
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		sess := insertDelegated(t, s, acct.ID, now)
+		filter := store.SessionFilter{AccountID: acct.ID, Kind: session.KindDelegated, Issuer: sess.Issuer, AbsoluteExpiresAt: sess.AbsoluteExpiresAt}
+		first := renewalOf(t, sess)
+		second := renewalOf(t, sess)
+		renewals := make(chan bool, 1)
+		go func() {
+			next, err := s.RenewDelegatedSession(ctx, sess.ID, first, now.Add(time.Minute))
+			if err != nil {
+				renewals <- false
+				return
+			}
+			_, _ = s.RenewDelegatedSession(ctx, next.ID, second, now.Add(time.Minute))
+			renewals <- true
+		}()
+		time.Sleep(time.Duration(i%10) * 200 * time.Microsecond)
+		if _, err := s.RevokeSessions(ctx, filter, session.ReasonUserSignedOut, false, now); err != nil {
+			t.Fatal(err)
+		}
+		if <-renewals {
+			renewedOnce = true
+		} else {
+			refusedOnce = true
+		}
+		if n := liveSessions(t, s, acct.ID); n != 0 {
+			t.Fatalf("race %d left %d live sessions", i, n)
+		}
+	}
+	t.Logf("renewed first: %v, refused: %v", renewedOnce, refusedOnce)
+}
+
+// A sign-out names one sign-in: its renewals go with it, another stays.
+func TestRevokeOneSignInWithItsRenewals(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	mine, other := insertDelegated(t, s, acct.ID, now), insertDelegated(t, s, acct.ID, now.Add(time.Second))
+	renewed, err := s.RenewDelegatedSession(ctx, mine.ID, renewalOf(t, mine), now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID, Issuer: mine.Issuer, AbsoluteExpiresAt: mine.AbsoluteExpiresAt},
+		session.ReasonUserSignedOut, false, now)
+	if err != nil || n != 2 {
+		t.Fatalf("revoked %d, %v; want the session and its renewal", n, err)
+	}
+	if got, _ := s.GetDelegatedSession(ctx, renewed.TokenHash); got.RevokedAt == nil {
+		t.Error("the renewal outlived the sign-out")
+	}
+	if got, _ := s.GetDelegatedSession(ctx, other.TokenHash); got.RevokedAt != nil {
+		t.Error("another sign-in was ended")
+	}
+}
+
+// M-3. Suspended, then deleted: the phone must still be told to erase the mail.
+func TestDeletionOrdersTheWipeOfASuspendedDevice(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	suspended, _ := insertDevice(t, s, acct.ID, now)
+	portal := insertDelegated(t, s, acct.ID, now)
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID}, session.ReasonAccountSuspended, false, now); err != nil {
+		t.Fatal(err)
+	}
+	ordered, _ := insertDevice(t, s, acct.ID, now)
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: ordered}, session.ReasonUserRevoked, true, now); err != nil {
+		t.Fatal(err)
+	}
+	// Both were announced, and both phones came by: one was told it was signed
+	// out, the other to erase.
+	if _, err := s.Pool().Exec(ctx, `UPDATE sessions SET hook_done_at = $2, wipe_signaled_at = $2 WHERE account_id = $1`, acct.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(80 * 24 * time.Hour)
+	if err := s.DeleteAccount(ctx, acct.ID, later); err != nil {
+		t.Fatal(err)
+	}
+	state := func(id int64) (at time.Time, pending bool) {
+		t.Helper()
+		if err := s.Pool().QueryRow(ctx, `
+			SELECT revoked_at, hook_done_at IS NULL AND wipe_signaled_at IS NULL FROM sessions WHERE id = $1`, id).Scan(&at, &pending); err != nil {
+			t.Fatal(err)
+		}
+		return at, pending
+	}
+	if _, reason, wipe, _ := tombstone(t, s, suspended); reason != session.ReasonAccountDeleted || !wipe {
+		t.Errorf("the suspended phone: reason=%q wipe=%v, want the order to erase", reason, wipe)
+	}
+	if at, pending := state(suspended); !pending || !at.Equal(later) {
+		t.Errorf("the new order: pending=%v since %s, want pending since the deletion", pending, at)
+	}
+	// Told already: not told twice. And a browser has nothing to erase.
+	if _, reason, _, _ := tombstone(t, s, ordered); reason != session.ReasonUserRevoked {
+		t.Errorf("the phone already told to erase: reason=%q", reason)
+	}
+	if _, pending := state(ordered); pending {
+		t.Error("the phone already told to erase is told again")
+	}
+	if _, reason, wipe, _ := tombstone(t, s, portal.ID); reason != session.ReasonAccountSuspended || wipe {
+		t.Errorf("the portal's session: reason=%q wipe=%v", reason, wipe)
+	}
+}
+
+// M-2. The last refresh before the ceiling hands out an access token that
+// outlasts it.
+func TestDeviceTokenMayOutlastTheCeiling(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	phone, _ := insertDevice(t, s, acct.ID, now)
+	portal := insertDelegated(t, s, acct.ID, now)
+	const stmt = `UPDATE sessions SET expires_at = absolute_expires_at + interval '55 minutes' WHERE id = $1`
+	if _, err := s.Pool().Exec(ctx, `UPDATE sessions SET absolute_expires_at = $2 WHERE id = $1`, phone, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, stmt, phone); err != nil {
+		t.Errorf("a phone's refresh near its ceiling: %v", err)
+	}
+	if _, err := s.Pool().Exec(ctx, stmt, portal.ID); err == nil {
+		t.Error("a portal's session may now outlive its ceiling")
+	}
+}
+
+func TestExpiredDevicesEndWithTheirReason(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	idle, _ := insertDevice(t, s, acct.ID, now)
+	capped, _ := insertDevice(t, s, acct.ID, now)
+	alive, _ := insertDevice(t, s, acct.ID, now)
+	portal := insertDelegated(t, s, acct.ID, now)
+	if _, err := s.Pool().Exec(ctx, `
+		UPDATE sessions SET idle_expires_at  = CASE WHEN id = $1 THEN $3::timestamptz ELSE $3::timestamptz + interval '1 year' END,
+		                absolute_expires_at = CASE WHEN id = $2 THEN $3::timestamptz END
+		 WHERE kind = 'device'`, idle, capped, now.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.EndExpiredDevices(ctx, now.Add(48*time.Hour)); err != nil || n != 2 {
+		t.Fatalf("ended %d, %v; want 2", n, err)
+	}
+	for id, want := range map[int64]string{idle: session.ReasonIdleExpired, capped: session.ReasonMaxLifetime, alive: "", portal.ID: ""} {
+		if _, reason, wipe, revoked := tombstone(t, s, id); reason != want || wipe || revoked != (want != "") {
+			t.Errorf("session %d: reason=%q revoked=%v, want %q", id, reason, revoked, want)
+		}
+	}
+}
+
+func TestRevocationsArePendingUntilAcknowledged(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	first, _ := insertDevice(t, s, acct.ID, now)
+	second, _ := insertDevice(t, s, acct.ID, now)
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID}, session.ReasonAccountSuspended, false, now); err != nil {
+		t.Fatal(err)
+	}
+	pending := func(after int64, limit int) []session.DeviceRevoked {
+		t.Helper()
+		evs, err := s.PendingRevocations(ctx, after, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	evs := pending(0, 1)
+	if len(evs) != 1 || evs[0].SessionID != first || evs[0].AccountID != acct.ID || evs[0].Kind != session.KindDevice ||
+		evs[0].Reason != session.ReasonAccountSuspended || evs[0].Wipe || !evs[0].At.Equal(now) || !strings.HasPrefix(string(evs[0].Device), "dv_") {
+		t.Fatalf("pending = %+v", evs)
+	}
+	if evs := pending(first, 10); len(evs) != 1 || evs[0].SessionID != second {
+		t.Errorf("the next page = %+v", evs)
+	}
+	if err := s.AcknowledgeRevocation(ctx, evs[0], now); err != nil {
+		t.Fatal(err)
+	}
+	if evs := pending(0, 10); len(evs) != 1 || evs[0].SessionID != second {
+		t.Errorf("after acknowledging the first: %+v", evs)
+	}
+	// The account is deleted while the hook is still busy with the suspension:
+	// acknowledging the old event does not swallow the new one.
+	stale := pending(0, 10)[0]
+	if err := s.DeleteAccount(ctx, acct.ID, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcknowledgeRevocation(ctx, stale, now); err != nil {
+		t.Fatal(err)
+	}
+	evs = pending(0, 10)
+	if len(evs) != 2 || !evs[1].Wipe || evs[1].Reason != session.ReasonAccountDeleted || evs[1].AccountID != 0 {
+		t.Errorf("after the deletion: %+v, want both phones announced again with the order to erase", evs)
+	}
+}
+
+func TestPurgeSessions(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const day = 24 * time.Hour
+	device := func(set string) int64 {
+		t.Helper()
+		id, _ := insertDevice(t, s, acct.ID, now.Add(-200*day))
+		if _, err := s.Pool().Exec(ctx, `UPDATE sessions SET `+set+` WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	ago := func(d time.Duration) string { return "'" + now.Add(-d).Format(time.RFC3339Nano) + "'" }
+	want := map[int64]bool{
+		device(`revoked_at = ` + ago(31*day) + `, hook_done_at = now()`):                                        false,
+		device(`revoked_at = ` + ago(29*day) + `, hook_done_at = now()`):                                        true,
+		device(`revoked_at = ` + ago(400*day)):                                                                  true, // the hook has not been told
+		device(`revoked_at = ` + ago(89*day) + `, hook_done_at = now(), wipe = true`):                           true, // the phone has not come by
+		device(`revoked_at = ` + ago(91*day) + `, hook_done_at = now(), wipe = true`):                           false,
+		device(`revoked_at = ` + ago(31*day) + `, hook_done_at = now(), wipe = true, wipe_signaled_at = now()`): false,
+		// In a pocket for months, its access token long expired: still signed in.
+		device(`idle_expires_at = now() + interval '1 day'`): true,
+		insertDelegated(t, s, acct.ID, now.Add(-31*day)).ID:  false,
+		insertDelegated(t, s, acct.ID, now.Add(-29*day)).ID:  true,
+		insertDelegated(t, s, acct.ID, now).ID:               true,
+	}
+	n, err := s.PurgeSessions(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := int64(0)
+	for id, kept := range want {
+		var there bool
+		if err := s.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1)`, id).Scan(&there); err != nil {
+			t.Fatal(err)
+		}
+		if there != kept {
+			t.Errorf("session %d: kept=%v, want %v", id, there, kept)
+		}
+		if !kept {
+			gone++
+		}
+	}
+	if n != gone {
+		t.Errorf("purged %d, want %d", n, gone)
+	}
+}
+
+// The hourly purge and the half-minute sweep must cost nothing when there is
+// nothing to do.
+func TestSessionSweepsUseTheirIndexes(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	if _, err := s.Pool().Exec(ctx, `
+		INSERT INTO sessions (public_id, kind, authn, token_hash, account_id, issuer, scopes, expires_at, absolute_expires_at, revoked_at, hook_done_at)
+		SELECT 'ss_' || i, 'delegated', 'delegated', sha256(i::text::bytea), $1, 'https://id.example.test', '{}', now(), now(),
+		       CASE WHEN i % 4 = 0 THEN now() END, now()
+		  FROM generate_series(1, 20000) i`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, `ANALYZE sessions`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for index, q := range map[string]struct {
+		sql  string
+		args []any
+	}{
+		"sessions_ended":        {store.PurgeSessionsSQL, []any{now.Add(-store.SessionTombstone), now.Add(-store.UnsignaledWipe)}},
+		"sessions_hook_pending": {`SELECT id FROM sessions WHERE revoked_at IS NOT NULL AND hook_done_at IS NULL AND id > $1 ORDER BY id LIMIT 100`, []any{0}},
+	} {
+		rows, err := s.Pool().Query(ctx, `EXPLAIN `+q.sql, q.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if p := strings.Join(plan, "\n"); !strings.Contains(p, index) || strings.Contains(p, "Seq Scan") {
+			t.Errorf("%s is not used:\n%s", index, p)
+		}
 	}
 }

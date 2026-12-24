@@ -177,7 +177,7 @@ func TestSuspendClosesEventSource(t *testing.T) {
 	}
 
 	fx.setAccount(func(a *store.Account) { a.Suspended = true })
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
+	if err := fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	for _, st := range streams {
@@ -187,7 +187,7 @@ func TestSuspendClosesEventSource(t *testing.T) {
 		t.Errorf("counted %v, want three suspended", got)
 	}
 	// Idempotent, and another account is not concerned.
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
+	if err := fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -198,8 +198,8 @@ func TestStreamsCloseWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	fx := newStreamFixture(t)
 	st := fx.open(t, "basic", "", basicHeader())
-	fx.s.delegated.sessions = brokenRevokes{fx.store}
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err == nil {
+	fx.s.sessions = brokenRevokes{fx.store}
+	if err := fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err == nil {
 		t.Fatal("the store failure was swallowed")
 	}
 	st.wantClosed(t)
@@ -321,7 +321,7 @@ func TestRevocationRacingAnOpeningStream(t *testing.T) {
 			},
 			func(fx *streamFixture, _ string) {
 				fx.setAccount(func(a *store.Account) { a.Suspended = true })
-				_ = fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended)
+				_ = fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended)
 			},
 			http.StatusForbidden,
 		},

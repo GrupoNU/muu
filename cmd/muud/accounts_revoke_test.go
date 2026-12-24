@@ -60,8 +60,8 @@ func (*failingSessions) GetDelegatedSession(context.Context, []byte) (store.Sess
 	return store.Session{}, store.ErrNotFound
 }
 func (*failingSessions) TouchSession(context.Context, int64, time.Time) error { return nil }
-func (*failingSessions) SetDelegatedSessionExpiry(context.Context, int64, time.Time) error {
-	return nil
+func (*failingSessions) RenewDelegatedSession(context.Context, int64, store.Session, time.Time) (store.Session, error) {
+	return store.Session{}, errors.New("unused")
 }
 func (f *failingSessions) RevokeSessions(_ context.Context, _ store.SessionFilter, reason string, _ bool, _ time.Time) (int64, error) {
 	f.reason = reason
@@ -190,3 +190,75 @@ type constantStates struct{}
 func (constantStates) MailboxState(context.Context, int64) (string, error) { return "s", nil }
 func (constantStates) EmailState(context.Context, int64) (string, error)   { return "s", nil }
 func (constantStates) ThreadState(context.Context, int64) (string, error)  { return "s", nil }
+
+// M-4: suspending ends the phones' sessions too, on an installation that never
+// configured a portal, and deleting tells them to erase the mail.
+func TestSuspendRevokesDeviceSessions(t *testing.T) {
+	t.Parallel()
+	acct := store.Account{ID: 7, Email: revokeTestEmail, State: store.AccountActive}
+	dir := oneAccountDirectory{acct: acct}
+	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{Validator: &countingValidator{}, Directory: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &recordingSessions{}
+	srv, err := jmaphttp.New(jmaphttp.Config{Sessions: sessions}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &atomic.Pointer[jmaphttp.Server]{}
+	p.Store(srv)
+	r := serverRevoker{server: p, auth: auth, store: dir}
+	for reason, wipe := range map[string]bool{
+		session.ReasonAccountSuspended:  false,
+		session.ReasonCredentialRevoked: false,
+		session.ReasonAccountDeleted:    true,
+	} {
+		*sessions = recordingSessions{}
+		if err := r.RevokeAccount(context.Background(), acct.ID, reason); err != nil {
+			t.Fatal(err)
+		}
+		// The account and nothing narrower: no kind, no issuer.
+		if want := (recordingSessions{store.SessionFilter{AccountID: acct.ID}, reason, wipe}); *sessions != want {
+			t.Errorf("%s revoked %+v, want %+v", reason, *sessions, want)
+		}
+	}
+}
+
+// Becoming read-only ends what it always ended, the portals' sessions and the
+// cached passwords, and leaves the phones alone.
+func TestReadOnlyKeepsDeviceSessions(t *testing.T) {
+	t.Parallel()
+	acct := store.Account{ID: 7, Email: revokeTestEmail, State: store.AccountActive}
+	dir := oneAccountDirectory{acct: acct}
+	v := &countingValidator{}
+	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{Validator: v, Directory: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &recordingSessions{}
+	srv, err := jmaphttp.New(jmaphttp.Config{Sessions: sessions}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func() {
+		r := httptest.NewRequest(http.MethodGet, jmaphttp.PathWellKnown, nil)
+		r.SetBasicAuth(revokeTestEmail, revokeTestPassword)
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), r)
+	}
+	login()
+	p := &atomic.Pointer[jmaphttp.Server]{}
+	p.Store(srv)
+	r := serverRevoker{server: p, auth: auth, store: dir}
+	if err := r.RevokeWebSessions(context.Background(), acct.ID, session.ReasonAdminRevoked); err != nil {
+		t.Fatal(err)
+	}
+	want := recordingSessions{store.SessionFilter{AccountID: acct.ID, Kind: session.KindDelegated}, session.ReasonAdminRevoked, false}
+	if *sessions != want {
+		t.Errorf("revoked %+v, want %+v", *sessions, want)
+	}
+	login()
+	if got := v.calls.Load(); got != 2 {
+		t.Errorf("%d upstream validations, want 2: the cached password outlived the change", got)
+	}
+}

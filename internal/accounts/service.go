@@ -32,7 +32,7 @@ type MailcowAPI interface {
 // Store is the slice of internal/store this service uses.
 type Store interface {
 	GetAccountByEmail(ctx context.Context, email string) (store.Account, error)
-	DeleteAccount(ctx context.Context, accountID int64) error
+	DeleteAccount(ctx context.Context, accountID int64, now time.Time) error
 	AccountSyncSummary(ctx context.Context, accountID int64) (store.AccountSyncSummary, error)
 
 	SetAccountFacts(ctx context.Context, accountID int64, f store.AccountFacts) error
@@ -71,7 +71,7 @@ type Provisioner interface {
 // API must be able to say "this mailbox is done" without knowing what kinds
 // of session exist. cmd/muud implements it over the two artifacts that exist
 // today - the authenticator's credential cache and the scoped tokens - and M2
-// adds delegated sessions by calling RevokeDelegatedSessions inside that same
+// adds delegated sessions by calling RevokeAccountSessions inside that same
 // implementation, one line, with nothing here to change.
 type SessionRevoker interface {
 	// RevokeAccount invalidates every credential, token and session of the
@@ -79,6 +79,10 @@ type SessionRevoker interface {
 	// revoking an account with no live session is a no-op, not an error.
 	// reason is a session.Reason code; the ended sessions keep it.
 	RevokeAccount(ctx context.Context, accountID int64, reason string) error
+	// RevokeWebSessions is RevokeAccount sparing the phones: their sessions and
+	// streams go on. It is what becoming read-only asks for, where the person
+	// goes on reading and only sending is refused.
+	RevokeWebSessions(ctx context.Context, accountID int64, reason string) error
 }
 
 // SyncNudger asks the sync engine to look for new accounts now.

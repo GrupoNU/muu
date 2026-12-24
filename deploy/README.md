@@ -1184,6 +1184,12 @@ on every audit and log line.
   clears that attribute, for the Mailcow UI. If the old app password cannot be
   deleted, an `ERROR` line names its id: **that credential still permits SMTP
   until you remove it in Mailcow.**
+  Phones stay signed in and go on reading; browsers and portals sign in again.
+  A message scheduled earlier is not sent: it fails when it comes due.
+- **Deleting tells the owner's phones to erase their copy at once**, before
+  Mailcow confirms. If Mailcow then refuses the deletion, a phone may already
+  have done it: its mail comes back when it signs in again, an unsent message
+  does not.
 - **An export is one zip per mailbox** (one `.eml` per message plus a
   `manifest.json`) written under `exports/` in the blobs volume. Budget disk:
   an export is a copy of the mailbox (`muu_pending_exports` shows a queue
@@ -1569,9 +1575,11 @@ docker compose logs -f muud                  # "database migrations applied", th
   accounts, preferences, outgoing mail — are lost. Mail itself is resynced from
   Dovecot.
 - **Undoing migration 0018 without a restore.** 0018 renames
-  `delegated_sessions` to `sessions`, which an older muud does not know: it
-  would start and serve mail, but every portal sign-in (section 4.6) would
-  answer `503`, and an account with a portal session could not be deleted. If
+  `delegated_sessions` to `sessions`, which an older muud does not know. **It does
+  start**, `/healthz` answers `200` and mail works, so nothing on the surface
+  says that anything is wrong; but every portal sign-in (section 4.6) answers
+  `503` (`relation "delegated_sessions" does not exist` in the log), and an
+  account with a portal session cannot be deleted. Undo 0018 first. If
   0018 is the newest migration applied (the query below answers `18`), it can
   be undone in place, keeping everything written since. No `muuctl` command is
   involved. With the **new** release's files still checked out:

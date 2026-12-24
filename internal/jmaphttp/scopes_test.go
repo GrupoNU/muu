@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/branding"
 	"github.com/GrupoNU/muu/internal/jmap"
@@ -75,7 +76,7 @@ func phone(authn string, scopes ...string) *Identity {
 	id := caller()
 	sess := store.Session{ID: 9, PublicID: "dv_x", Kind: session.KindDevice, Authn: authn, AccountID: id.Account.ID,
 		Host: "mail.example.test", Scopes: scopes}
-	id.Session, id.scopes = infoOf(sess), effectiveScopes(sess)
+	id.Session, id.scopes, id.session = infoOf(sess), effectiveScopes(sess), sessionKeyOf(sess)
 	return id
 }
 
@@ -528,16 +529,17 @@ func TestDelegatedSessionsRecordHostAndReason(t *testing.T) {
 		t.Fatalf("renew: %d", w.Code)
 	}
 	fx.do(http.MethodPost, PathDelegatedLogout, "", bearer(first.SessionToken))
-	if n := rows(session.ReasonUserSignedOut); n != 1 {
-		t.Errorf("%d sessions signed out, want 1", n)
-	}
-	revoke := signToken(t, fx.keys, fx.clock.Now(), tokenSpec{claims: map[string]any{"purpose": purposeRevoke}})
-	fx.do(http.MethodPost, PathDelegatedRevoke, exchangeBody(revoke), nil)
 	if n := rows(session.ReasonUserSignedOut); n != 2 {
-		t.Errorf("%d sessions signed out after the issuer's revocation, want 2", n)
+		t.Errorf("%d sessions signed out, want the first and its renewal", n)
 	}
 	fx.session(t, tokenSpec{})
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
+	revoke := signToken(t, fx.keys, fx.clock.Now(), tokenSpec{claims: map[string]any{"purpose": purposeRevoke}})
+	fx.do(http.MethodPost, PathDelegatedRevoke, exchangeBody(revoke), nil)
+	if n := rows(session.ReasonUserSignedOut); n != 3 {
+		t.Errorf("%d sessions signed out after the issuer's revocation, want 3", n)
+	}
+	fx.session(t, tokenSpec{})
+	if err := fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	if n := rows(session.ReasonAccountSuspended); n != 1 {
@@ -550,5 +552,139 @@ func TestDelegatedSessionsRecordHostAndReason(t *testing.T) {
 		if strings.Contains(fx.logs.String(), hex.EncodeToString([]byte(hash))) || strings.Contains(fx.logs.String(), b64([]byte(hash))) {
 			t.Error("a token's hash reached the log")
 		}
+	}
+}
+
+// revokingStore ends the session between the moment a renewal is authenticated
+// and the moment it is written.
+type revokingStore struct {
+	*fakeDelegatedStore
+	at time.Time
+}
+
+func (s *revokingStore) RenewDelegatedSession(ctx context.Context, oldID int64, next store.Session, grace time.Time) (store.Session, error) {
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: next.AccountID}, session.ReasonUserSignedOut, false, s.at); err != nil {
+		return store.Session{}, err
+	}
+	return s.fakeDelegatedStore.RenewDelegatedSession(ctx, oldID, next, grace)
+}
+
+// M-1, on the wire: the tab whose session was revoked while it renewed is
+// signed out like any other revoked one, and holds no new token.
+func TestRenewalOfASessionJustRevoked(t *testing.T) {
+	t.Parallel()
+	fx := newDelegatedFixture(t, nil)
+	sess := fx.session(t, tokenSpec{})
+	fx.s.delegated.sessions = &revokingStore{fx.store, fx.clock.Now()}
+	w := fx.do(http.MethodPost, PathDelegatedRenew, "", bearer(sess.SessionToken))
+	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "sessionToken") {
+		t.Fatalf("renew: %d %s, want 401", w.Code, w.Body)
+	}
+	fx.store.mu.Lock()
+	defer fx.store.mu.Unlock()
+	for _, row := range fx.store.sessions {
+		if row.RevokedAt == nil {
+			t.Errorf("session %d is alive", row.ID)
+		}
+	}
+}
+
+// Signing out ends the renewals of the same sign-in, whichever token says it.
+func TestLogoutEndsTheWholeSignIn(t *testing.T) {
+	t.Parallel()
+	fx := newDelegatedFixture(t, nil)
+	first := fx.session(t, tokenSpec{})
+	fx.clock.Advance(time.Second)
+	other := fx.session(t, tokenSpec{})
+	w := fx.do(http.MethodPost, PathDelegatedRenew, "", bearer(first.SessionToken))
+	var second sessionResponse
+	mustJSON(t, w.Body.Bytes(), &second)
+	// The tab never saw the renewal's answer and signs out with the old token.
+	fx.do(http.MethodPost, PathDelegatedLogout, "", bearer(first.SessionToken))
+	if w := fx.do(http.MethodGet, PathWellKnown, "", bearer(second.SessionToken)); w.Code != http.StatusUnauthorized {
+		t.Errorf("the renewed session after signing out: %d, want 401", w.Code)
+	}
+	if w := fx.do(http.MethodGet, PathWellKnown, "", bearer(other.SessionToken)); w.Code != http.StatusOK {
+		t.Errorf("another sign-in: %d, want 200", w.Code)
+	}
+}
+
+// A mailbox that becomes read-only under a phone: the phone stays signed in,
+// keeps its open stream, learns of the change on its next request, reads, and
+// may not send. The browsers go as they always did.
+func TestReadOnlyUnderADeviceSession(t *testing.T) {
+	t.Parallel()
+	s := everyMethod(t)
+	dir, ok := s.auth.directory.(*fakeDirectory)
+	if !ok {
+		t.Fatal("not the fake directory")
+	}
+	// now is the phone as the next request finds it: its session, and the
+	// account read anew.
+	now := func() *Identity {
+		id := phone(store.AuthnMailboxPassword, session.ScopeMail)
+		acct, err := dir.GetAccount(context.Background(), id.Account.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id.Account = acct
+		return id
+	}
+	using := supportedCapabilities(&s.cfg)
+	const submission = `{"accountId":%q,"create":{}}`
+	before := now()
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	stateBefore := s.sessionState(request, before)
+
+	portal := caller(session.ScopeMail)
+	portal.session = sessionKeyOf(store.Session{Kind: session.KindDelegated, Issuer: "https://id.example.test"})
+	phoneStream, webStream, portalStream := s.streams.open(before), s.streams.open(caller(session.ScopeMail)), s.streams.open(portal)
+	phoneToken, _, _ := s.tokens.Mint(before.Account.ID, ScopeBlob, before.session)
+	webToken, _, _ := s.tokens.Mint(before.Account.ID, ScopeBlob, sessionKey{})
+
+	acct := before.Account
+	acct.ReadOnly, acct.UpdatedAt = true, acct.UpdatedAt.Add(time.Second)
+	dir.put(acct)
+	if err := s.RevokeWebSessions(context.Background(), acct.ID, session.ReasonAdminRevoked); err != nil {
+		t.Fatal(err)
+	}
+
+	if phoneStream.isClosed() || s.streamOver(context.Background(), phoneStream) != "" {
+		t.Error("the phone's stream was closed")
+	}
+	if !webStream.isClosed() || !portalStream.isClosed() {
+		t.Error("a browser's stream stayed open")
+	}
+	if _, err := s.tokens.Verify(phoneToken, ScopeBlob); err != nil {
+		t.Errorf("the phone's token: %v", err)
+	}
+	if _, err := s.tokens.Verify(webToken, ScopeBlob); err == nil {
+		t.Error("a browser's token still works")
+	}
+
+	after := now()
+	if s.sessionState(request, after) == stateBefore {
+		t.Error("the session's state did not change: the phone would not notice")
+	}
+	obj, err := json.Marshal(s.sessionObject("https://mail.example.test", after))
+	if err != nil || !strings.Contains(string(obj), `"isReadOnly":true`) {
+		t.Errorf("the session object does not say it is read-only (%v)", err)
+	}
+	args := fmt.Sprintf(submission, after.AccountID)
+	if name, errType := call(t, s, after, using, "EmailSubmission/set", args); name != "error" || errType != "forbidden" {
+		t.Errorf("sending: %q %q, want forbidden", name, errType)
+	}
+	if name, errType := call(t, s, after, using, "Email/get", fmt.Sprintf(`{"accountId":%q,"ids":[]}`, after.AccountID)); name != "Email/get" {
+		t.Errorf("reading: %q %q", name, errType)
+	}
+	// Suspending is another matter.
+	if err := s.RevokeAccountSessions(context.Background(), acct.ID, session.ReasonAccountSuspended); err != nil {
+		t.Fatal(err)
+	}
+	if !phoneStream.isClosed() {
+		t.Error("a suspension left the phone's stream open")
+	}
+	if _, err := s.tokens.Verify(phoneToken, ScopeBlob); err == nil {
+		t.Error("a suspension left the phone's token working")
 	}
 }

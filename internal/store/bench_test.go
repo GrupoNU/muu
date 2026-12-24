@@ -153,7 +153,7 @@ func seedSmokeCorpusB(b *testing.B, s *store.Store) (store.Account, store.Mailbo
 	if err != nil {
 		b.Fatalf("CreateAccount: %v", err)
 	}
-	b.Cleanup(func() { _ = s.DeleteAccount(context.Background(), acct.ID) })
+	b.Cleanup(func() { _ = s.DeleteAccount(context.Background(), acct.ID, time.Now()) })
 
 	mbox, err := s.UpsertMailbox(ctx, store.Mailbox{
 		AccountID: acct.ID, Name: "INBOX", Role: store.RoleInbox,

@@ -452,7 +452,11 @@ func (s *Service) ReadOnly(ctx context.Context, c Call, address string) (acct Ac
 	// The cached credential in the authenticator is the OLD app password,
 	// which no longer exists: without this the account would fail to
 	// authenticate until the cache expired rather than continue reading.
-	if err := s.revoker.RevokeAccount(ctx, a.ID, session.ReasonAdminRevoked); err != nil {
+	//
+	// Phones stay signed in. Their sessions hold no Mailcow credential, the
+	// account's new state is read on their next request, and the refusal to
+	// send is the server's.
+	if err := s.revoker.RevokeWebSessions(ctx, a.ID, session.ReasonAdminRevoked); err != nil {
 		s.log.Error("accounts: revoking cached credentials after the read-only lock failed",
 			"address", address, "request_id", c.RequestID, "error", err)
 	}
@@ -521,6 +525,12 @@ func (s *Service) Delete(ctx context.Context, c Call, address string) (acct Acco
 
 	// Sessions first: a delete that fails half-way must not leave a live
 	// session on a mailbox the caller has asked to destroy.
+	//
+	// Known behavior, accepted: this already orders the phones to erase their
+	// copy, before Mailcow has answered. If Mailcow then refuses, a phone that
+	// called in between has erased a mailbox that still exists. Its mail syncs
+	// back at the next sign-in; what it had not sent yet does not. The other
+	// order would leave mail on phones that are never heard from again.
 	if err := s.revoker.RevokeAccount(ctx, a.ID, session.ReasonAccountDeleted); err != nil {
 		s.log.Error("accounts: revoking sessions before a deletion failed",
 			"address", address, "request_id", c.RequestID, "error", err)
@@ -563,7 +573,7 @@ func (s *Service) Purge(ctx context.Context) (int, error) {
 	}
 	purged := 0
 	for _, a := range pending {
-		if err := s.store.DeleteAccount(ctx, a.ID); err != nil {
+		if err := s.store.DeleteAccount(ctx, a.ID, s.now()); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}

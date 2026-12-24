@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/imap"
 	"github.com/GrupoNU/muu/internal/mailcow"
@@ -132,7 +133,7 @@ type MailcowAPI interface {
 type AccountStore interface {
 	GetAccountByEmailFold(ctx context.Context, email string) (store.Account, error)
 	CreateAccount(ctx context.Context, a store.Account) (store.Account, error)
-	DeleteAccount(ctx context.Context, accountID int64) error
+	DeleteAccount(ctx context.Context, accountID int64, now time.Time) error
 
 	TryLockCredentialMint(ctx context.Context, accountID int64) (release func(), err error)
 	SwapCredential(ctx context.Context, p store.SwapCredentialParams) (*store.CredentialRecord, error)
@@ -392,7 +393,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request) (Result, error
 		if !created {
 			return cause
 		}
-		if delErr := p.accounts.DeleteAccount(context.WithoutCancel(ctx), account.ID); delErr != nil {
+		if delErr := p.accounts.DeleteAccount(context.WithoutCancel(ctx), account.ID, time.Now()); delErr != nil {
 			log.Error("could not remove the pending account row after a failed provisioning",
 				"account_id", account.ID, "error", delErr)
 		}

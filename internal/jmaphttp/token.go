@@ -330,6 +330,17 @@ func (a *tokenAuthority) RevokeAccount(accountID int64) {
 	delete(a.byAccount, accountID)
 }
 
+// revokeWeb is RevokeAccount sparing the tokens device sessions minted.
+func (a *tokenAuthority) revokeWeb(accountID int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for nonce := range a.byAccount[accountID] {
+		if !a.grants[nonce].session.isDevice() {
+			a.dropLocked(nonce)
+		}
+	}
+}
+
 // parseAndAuthenticate splits a token and checks its MAC in constant time.
 // Nothing derived from the payload is trusted before the MAC verifies.
 func (a *tokenAuthority) parseAndAuthenticate(token string) (scope TokenScope, accountID, expiresUnix int64, nonce string, ok bool) {
