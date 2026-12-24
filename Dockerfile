@@ -88,6 +88,51 @@ RUN go build -o /tmp/thirdpartylicenses ./tools/thirdpartylicenses \
 RUN mkdir -p /blobroot
 
 # ---------------------------------------------------------------------------
+# The notification relay: `docker build --target relay .`
+# ---------------------------------------------------------------------------
+# muu-relay (docs/specs/L2-push.md §10) is a separate program with a separate
+# operator, so it is a separate image: it does not ship muud, and the muu image
+# does not ship it. These two stages are built only when that target is asked
+# for; the default build ends at the stage below them and does not change.
+FROM build AS build-relay
+RUN GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build \
+      -trimpath \
+      -ldflags "-w -s \
+        -X github.com/GrupoNU/muu/internal/version.Version=${VERSION} \
+        -X github.com/GrupoNU/muu/internal/version.Commit=${COMMIT} \
+        -X github.com/GrupoNU/muu/internal/version.Date=${BUILD_DATE}" \
+      -o /out/muu-relay ./cmd/muu-relay \
+ && GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
+      /tmp/thirdpartylicenses -out /out/doc-relay/third_party/go ./cmd/muu-relay \
+ && cp LICENSE NOTICE /out/doc-relay/
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS relay
+
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="muu-relay" \
+      org.opencontainers.image.description="Muu notification relay: Web Push to APNs, unreadable and without a device list" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+
+# The revocation list, the relay's only state. Owned by nonroot for the reason
+# explained at the blob root below.
+COPY --from=build --chown=nonroot:nonroot /blobroot /var/lib/muu-relay
+VOLUME ["/var/lib/muu-relay"]
+ENV RELAY_REVOCATIONS_FILE=/var/lib/muu-relay/revocations
+
+COPY --from=build-relay /out/doc-relay /usr/share/doc/muu-relay
+COPY --from=build-relay /out/muu-relay /usr/local/bin/muu-relay
+
+USER nonroot:nonroot
+# Plain HTTP for the TLS proxy in front, which must not log paths or addresses.
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/muu-relay"]
+
+# ---------------------------------------------------------------------------
 # Runtime stage
 # ---------------------------------------------------------------------------
 # distroless/static-debian12:nonroot, the multi-arch index digest: CA
