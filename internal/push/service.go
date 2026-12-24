@@ -132,16 +132,19 @@ type Service struct {
 	// arrived are the messages the sync engine has finished with.
 	arrived []int64
 
-	wake   chan struct{}
-	slots  chan struct{}
-	cancel context.CancelFunc
-	done   chan struct{}
-	flying sync.WaitGroup
+	wake  chan struct{}
+	slots chan struct{}
+	// finalSlots are for the last notices of ended sessions.
+	finalSlots chan struct{}
+	cancel     context.CancelFunc
+	done       chan struct{}
+	flying     sync.WaitGroup
 }
 
 var (
 	_ syncengine.ArrivalRecorder = (*Service)(nil)
 	_ session.RevocationHook     = (*Service)(nil)
+	_ session.NoticeSink         = (*Service)(nil)
 )
 
 // vapidKey is an application server key ready to sign.
@@ -183,12 +186,13 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		refusedVerifications: newWindow(10, time.Hour),
 		destroyed:            newWindow(1<<20, disownedMemory),
 
-		interests: map[int64]store.PushInterest{},
-		changed:   map[int64]bool{},
-		keys:      map[int64]*vapidKey{},
-		wake:      make(chan struct{}, 1),
-		slots:     make(chan struct{}, opts.Workers),
-		done:      make(chan struct{}),
+		interests:  map[int64]store.PushInterest{},
+		changed:    map[int64]bool{},
+		keys:       map[int64]*vapidKey{},
+		wake:       make(chan struct{}, 1),
+		slots:      make(chan struct{}, opts.Workers),
+		finalSlots: make(chan struct{}, maxFinals),
+		done:       make(chan struct{}),
 	}
 	if err := s.ensureKey(ctx); err != nil {
 		return nil, err
@@ -240,6 +244,7 @@ func (s *Service) run(ctx context.Context) {
 			if now.Sub(refreshed) >= roundInterval {
 				refreshed = now
 				s.warn(ctx, "refreshing failed", s.refresh(ctx))
+				s.warn(ctx, "sweeping ended sessions failed", s.opts.Store.SweepClosingPush(ctx, s.opts.Now().Add(-closingTime)))
 			}
 			if now.Sub(swept) >= sweepInterval {
 				swept = now
@@ -465,11 +470,10 @@ func (s *Service) SessionCapabilities() map[string]any {
 	return map[string]any{
 		jmap.CapWebPushVAPID: map[string]any{"applicationServerKey": s.ApplicationServerKey()},
 		jmap.CapPush: map[string]any{
-			"emailpushDraft": 6,
-			"bodyBytes":      webpush.BodySize,
-			"contentPolicy":  s.opts.Content,
-			// What is announced is what is sent, and no notice is sent yet.
-			"noticeKinds":      []string{},
+			"emailpushDraft":   6,
+			"bodyBytes":        webpush.BodySize,
+			"contentPolicy":    s.opts.Content,
+			"noticeKinds":      noticeKinds,
 			"stateChange":      false,
 			"pushHosts":        s.opts.Allow.publicHosts(),
 			"maxSubscriptions": maxPerSession,
@@ -522,19 +526,6 @@ func (s *Service) Ready(messageIDs []int64) {
 	}
 	s.mu.Unlock()
 	s.signal()
-}
-
-// DeviceRevoked implements session.RevocationHook: whatever ended the session,
-// its subscriptions go now, and with them everything queued.
-func (s *Service) DeviceRevoked(ctx context.Context, ev session.DeviceRevoked) error {
-	n, err := s.opts.Store.DestroyPushSubscriptionsOfSession(ctx, ev.SessionID)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		s.log.Info("push: a session ended with its subscriptions", "session_id", ev.SessionID, "subscriptions", n)
-	}
-	return nil
 }
 
 // ---------------------------------------------------------------------------

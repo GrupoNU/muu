@@ -300,14 +300,71 @@ func (s *Store) DestroyPushSubscription(ctx context.Context, id, sessionID int64
 	return tag.RowsAffected() > 0, nil
 }
 
-// DestroyPushSubscriptionsOfSession deletes what a session that ended leaves
-// behind. The session's own row stays as a tombstone, so no cascade does this.
-func (s *Store) DestroyPushSubscriptionsOfSession(ctx context.Context, sessionID int64) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM push_subscriptions WHERE session_id = $1`, sessionID)
+// ClosePushSubscriptions ends what a session leaves behind. The session's own
+// row stays as a tombstone, so no cascade does this.
+//
+// With tell, the subscriptions that were in use stay a moment as "closing", with
+// one notice queued that names no account: by now there may be none. Without it,
+// or if they never proved their endpoint, they are deleted. It returns how many
+// there were, and does nothing the second time.
+func (s *Store) ClosePushSubscriptions(ctx context.Context, sessionID int64, tell bool, now time.Time) (n int64, err error) {
+	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			DELETE FROM push_subscriptions
+			 WHERE session_id = $1 AND state <> 'closing' AND (NOT $2 OR state = 'pending')`, sessionID, tell)
+		if err != nil {
+			return err
+		}
+		n = tag.RowsAffected()
+		tag, err = tx.Exec(ctx, `
+			WITH closed AS (
+				UPDATE push_subscriptions SET state = 'closing', closing_at = $2
+				 WHERE session_id = $1 AND state <> 'closing' RETURNING id)
+			INSERT INTO push_pending (subscription_id, kind, notice_kind, created_at)
+			SELECT id, 'notice', 'session.revoked', $2 FROM closed`, sessionID, now)
+		n += tag.RowsAffected()
+		return err
+	})
 	if err != nil {
-		return 0, fmt.Errorf("destroying the push subscriptions of session %d: %w", sessionID, err)
+		return 0, fmt.Errorf("closing the push subscriptions of session %d: %w", sessionID, err)
 	}
-	return tag.RowsAffected(), nil
+	return n, nil
+}
+
+// ClaimFinalPush takes the notice of one closing subscription, which nobody else
+// can then send, and gives it a number. It does not mind a claim of ClaimPush: a
+// request already on its way when the session ended may be finished.
+func (s *Store) ClaimFinalPush(ctx context.Context) (p PushSubscription, seq int64, err error) {
+	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		var id int64
+		if err := tx.QueryRow(ctx, `
+			DELETE FROM push_pending WHERE id = (
+			       SELECT q.id FROM push_pending q JOIN push_subscriptions s ON s.id = q.subscription_id
+			        WHERE s.state = 'closing' AND q.notice_kind = 'session.revoked'
+			        ORDER BY q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED)
+			RETURNING subscription_id`).Scan(&id); err != nil {
+			return notFound(err, "last notice")
+		}
+		if err := tx.QueryRow(ctx, `UPDATE push_subscriptions SET seq = seq + 1 WHERE id = $1 RETURNING seq`, id).Scan(&seq); err != nil {
+			return notFound(err, "closing push subscription")
+		}
+		p, err = scanPushSubscription(tx.QueryRow(ctx, `SELECT `+pushSubscriptionColumns+` FROM push_subscriptions s WHERE s.id = $1`, id))
+		return err
+	})
+	if err != nil {
+		return PushSubscription{}, 0, fmt.Errorf("claiming a last notice: %w", err)
+	}
+	return p, seq, nil
+}
+
+// SweepClosingPush deletes the subscriptions that have been closing since before
+// then, told or not: the process may have died in between.
+func (s *Store) SweepClosingPush(ctx context.Context, before time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM push_subscriptions WHERE state = 'closing' AND closing_at <= $1`, before); err != nil {
+		return fmt.Errorf("sweeping closing push subscriptions: %w", err)
+	}
+	return nil
 }
 
 // DetachPushAccount removes an account from a subscription that may no longer
@@ -361,7 +418,7 @@ func (s *Store) SweepPush(ctx context.Context, now, pendingBefore, queuedBefore,
 		// As DropQueuedPushes, and without an account that is being deleted.
 		{`WITH acc AS (SELECT id FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE internal_date < $1)
 		               ORDER BY id FOR KEY SHARE SKIP LOCKED)
-		  DELETE FROM push_pending q USING acc WHERE q.account_id = acc.id AND q.kind = 'delivery' AND q.internal_date < $1`, queuedBefore},
+		  DELETE FROM push_pending q USING acc WHERE q.account_id = acc.id AND q.internal_date < $1`, queuedBefore},
 		{`DELETE FROM push_alerted WHERE alerted_at < $1`, alertedBefore},
 	} {
 		if _, err := s.pool.Exec(ctx, q.sql, q.arg); err != nil {

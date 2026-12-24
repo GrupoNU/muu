@@ -432,7 +432,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	// the HTTP server drains.
 	raws, _ := deps.Emails.(submit.RawSource)
 	outbox, err := startOutbox(cfg, st, transport,
-		writer, raws, broker, blobs, submissionMetrics{m}, logger)
+		writer, raws, broker, blobs, submissionMetrics{m}, pushComp.sendFailed(), logger)
 	if err != nil {
 		_ = httpSrv.Close()
 		accountsComp.shutdown(context.Background())

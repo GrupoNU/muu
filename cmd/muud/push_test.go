@@ -57,6 +57,9 @@ func TestPushOffIsNothing(t *testing.T) {
 	if _, nop := comp.hook().(session.NopRevocationHook); !nop || comp.arrivals() != nil || comp.advertiser() != nil {
 		t.Error("push off is not the null implementation")
 	}
+	if _, nop := comp.notices().(session.NopNoticeSink); !nop || comp.mailReturned() != nil || comp.sendFailed() != nil {
+		t.Error("push off is not the null implementation of the notices")
+	}
 	comp.start(nil)
 	comp.register(nil, jmap.Limits{})
 	comp.shutdown(t.Context())
@@ -115,7 +118,8 @@ func TestPushStarts(t *testing.T) {
 	if n := broker.Subscribers(-1); n != 4 {
 		t.Errorf("with push on, four tabs count as %d", n)
 	}
-	if comp.advertiser().ApplicationServerKey() == "" || comp.arrivals().Wanted(-1) {
+	if comp.advertiser().ApplicationServerKey() == "" || comp.arrivals().Wanted(-1) ||
+		comp.notices() == nil || comp.mailReturned() == nil || comp.sendFailed() == nil {
 		t.Error("the service is not ready")
 	}
 	if !strings.Contains(log.String(), "relay.example.test") {
@@ -143,7 +147,7 @@ func TestPushIsWired(t *testing.T) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.KeyValueExpr:
-				if k, ok := n.Key.(*ast.Ident); ok && (k.Name == "Arrivals" || k.Name == "Push") {
+				if k, ok := n.Key.(*ast.Ident); ok && (k.Name == "Arrivals" || k.Name == "Push" || k.Name == "Returned") {
 					found[k.Name] = true
 				}
 			case *ast.SelectorExpr:
@@ -154,7 +158,7 @@ func TestPushIsWired(t *testing.T) {
 			return true
 		})
 	}
-	for _, want := range []string{"Arrivals", "Push", "arrivals", "hook", "advertiser", "register", "start", "shutdown"} {
+	for _, want := range []string{"Arrivals", "Push", "Returned", "arrivals", "mailReturned", "sendFailed", "hook", "advertiser", "register", "start", "shutdown"} {
 		if !found[want] {
 			t.Errorf("%s is not wired", want)
 		}

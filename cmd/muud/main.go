@@ -143,7 +143,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		cancelStart()
 		return fmt.Errorf("starting push: %w", err)
 	}
-	components, err := startSync(startCtx, cfg, logger, m, broker, hub, pushComp.arrivals())
+	components, err := startSync(startCtx, cfg, logger, m, broker, hub, pushComp.arrivals(), pushComp.mailReturned())
 	if err != nil {
 		cancelStart()
 		return fmt.Errorf("starting sync: %w", err)

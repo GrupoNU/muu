@@ -687,7 +687,7 @@ func TestDestroyedInTheMiddleOfARequest(t *testing.T) {
 			p.subscribed(r.endpoint("one"))
 		}
 		r.push.answer(func(received) (int, map[string]string, string) {
-			if err := r.svc.DeviceRevoked(context.Background(), session.DeviceRevoked{SessionID: p.sessionID}); err != nil {
+			if err := r.svc.DeviceRevoked(context.Background(), session.DeviceRevoked{SessionID: p.sessionID, Reason: session.ReasonUserSignedOut}); err != nil {
 				t.Error(err)
 			}
 			return status, nil, ""

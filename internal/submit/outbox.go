@@ -161,6 +161,10 @@ type Options struct {
 	// a scheduled message's draft would remain in Drafts after the send —
 	// see retireScheduledDraft.
 	Drafts DraftRetirer
+
+	// Failed, when set, is told of each submission given up for good, for the
+	// phones (L2-push §7.3). It must not block for long.
+	Failed func(ctx context.Context, accountID, submissionID int64)
 }
 
 func (o Options) withDefaults() Options {
@@ -601,6 +605,9 @@ func (o *Outbox) failPermanently(ctx context.Context, in *store.SendIntent, msg 
 	log.Warn("submission permanently failed", "reason", msg)
 	o.observe(ResultFailed)
 	o.notify(in.AccountID)
+	if o.opts.Failed != nil {
+		o.opts.Failed(ctx, in.AccountID, in.ID)
+	}
 }
 
 // backoff is the transient retry delay for a row on its nth attempt, with

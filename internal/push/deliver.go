@@ -88,6 +88,8 @@ func (s *Service) round(ctx context.Context) {
 			break
 		}
 	}
+	s.warn(ctx, "evaluating notices failed", s.opts.Store.EvaluatePushNotices(ctx))
+	s.finals(ctx)
 	for ctx.Err() == nil {
 		select {
 		case s.slots <- struct{}{}:
@@ -205,6 +207,12 @@ func (s *Service) reach(ctx context.Context, p *store.PushSubscription) (t targe
 	return t, sec, "", nil
 }
 
+// due is what there is to tell about an account.
+type due struct {
+	mail    []store.QueuedPush
+	notices []store.QueuedPush
+}
+
 // deliver sends a claimed subscription what it is due. stop ends it between
 // requests.
 func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.PushSubscription) {
@@ -231,10 +239,25 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 		later("reading the queue", err)
 		return
 	}
-	accounts, dropped := map[int64][]store.QueuedPush{}, []int64{}
+	accounts, dropped := map[int64]*due{}, []int64{}
+	of := func(accountID int64) *due {
+		if accounts[accountID] == nil {
+			accounts[accountID] = &due{}
+		}
+		return accounts[accountID]
+	}
 	configs := map[int64]emailPushConfig{}
 	for _, r := range rows {
 		id := r.Message.AccountID
+		if r.NoticeKind != "" {
+			if s.noticeDue(&r) != "" {
+				dropped = append(dropped, r.ID)
+			} else {
+				d := of(id)
+				d.notices = append(d.notices, r)
+			}
+			continue
+		}
 		cfg, known := configs[id]
 		if !known {
 			if cfg, known = s.emailConfig(&p, id); !known {
@@ -247,7 +270,8 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 			dropped = append(dropped, r.ID)
 			continue
 		}
-		accounts[id] = append(accounts[id], r)
+		d := of(id)
+		d.mail = append(d.mail, r)
 	}
 	if len(dropped) > 0 {
 		if err := s.opts.Store.DropQueuedPushes(ctx, dropped); err != nil {
@@ -267,7 +291,7 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 	}
 
 	var wait time.Time // until when something is better held back
-	for accountID, due := range accounts {
+	for accountID, d := range accounts {
 		if ok, err := s.reaches(ctx, p.SessionID, accountID); err != nil {
 			later("checking the session", err)
 			return
@@ -289,7 +313,10 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 			later("reading the mail state", err)
 			return
 		}
-		cfg := configs[accountID]
+		cfg, known := configs[accountID]
+		if !known {
+			cfg, _ = s.emailConfig(&p, accountID)
+		}
 		if t.urgency = cfg.Urgency; t.urgency == "" {
 			t.urgency = webpush.UrgencyNormal
 		}
@@ -303,10 +330,23 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 			// anything away.
 			last := p.LastCount[accountID]
 			box.count.Live, box.count.Truncated, box.count.Updated = last.Live, last.Truncated, last.Updated
+			box.told = last.Count
 		}
-		notices, held := s.compose(due, box, cfg, p.State == store.PushSuspended)
-		if held {
-			wait = s.opts.Now().Add(joinedQuiet)
+		var notices []notification
+		for _, r := range d.notices {
+			n, err := s.composeNotice(r, box, cfg)
+			if err != nil {
+				later("writing a notice", err)
+				return
+			}
+			notices = append(notices, n)
+		}
+		if len(d.mail) > 0 {
+			mails, held := s.compose(d.mail, box, cfg, p.State == store.PushSuspended)
+			if held {
+				wait = s.opts.Now().Add(joinedQuiet)
+			}
+			notices = append(notices, mails...)
 		}
 		for _, n := range notices {
 			select {
@@ -314,6 +354,10 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 				release(time.Time{})
 				return
 			default:
+			}
+			t := t
+			if n.notice != nil {
+				t.urgency = webpush.UrgencyHigh
 			}
 			if !s.send(ctx, &p, n, box, t) {
 				return // the claim is over, one way or another
@@ -431,6 +475,8 @@ type mailbox struct {
 	state     string
 	// count is the picture the phone will have, or nil if it did not ask.
 	count *store.PushCount
+	// told is the last number it was told.
+	told int64
 }
 
 // attempt makes a request, if the origin is taking any, and tells the origin's
@@ -512,7 +558,12 @@ func (s *Service) send(ctx context.Context, p *store.PushSubscription, n notific
 				box.count.Live = append(box.count.Live, id)
 			}
 		}
-		n.counts = map[int64]store.PushCount{box.accountID: *box.count}
+		picture := *box.count
+		if n.notice != nil {
+			picture.Count = box.told // a notice does not say it
+		}
+		box.told = picture.Count
+		n.counts = map[int64]store.PushCount{box.accountID: picture}
 	}
 	return s.settle(ctx, p, visible, n, seq, *a)
 }

@@ -20,8 +20,8 @@ import (
 var emailProperties = []string{"id", "threadId", "mailboxIds", "receivedAt", "from", "subject", "keywords", "hasAttachment"}
 
 // noticeKinds are the notices a client may ask for. The names are stable
-// (§6.5); none is sent yet.
-var noticeKinds = []string{"mail.returned", "send.failed", "session.revoked", "device.added"}
+// (§6.5).
+var noticeKinds = []string{noticeMailReturned, noticeSendFailed, noticeSessionRevoked, noticeDeviceAdded}
 
 var (
 	filterConditions = []string{"inMailbox", "inMailboxOtherThan"}

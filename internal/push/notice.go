@@ -64,11 +64,18 @@ type notification struct {
 	repeat int64
 	// attempts is how many times it has been refused.
 	attempts int
+	// notice is what it says, if it is not about a delivery.
+	notice *muuNotice
 	// counts is the picture it leaves the phone with, once accepted.
 	counts map[int64]store.PushCount
 }
 
 func (n notification) body(box *mailbox, seq int64) []byte {
+	if n.notice != nil {
+		notice := *n.notice
+		notice.Seq = seq
+		return marshal(notice)
+	}
 	return marshal(box.push(n.emails, seq, int64(len(n.rows)-len(n.emails))))
 }
 
@@ -84,7 +91,9 @@ func (b *mailbox) push(emails []json.RawMessage, seq, omitted int64) emailPush {
 func (n notification) messages() []int64 {
 	out := make([]int64, 0, len(n.rows))
 	for _, r := range n.rows {
-		out = append(out, r.Message.ID)
+		if r.Message.ID != 0 {
+			out = append(out, r.Message.ID)
+		}
 	}
 	return out
 }

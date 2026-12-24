@@ -339,6 +339,7 @@ type outboxEnv struct {
 	raws      *fakeRaws
 	notifier  *countingNotifier
 	observer  *countingObserver
+	failed    []int64 // the submissions reported as given up
 	outbox    *Outbox
 }
 
@@ -363,6 +364,7 @@ func newOutboxEnv(t *testing.T) *outboxEnv {
 		Logger:   slog.New(slog.DiscardHandler),
 		Notifier: env.notifier,
 		Observer: env.observer,
+		Failed:   func(_ context.Context, _, id int64) { env.failed = append(env.failed, id) },
 	})
 	if err != nil {
 		t.Fatalf("NewOutbox: %v", err)
@@ -565,9 +567,12 @@ func TestOutboxObserverCountsTerminalOutcomesOnce(t *testing.T) {
 
 	t.Run("a permanent refusal counts one failure", func(t *testing.T) {
 		env := newOutboxEnv(t)
-		env.due()
+		in := env.due()
 		env.transport.script = []string{"permanent"}
 		env.tick()
+		if len(env.failed) != 1 || env.failed[0] != in.ID {
+			t.Errorf("reported %v as given up, want [%d]", env.failed, in.ID)
+		}
 
 		if got := env.observer.count(ResultFailed); got != 1 {
 			t.Errorf("failed counted %d times, want exactly 1", got)
@@ -582,6 +587,9 @@ func TestOutboxObserverCountsTerminalOutcomesOnce(t *testing.T) {
 		env.due()
 		env.transport.script = []string{"transient"}
 		env.tick()
+		if len(env.failed) != 0 {
+			t.Errorf("reported %v as given up while it is retried", env.failed)
+		}
 
 		if got := env.observer.count(ResultFailed); got != 0 {
 			t.Errorf("a transient re-queue counted %d failures; only a PERMANENT end is terminal", got)

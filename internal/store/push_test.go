@@ -175,7 +175,7 @@ func TestPushSubscriptionBelongsToALiveSession(t *testing.T) {
 		t.Errorf("a fourth one for the account: %v", err)
 	}
 
-	if n, err := f.s.DestroyPushSubscriptionsOfSession(ctx, one); err != nil || n != 2 {
+	if n, err := f.s.ClosePushSubscriptions(ctx, one, false, f.now); err != nil || n != 2 {
 		t.Errorf("ending the session destroyed %d, %v", n, err)
 	}
 	if _, err := f.s.RevokeSessions(ctx, store.SessionFilter{ID: one}, session.ReasonUserRevoked, false, f.now); err != nil {

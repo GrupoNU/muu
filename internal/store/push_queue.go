@@ -135,7 +135,7 @@ const ownSendWindow = "10 minutes"
 // pushMessageColumns and pushMessageJoins read a PushMessage for the row alias
 // q, which has account_id and message_id.
 const (
-	pushMessageColumns = `q.message_id, q.account_id, COALESCE(m.thread_id, 0), COALESCE(m.raw_sha256, ''::bytea),
+	pushMessageColumns = `COALESCE(q.message_id, 0), COALESCE(q.account_id, 0), COALESCE(m.thread_id, 0), COALESCE(m.raw_sha256, ''::bytea),
 	COALESCE(m.subject, ''), COALESCE(m.addresses, '{}'::jsonb), COALESCE(m.has_attachments, false),
 	COALESCE(m.internal_date, m.created_at, to_timestamp(0)),
 	COALESCE(ms.mailbox_id, 0), COALESCE(mb.name, ''), COALESCE(mb.role, ''),
@@ -171,6 +171,71 @@ func lockAccountsOf(ctx context.Context, tx pgx.Tx, pendingIDs []int64) error {
 	return err
 }
 
+// PushNotice is something to tell about an account that is not a delivery.
+type PushNotice struct {
+	AccountID int64
+	// ExceptSessionID is the session that need not be told, or 0.
+	ExceptSessionID int64
+	Kind            string
+	Data            json.RawMessage
+	// MessageID is the mail it is about, or 0.
+	MessageID int64
+}
+
+// EnqueuePushNotice records a notice.
+func (s *Store) EnqueuePushNotice(ctx context.Context, n PushNotice, now time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO push_candidates (account_id, kind, notice_kind, notice_data, message_id, except_session_id, state, created_at)
+		VALUES ($1, 'notice', $2, $3, NULLIF($4::bigint, 0), NULLIF($5::bigint, 0), 'ready', $6)`,
+		n.AccountID, n.Kind, n.Data, n.MessageID, n.ExceptSessionID, now); err != nil {
+		return fmt.Errorf("recording a notice: %w", err)
+	}
+	return nil
+}
+
+// EvaluatePushNotices queues the notices for the subscriptions that asked for
+// their kind.
+func (s *Store) EvaluatePushNotices(ctx context.Context) error {
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, dropCandidatesOfTheGone+` AND kind = 'notice'`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT id FROM accounts WHERE id IN (SELECT account_id FROM push_candidates WHERE kind = 'notice')
+			 ORDER BY id FOR KEY SHARE SKIP LOCKED`)
+		if err != nil {
+			return err
+		}
+		accounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(accounts) == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			WITH q AS (DELETE FROM push_candidates WHERE kind = 'notice' AND account_id = ANY($1) RETURNING *)
+			INSERT INTO push_pending (subscription_id, account_id, kind, notice_kind, notice_data, message_id, raw_sha256, internal_date, created_at)
+			SELECT s.id, q.account_id, 'notice', q.notice_kind, q.notice_data, q.message_id, m.raw_sha256, q.created_at, q.created_at
+			  FROM q
+			  JOIN push_subscription_accounts a ON a.account_id = q.account_id
+			  JOIN push_subscriptions s ON s.id = a.subscription_id
+			  LEFT JOIN messages m ON m.id = q.message_id AND m.account_id = q.account_id
+			 WHERE s.state IN ('active', 'suspended') AND s.session_id IS DISTINCT FROM q.except_session_id
+			   AND s.notices ? q.account_id::text
+			   AND (COALESCE(jsonb_typeof(s.notices->q.account_id::text->'kinds'), 'null') = 'null' OR s.notices->q.account_id::text->'kinds' ? q.notice_kind)
+			 ORDER BY q.id`, accounts)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("evaluating notices: %w", err)
+	}
+	return nil
+}
+
+// dropCandidatesOfTheGone forgets what there was to tell about accounts that are
+// going away or have gone.
+const dropCandidatesOfTheGone = `
+	DELETE FROM push_candidates c
+	 WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = c.account_id AND a.deleting_since IS NULL)`
+
 // PushCandidate is a delivery nobody has been told about yet.
 type PushCandidate struct {
 	ID        int64
@@ -191,9 +256,7 @@ func (s *Store) EvaluatePushCandidates(
 	err = s.InTx(ctx, func(tx pgx.Tx) error {
 		due := now.Add(-heldTooLong)
 		// Nobody is told about an account that is going away or has gone.
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM push_candidates c WHERE kind = 'delivery' AND (state = 'ready' OR created_at < $1)
-			   AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = c.account_id AND a.deleting_since IS NULL)`, due); err != nil {
+		if _, err := tx.Exec(ctx, dropCandidatesOfTheGone+` AND kind = 'delivery' AND (state = 'ready' OR created_at < $1)`, due); err != nil {
 			return err
 		}
 		// The accounts before their subscriptions. One that is locked is left
@@ -393,20 +456,24 @@ type QueuedPush struct {
 	BatchSize int
 	CreatedAt time.Time
 	Message   PushMessage
+	// NoticeKind is empty for a delivery. A notice may have no message.
+	NoticeKind string
+	NoticeData json.RawMessage
 }
 
 // QueuedPushes lists what a subscription can be told now, newest mail first.
 func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit int, now time.Time) ([]QueuedPush, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT q.id, COALESCE(q.seq, 0), q.attempts, COALESCE(q.not_before, to_timestamp(0)), q.batch_size, q.created_at, `+pushMessageColumns+`
+		SELECT q.id, COALESCE(q.seq, 0), q.attempts, COALESCE(q.not_before, to_timestamp(0)), q.batch_size, q.created_at,
+		       COALESCE(q.notice_kind, ''), q.notice_data, `+pushMessageColumns+`
 		  FROM push_pending q `+pushMessageJoins+`
-		 WHERE q.subscription_id = $1 AND q.kind = 'delivery' AND (q.not_before IS NULL OR q.not_before <= $3)
+		 WHERE q.subscription_id = $1 AND (q.not_before IS NULL OR q.not_before <= $3)
 		 ORDER BY q.seq NULLS LAST, q.internal_date DESC, q.id DESC LIMIT $2`, subscriptionID, limit, now)
 	if err != nil {
 		return nil, fmt.Errorf("listing queued notifications: %w", err)
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (q QueuedPush, err error) {
-		err = row.Scan(append([]any{&q.ID, &q.Seq, &q.Attempts, &q.NotBefore, &q.BatchSize, &q.CreatedAt}, q.Message.targets()...)...)
+		err = row.Scan(append([]any{&q.ID, &q.Seq, &q.Attempts, &q.NotBefore, &q.BatchSize, &q.CreatedAt, &q.NoticeKind, &q.NoticeData}, q.Message.targets()...)...)
 		return q, err
 	})
 	if err != nil {

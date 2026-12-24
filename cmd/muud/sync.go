@@ -48,7 +48,7 @@ type syncComponents struct {
 // It returns a nil *syncComponents and a nil error for the disabled case, which
 // is deliberate: "not configured" is a normal state for a daemon that has not
 // been provisioned yet, not a failure to report.
-func startSync(ctx context.Context, cfg config.Config, logger *slog.Logger, m *metrics.Metrics, broker *syncengine.Broker, hub *credentialHub, arrivals syncengine.ArrivalRecorder) (*syncComponents, error) {
+func startSync(ctx context.Context, cfg config.Config, logger *slog.Logger, m *metrics.Metrics, broker *syncengine.Broker, hub *credentialHub, arrivals syncengine.ArrivalRecorder, returned func(ctx context.Context, accountID, messageID int64)) (*syncComponents, error) {
 	if !cfg.Sync.Enabled {
 		logger.Info("sync supervisor disabled", "hint", "MUU_SYNC_ENABLED=1 enables it")
 		return nil, nil //nolint:nilnil // "disabled" is a valid, non-error outcome
@@ -180,6 +180,7 @@ func startSync(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		waker, kerr := syncengine.NewWaker(st, writer, syncengine.WakerOptions{
 			Logger:   logger,
 			Observer: triageMetrics{m},
+			Returned: returned,
 		})
 		if kerr != nil {
 			logger.Warn("the snooze waker could not be built; snoozed mail will not return on its own",

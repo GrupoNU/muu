@@ -122,6 +122,31 @@ func (c *pushComponents) hook() session.RevocationHook {
 	return c.svc
 }
 
+// notices is where a new sign-in tells the other devices. The devices' sign-in
+// (L2-device-sessions §7) is what calls it.
+func (c *pushComponents) notices() session.NoticeSink {
+	if c == nil {
+		return session.NopNoticeSink{}
+	}
+	return c.svc
+}
+
+// mailReturned is told of each snoozed mail that comes back.
+func (c *pushComponents) mailReturned() func(ctx context.Context, accountID, messageID int64) {
+	if c == nil {
+		return nil
+	}
+	return c.svc.MailReturned
+}
+
+// sendFailed is told of each submission given up.
+func (c *pushComponents) sendFailed() func(ctx context.Context, accountID, submissionID int64) {
+	if c == nil {
+		return nil
+	}
+	return c.svc.SendFailed
+}
+
 // advertiser is what the Session object says about push.
 func (c *pushComponents) advertiser() jmaphttp.PushAdvertiser {
 	if c == nil {

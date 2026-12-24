@@ -200,6 +200,14 @@ func TestRevocationHookDestroysSubscriptions(t *testing.T) {
 			t.Errorf("the hook took %s", took)
 		}
 	}
+	if n := r.count(`SELECT count(*) FROM push_pending WHERE notice_kind = 'session.revoked'`); n != 1 {
+		t.Errorf("%d last notices, want 1", n)
+	}
+	r.push.take()
+	r.push.answer(nil)
+	if got := r.round(); len(got) != 1 || p.read(got[0])["kind"] != "session.revoked" {
+		t.Errorf("%d requests, want the last notice", len(got))
+	}
 	if n := r.count(`SELECT count(*) FROM push_subscriptions WHERE session_id = $1`, p.sessionID); n != 0 {
 		t.Error("the subscription of the ended session is still there")
 	}
