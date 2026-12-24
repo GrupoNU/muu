@@ -35,6 +35,7 @@ export default function AccountsScreen() {
   const remove = async (account: Account): Promise<void> => {
     setLeaving(undefined);
     const names = addresses(account);
+    setResult(t("phone.removing"));
     const gone = (await signIns?.remove(account.ref.signInId)) ?? false;
     const words = gone ? format("phone.removed", names) : t("phone.removeFailed");
     setResult(words);
