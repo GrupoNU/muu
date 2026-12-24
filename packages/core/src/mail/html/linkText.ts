@@ -62,18 +62,36 @@ const UNSEEN = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff
 const ADDRESS =
   /(?:([a-z][a-z0-9+.-]{0,20}):\/\/)?(?:[^\s/?#@]{0,64}@)?([\p{L}\p{N}_-]{1,63}(?:[.\u3002\uff0e\uff61][\p{L}\p{N}_-]{1,63}){1,10})/giu;
 
-/** Without a scheme, "informe.pdf" is a file and "example.com" is not. */
-const ENDINGS = new Set(["com", "net", "org", "gov", "edu", "mil", "int", "info", "biz", "app", "dev", "online", "site", "shop", "store", "cloud", "xyz", "example"]);
+/**
+ * Endings that name a file or a program: "informe.pdf", "Node.js".
+ *
+ * There are over a thousand endings of addresses, and new ones every year, so
+ * they are not the ones listed: any name with a dot is taken for an address, but
+ * these. What is missing here costs a question too many ("ASP.NET" gets one), and
+ * not a link that lies in silence. None is the code of a country, and with a path
+ * behind ("bank.zip/login") they are addresses like the rest.
+ */
+const FILES = new Set(
+  (
+    "pdf doc docx docm xls xlsx xlsm ppt pptx odt ods odp rtf txt csv log epub ics vcf eml msg " +
+    "jpg jpeg png gif webp heic heif bmp tif tiff svg psd dwg dxf mp3 mp4 m4a wav ogg flac avi mkv webm mov " +
+    "zip rar tar 7z iso exe msi dll apk ipa dmg jar bat ini cfg conf yml yaml toml " +
+    "html htm xhtml xml json css js jsx ts tsx mjs php asp aspx jsp sql cpp java class swift"
+  ).split(" "),
+);
 
 /** The hosts a text shows, as a browser writes them. */
 export function shownHosts(text: string): readonly string[] {
+  const seen = text.replace(UNSEEN, "");
   const hosts: string[] = [];
-  for (const [, scheme, name = ""] of text.replace(UNSEEN, "").matchAll(ADDRESS)) {
+  for (const match of seen.matchAll(ADDRESS)) {
+    const [whole, scheme, name = ""] = match;
     const host = hostOf(name);
     const ending = host?.split(".").pop() ?? "";
-    const looksLikeOne =
-      scheme !== undefined || /^www\./i.test(name) || ENDINGS.has(ending) || /^(?:[a-z]{2}|xn--.+)$/.test(ending);
-    if (host !== undefined && looksLikeOne) hosts.push(host);
+    const path = seen[match.index + whole.length] === "/";
+    // Two characters at least, and not a number: "2.1" and "S.A" are neither.
+    const isName = /^(?:[a-z]{2,}|xn--.+)$/.test(ending) && (path || !FILES.has(ending));
+    if (host !== undefined && (scheme !== undefined || /^www\./i.test(name) || isName)) hosts.push(host);
   }
   return hosts;
 }

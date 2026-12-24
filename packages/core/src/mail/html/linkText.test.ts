@@ -34,6 +34,17 @@ describe("the hosts a text shows", () => {
     ["b\u0430nco.com", ["xn--bnco-53d.com"]],
     ["banco\uff0ecom", ["banco.com"]],
     ["informe.pdf, versión 2.1, etc.", []],
+    ["paypal.finance", ["paypal.finance"]],
+    ["Entrá a bank.tech/login", ["bank.tech"]],
+    ["una.terminacion-nueva", []],
+    ["algo.loquesea", ["algo.loquesea"]],
+    ["Node.js", []],
+    ["planos.zip", []],
+    ["bank.zip/login", ["bank.zip"]],
+    ["https://bank.zip", ["bank.zip"]],
+    ["Muebles Paz S.A.", []],
+    ["192.0.2.1", []],
+    ["http://192.0.2.1/", ["192.0.2.1"]],
     ["Ver las cinco casas", []],
     ["", []],
   ])("%s", (text, hosts) => {
@@ -57,6 +68,8 @@ describe("a link that says one thing and does another", () => {
     expect(said("b\u0430nco.com", "https://banco.com/")).toBe("xn--bnco-53d.com");
     expect(said("soporte@example.com", "mailto:x@evil.example")).toBe("example.com");
     expect(said("https://example.com", "tel:0800")).toBe("example.com");
+    expect(said("paypal.finance", "https://evil.example/")).toBe("paypal.finance");
+    expect(said("bank.tech/login", "https://evil.example/")).toBe("bank.tech");
   });
 
   it("is not one that keeps its word, or gives none", () => {
