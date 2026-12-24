@@ -184,6 +184,11 @@ type Config struct {
 	// set exactly when RegisterFilterMethods was called.
 	Filters bool
 
+	// Push advertises server push (docs/specs/L2-push.md §5.1) to the sessions
+	// that may use it; set exactly when its methods were registered. nil, push
+	// off, leaves the session object and every answer as they were.
+	Push PushAdvertiser
+
 	// Forwarding backs GET /jmap/forwarding/verify (E6): the authenticated
 	// aux route that consumes a verification token. nil keeps the route
 	// answering 501, the same degradation shape push uses.
@@ -258,6 +263,19 @@ type SieveCapability struct {
 	// MaxRedirects is the advertised MAXREDIRECTS; nil means the server
 	// declared no limit (§1.2.1's null).
 	MaxRedirects *int
+}
+
+// PushAdvertiser is what the Session object says about server push. push.Service
+// satisfies it.
+type PushAdvertiser interface {
+	// SessionCapabilities are the values of jmap.CapPush and
+	// jmap.CapWebPushVAPID, by URI.
+	SessionCapabilities() map[string]any
+	// AccountCapability is what jmap.CapPush says about an account.
+	AccountCapability() map[string]any
+	// ApplicationServerKey changes when the key is rotated, and with it the
+	// session state, which is how an app learns that it must register again.
+	ApplicationServerKey() string
 }
 
 // ForwardingVerifier consumes one forwarding verification token for the
@@ -503,6 +521,9 @@ func supportedCapabilities(cfg *Config) []string {
 	}
 	if cfg.Filters {
 		caps = append(caps, jmap.CapFilters)
+	}
+	if cfg.Push != nil {
+		caps = append(caps, jmap.CapPush, jmap.CapWebPushVAPID)
 	}
 	return caps
 }
