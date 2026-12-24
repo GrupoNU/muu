@@ -109,6 +109,8 @@ type OAuthRecorder interface {
 	// IncOAuthRefreshReuse counts one session ended because its refresh tokens
 	// were copied, by the rule that noticed (oauth_refresh.go).
 	IncOAuthRefreshReuse(rule string)
+	// IncPairing counts one step of adding a phone by QR (pairing.go).
+	IncPairing(result string)
 }
 
 // The closed label set of muu_oauth_authorize_total, pinned against
@@ -191,6 +193,11 @@ type OAuthConfig struct {
 	// means it does not (MUU_DISCOVERY=0).
 	Discovery *DiscoveryConfig
 
+	// Pairing lets a phone be added from the webmail with a QR code (MUU_PAIRING). It
+	// needs Classifier. PairingAudit records it; optional.
+	Pairing      bool
+	PairingAudit PairingAuditor
+
 	// Notices tells the other devices of a mailbox about a new one. Nil — no
 	// server push — tells nobody.
 	Notices session.NoticeSink
@@ -235,6 +242,9 @@ type oauthAPI struct {
 	unanswered     unanswered
 	notices        session.NoticeSink
 	newDevice      func()
+	pairings       *oauth.Pairings // nil without pairing
+	pairingRate    *ipRateLimiter
+	pairingAudit   PairingAuditor
 	tokenRequests  *ipRateLimiter
 	unknownTokens  *ipRateLimiter
 	refreshes      *ipRateLimiter
@@ -303,6 +313,8 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 	o := &oauthAPI{
 		notices:        notices,
 		newDevice:      c.NewDevice,
+		pairingRate:    newIPRateLimiter(pairingsPerHour, time.Hour, now),
+		pairingAudit:   c.PairingAudit,
 		sealer:         c.Sealer,
 		accessTTL:      orDefault(c.AccessTTL, DefaultAccessTTL),
 		idle:           orDefault(c.DeviceIdle, store.DefaultDeviceIdle),
@@ -334,6 +346,9 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 		branding:     brands,
 		log:          cfg.Logger,
 		now:          now,
+	}
+	if c.Pairing && c.Classifier != nil {
+		o.pairings = oauth.NewPairings()
 	}
 	for _, h := range c.Hosts {
 		if branding.NormalizeHost(h) != h {
@@ -440,6 +455,10 @@ func (s *Server) handleOAuthServerMetadata(w http.ResponseWriter, _ *http.Reques
 	doc := oauth.NewServerMetadata(issuer)
 	if s.oauth.discovery != nil {
 		doc.DiscoveryEndpoint = issuer + oauth.PathDiscovery
+	}
+	if s.oauth.pairings != nil {
+		doc.PairingEndpoint = issuer + oauth.PathPairingClaim
+		doc.GrantTypes = append(doc.GrantTypes, oauth.GrantPairing)
 	}
 	writeOAuthMetadata(w, doc)
 }

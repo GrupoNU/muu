@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/GrupoNU/muu/internal/oauth"
 )
 
 // guardedRoutes are the routes behind the mailbox authenticator that are not a read.
@@ -38,6 +40,10 @@ func TestEveryWriteDeclaresItsBody(t *testing.T) {
 		"GET " + PathDevices:               bodyNone,
 		"POST " + PathDeviceRevoke:         bodyJSON,
 		"POST " + PathDevicesOthers:        bodyJSON,
+
+		"POST " + oauth.PathPairing:                   bodyJSON,
+		"GET " + oauth.PathPairing + "/{id}":          bodyNone,
+		"POST " + oauth.PathPairing + "/{id}/approve": bodyJSON,
 	}
 	s, _, _, _ := newTestServer(t, nil)
 	got := map[string]bodyKind{}
