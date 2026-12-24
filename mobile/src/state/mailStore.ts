@@ -254,6 +254,13 @@ export class MailStore {
     if (erase) this.forget(signInId);
     const { [signInId]: _before, ...others } = this.state.trouble;
     this.patch({ trouble: trouble === undefined ? others : { ...others, [signInId]: trouble } });
+    if (trouble === undefined || trouble.kind === "unreachable") return;
+    // Off every list, also the one with all the inboxes.
+    let left = false;
+    for (const [key, { account }] of this.runtimes) {
+      if (account.ref.signInId === signInId) left = this.pages.delete(key) || left;
+    }
+    if (left && this.state.list.status === "ready") this.publish();
   }
 
   troubleOf(account: Account | undefined): Trouble | undefined {

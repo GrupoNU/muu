@@ -84,6 +84,20 @@ describe("news from the server", () => {
   });
 });
 
+describe("one account in trouble", () => {
+  it("leaves the list with every inbox, and the other account as it was", async () => {
+    const { store, links } = await start();
+    await store.show({ kind: "allInboxes" });
+    const [first, second] = store.getState().accounts;
+    store.setTrouble(links[0]!.signIn.id, { kind: "ended", reason: "password_changed", erased: false });
+    const keys = new Set(store.getState().list.rows.map((row) => row.account));
+    expect(keys).toEqual(new Set([second!.key]));
+    expect(store.getState().accounts.map(({ key }) => key)).toEqual([first!.key, second!.key]);
+    await store.refresh();
+    expect(new Set(store.getState().list.rows.map((row) => row.account))).toEqual(new Set([second!.key]));
+  });
+});
+
 describe("paging", () => {
   it("brings older conversations without repeating or skipping any", async () => {
     const { store } = await start(120);

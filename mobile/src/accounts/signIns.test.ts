@@ -182,6 +182,51 @@ describe("a session that ended", () => {
     store.close();
   });
 
+  it("goes on asking whether to erase, and obeys an order that came later", async () => {
+    await enter();
+    const store = await openMail();
+    aurora.endSessions("password_changed", false);
+    await store.refresh();
+    store.close();
+    const start = async (hours = 0): Promise<SignIns> => {
+      const at = new SignIns(
+        Object.assign(Object.create(phone) as TestPhone, { now: () => aurora.now + hours * 3_600_000 }),
+      );
+      await at.load();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return at;
+    };
+    const asked = (): number => aurora.log.filter(({ path }) => path === "/.well-known/jmap").length;
+
+    const before = asked();
+    const again = await start();
+    expect(asked()).toBe(before + 1);
+    expect(again.getState().signIns[0]?.ended).toMatchObject({ reason: "password_changed", wipe: false });
+    expect(phone.held.size).toBe(1);
+    // Not at every return to the front.
+    await again.askAboutEnded();
+    expect(asked()).toBe(before + 1);
+
+    aurora.endSessions("user_revoked", true);
+    const later = await start(2);
+    expect(later.getState().signIns[0]?.ended).toEqual({ reason: "user_revoked", wipe: true, erased: true });
+    expect(phone.held.size).toBe(0);
+  });
+
+  it("stops asking a server that does not know the session any more, and erases nothing", async () => {
+    await enter();
+    const store = await openMail();
+    aurora.endSessions("password_changed", false);
+    await store.refresh();
+    store.close();
+    aurora.sessions.clear();
+    const again = new SignIns(phone);
+    await again.load();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(again.getState().signIns[0]?.ended).toMatchObject({ reason: "password_changed", forgotten: true, erased: false });
+    expect(phone.held.size).toBe(1);
+  });
+
   it("erases when it is told to, and says so only after looking", async () => {
     await enter();
     const store = await openMail();

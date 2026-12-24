@@ -73,6 +73,9 @@ export interface SignInsState {
   readonly signIns: readonly SignInRecord[];
 }
 
+/** How often a session that ended is asked about while the app stays open. */
+const ASK_AGAIN_MS = 60 * 60_000;
+
 /** Renewed this long before it expires, when it is in use. */
 const EARLY_MS = 5 * 60_000;
 
@@ -100,6 +103,7 @@ export class SignIns {
   /** What the mail store wants to know about each one. */
   private readonly watchers = new Map<string, Watcher>();
   private farewell: Promise<void> | undefined;
+  private readonly asked = new Map<string, number>();
 
   constructor(private readonly phone: Phone) {
     this.records = new Records(phone.vault);
@@ -142,6 +146,7 @@ export class SignIns {
     }
     await this.sweep();
     void this.sayGoodbye();
+    void this.askAboutEnded();
   }
 
   /** Keys that belong to nobody: a sign-in that never finished, a phone restored from another. */
@@ -451,6 +456,8 @@ export class SignIns {
   private verdict(id: string, error: unknown): Error {
     if (!(error instanceof SignInError)) return apiErrorFromThrown(error);
     const { code, reason, wipe } = error;
+    // The key is not the session's any more, and no other token will change that.
+    if (code === "dpop_key_mismatch") return this.lost(id);
     if (error.error === "invalid_grant") {
       if (code === "account_unavailable") {
         this.watchers.get(id)?.blocked(reason ?? "unknown");
@@ -461,6 +468,63 @@ export class SignIns {
     }
     if (code === "clock_skew") this.watchers.get(id)?.clock();
     return new ApiError("server-error", error.message, { status: 400 });
+  }
+
+  /**
+   * A phone that was signed out without an order to erase goes on asking if one
+   * came later (contract §8): somebody who loses a phone changes the password
+   * first, and that alone ends the session. At every start, and once an hour.
+   */
+  async askAboutEnded(): Promise<void> {
+    const waiting = this.state.signIns.filter(
+      ({ id, ended }) =>
+        ended !== undefined &&
+        !ended.wipe &&
+        ended.forgotten !== true &&
+        this.now() - (this.asked.get(id) ?? -Infinity) >= ASK_AGAIN_MS,
+    );
+    await Promise.all(waiting.map((item) => this.askAbout(item)));
+  }
+
+  private async askAbout(item: SignInRecord): Promise<void> {
+    const { id, server } = item;
+    this.asked.set(id, this.now());
+    const [key, held] = await Promise.all([
+      this.phone.keys.open(id).catch(() => undefined),
+      this.records.tokens(id).catch(() => undefined),
+    ]);
+    if (key === undefined || held === undefined) return;
+    const obey = async (over: SessionOver): Promise<void> => {
+      if (over.wipe) await this.end(id, over);
+    };
+    const ask = deviceFetch({
+      issuer: server.issuer,
+      key,
+      crypto: this.phone.crypto,
+      fetchImpl: this.phone.fetchImpl,
+      now: () => this.now(),
+      onOver: (over) => void obey(over),
+      tokens: {
+        current: () => Promise.resolve(held.accessToken),
+        renew: async () => {
+          try {
+            await this.records.saveTokens(id, await refreshSession(server, item.client, held, key, this.transport));
+          } catch (error) {
+            if (error instanceof SignInError && error.error === "invalid_grant") {
+              await obey({ reason: error.reason ?? error.code, wipe: error.wipe });
+              const { ended } = this.find(id) ?? {};
+              if (error.code === "token_invalid" && ended !== undefined) {
+                await this.change(id, { ended: { ...ended, forgotten: true } });
+              }
+            }
+          }
+          // Whatever it said, this was only a question.
+          throw new ApiError("invalid-credentials", "The session had ended.");
+        },
+      },
+    });
+    // The refusal is the answer.
+    await ask(server.jmapSessionUrl).catch(() => undefined);
   }
 
   private async change(id: string, change: Partial<SignInRecord>): Promise<void> {

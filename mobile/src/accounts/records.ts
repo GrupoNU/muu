@@ -26,6 +26,8 @@ export interface Ended {
   readonly wipe: boolean;
   /** It was erased, and checked. Only then may the screen say so. */
   readonly erased: boolean;
+  /** The server does not know this session any more: no order to erase can come. */
+  readonly forgotten?: boolean;
 }
 
 export interface SignInRecord {

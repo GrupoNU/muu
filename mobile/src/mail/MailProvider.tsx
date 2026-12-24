@@ -150,12 +150,16 @@ function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): v
     const subscription = AppState.addEventListener("change", (state) => {
       // "inactive" is iOS showing something on top for a moment.
       if (state !== "inactive") live.setFront(state === "active");
+      if (state === "active") void signIns?.askAboutEnded();
     });
+    // It decides by itself whether an hour went by.
+    const hourly = setInterval(() => void signIns?.askAboutEnded(), 10 * 60_000);
     return () => {
+      clearInterval(hourly);
       subscription.remove();
       live.close();
     };
-  }, [store, on]);
+  }, [store, signIns, on]);
   useEffect(() => {
     if (!on || isConnected !== true) return;
     void store.reopen();
