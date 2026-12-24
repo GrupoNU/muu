@@ -170,7 +170,7 @@ func (s *Store) DeleteAccount(ctx context.Context, accountID int64, now time.Tim
 	if err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, accountID).Scan(&id); err != nil {
 		return notFound(err, fmt.Sprintf("deleting account %d", accountID))
 	}
-	if err := revokeAllForDeletion(ctx, tx, accountID, now); err != nil {
+	if err := revokeForDeletion(ctx, tx, accountID, now); err != nil {
 		return fmt.Errorf("deleting account %d: revoking its sessions: %w", accountID, err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM accounts WHERE id = $1`, accountID); err != nil {

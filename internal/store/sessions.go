@@ -241,14 +241,18 @@ func (s *Store) RevokeSessions(ctx context.Context, f SessionFilter, reason stri
 	}
 }
 
-// revokeAllForDeletion revokes whatever the account still has, inside the
-// transaction that deletes it. Every kind and every state, unlike
-// RevokeSessions: a row that is merely expired would violate
-// sessions_live_has_account as surely as a live one.
-func revokeAllForDeletion(ctx context.Context, tx pgx.Tx, accountID int64, now time.Time) error {
+// revokeForDeletion revokes whatever the account still has, inside the
+// transaction that deletes it, and orders its devices to erase their mail.
+//
+// That includes devices whose session had already ended, by a suspension for
+// instance, without that order: suspending and then deleting is the ordinary end
+// of a mailbox, and the mail must not stay on the phone after it. Their
+// revocation is dated and announced again, because it says something new.
+func revokeForDeletion(ctx context.Context, tx pgx.Tx, accountID int64, now time.Time) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE sessions SET revoked_at = $2, revoked_reason = $3, wipe = (kind = 'device')
-		 WHERE account_id = $1 AND revoked_at IS NULL`,
+		UPDATE sessions SET revoked_at = $2, revoked_reason = $3, wipe = (kind = 'device'),
+		       wipe_signaled_at = NULL, hook_done_at = NULL
+		 WHERE account_id = $1 AND (revoked_at IS NULL OR (kind = 'device' AND NOT wipe))`,
 		accountID, now, session.ReasonAccountDeleted)
 	return err
 }

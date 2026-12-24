@@ -675,6 +675,56 @@ func TestRevokeOneSignInWithItsRenewals(t *testing.T) {
 	}
 }
 
+// M-3. Suspended, then deleted: the phone must still be told to erase the mail.
+func TestDeletionOrdersTheWipeOfASuspendedDevice(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	suspended, _ := insertDevice(t, s, acct.ID, now)
+	portal := insertDelegated(t, s, acct.ID, now)
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID}, session.ReasonAccountSuspended, false, now); err != nil {
+		t.Fatal(err)
+	}
+	ordered, _ := insertDevice(t, s, acct.ID, now)
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: ordered}, session.ReasonUserRevoked, true, now); err != nil {
+		t.Fatal(err)
+	}
+	// Both were announced, and both phones came by: one was told it was signed
+	// out, the other to erase.
+	if _, err := s.Pool().Exec(ctx, `UPDATE sessions SET hook_done_at = $2, wipe_signaled_at = $2 WHERE account_id = $1`, acct.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(80 * 24 * time.Hour)
+	if err := s.DeleteAccount(ctx, acct.ID, later); err != nil {
+		t.Fatal(err)
+	}
+	state := func(id int64) (at time.Time, pending bool) {
+		t.Helper()
+		if err := s.Pool().QueryRow(ctx, `
+			SELECT revoked_at, hook_done_at IS NULL AND wipe_signaled_at IS NULL FROM sessions WHERE id = $1`, id).Scan(&at, &pending); err != nil {
+			t.Fatal(err)
+		}
+		return at, pending
+	}
+	if _, reason, wipe, _ := tombstone(t, s, suspended); reason != session.ReasonAccountDeleted || !wipe {
+		t.Errorf("the suspended phone: reason=%q wipe=%v, want the order to erase", reason, wipe)
+	}
+	if at, pending := state(suspended); !pending || !at.Equal(later) {
+		t.Errorf("the new order: pending=%v since %s, want pending since the deletion", pending, at)
+	}
+	// Told already: not told twice. And a browser has nothing to erase.
+	if _, reason, _, _ := tombstone(t, s, ordered); reason != session.ReasonUserRevoked {
+		t.Errorf("the phone already told to erase: reason=%q", reason)
+	}
+	if _, pending := state(ordered); pending {
+		t.Error("the phone already told to erase is told again")
+	}
+	if _, reason, wipe, _ := tombstone(t, s, portal.ID); reason != session.ReasonAccountSuspended || wipe {
+		t.Errorf("the portal's session: reason=%q wipe=%v", reason, wipe)
+	}
+}
+
 // M-2. The last refresh before the ceiling hands out an access token that
 // outlasts it.
 func TestDeviceTokenMayOutlastTheCeiling(t *testing.T) {
