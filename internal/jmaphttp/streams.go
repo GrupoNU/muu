@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -49,7 +50,7 @@ const (
 	StreamClosedSuspended = "suspended"
 	// StreamClosedTokenVoided is the stream's own push token being revoked.
 	StreamClosedTokenVoided = "token_voided"
-	// StreamClosedExpired is a delegated session that ran out by itself.
+	// StreamClosedExpired is a session that ran out by itself.
 	StreamClosedExpired = "expired"
 )
 
@@ -59,10 +60,11 @@ type SSECloseRecorder interface {
 	IncEventSourceClosed(reason string)
 }
 
-// sessionKey names the delegated session a credential belongs to. The zero
-// value is Basic: no session, so nothing that ends one session matches it.
+// sessionKey names the session a credential belongs to. The zero value is
+// Basic: no session, so nothing that ends one session matches it.
 //
-// It is NOT the row id, because a renewal creates a new row and the stream
+// A device session is its row, for life. A delegated one is NOT the row id,
+// because a renewal creates a new row and the stream
 // opened before it belongs to the same sign-in. The issuer and the absolute
 // expiry are what every renewal copies unchanged (handleDelegatedRenew), so
 // together with the account they name the chain. Two sign-ins of one account
@@ -71,9 +73,15 @@ type SSECloseRecorder interface {
 type sessionKey struct {
 	issuer   string
 	absolute int64 // AbsoluteExpiresAt, Unix microseconds: PostgreSQL's precision
+	device   int64 // the row of a device session; 0 for any other
 }
 
-func sessionKeyOf(sess store.DelegatedSession) sessionKey {
+func (k sessionKey) isDevice() bool { return k.device != 0 }
+
+func sessionKeyOf(sess store.Session) sessionKey {
+	if sess.Kind == session.KindDevice {
+		return sessionKey{device: sess.ID}
+	}
 	return sessionKey{issuer: sess.Issuer, absolute: sess.AbsoluteExpiresAt.UnixMicro()}
 }
 
@@ -164,7 +172,12 @@ func (r *streamRegistry) closeAccount(accountID int64, reason string) {
 	r.closeMatching(accountID, reason, func(*openStream) bool { return true })
 }
 
-// closeSession ends the streams of one delegated session and of no other
+// closeWeb ends every stream of the account that is not a device's.
+func (r *streamRegistry) closeWeb(accountID int64) {
+	r.closeMatching(accountID, StreamClosedRevoked, func(st *openStream) bool { return !st.session.isDevice() })
+}
+
+// closeSession ends the streams of one session and of no other
 // caller of the same account.
 func (r *streamRegistry) closeSession(accountID int64, key sessionKey) {
 	if key == (sessionKey{}) {
@@ -230,6 +243,20 @@ func (s *Server) streamStillAllowed(w http.ResponseWriter, r *http.Request, id *
 			return false
 		}
 	}
+	over, err := s.deviceOver(r.Context(), id.session, "")
+	switch {
+	case err != nil:
+		s.log.Error("jmaphttp: session lookup failed", "error", err)
+		writeGenericProblem(w, http.StatusServiceUnavailable, "session lookup failed")
+		return false
+	case over != "" && id.tokenID != "":
+		writeGenericProblem(w, http.StatusForbidden, "invalid, expired or revoked token")
+		return false
+	case over != "":
+		// The next request is told the reason.
+		invalidToken("this session is over").write(w)
+		return false
+	}
 	return true
 }
 
@@ -241,12 +268,17 @@ func (s *Server) streamOver(ctx context.Context, st *openStream) string {
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !accountServed(acct)) {
 		return StreamClosedSuspended
 	}
-	if st.session != (sessionKey{}) && s.delegated != nil {
+	if st.session.issuer != "" && s.delegated != nil {
 		live, err := s.delegated.sessions.DelegatedSignInLive(ctx, st.accountID, st.session.issuer,
 			time.UnixMicro(st.session.absolute), s.delegated.now())
 		if err == nil && !live {
 			return StreamClosedExpired
 		}
+	}
+	// A device's own access token running out does not count: the stream lasts
+	// as long as the session (§5.9).
+	if over, err := s.deviceOver(ctx, st.session, ""); err == nil {
+		return over
 	}
 	return ""
 }

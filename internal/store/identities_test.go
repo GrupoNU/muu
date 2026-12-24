@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -288,7 +289,7 @@ func TestIdentityDeletedWithItsAccount(t *testing.T) {
 	// keeps an identity from outliving the mailbox it sends as. Proven here by
 	// deleting explicitly rather than waiting for cleanup, so the assertion is
 	// visible.
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatalf("DeleteAccount: %v", err)
 	}
 	n, err := s.CountIdentities(ctx, acct.ID)

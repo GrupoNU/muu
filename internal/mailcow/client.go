@@ -194,6 +194,9 @@ type Mailbox struct {
 	Username string `json:"username"`
 	Domain   string `json:"domain"`
 	Name     string `json:"name"`
+	// Created is when the mailbox was made: a DATETIME by the same clock and in
+	// the same time zone as Attributes.PasswordUpdate.
+	Created string `json:"created"`
 	// Active is 1 or 0. Mailcow sends it as a number here and as a string
 	// elsewhere, which is why it is decoded through flexInt.
 	Active flexInt `json:"active"`
@@ -218,6 +221,12 @@ type Mailbox struct {
 		IMAPAccess  flexInt `json:"imap_access"`
 		SMTPAccess  flexInt `json:"smtp_access"`
 		SieveAccess flexInt `json:"sieve_access"`
+		// PasswordUpdate is when the mailbox password was last set, as Mailcow
+		// wrote it. Two forms exist in functions.mailbox.inc.php: a DATETIME in
+		// the database's time zone (NOW(), every change and, today, every new
+		// mailbox) and Unix seconds (time(), what a creation writes first).
+		// Empty when Mailcow does not keep the password (LDAP, OIDC).
+		PasswordUpdate FlexText `json:"passwd_update"`
 	} `json:"attributes"`
 }
 
@@ -766,6 +775,27 @@ func (c *Client) do(ctx context.Context, method, path string, payload any) ([]by
 // a quoted string ("1" vs 1), which it does inconsistently across endpoints and
 // even across fields of one object.
 type flexInt int64
+
+// FlexText is a value Mailcow sends as a JSON string or as a number, kept as
+// its text. null, false and "" are all empty.
+type FlexText string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (f *FlexText) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = FlexText(strings.TrimSpace(s))
+		return nil
+	}
+	if s := string(b); s != "null" && s != "false" {
+		*f = FlexText(s)
+	}
+	return nil
+}
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (f *flexInt) UnmarshalJSON(b []byte) error {

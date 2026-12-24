@@ -85,6 +85,17 @@ type fakeMailcow struct {
 	lists int
 	// hang blocks the listing until its context ends.
 	hang bool
+	// marker and markerErr answer GetMailbox.
+	marker    string
+	markerErr error
+}
+
+func (f *fakeMailcow) GetMailbox(_ context.Context, mailbox string) (mailcow.Mailbox, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := mailcow.Mailbox{Username: mailbox}
+	m.Attributes.PasswordUpdate = mailcow.FlexText(f.marker)
+	return m, f.markerErr
 }
 
 func (f *fakeMailcow) ListAppPasswords(ctx context.Context, _ string) ([]mailcow.AppPassword, error) {

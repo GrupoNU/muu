@@ -38,7 +38,7 @@ func TestA6_LimitsTravelOnTheCaller(t *testing.T) {
 			dir.put(a)
 
 			var seen jmap.Caller
-			s.Registry().Register("Test/peek", jmap.CapCore,
+			s.Registry().Register("Test/peek", jmap.CapMail,
 				func(ctx context.Context, _ json.RawMessage) (any, *jmap.MethodError) {
 					seen, _ = jmap.CallerFromContext(ctx)
 					return map[string]any{}, nil

@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"runtime/debug"
 	"time"
+
+	"github.com/GrupoNU/muu/internal/oauth"
+	"github.com/GrupoNU/muu/internal/session"
 )
 
 // identityKey is the private context key carrying the authenticated Identity.
@@ -22,16 +25,27 @@ func identityFromContext(ctx context.Context) (*Identity, bool) {
 // the resulting identity in the request context.
 //
 // The scheme selects the path: `Bearer` is a delegated session
-// (delegated.go, epic M2), everything else is the Basic flow. Both resolve
-// to the same Identity through the same per-request store consultation, so a
-// handler below this line cannot tell — and must not care — which one ran.
+// (delegated.go, epic M2), `DPoP` a phone's (device.go), where apps can sign in,
+// and everything else is the Basic flow. All resolve to the same Identity
+// through the same per-request store consultation, so a handler below this line
+// cannot tell — and must not care — which one ran.
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var id *Identity
 		var ok bool
-		if _, isBearer := bearerToken(r); isBearer {
+		issuer := s.oauth.issuer(r)
+		device, isDPoP := dpopToken(r)
+		bearer, isBearer := bearerToken(r)
+		switch {
+		case isDPoP && issuer != "":
+			id, ok = s.authenticateDevice(w, r, issuer, device)
+		case isBearer && issuer != "" && oauth.IsAccessToken(bearer):
+			// RFC 9449 §7.2: "MUST reject a DPoP-bound access token received as a
+			// bearer token".
+			invalidToken("this access token needs the DPoP scheme").write(w)
+		case isBearer:
 			id, ok = s.authenticateBearer(w, r)
-		} else {
+		default:
 			id, ok = s.auth.Authenticate(w, r)
 		}
 		if !ok {
@@ -42,7 +56,11 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		if !s.admitHost(w, r, id) {
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+		ctx := context.WithValue(r.Context(), identityKey{}, id)
+		if id.Session != nil {
+			ctx = session.NewContext(ctx, id.Session)
+		}
+		next(w, r.WithContext(ctx))
 	}
 }
 

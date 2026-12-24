@@ -314,10 +314,14 @@ an opaque Muu session.
 - **Replay is refused.** Every token's `jti` is recorded until the last instant
   the token could still be accepted (its expiry plus a 30-second clock skew),
   and a second presentation within that window is refused.
+- **A session opens the mail and nothing else.** It carries one permission; the
+  brand administration routes refuse it even when the mailbox administers the
+  brand. Every authenticated route and JMAP method declares the permission it
+  needs, and one that declares none is refused to everybody; tests pin the list.
 - **Sessions end.** A session has a sliding 12-hour idle expiry and an absolute
   ceiling (7 days by default). The issuer can revoke every session of a subject
   with a token signed for that purpose; signing out revokes the session
-  server-side; suspending or deleting the account revokes them all.
+  server-side, with every renewal of it; suspending or deleting the account revokes them all.
 - A refused token is one `401` with one message whatever failed; session tokens
   are never accepted from a query string.
 

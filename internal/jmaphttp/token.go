@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -186,7 +187,7 @@ type tokenGrant struct {
 	accountID int64
 	scope     TokenScope
 	expires   time.Time
-	// session is the delegated session the token was minted from; zero for
+	// session is the session the token was minted from; zero for
 	// Basic. It is kept here and not in the signed payload because only the
 	// server uses it.
 	session sessionKey
@@ -329,6 +330,28 @@ func (a *tokenAuthority) RevokeAccount(accountID int64) {
 	delete(a.byAccount, accountID)
 }
 
+// revokeWeb is RevokeAccount sparing the tokens device sessions minted.
+func (a *tokenAuthority) revokeWeb(accountID int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for nonce := range a.byAccount[accountID] {
+		if !a.grants[nonce].session.isDevice() {
+			a.dropLocked(nonce)
+		}
+	}
+}
+
+// revokeSession invalidates the tokens one session minted.
+func (a *tokenAuthority) revokeSession(accountID int64, key sessionKey) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for nonce := range a.byAccount[accountID] {
+		if a.grants[nonce].session == key {
+			a.dropLocked(nonce)
+		}
+	}
+}
+
 // parseAndAuthenticate splits a token and checks its MAC in constant time.
 // Nothing derived from the payload is trusted before the MAC verifies.
 func (a *tokenAuthority) parseAndAuthenticate(token string) (scope TokenScope, accountID, expiresUnix int64, nonce string, ok bool) {
@@ -438,7 +461,20 @@ func (s *Server) requireAuthOrToken(scope TokenScope, next http.HandlerFunc) htt
 		if !ok {
 			return
 		}
+		// Nor does a token outlive the phone's session that minted it, whoever
+		// ended that and in whatever process.
+		if over, err := s.deviceOver(r.Context(), grant.session, resolveBrandingHost(r.Host)); err != nil {
+			s.log.Error("jmaphttp: session lookup failed", "error", err)
+			writeGenericProblem(w, http.StatusServiceUnavailable, "session lookup failed")
+			return
+		} else if over != "" {
+			writeGenericProblem(w, http.StatusForbidden, "invalid, expired or revoked token")
+			return
+		}
 		id.session, id.tokenID = grant.session, tokenID
+		// The token already limits itself to the routes of its own scope. It was
+		// minted at a route that requires the mail scope, and carries that one.
+		id.scopes = []string{session.ScopeMail}
 		// A token minted on one host is refused on a host its mailbox may not
 		// use, exactly as the credential that minted it would be.
 		if !s.admitHost(w, r, id) {

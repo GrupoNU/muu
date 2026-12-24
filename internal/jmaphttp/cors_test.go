@@ -76,7 +76,15 @@ var corsRoutes = []struct{ method, path string }{
 
 func TestPreflightCoversEveryRoute(t *testing.T) {
 	s, _, _, _ := newTestServer(t, nil)
-	if got, want := len(s.routes()), len(corsRoutes); got != want {
+	got := 0
+	for _, rt := range s.routes() {
+		// The ones that take no part in CORS have their own test
+		// (TestOAuthRoutesHaveNoCORS).
+		if !rt.sameOrigin {
+			got++
+		}
+	}
+	if want := len(corsRoutes); got != want {
 		t.Fatalf("route table has %d routes but the CORS sweep tests %d — update corsRoutes", got, want)
 	}
 

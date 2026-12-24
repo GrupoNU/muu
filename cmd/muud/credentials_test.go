@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/config"
 	"github.com/GrupoNU/muu/internal/credcheck"
 	"github.com/GrupoNU/muu/internal/imap"
 	"github.com/GrupoNU/muu/internal/mailcow"
@@ -73,7 +74,7 @@ type recordingRevoker struct {
 	ids []int64
 }
 
-func (r *recordingRevoker) RevokeAccount(_ context.Context, id int64) error {
+func (r *recordingRevoker) RevokeAccount(_ context.Context, id int64, _ string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ids = append(r.ids, id)
@@ -164,6 +165,19 @@ func TestGateCoversSMTPAndSieve(t *testing.T) {
 	sd := &sieveDialer{inner: dialer, logger: quietLogger()}
 	if _, err := sd.connect(context.Background(), accts.acct); !errors.Is(err, credcheck.ErrCredentialUnusable) {
 		t.Errorf("ManageSieve connect for a disabled mailbox = %v, want ErrCredentialUnusable", err)
+	}
+}
+
+// A message scheduled before the mailbox became read-only comes due after it.
+// It is refused for good and with its reason, without a connection and without
+// blaming the credential.
+func TestReadOnlyMailboxSendsNothing(t *testing.T) {
+	dialer, _ := testDialer(t)
+	tr := &smtpTransport{cfg: config.SubmitConfig{SMTPHost: "127.0.0.1", SMTPPort: 1}, dialer: dialer, logger: quietLogger()}
+	acct := store.Account{ID: 9, Email: "muu-test@example.test", State: store.AccountActive, ReadOnly: true}
+	_, err := tr.Send(context.Background(), acct, submit.Envelope{}, strings.NewReader(""), nil)
+	if !submit.IsPermanent(err) || submit.IsAuthRejected(err) || !strings.Contains(err.Error(), "read-only") {
+		t.Errorf("sending from a read-only mailbox = %v, want a permanent refusal that says so", err)
 	}
 }
 

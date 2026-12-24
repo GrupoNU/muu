@@ -16,6 +16,7 @@ import (
 	"github.com/GrupoNU/muu/internal/jmap/mail"
 	"github.com/GrupoNU/muu/internal/jmaphttp"
 	"github.com/GrupoNU/muu/internal/metrics"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 	"github.com/GrupoNU/muu/internal/submit"
 	syncengine "github.com/GrupoNU/muu/internal/sync"
@@ -35,8 +36,9 @@ type jmapComponents struct {
 	// accounts is the M1 export runner's lifecycle; nil when the accounts
 	// API is off, and shutdown is nil-safe.
 	accounts *accountsComponents
-	// stopSignin ends the purge of remembered app passwords.
-	stopSignin context.CancelFunc
+	// stopSweeps ends the background purges: remembered app passwords and
+	// sessions.
+	stopSweeps context.CancelFunc
 	log        *slog.Logger
 }
 
@@ -82,7 +84,9 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		},
 		Directory: st,
 		CacheTTL:  cfg.JMAP.AuthCacheTTL,
-		Logger:    logger,
+		// Both ways in: the webmail's and the page for apps.
+		FailureFloor: cfg.JMAP.OAuth.FailureFloor,
+		Logger:       logger,
 	}
 	classifier, err := buildSigninClassifier(st, keyring, cfg.JMAP.SigninSeenTTL, logger)
 	if err != nil {
@@ -93,14 +97,19 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// Never a typed nil inside the interface: nil must keep meaning "none".
 		authCfg.Classifier = classifier
 		authCfg.Auditor = signinAudit{st: st, logger: logger}
-		if m != nil {
-			authCfg.Recorder = m
-		}
+	}
+	if m != nil {
+		authCfg.Recorder = m
 	}
 	if len(cfg.JMAP.TrustedProxies) > 0 {
 		// Without a trusted proxy every client is the proxy's address, and one
 		// address's share would be everybody's.
 		authCfg.PerIPFailureBudget = jmaphttp.DefaultPerIPFailureBudget
+		if authCfg.AddressKey, err = keyring.Derive(jmaphttp.AddressKeyLabel); err != nil {
+			st.Close()
+			return nil, fmt.Errorf("deriving the key of the sign-in addresses: %w", err)
+		}
+		authCfg.History = st
 	}
 	auth, err := jmaphttp.NewAuthenticator(authCfg)
 	if err != nil {
@@ -131,7 +140,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	// The write path (W1). Email/set applies to Dovecot through the sync
 	// engine's write executor, which needs the credential keyring to open
 	// per-account IMAP connections.
-	dialer := &accountDialer{keyring: keyring, serverName: cfg.JMAP.IMAPServerName, logger: logger, cred: hub}
+	dialer := &accountDialer{keyring: keyring, serverName: cfg.JMAP.IMAPServerName, logger: logger,
+		fresh: st.GetAccount, cred: hub}
 	writer, err := syncengine.NewWriteExecutor(st, syncengine.ConnectorFunc(dialer.connect),
 		// Blobs enables the append path (W3): Email/set create and the
 		// outbox's \Sent copy store what they append.
@@ -284,6 +294,14 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, err
 	}
 
+	oauthCfg, err := buildOAuthConfig(cfg.JMAP.OAuth, st, keyring, classifier, m)
+	if err != nil {
+		accountsComp.shutdown(context.Background())
+		writer.Close()
+		st.Close()
+		return nil, err
+	}
+
 	srv, err := jmaphttp.New(jmaphttp.Config{
 		BaseURL:        cfg.JMAP.ExternalURL,
 		AllowedOrigins: cfg.JMAP.CORSOrigins,
@@ -295,6 +313,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// called below — the two must move together (advertised ==
 		// registered, the J1 rule).
 		Submission: true,
+		// Every kind of session, also with delegated sign-in off.
+		Sessions: st,
 		// Muu's vendor preference capability (E0), advertised because
 		// RegisterPrefsMethods is called below — advertised == registered, the
 		// same J1 rule the submission flag follows.
@@ -323,6 +343,9 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// /auth/delegated/* route answering the generic 404 and the Bearer
 		// scheme refused everywhere.
 		Delegated: delegatedCfg,
+		// M1: nil when MUU_OAUTH is off, which leaves the routes of the app
+		// sign-in answering the generic 404.
+		OAuth: oauthCfg,
 		// AUTH-2: the proxy networks whose X-Forwarded-For is believed, so
 		// the per-IP limiters see real clients instead of one Caddy address.
 		TrustedProxies: cfg.JMAP.TrustedProxies,
@@ -415,11 +438,12 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, fmt.Errorf("starting the outbox: %w", err)
 	}
 
-	signinCtx, stopSignin := context.WithCancel(context.Background())
+	sweepCtx, stopSweeps := context.WithCancel(context.Background())
 	if classifier != nil {
-		go classifier.Run(signinCtx)
-		go watchSignin(signinCtx, classifier, st, signinCheckRetry, logger)
+		go classifier.Run(sweepCtx)
+		go watchSignin(sweepCtx, classifier, st, signinCheckRetry, logger)
 	}
+	go newSessionSweeper(st, session.NopRevocationHook{}, logger).run(sweepCtx)
 
 	logger.Info("jmap server listening",
 		"addr", ln.Addr().String(),
@@ -429,7 +453,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	)
 	return &jmapComponents{
 		store: st, server: httpSrv, ln: ln, writer: writer,
-		outbox: outbox, accounts: accountsComp, stopSignin: stopSignin, log: logger,
+		outbox: outbox, accounts: accountsComp, stopSweeps: stopSweeps, log: logger,
 	}, nil
 }
 
@@ -488,7 +512,7 @@ func (c *jmapComponents) shutdown(ctx context.Context) {
 		c.log.Warn("jmap server did not drain in time, closing", "error", err)
 		_ = c.server.Close()
 	}
-	c.stopSignin()
+	c.stopSweeps()
 	c.outbox.shutdown(ctx)
 	// The export runner stops after the HTTP server drains, so a request that
 	// was starting a job finds a runner that is still alive to claim it.

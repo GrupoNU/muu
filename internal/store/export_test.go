@@ -25,3 +25,7 @@ func BuildAccountListSQL(q AccountListQuery) (string, []any) { return q.build() 
 // BuildSearchSQL exposes SearchQuery.build to the package's tests, for the same
 // reason: the text path carries the same address predicates.
 func BuildSearchSQL(q SearchQuery) (string, []any) { return q.build(false) }
+
+// PurgeSessionsSQL is the statement PurgeSessions runs, for the same reason: it
+// has to repeat the predicate of the index sessions_ended to use it.
+const PurgeSessionsSQL = purgeSessionsSQL

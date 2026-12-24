@@ -164,7 +164,7 @@ func proveMaxConcurrentRequests(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	s.Registry().Register("Test/block", jmap.CapCore,
+	s.Registry().Register("Test/block", jmap.CapMail,
 		func(ctx context.Context, _ json.RawMessage) (any, *jmap.MethodError) {
 			close(entered)
 			<-release
@@ -674,7 +674,7 @@ func TestUnroutedRequestsAreTheGeneric404(t *testing.T) {
 
 func TestDispatchPanicIsServerFailAndServerSurvives(t *testing.T) {
 	s, _, _, _ := newTestServer(t, nil)
-	s.Registry().Register("Test/panic", jmap.CapCore,
+	s.Registry().Register("Test/panic", jmap.CapMail,
 		func(context.Context, json.RawMessage) (any, *jmap.MethodError) {
 			panic("method exploded")
 		})

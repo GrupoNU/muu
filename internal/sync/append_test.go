@@ -198,7 +198,7 @@ func TestApplyAppendScopesTheMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.store.DeleteAccount(context.Background(), other.ID) })
+	t.Cleanup(func() { _ = env.store.DeleteAccount(context.Background(), other.ID, time.Now()) })
 
 	if _, err := env.exec.ApplyAppend(ctx, other.ID, env.drafts.ID, draftBytes("foreign@example.test"), nil); !errors.Is(err, ErrWriteNotFound) {
 		t.Errorf("append into a foreign mailbox = %v, want ErrWriteNotFound", err)

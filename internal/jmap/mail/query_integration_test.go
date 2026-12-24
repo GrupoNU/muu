@@ -490,7 +490,7 @@ func TestIntegrationEmailQueryIsAccountScoped(t *testing.T) {
 		t.Fatalf("CreateAccount: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := f.store.DeleteAccount(context.Background(), other.ID); err != nil {
+		if err := f.store.DeleteAccount(context.Background(), other.ID, time.Now()); err != nil {
 			t.Logf("cleanup: %v", err)
 		}
 	})

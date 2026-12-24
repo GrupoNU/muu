@@ -17,6 +17,7 @@ The package is private and is not published to npm.
 | `branding/` | The brand document and the palette derived from its colour, with the WCAG AA guarantee |
 | `i18n/` | The Spanish and English tables, and `createTranslation` |
 | `keyboard/` | The shortcut table and its resolver |
+| `signin/` | Finding the Muu of a mail address (`discovery.ts`). For the mobile app; the web app does not use it |
 | `storage.ts` | The two-method store a client provides |
 | `testing/` | Fixtures shared by both clients' tests. Not part of the package's code |
 
@@ -67,6 +68,7 @@ Some modules take what they need as an argument:
 | `HtmlParser` (`mail/html/htmlParser.ts`) | Quoting, HTML to text | `DOMParser` |
 | `PushOptions.eventSourceImpl` (`mail/push.ts`) | The JMAP event stream | `EventSource` |
 | `JmapClientOptions.baseUrl`, `fetchImpl` | Requests | Same origin, the global `fetch` |
+| `DiscoveryOptions` (`signin/discovery.ts`) | `fetchImpl`, `resolveSrv`, `isOnline` | Not used |
 
 A phone holds several accounts. Give each its own `KeyValueStore`: the keys in
 this package are constants.
@@ -79,16 +81,16 @@ file and this table equal.
 
 | Global | Used by | Expo SDK 58 (React Native 0.88, Hermes) |
 |---|---|---|
-| `AbortController` | The branding request's timeout | React Native |
-| `AbortSignal` | Passed through to `fetch` | React Native |
+| `AbortController` | The timeouts of `branding/` and `signin/` | React Native |
+| `AbortSignal` | Passed through to `fetch`; `abort` cuts a wait short (`src/api/patience.ts`) | React Native |
 | `Blob` | `JmapClient.downloadBlob` | React Native. The bytes pass through base64; stream attachments to a file instead |
 | `RequestInit` | Type only | — |
-| `Response` | `api/` | Expo |
+| `Response` | `api/`, `signin/` | Expo |
 | `TextEncoder` | Basic credentials | Hermes |
 | `URL` | Links, image sources, advertised endpoints | Expo's own implementation. React Native's without Expo is incomplete: do not use it for `mail/html/policy.ts` |
 | `btoa` | Basic credentials, inline images | Hermes |
 | `clearTimeout` | Debounce, autosave, token refresh | React Native |
-| `fetch` | `api/`, `branding/` | Expo. See below |
+| `fetch` | `api/`, `branding/`, `signin/` | Expo. See below |
 | `setTimeout` | Debounce, autosave, token refresh | React Native |
 
 From the language, these are the parts a phone's engine may treat differently:
@@ -110,7 +112,7 @@ From the language, these are the parts a phone's engine may treat differently:
 Not used at all: `crypto`, `TextDecoder`, `structuredClone`, streams,
 `URLSearchParams`, `DOMException`.
 
-### Two things a phone has to adapt
+### Things a phone has to adapt
 
 - **Errors from `fetch`.** The Fetch standard rejects with a `TypeError` when
   the server cannot be reached and with an `AbortError` when the request is
@@ -120,6 +122,30 @@ Not used at all: `crypto`, `TextDecoder`, `structuredClone`, streams,
 - **Relative URLs.** `/branding`, signed image paths and brand assets are paths
   on the server's origin. A page resolves them by itself; an app has to add the
   account's `baseUrl` (`fetchBranding` takes a full `endpoint`).
+
+### Finding the server of an address
+
+`discoverMuu(address, options)` is safe with whatever a phone gives it, but how
+much it can prove depends on two things. Neither has been tried on a real phone
+yet.
+
+- **Redirects one by one.** The domain's word for a host outside it (`delegated`)
+  counts only when every step was seen, so `fetchImpl` has to honour
+  `redirect: "manual"`: answer the 3xx, with its `Location`. The one of `expo`
+  58.1.5 does, by its source, on both systems. One that follows by itself must
+  report the last address in `response.url`; then the host comes out as
+  `unverified`. One that does neither finds nothing by this way.
+- **SRV records.** Without `resolveSrv` the search goes on without them, and a
+  domain whose web server does not redirect is found only by a guess, which the
+  person has to confirm. There are three ways to have one:
+  1. A small native module of the app's own, over the system's resolver
+     (`DnsResolver.rawQuery` on Android 10 and later, `DNSServiceQueryRecord` on
+     iOS). No third party and no dependency. The recommended one.
+  2. A published DNS module: the same, plus somebody else's code to keep up with.
+  3. DNS over HTTPS: only `fetch`, but it tells a third party the domain of
+     every person who signs in.
+
+What the app has to show for each result is at the top of the module.
 
 Sources: [Expo SDK 58](https://docs.expo.dev/versions/v58.0.0/sdk/expo/),
 Hermes' [feature list](https://github.com/facebook/hermes/blob/static_h/doc/Features.md),

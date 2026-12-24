@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmaphttp"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -50,23 +51,20 @@ func (d oneAccountDirectory) GetAccount(_ context.Context, id int64) (store.Acco
 }
 
 // failingSessions is a delegated session store whose bulk revoke fails.
-type failingSessions struct{}
+type failingSessions struct{ reason string }
 
-func (*failingSessions) CreateDelegatedSession(context.Context, store.DelegatedSession) (store.DelegatedSession, error) {
-	return store.DelegatedSession{}, errors.New("unused")
+func (*failingSessions) CreateDelegatedSession(context.Context, store.Session) (store.Session, error) {
+	return store.Session{}, errors.New("unused")
 }
-func (*failingSessions) GetDelegatedSession(context.Context, []byte) (store.DelegatedSession, error) {
-	return store.DelegatedSession{}, store.ErrNotFound
+func (*failingSessions) GetDelegatedSession(context.Context, []byte) (store.Session, error) {
+	return store.Session{}, store.ErrNotFound
 }
-func (*failingSessions) TouchDelegatedSession(context.Context, int64, time.Time) error { return nil }
-func (*failingSessions) SetDelegatedSessionExpiry(context.Context, int64, time.Time) error {
-	return nil
+func (*failingSessions) TouchSession(context.Context, int64, time.Time) error { return nil }
+func (*failingSessions) RenewDelegatedSession(context.Context, int64, store.Session, time.Time) (store.Session, error) {
+	return store.Session{}, errors.New("unused")
 }
-func (*failingSessions) RevokeDelegatedSession(context.Context, int64, time.Time) error { return nil }
-func (*failingSessions) RevokeDelegatedSessionsByIssuer(context.Context, int64, string, time.Time) (int64, error) {
-	return 0, nil
-}
-func (*failingSessions) RevokeDelegatedSessionsForAccount(context.Context, int64, time.Time) (int64, error) {
+func (f *failingSessions) RevokeSessions(_ context.Context, _ store.SessionFilter, reason string, _ bool, _ time.Time) (int64, error) {
+	f.reason = reason
 	return 0, errors.New("pg: connection reset")
 }
 func (*failingSessions) DelegatedSignInLive(context.Context, int64, string, time.Time, time.Time) (bool, error) {
@@ -85,12 +83,13 @@ func TestSuspendEvictsBasicCredentialsEvenWhenDelegatedRevokeFails(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sessions := &failingSessions{}
 	srv, err := jmaphttp.New(jmaphttp.Config{Delegated: &jmaphttp.DelegatedConfig{
 		Issuers: []jmaphttp.DelegatedIssuer{{
 			Host: "mail.example.test", Issuer: "https://id.example.test",
 			JWKSURL: "https://id.example.test/jwks", Domains: []string{"example.com"},
 		}},
-		Sessions: &failingSessions{},
+		Sessions: sessions,
 	}}, auth)
 	if err != nil {
 		t.Fatal(err)
@@ -113,8 +112,11 @@ func TestSuspendEvictsBasicCredentialsEvenWhenDelegatedRevokeFails(t *testing.T)
 	p := &atomic.Pointer[jmaphttp.Server]{}
 	p.Store(srv)
 	r := serverRevoker{server: p, auth: auth, store: dir}
-	if err := r.RevokeAccount(context.Background(), acct.ID); err == nil {
+	if err := r.RevokeAccount(context.Background(), acct.ID, session.ReasonAccountSuspended); err == nil {
 		t.Fatal("the delegated revoke failure was swallowed; the caller must see it to log and retry")
+	}
+	if sessions.reason != session.ReasonAccountSuspended {
+		t.Errorf("the sessions were ended because of %q, not of what the caller said", sessions.reason)
 	}
 
 	// The credential cache was evicted regardless: the next login has to go
@@ -166,7 +168,7 @@ func TestRevokeAccountEndsOpenEventStreams(t *testing.T) {
 	}()
 	p := &atomic.Pointer[jmaphttp.Server]{}
 	p.Store(srv)
-	if err := (serverRevoker{server: p, auth: auth, store: dir}).RevokeAccount(context.Background(), acct.ID); err != nil {
+	if err := (serverRevoker{server: p, auth: auth, store: dir}).RevokeAccount(context.Background(), acct.ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -188,3 +190,75 @@ type constantStates struct{}
 func (constantStates) MailboxState(context.Context, int64) (string, error) { return "s", nil }
 func (constantStates) EmailState(context.Context, int64) (string, error)   { return "s", nil }
 func (constantStates) ThreadState(context.Context, int64) (string, error)  { return "s", nil }
+
+// M-4: suspending ends the phones' sessions too, on an installation that never
+// configured a portal, and deleting tells them to erase the mail.
+func TestSuspendRevokesDeviceSessions(t *testing.T) {
+	t.Parallel()
+	acct := store.Account{ID: 7, Email: revokeTestEmail, State: store.AccountActive}
+	dir := oneAccountDirectory{acct: acct}
+	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{Validator: &countingValidator{}, Directory: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &recordingSessions{}
+	srv, err := jmaphttp.New(jmaphttp.Config{Sessions: sessions}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &atomic.Pointer[jmaphttp.Server]{}
+	p.Store(srv)
+	r := serverRevoker{server: p, auth: auth, store: dir}
+	for reason, wipe := range map[string]bool{
+		session.ReasonAccountSuspended:  false,
+		session.ReasonCredentialRevoked: false,
+		session.ReasonAccountDeleted:    true,
+	} {
+		*sessions = recordingSessions{}
+		if err := r.RevokeAccount(context.Background(), acct.ID, reason); err != nil {
+			t.Fatal(err)
+		}
+		// The account and nothing narrower: no kind, no issuer.
+		if want := (recordingSessions{store.SessionFilter{AccountID: acct.ID}, reason, wipe}); *sessions != want {
+			t.Errorf("%s revoked %+v, want %+v", reason, *sessions, want)
+		}
+	}
+}
+
+// Becoming read-only ends what it always ended, the portals' sessions and the
+// cached passwords, and leaves the phones alone.
+func TestReadOnlyKeepsDeviceSessions(t *testing.T) {
+	t.Parallel()
+	acct := store.Account{ID: 7, Email: revokeTestEmail, State: store.AccountActive}
+	dir := oneAccountDirectory{acct: acct}
+	v := &countingValidator{}
+	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{Validator: v, Directory: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &recordingSessions{}
+	srv, err := jmaphttp.New(jmaphttp.Config{Sessions: sessions}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func() {
+		r := httptest.NewRequest(http.MethodGet, jmaphttp.PathWellKnown, nil)
+		r.SetBasicAuth(revokeTestEmail, revokeTestPassword)
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), r)
+	}
+	login()
+	p := &atomic.Pointer[jmaphttp.Server]{}
+	p.Store(srv)
+	r := serverRevoker{server: p, auth: auth, store: dir}
+	if err := r.RevokeWebSessions(context.Background(), acct.ID, session.ReasonAdminRevoked); err != nil {
+		t.Fatal(err)
+	}
+	want := recordingSessions{store.SessionFilter{AccountID: acct.ID, Kind: session.KindDelegated}, session.ReasonAdminRevoked, false}
+	if *sessions != want {
+		t.Errorf("revoked %+v, want %+v", *sessions, want)
+	}
+	login()
+	if got := v.calls.Load(); got != 2 {
+		t.Errorf("%d upstream validations, want 2: the cached password outlived the change", got)
+	}
+}

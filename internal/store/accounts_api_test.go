@@ -408,7 +408,7 @@ func TestExportLifecycle(t *testing.T) {
 
 	// The account goes away; the export row stays (ON DELETE SET NULL) so the
 	// signed URL can answer 410 rather than 404.
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatalf("DeleteAccount: %v", err)
 	}
 	if err := s.PurgeExport(ctx, id, now); err != nil {

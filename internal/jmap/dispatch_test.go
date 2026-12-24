@@ -267,3 +267,30 @@ func TestRegisterPanicsOnMisuse(t *testing.T) {
 		}()
 	}
 }
+
+// A gate decides what one caller may use; what it refuses looks, as far as
+// "using" goes, like what the server does not have.
+func TestGateRefusesCapabilitiesAndMethods(t *testing.T) {
+	ran := 0
+	e := testEngine(t, func(r *Registry) {
+		r.Register("Two/get", CapMail, func(context.Context, json.RawMessage) (any, *MethodError) {
+			ran++
+			return map[string]any{}, nil
+		})
+	})
+	body := `{"using":["` + CapCore + `","` + CapMail + `"],"methodCalls":[["Two/get",{},"c1"],["Core/echo",{},"c2"]]}`
+
+	e.SetGate(func(_ context.Context, _, method string) bool { return method != "Two/get" })
+	resp := process(t, e, body)
+	if got := errType(t, resp.MethodResponses[0]); got != string(CodeForbidden) || ran != 0 {
+		t.Errorf("a refused method: %q, ran %d times", got, ran)
+	}
+	if resp.MethodResponses[1].Name != "Core/echo" {
+		t.Error("the call after a refused one was not processed")
+	}
+
+	e.SetGate(func(_ context.Context, capability, _ string) bool { return capability != CapMail })
+	if _, rerr := e.Process(context.Background(), []byte(body), "s"); rerr == nil || rerr.Type != ProblemUnknownCapability {
+		t.Errorf("a refused capability: %v, want unknownCapability", rerr)
+	}
+}

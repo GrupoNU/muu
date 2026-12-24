@@ -101,8 +101,10 @@
 		X-Content-Type-Options "nosniff"
 
 		# Do not leak the mailbox URL (which can carry ids) to third-party hosts
-		# that a message's remote content might reference.
-		Referrer-Policy "strict-origin-when-cross-origin"
+		# that a message's remote content might reference. A default (`?`) for
+		# the reason above: the sign-in page for apps sets a stricter one,
+		# because its URL carries the person's address.
+		?Referrer-Policy "strict-origin-when-cross-origin"
 
 		# Deny device access the webmail does not use.
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
@@ -133,7 +135,11 @@
 	#       muud, which answers 404. Without these entries Caddy would treat
 	#       the paths as static files and answer 405, which is louder than the
 	#       contract's indistinguishable 404.
-	@jmap path /jmap* /.well-known/jmap* /session* /raw/* /upload/* /eventsource* /branding* /admin/* /auth/delegated/*
+	#   /oauth/*, /.well-known/oauth-*
+	#       the sign-in for native apps: metadata, registration and the page
+	#       where a person types their password. All muud's; none is a PWA
+	#       route.
+	@jmap path /jmap* /.well-known/jmap* /session* /raw/* /upload/* /eventsource* /branding* /admin/* /auth/delegated/* /oauth/* /.well-known/oauth-*
 	handle @jmap {
 		reverse_proxy {$MUU_UPSTREAM:muud:8620} {
 			# SSE (/jmap/eventsource) is a long-lived stream that must not be
@@ -232,6 +238,12 @@
 	#                    (security audit 2026-12-15, AUTH-5)
 	#   token            the forwarding-verification token
 	# `exp` stays visible on purpose: it is not secret and it dates the link.
+	#
+	# Of the sign-in for apps, what names a person goes too: login_hint (their
+	# address) and device_name ("Ana's phone"). Its answer is worse than any of
+	# them: the Location of the redirect carries the authorization code, so that
+	# header is never logged, for any route. Nor is the DPoP proof, spelled here
+	# as Go spells header names.
 	# A new capability in a query string must be added here in the same change
 	# (internal/jmaphttp/caddy_log_test.go enforces it).
 	log {
@@ -244,7 +256,11 @@
 					replace t REDACTED
 					replace sig REDACTED
 					replace token REDACTED
+					replace login_hint REDACTED
+					replace device_name REDACTED
 				}
+				request>headers>Dpop delete
+				resp_headers>Location delete
 			}
 		}
 	}

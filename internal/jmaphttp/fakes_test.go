@@ -175,6 +175,7 @@ func newTestAuth(v *fakeValidator, d *fakeDirectory, clock *fakeClock, mutate fu
 		GlobalFailureWindow: 10 * time.Minute,
 		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 		now:                 clock.Now,
+		sleep:               func(time.Duration) {},
 	}
 	if mutate != nil {
 		mutate(&cfg)

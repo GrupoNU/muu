@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<title>{{if .Code}}{{.Message.What}} · {{else}}{{.Text.Title}} · {{end}}{{.Brand.Name}}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="robots" content="noindex">
+<meta name="format-detection" content="telephone=no">
+<link rel="stylesheet" href="/oauth/signin.css?v={{.Brand.CSS}}">
+<link rel="icon" href="/branding/icons/favicon-32.png">
+</head>
+<body>
+<div class="card">
+<header class="hero">
+{{- if .Brand.Logo}}
+<span class="logo{{with .Brand.Plate}} plate-{{.}}{{end}}{{if .Brand.Wide}} wide{{end}}"><img src="{{.Brand.Logo}}" alt=""></span>
+{{- else if .Brand.Default}}
+<svg class="cow" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M15 4V14A5 5 0 0 1 10 19V14A8.5 8.5 0 0 1 1 10A8.5 8.5 0 0 1 10 6V4ZM17 4V14A5 5 0 0 0 22 19V14A8.5 8.5 0 0 0 31 10A8.5 8.5 0 0 0 22 6V4Z"/><path fill="#EC6A88" d="M12 20H20A4 4 0 0 1 24 24V24A4 4 0 0 1 20 28H12A4 4 0 0 1 8 24V24A4 4 0 0 1 12 20Z"/><path fill="#111418" d="M12 23H14V25H12ZM18 23H20V25H18Z"/></svg>
+{{- end}}
+<span class="name{{if .Brand.Wide}} hidden{{end}}">{{.Brand.Name}}</span>
+</header>
+<main{{if .Code}} data-code="{{.Code}}"{{end}}>
+{{- if .Form}}
+<h1 class="greeting">{{.Text.Greeting}}</h1>
+<p class="where">{{.Text.Before}}
+{{- if .Named}}{{.Text.Open}}<bdi>{{.Device}}</bdi>{{.Text.Close}}{{else}}{{.Device}}{{end}}
+{{- .Text.With}}{{if .Expected}}{{.Text.AsMuu}}.
+{{- else}}<strong>{{.Text.Unknown}}</strong>{{.Text.Claims}}{{.Text.Open}}<bdi>{{.App}}</bdi>{{.Text.Close}}.{{end}} {{.Text.NotYou}}</p>
+{{- if not .Expected}}
+<p class="caution"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 2.5 20h19Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4M12 17v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>{{.Text.Caution}}</span></p>
+{{- end}}
+<form method="post" action="/oauth/authorize">
+<input type="hidden" name="txn" value="{{.Txn}}">
+<div class="field">
+<label for="username">{{.Text.Address}}</label>
+<input id="username" name="username" type="email" value="{{.Address}}" autocomplete="username" autocapitalize="none" spellcheck="false" required{{if .Code}} aria-describedby="problem"{{end}}{{if eq .Code "invalid_credentials"}} aria-invalid="true"{{end}}>
+</div>
+<div class="field{{if eq .Code "invalid_credentials"}} wrong{{end}}">
+<label for="password">{{.Text.Password}}</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required{{if .Code}} autofocus aria-describedby="problem"{{end}}{{if eq .Code "invalid_credentials"}} aria-invalid="true"{{end}}>
+</div>
+{{- if .Code}}
+<p class="problem" id="problem" role="alert"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v6M12 16v1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span><strong>{{.Message.What}}</strong> {{.Message.Then}}</span></p>
+{{- end}}
+<button type="submit">{{.Text.Submit}}</button>
+</form>
+<details>
+<summary>{{.Text.Help}}</summary>
+<p>{{.Text.HelpText}}</p>
+{{- with .Brand.Support}}
+<p><a href="{{.}}" rel="noreferrer">{{$.Text.Support}}</a></p>
+{{- end}}
+</details>
+{{- else}}
+<h1>{{.Message.What}}</h1>
+<p class="then">{{.Message.Then}}</p>
+{{- with .Owner}}
+<p><a href="https://{{.}}/" rel="noreferrer">{{$.Text.GoTo}}{{.}}</a></p>
+{{- end}}
+{{- with .Return}}
+<p class="return"><a class="button" href="{{.}}">{{$.Text.Return}}</a></p>
+{{- end}}
+{{- if .Brand.Support}}{{if ne .Code "done"}}
+<p class="support"><a href="{{.Brand.Support}}" rel="noreferrer">{{.Text.Support}}</a></p>
+{{- end}}{{end}}
+{{- end}}
+</main>
+<footer>{{.Text.PoweredBy}}</footer>
+</div>
+</body>
+</html>

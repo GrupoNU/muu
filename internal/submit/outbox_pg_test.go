@@ -69,7 +69,7 @@ func pgAccount(t *testing.T, s *store.Store) store.Account {
 		t.Fatalf("CreateAccount: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := s.DeleteAccount(context.Background(), acct.ID); err != nil {
+		if err := s.DeleteAccount(context.Background(), acct.ID, time.Now()); err != nil {
 			t.Logf("cleanup: deleting account %d: %v", acct.ID, err)
 		}
 	})

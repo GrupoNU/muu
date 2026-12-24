@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
     "/.well-known/jmap",
     "/jmap",
     "/branding",
+    "/oauth/",
+    "/.well-known/oauth-",
   ];
 
   const proxy = Object.fromEntries(

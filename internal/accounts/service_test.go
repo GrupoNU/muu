@@ -14,6 +14,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/mailcow"
 	"github.com/GrupoNU/muu/internal/provision"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -224,7 +225,7 @@ func (s *fakeStore) GetAccountByEmail(_ context.Context, email string) (store.Ac
 	return a, nil
 }
 
-func (s *fakeStore) DeleteAccount(_ context.Context, id int64) error {
+func (s *fakeStore) DeleteAccount(_ context.Context, id int64, _ time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for email, a := range s.accounts {
@@ -413,13 +414,24 @@ func (p *fakeProvisioner) Reissue(_ context.Context, email string, opts provisio
 type fakeRevoker struct {
 	mu      sync.Mutex
 	revoked []int64
-	err     error
+	reasons []string
+	// web are the calls that spared the phones.
+	web []int64
+	err error
 }
 
-func (r *fakeRevoker) RevokeAccount(_ context.Context, id int64) error {
+func (r *fakeRevoker) RevokeAccount(_ context.Context, id int64, reason string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.reasons = append(r.reasons, reason)
 	r.revoked = append(r.revoked, id)
+	return r.err
+}
+
+func (r *fakeRevoker) RevokeWebSessions(_ context.Context, id int64, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.web = append(r.web, id)
 	return r.err
 }
 
@@ -881,11 +893,15 @@ func TestM1e_ReadOnlyReissuesTheCredentialWithoutSMTP(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	addr := "retained@" + testDomain
-	h.existing(addr)
+	a := h.existing(addr)
 
 	acct, err := h.svc.ReadOnly(ctx, testCall(), addr)
 	if err != nil {
 		t.Fatalf("ReadOnly: %v", err)
+	}
+	// The person goes on reading: the phones stay signed in.
+	if all := h.revoker.seen(); len(all) != 0 || !slices.Equal(h.revoker.web, []int64{a.ID}) {
+		t.Errorf("every session of %v and the web ones of %v were ended, want only the web ones of %d", all, h.revoker.web, a.ID)
 	}
 	if !acct.ReadOnly || acct.State != StateReadOnly {
 		t.Errorf("state = %q readOnly = %t, want readonly/true", acct.State, acct.ReadOnly)
@@ -958,6 +974,9 @@ func TestM1f_SuspendRevokesEverySession(t *testing.T) {
 	if got := h.revoker.seen(); len(got) != 1 || got[0] != a.ID {
 		t.Errorf("revoked = %v, want exactly [%d]", got, a.ID)
 	}
+	if !slices.Equal(h.revoker.reasons, []string{session.ReasonAccountSuspended}) {
+		t.Errorf("reasons = %v", h.revoker.reasons)
+	}
 	// §2.3: the sync worker stops, which the resource reports as paused.
 	if acct.Sync.State != SyncPaused {
 		t.Errorf("sync.state = %q, want paused", acct.Sync.State)
@@ -1023,6 +1042,9 @@ func TestM1g_DeleteRevokesPurgesAndThenIsNotFound(t *testing.T) {
 	// whatever reconnected in between.
 	if got := h.revoker.seen(); !slices.Equal(got, []int64{a.ID, a.ID}) {
 		t.Errorf("revoked = %v, want [%d %d]", got, a.ID, a.ID)
+	}
+	if !slices.Equal(h.revoker.reasons, []string{session.ReasonAccountDeleted, session.ReasonAccountDeleted}) {
+		t.Errorf("reasons = %v", h.revoker.reasons)
 	}
 	h.mailcow.mu.Lock()
 	_, stillThere := h.mailcow.mailboxes[addr]

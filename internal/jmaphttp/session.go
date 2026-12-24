@@ -10,6 +10,7 @@ import (
 	"github.com/GrupoNU/muu/internal/branding"
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/jmap/mail"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/version"
 )
 
@@ -30,7 +31,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	// §2: "it is RECOMMENDED to disable HTTP caching altogether" for the
 	// session — clients refetch only on a sessionState change.
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	writeJSON(w, http.StatusOK, s.sessionObject(s.baseURL(r), id))
+	writeJSON(w, http.StatusOK, s.sessionObject(s.sessionBase(r, id), id))
 }
 
 // sessionObject builds the RFC 8620 §2 Session object for one authenticated
@@ -143,6 +144,16 @@ func (s *Server) sessionObject(base string, id *Identity) map[string]any {
 		capabilities[jmap.CapFilters] = filtersCapability()
 		accountCapabilities[jmap.CapFilters] = map[string]any{}
 		primaryAccounts[jmap.CapFilters] = id.AccountID
+	}
+
+	// Only what this caller may use, by the same rule the engine applies to
+	// "using": advertised == accepted, per caller.
+	for _, set := range []map[string]any{capabilities, accountCapabilities, primaryAccounts} {
+		for uri := range set {
+			if !id.HasScope(capabilityScopes[uri]) {
+				delete(set, uri)
+			}
+		}
 	}
 
 	return map[string]any{
@@ -502,27 +513,48 @@ func (s *Server) baseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
+// sessionBase is where the caller's URLs lead. A device session only works on
+// the host it was created on, which is where this request arrived
+// (authenticateDevice): its URLs name that host, whatever the configured one, and
+// a scheme no header chose (docs/specs/L2-device-sessions.md §5.2).
+func (s *Server) sessionBase(r *http.Request, id *Identity) string {
+	if id.Session != nil && id.Session.Kind == session.KindDevice {
+		if issuer := s.oauth.issuer(r); issuer != "" {
+			return issuer
+		}
+	}
+	return s.baseURL(r)
+}
+
 // sessionState computes the caller's session "state" string for API
 // responses (Response.sessionState, §3.4 — "the current value of the 'state'
 // string on the Session object").
 func (s *Server) sessionState(r *http.Request, id *Identity) string {
-	return s.sessionState0(s.baseURL(r), id)
+	return s.sessionState0(s.sessionBase(r, id), id)
 }
 
 // sessionState0 fingerprints everything the Session object is built from, so
 // the string changes exactly when the object would (§2: "If the value of any
 // other property on the Session object changes, this string will change"):
 // the account row (email/state/updatedAt), the URLs' base, the advertised
-// limits, and the server build (a deploy may change capabilities).
+// limits, the capabilities this caller may use, and the server build (a deploy
+// may change capabilities).
 func (s *Server) sessionState0(base string, id *Identity) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%d\x00%+v\x00%s",
+	var usable []string
+	for _, uri := range supportedCapabilities(&s.cfg) {
+		if id.HasScope(capabilityScopes[uri]) {
+			usable = append(usable, uri)
+		}
+	}
+	_, _ = fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%d\x00%+v\x00%s\x00%s",
 		base,
 		id.Account.ID,
 		id.Account.Email,
 		id.Account.State,
 		id.Account.UpdatedAt.UTC().UnixNano(),
 		s.cfg.Limits,
+		usable,
 		version.Get().Version,
 	)
 	return hex.EncodeToString(h.Sum(nil))[:16]

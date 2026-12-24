@@ -35,9 +35,11 @@ interface URL {
 }
 declare const URL: new (url: string, base?: string) => URL;
 
-/** Opaque: the package passes signals along and never reads one. */
+/** Passed along, and listened to only while waiting (src/api/patience.ts). */
 interface AbortSignal {
   readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void): void;
+  removeEventListener(type: "abort", listener: () => void): void;
 }
 
 /** Opaque: the package hands a downloaded blob to its caller untouched. */
@@ -52,11 +54,14 @@ interface RequestInit {
   readonly body?: string;
   readonly signal?: AbortSignal | null;
   readonly credentials?: "omit";
+  readonly redirect?: "manual";
 }
 
 interface Response {
   readonly ok: boolean;
   readonly status: number;
+  /** Where the answer came from; "" when the runtime does not say. */
+  readonly url: string;
   readonly headers: { get(name: string): string | null };
   json(): Promise<unknown>;
   blob(): Promise<Blob>;
