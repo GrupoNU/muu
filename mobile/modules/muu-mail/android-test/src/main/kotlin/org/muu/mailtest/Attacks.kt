@@ -396,7 +396,8 @@ class Attacks : Activity() {
     val images = MailImages(folder, "")
     val many = File(folder, "many").apply { writeBytes(png(4000, 4000)) }
     for (index in 0..3) images.put(index, many.name)
-    images.put(4, file(png(9000, 9000)).name)
+    // Less than what a whole message may have: it is this limit that stops it.
+    images.put(4, file(png(5500, 5500)).name)
     images.put(5, file(red()).name)
     check("an image too large to draw is not handed over", !handed(images, 4))
     check("nor the fourth of sixteen million", handed(images, 0) && handed(images, 1) && handed(images, 2) && !handed(images, 3))
