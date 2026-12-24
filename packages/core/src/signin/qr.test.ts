@@ -27,6 +27,7 @@ const rows = (m: QrMatrix): string => m.map((r) => r.map((v) => (v ? "1" : "0"))
 
 describe("a QR code", () => {
   it("is the one another program makes", () => {
+    expect(MADE_ELSEWHERE.map(([, , version]) => version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     for (const [length, mask, version, hash] of MADE_ELSEWHERE) {
       const code = encodeQr(TEXT.slice(0, length), mask);
       expect(code).toHaveLength(version * 4 + 17);

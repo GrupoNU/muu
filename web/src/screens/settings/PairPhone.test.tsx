@@ -15,6 +15,9 @@ class FakeServer {
   refusal: { status: number; code: string } | undefined;
   expiresIn = 120;
   made = 0;
+  asMuu = true;
+  clientName = "Muu";
+  host = "mail.example.test";
 
   readonly client = new PairingClient((method, path, body) => {
     this.asked.push(`${method} ${path}${body === undefined ? "" : ` ${body}`}`);
@@ -24,7 +27,7 @@ class FakeServer {
       this.state = "waiting";
       return answer(201, {
         id: `pr_${String(this.made)}`,
-        qr: `https://mail.example.test/pair#v=1&c=secret-${String(this.made)}`,
+        qr: `https://${this.host}/pair#v=1&c=secret-${String(this.made)}`,
         expiresIn: this.expiresIn,
       });
     }
@@ -34,7 +37,7 @@ class FakeServer {
       else if (this.problem !== undefined) problem = this.problem;
       else this.state = "approved";
     }
-    return answer(200, { state: this.state, expiresIn: 90, deviceName: "Pixel de Ana", clientName: "Muu", problem });
+    return answer(200, { state: this.state, expiresIn: 90, deviceName: "Pixel de Ana", clientName: this.clientName, asMuu: this.asMuu, problem });
   });
 }
 
@@ -79,6 +82,35 @@ describe("adding a phone", () => {
     ]);
     await user.click(screen.getByRole("button", { name: "Cerrar" }));
     expect(onClose).toHaveBeenCalledWith(true);
+  });
+
+  it("says which app asks, with the caution of the sign-in page", async () => {
+    const server = new FakeServer();
+    const { unmount } = show(server);
+    await screen.findByRole("img");
+    server.state = "claimed";
+    await screen.findByRole("textbox");
+    expect(document.body).toHaveTextContent("Con una app que se presenta como Muu.");
+    expect(document.body).not.toHaveTextContent("confiás en ella");
+    unmount();
+
+    const other = new FakeServer();
+    other.asMuu = false;
+    other.clientName = "Correo <b>Rápido</b>";
+    show(other);
+    await screen.findByRole("img");
+    other.state = "claimed";
+    await screen.findByRole("textbox");
+    expect(document.body).toHaveTextContent("Con una app que este correo no conoce, que dice llamarse «Correo <b>Rápido</b>».");
+    expect(document.body).toHaveTextContent(/solo si la instalaste vos y confiás en ella/);
+  });
+
+  it("says so when the code does not fit in a drawing", async () => {
+    const server = new FakeServer();
+    server.host = `${"long-name.".repeat(20)}example.test`;
+    show(server);
+    expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo dibujar el código");
+    expect(screen.getByRole("button", { name: "Cancelar" })).toBeInTheDocument();
   });
 
   it("ends with a wrong number, and makes another code", async () => {

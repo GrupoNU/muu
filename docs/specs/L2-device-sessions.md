@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.11, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5, S6 y S9 (registro de cambios al final).
+> **Estado:** v2.12, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5, S6 y S9 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -1410,7 +1410,17 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | Alcances | Los que la app registró. No hay pantalla que los pida, y son los mismos para todos | §5.17 |
 | `canPair` | En `GET /oauth/sessions`: la web muestra "Agregar un teléfono" solo donde se puede | §5.15 |
 | El dibujo del QR | Propio, en `packages/core`: lo que dibuja un secreto no viene de afuera. La prueba lo compara con códigos hechos por otro programa | — |
-| Queda | `/pair` abierto con la cámara del teléfono cae en el webmail, sin explicar que se escanea desde la app | M5 |
+
+### De la v2.11 a la v2.12 (auditoría de S9)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| M-1 · Qué app pide entrar | El paso del número lo dice con las frases y el cuidado de la página de ingreso: "una app que se presenta como Muu", o "una app que este correo no conoce, que dice llamarse «X»" y la advertencia. La regla es una sola en el servidor (`asMuu`) | §5.5, §5.17 |
+| b-1 · `/pair` abierto en un navegador | Una página que dice que se escanea desde la app. Saca el código de la dirección antes de dibujar nada, no lo lee ni lo manda, y no muestra el formulario de ingreso | §5.17 |
+| b-2 · Host que no entra en el QR | Un mensaje: entrar en el teléfono con la contraseña | §5.17 |
+| b-3 · Un caso por tamaño | Ya estaba: las versiones 1 a 10, cada una con otra máscara; ahora la prueba lo exige | — |
+| b-4 · Lector de QR ajeno | Un lector que no es la app puede mandar lo leído a su servidor. Quien lo reciba puede reclamar el código, y con eso **anula** el emparejamiento; no gana acceso, porque la persona escribe el número de su propio teléfono | §5.17 |
+| b-5 · El cuarto dispositivo de la hora | No espera si es de una app o un sistema del que nunca se avisó a esa casilla. Como esos nombres los pone el dispositivo, hay un techo de diez mensajes por hora | §5.16 |
 
 ### Construir S7
 

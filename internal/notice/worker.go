@@ -27,7 +27,12 @@ const (
 	// waits for the hour to pass and goes in one: whoever has the password can sign
 	// in again and again, and must not be able to fill the mailbox, or bury the
 	// first message.
+	//
+	// Except a device of an app or a platform the owner was never told of: that is
+	// the one that is not theirs, more likely than not, and it does not wait. The
+	// names are what a device says, so whoever changes them each time gets atMost.
 	atOnce   = 3
+	atMost   = 10
 	groupFor = time.Hour
 
 	firstRetry = time.Minute
@@ -176,7 +181,8 @@ func (w *Worker) write(ctx context.Context, accountID int64, owed []store.Device
 	if r, ok := w.retries[accountID]; ok && now.Before(r.at) {
 		return
 	}
-	if len(w.written[accountID]) >= atOnce {
+	if n := len(w.written[accountID]); n >= atMost ||
+		(n >= atOnce && !slices.ContainsFunc(owed, func(n store.DeviceNotice) bool { return n.NewKind })) {
 		return
 	}
 	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)

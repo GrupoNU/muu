@@ -40,6 +40,17 @@
   text-align: center;
 }
 
+.caution {
+  margin: 0;
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-strong);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
 .error {
   margin: 0;
   font-size: var(--text-sm);

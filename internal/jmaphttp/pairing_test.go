@@ -193,6 +193,35 @@ func TestPairedSessionIsTheClaimers(t *testing.T) {
 	}
 }
 
+// Audit of S9, M-1: the person is told which app asks, as on the sign-in page.
+func TestPairingSaysWhichApp(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		register map[string]any
+		asMuu    bool
+	}{
+		"Muu's":                                  {map[string]any{"client_name": "Muu", "redirect_uris": []string{"com.example.muu:/oauth"}}, true},
+		"another's":                              {map[string]any{"client_name": "Correo", "redirect_uris": []string{"com.example.other:/oauth"}}, false},
+		"one at Muu's address with another name": {map[string]any{"client_name": "Correo", "redirect_uris": []string{"com.example.muu:/oauth"}}, false},
+	} {
+		fx, _ := newPairingFixture(t, byPassword)
+		a := fx.app(t)
+		w := fx.register(tc.register)
+		var client struct {
+			ID string `json:"client_id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &client); err != nil || client.ID == "" {
+			t.Fatalf("%s: %s", name, w.Body)
+		}
+		a.clientID = client.ID
+		p := fx.newPairing(t)
+		a.scan(p.QR)
+		if got := fx.pairing(t, p.ID); got.AsMuu != tc.asMuu || got.ClientName != tc.register["client_name"] {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
 func TestWrongNumberEndsThePairing(t *testing.T) {
 	t.Parallel()
 	fx, audit := newPairingFixture(t, byPassword)

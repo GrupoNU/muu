@@ -205,6 +205,18 @@ export function PairPhone({ client, onClose, pollEvery = 2000 }: PairPhoneProps)
           />
         </form>
         <p className={styles.warning}>
+          {t("pair.with")}
+          {pairing?.introducesItselfAsMuu === true ? (
+            t("pair.asMuu")
+          ) : (
+            <>
+              <strong>{t("pair.unknownApp")}</strong>
+              {format("pair.claims", pairing?.clientName ?? "")}
+            </>
+          )}
+        </p>
+        {pairing?.introducesItselfAsMuu !== true && <p className={styles.caution}>{t("pair.caution")}</p>}
+        <p className={styles.warning}>
           <strong>{t("pair.ownPhone")}</strong> {t("pair.neverDictated")}
         </p>
         {pairing?.problem !== undefined && (
@@ -227,7 +239,22 @@ export function PairPhone({ client, onClose, pollEvery = 2000 }: PairPhoneProps)
 
 /** Dark on light whatever the theme: cameras read it so. */
 function Code({ text, label }: { readonly text: string; readonly label: string }): React.JSX.Element {
-  const { size, d } = useMemo(() => qrPath(encodeQr(text)), [text]);
+  const { t } = useTranslation();
+  const drawing = useMemo(() => {
+    try {
+      return qrPath(encodeQr(text));
+    } catch {
+      return undefined; // the name of the host is too long for it
+    }
+  }, [text]);
+  if (drawing === undefined) {
+    return (
+      <p className={styles.error} role="alert">
+        {t("pair.cannotDraw")}
+      </p>
+    );
+  }
+  const { size, d } = drawing;
   return (
     <svg
       className={styles.code}

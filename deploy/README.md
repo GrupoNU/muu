@@ -1429,7 +1429,8 @@ and without the Mailcow key (section 4.3) nobody can have another phone erased. 
 a new phone signs in, Muu puts a message in the Inbox about it
 (`MUU_NEW_DEVICE_NOTICE=0` turns that off). It is not sent, so it says nothing to a
 spam filter and works in a read-only mailbox. After three in an hour, the rest of
-that hour's go in one. A message that cannot be written, **as in a full mailbox**, is
+that hour's go in one, except a device of an app or a system the person was never told
+of, which does not wait. A message that cannot be written, **as in a full mailbox**, is
 tried again for three days and then given up, with an error in the log and the alert
 `MuuNewDeviceNoticeFailed`: tell the person yourself.
 
@@ -1939,8 +1940,10 @@ curl -sI https://webmail.example.com/mail/inbox | grep -i content-security
 
 **Requests that other sites have a browser send.** Whatever changes something in a
 mailbox or a brand is refused (403) when the browser says that a page of another
-site sent it. Pages of the origins in `MUU_JMAP_CORS_ORIGINS` are let through; mail
-clients say nothing of the sort and are not affected. muud compares the page's origin
+site sent it. Native mail clients say nothing of the sort and are not affected. **A web
+client that is served from another origin, or an app that is a page in an embedded
+browser, has to be listed in `MUU_JMAP_CORS_ORIGINS`** by its exact origin; without it,
+it can read and cannot change anything. muud compares the page's origin
 with the `Host` of the request: **a reverse proxy of your own in front must pass
 `Host` as it came**, or the webmail itself is refused.
 

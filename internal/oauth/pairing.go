@@ -64,8 +64,10 @@ const (
 
 // Claim is a phone that read a code.
 type Claim struct {
-	ClientHash     []byte
-	ClientName     string
+	ClientHash []byte
+	ClientName string
+	// OwnScheme is that it answers at the address of Muu's own app (Clients.OwnScheme).
+	OwnScheme      bool
 	Scopes         []string
 	CodeChallenge  string
 	DPoPThumbprint string
@@ -301,7 +303,7 @@ func ParseClaim(body []byte, clients *Clients) (PairingClaim, error) {
 		return PairingClaim{}, err
 	}
 	return PairingClaim{Code: in.Code, Claim: Claim{
-		ClientHash: hash, ClientName: client.Name, Scopes: slices.Clone(client.Scopes), CodeChallenge: in.Challenge,
+		ClientHash: hash, ClientName: client.Name, OwnScheme: clients.OwnScheme(client), Scopes: slices.Clone(client.Scopes), CodeChallenge: in.Challenge,
 		DeviceName: CleanName(in.Name), DevicePlatform: platform(in.Platform),
 	}}, nil
 }

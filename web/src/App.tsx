@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { JmapClient } from "@muu/core/api/jmap";
 import { AuthProvider, useAuth } from "./auth/AuthProvider";
@@ -8,9 +8,11 @@ import { PrefsProvider, usePrefs } from "./mail/PrefsProvider";
 import { prefsMigrationPatch, writePrefsMirrors } from "./mail/prefsMirrors";
 import { OfflineProvider } from "./offline/OfflineProvider";
 import { RouterProvider } from "./router/RouterProvider";
+import { takePairAddress } from "./router/pairAddress";
 import { DelegatedConfirmScreen } from "./screens/login/DelegatedConfirmScreen";
 import { DelegatedLinkScreen } from "./screens/login/DelegatedLinkScreen";
 import { LoginScreen } from "./screens/login/LoginScreen";
+import { PairScreen } from "./screens/login/PairScreen";
 import { MailScreen } from "./screens/mail/MailScreen";
 import { applyTheme, loadThemePreference, saveThemePreference } from "./theme/theme";
 import styles from "./App.module.css";
@@ -254,6 +256,17 @@ export function App(_props: AppProps = {}): React.JSX.Element {
  * tokens, auth needs neither but is consumed by the screens.
  */
 export function MuuApp(): React.JSX.Element {
+  // Decided once, before anything is drawn or asked: the address has a secret in it.
+  const [isPairAddress] = useState(() => takePairAddress());
+  if (isPairAddress) {
+    return (
+      <I18nProvider>
+        <BrandingProvider>
+          <PairScreen />
+        </BrandingProvider>
+      </I18nProvider>
+    );
+  }
   return (
     <I18nProvider>
       <BrandingProvider>

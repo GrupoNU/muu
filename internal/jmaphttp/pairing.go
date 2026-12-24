@@ -104,7 +104,10 @@ type pairingJSON struct {
 	ExpiresIn  int                `json:"expiresIn"`
 	DeviceName string             `json:"deviceName,omitempty"`
 	ClientName string             `json:"clientName,omitempty"`
-	Platform   string             `json:"platform,omitempty"`
+	// AsMuu is what the sign-in page says too: that the app introduces itself as Muu.
+	// Any other is one this mail service does not know, and the person is warned.
+	AsMuu    bool   `json:"asMuu,omitempty"`
+	Platform string `json:"platform,omitempty"`
 	// Problem is why a right number did not let the phone in. The pairing goes on,
 	// and the number can be sent again, while State says that it is claimed.
 	Problem string `json:"problem,omitempty"`
@@ -117,6 +120,7 @@ func (s *Server) writePairing(w http.ResponseWriter, p oauth.Pairing, problem st
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, pairingJSON{State: p.State, ExpiresIn: left, Problem: problem,
+		AsMuu:      introducesItselfAsMuu(p.Claim.OwnScheme, p.Claim.ClientName),
 		DeviceName: p.Claim.DeviceName, ClientName: p.Claim.ClientName, Platform: p.Claim.DevicePlatform})
 }
 

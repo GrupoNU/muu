@@ -28,7 +28,7 @@ describe("adding a phone", () => {
 
   it("follows it", async () => {
     const claimed = answering(200, '{"state":"claimed","expiresIn":97,"deviceName":"Pixel","clientName":"Muu"}');
-    const want = { state: "claimed", expiresIn: 97, deviceName: "Pixel", clientName: "Muu", problem: undefined };
+    const want = { state: "claimed", expiresIn: 97, deviceName: "Pixel", clientName: "Muu", introducesItselfAsMuu: false, problem: undefined };
     expect(await claimed.client.get("pr_a/x")).toEqual(want);
     expect(await claimed.client.approve("pr_a", "47")).toEqual(want);
     await claimed.client.cancel("pr_a");

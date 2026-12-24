@@ -284,7 +284,7 @@ func TestNewDeviceMailNoticeIsTransactional(t *testing.T) {
 	}
 	got := owed()
 	if len(got) != 1 || got[0] != (store.DeviceNotice{SessionID: sess.ID, PublicID: sess.PublicID, AccountID: acct.ID, Email: acct.Email,
-		Host: sess.Host, DeviceName: "Pixel", ClientName: "Cliente", CreatedAt: got[0].CreatedAt}) || !got[0].CreatedAt.Equal(now) {
+		Host: sess.Host, DeviceName: "Pixel", ClientName: "Cliente", CreatedAt: got[0].CreatedAt, NewKind: true}) || !got[0].CreatedAt.Equal(now) {
 		t.Fatalf("%+v", got)
 	}
 	for _, state := range []string{"sent", "failed"} {
@@ -295,6 +295,21 @@ func TestNewDeviceMailNoticeIsTransactional(t *testing.T) {
 	var state string
 	if err := s.Pool().QueryRow(ctx, `SELECT notice_state FROM sessions WHERE id = $1`, sess.ID).Scan(&state); err != nil || state != "sent" || len(owed()) != 0 {
 		t.Errorf("%q %v %+v", state, err, owed())
+	}
+	// The owner knows of that app on that platform now, and of no other.
+	for client, isNew := range map[string]bool{"Cliente": false, "Otra": true} {
+		g := grantFor(t, issuedCode(t, s, acct.ID, now, nil), now)
+		g.ClientName = client
+		next, err := s.ExchangeOAuthCode(ctx, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := owed(); len(got) != 1 || got[0].NewKind != isNew {
+			t.Errorf("%s: %+v", client, got)
+		}
+		if err := s.SettleDeviceNotice(ctx, next.ID, "skipped"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

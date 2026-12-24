@@ -23,6 +23,8 @@ export interface Pairing {
   /** What the app said about itself. Nobody checked it: show it as text. */
   readonly deviceName: string;
   readonly clientName: string;
+  /** It answers at the address of Muu's own app, and calls itself so. Any app could. */
+  readonly introducesItselfAsMuu: boolean;
   /**
    * Why the right number did not let the phone in. While the state is "claimed" the
    * same number can be sent again.
@@ -77,6 +79,7 @@ export class PairingClient {
       expiresIn: seconds(body.expiresIn),
       deviceName: text(body.deviceName),
       clientName: text(body.clientName),
+      introducesItselfAsMuu: body.asMuu === true,
       problem: text(body.problem) || undefined,
     };
   }
