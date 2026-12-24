@@ -276,7 +276,10 @@ describe("the preference", () => {
     await read({ html: "<p>x</p>" });
     await screen.unmount();
     await renderWith(store, <SettingsScreen />, undefined, files);
-    await press(/Mostrar imágenes/);
+    // The note under the settings does not say that this one cannot be changed.
+    expect(screen.getByText(/Por ahora solo se puede cambiar «Mostrar imágenes»/)).toBeTruthy();
+    expect(screen.queryByText(/Todavía no se pueden cambiar/)).toBeNull();
+    await press(/^Mostrar imágenes/);
     await fireEvent.press(screen.getByRole("radio", { name: "Preguntar antes" }));
     await waitFor(() => { expect(store.getState().mail[store.getState().active!]?.imagesPolicy).toBe("ask"); });
   });

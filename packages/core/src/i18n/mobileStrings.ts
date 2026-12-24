@@ -249,7 +249,7 @@ const en = {
   "phone.set.theme": "Theme",
   "phone.set.themeSystem": "Automatic",
   "phone.set.threads": "Group replies",
-  "phone.set.later": "These settings show how the app will be. They cannot be changed yet.",
+  "phone.set.later": "These settings show how the app will be. For now, only “Show images” can be changed.",
   "phone.set.onComputer": "Filters and the automatic reply are changed on the computer.",
 
   // --- the demonstration ---
@@ -501,7 +501,7 @@ const es: MobileStrings = {
   "phone.set.theme": "Tema",
   "phone.set.themeSystem": "Automático",
   "phone.set.threads": "Agrupar respuestas",
-  "phone.set.later": "Estos ajustes muestran cómo va a ser la app. Todavía no se pueden cambiar.",
+  "phone.set.later": "Estos ajustes muestran cómo va a ser la app. Por ahora solo se puede cambiar «Mostrar imágenes».",
   "phone.set.onComputer": "Los filtros y la respuesta automática se cambian desde la computadora.",
 
   "phone.demo": "Modo demostración",
