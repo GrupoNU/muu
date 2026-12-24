@@ -1,0 +1,487 @@
+import { ANA, EVA, rest, SendingBench, type Moment } from "../test/writing";
+import { accountKey } from "../state/accounts";
+
+const MINUTE = 60_000;
+const lost = (method: string, moment: Moment, times = 1) => {
+  let left = times;
+  return (methods: readonly string[], when: Moment): boolean => {
+    if (when !== moment || !methods.includes(method) || left === 0) return false;
+    left -= 1;
+    return true;
+  };
+};
+
+describe("sending", () => {
+  it("makes the message, submits it, and lets go of it only when it was accepted", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    expect(bench.writing.send(id)).toBeUndefined();
+    await rest();
+    expect(bench.writing.find(id)?.sending?.stage).toBe("submitted");
+    expect(bench.writing.getState().undoUntil[id]).toBe(bench.clock.now + 10_000);
+    expect(await bench.left(ANA)).toBe(1);
+    await bench.clock.pass(MINUTE);
+    expect(bench.writing.getState().event).toMatchObject({ kind: "sent", id });
+    expect(bench.writing.find(id)).toBeUndefined();
+    expect([...bench.disk.held.keys()]).toEqual([]);
+    expect(await bench.inside(ANA, "sent")).toHaveLength(1);
+    expect(await bench.inside(ANA, "drafts")).toHaveLength(0);
+  });
+
+  it("takes two presses for one", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    expect(bench.writing.send(id)).toBeUndefined();
+    expect(bench.writing.send(id)).toBe("sending");
+    await rest();
+    expect(bench.writing.send(id)).toBe("sending");
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+
+  it("says what is missing instead of guessing", async () => {
+    const bench = await SendingBench.open();
+    expect(bench.writing.send(await bench.write(ANA, { to: [] }))).toBe("noRecipients");
+    expect(bench.writing.send(await bench.write(ANA, { cc: [{ name: null, email: "bea@" }] }))).toBe("badAddress");
+    // Somebody was being added. The message does not leave without them.
+    expect(bench.writing.send(await bench.write(ANA, { typed: { cc: "carla@example" } }))).toBe("badAddress");
+    expect(bench.log.some(({ name }) => name === "EmailSubmission/set")).toBe(false);
+  });
+
+  it("waits for a connection, and then sends it once", async () => {
+    const bench = await SendingBench.open();
+    bench.offline = true;
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await bench.clock.pass(10 * MINUTE);
+    expect(bench.writing.getState().waiting.has(id)).toBe(true);
+    bench.offline = false;
+    bench.writing.resume();
+    bench.writing.resume();
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+    expect(bench.writing.find(id)).toBeUndefined();
+  });
+
+  it("asks nothing of an account that cannot be used, and goes on when it can", async () => {
+    const bench = await SendingBench.open();
+    bench.disconnect(ANA);
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await bench.clock.pass(10 * MINUTE);
+    expect(bench.log.filter(({ to, name }) => to === "eva" && name.endsWith("/set"))).toEqual([]);
+    await bench.connect(ANA);
+    bench.writing.resume();
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+
+  it("says why it was refused, and lets it be corrected and sent again", async () => {
+    const bench = await SendingBench.open();
+    await bench.connect(ANA, { readOnly: true });
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await rest();
+    expect(bench.writing.find(id)?.sending).toMatchObject({ stage: "refused", code: "readOnly" });
+    expect(await bench.inside(ANA, "drafts")).toHaveLength(0);
+    await bench.connect(ANA);
+    expect(bench.writing.send(id)).toBeUndefined();
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+});
+
+/**
+ * Every request of a message on its way, lost on the way there and on the way
+ * back, with the app going on and with the app closed by the system. Always: one
+ * message sent, one in Sent, nothing in Drafts, and the person told only then.
+ */
+describe.each(["goes on", "is killed"])("when a request is lost and the app %s", (fate) => {
+  it.each(
+    ["Email/set", "EmailSubmission/get", "Email/get", "EmailSubmission/set", "Email/query"].flatMap((method) =>
+      (["before", "after"] as const).flatMap((moment) => [1, 2, 3].map((times) => [method, moment, times] as const)),
+    ),
+  )("%s, %s, %i times", async (method, moment, times) => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    // With a copy in Drafts already, as when somebody took their time.
+    await bench.clock.pass(MINUTE);
+    bench.writing.edit(id, (draft) => ({ ...draft, subject: "Otra vez" }));
+    const lose = lost(method, moment, times);
+    bench.lose = lose;
+    expect(bench.writing.send(id)).toBeUndefined();
+    if (fate === "is killed") {
+      for (let turn = 0; turn < 4; turn += 1) {
+        await rest();
+        await bench.kill();
+      }
+    }
+    await bench.clock.pass(20 * MINUTE);
+    bench.writing.resume();
+    await bench.clock.pass(20 * MINUTE);
+    expect(await bench.submissions(ANA)).toHaveLength(1);
+    expect((await bench.inside(ANA, "sent")).map(({ subject }) => subject)).toEqual(["Otra vez"]);
+    expect(await bench.inside(ANA, "drafts")).toEqual([]);
+    expect(bench.writing.find(id)).toBeUndefined();
+  });
+
+  it("at any point at all", async () => {
+    // One request after another: each run loses the answer of the next one.
+    for (let nth = 0; nth < 14; nth += 1) {
+      const bench = await SendingBench.open();
+      const id = await bench.write(ANA);
+      let seen = 0;
+      bench.lose = (_methods, moment) => moment === "after" && seen++ === nth;
+      bench.writing.send(id);
+      await rest();
+      if (fate === "is killed") await bench.kill();
+      await bench.clock.pass(20 * MINUTE);
+      expect(await bench.submissions(ANA)).toHaveLength(1);
+      expect(await bench.inside(ANA, "drafts")).toEqual([]);
+      expect(bench.writing.find(id)).toBeUndefined();
+    }
+  });
+});
+
+describe("calling a message back", () => {
+  it("cancels it on the server, and it can be written again and sent once more", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await rest();
+    bench.writing.undo(id);
+    await rest();
+    expect(bench.writing.getState().event).toMatchObject({ kind: "back", id });
+    expect(await bench.left(ANA)).toBe(0);
+    // It was not sent, so it is not with the sent ones.
+    expect(await bench.inside(ANA, "sent")).toEqual([]);
+    expect(await bench.inside(ANA, "drafts")).toHaveLength(1);
+
+    bench.writing.reopen(id);
+    bench.writing.edit(id, (draft) => ({ ...draft, subject: "Mejor así" }));
+    bench.writing.send(id);
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+    expect((await bench.inside(ANA, "sent")).map(({ subject }) => subject)).toEqual(["Mejor así"]);
+    expect(await bench.inside(ANA, "drafts")).toEqual([]);
+  });
+
+  it("says that it is late when it is", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await rest();
+    bench.clock.now += 11_000;
+    bench.writing.undo(id);
+    await rest();
+    expect(bench.writing.getState().event).toMatchObject({ kind: "sent", id });
+    expect(await bench.left(ANA)).toBe(1);
+  });
+
+  it("does not say it was canceled without the server's word", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await rest();
+    bench.offline = true;
+    bench.writing.undo(id);
+    await rest();
+    expect(bench.writing.find(id)?.sending).toMatchObject({ stage: "submitted", stop: true });
+    expect(bench.writing.getState().event?.kind).not.toBe("back");
+    bench.offline = false;
+    await bench.clock.pass(3000);
+    expect(bench.writing.getState().event).toMatchObject({ kind: "back" });
+    expect(await bench.left(ANA)).toBe(0);
+  });
+
+  it.each(["before", "after"] as const)("before knowing whether it was submitted, lost %s", async (moment) => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.lose = lost("EmailSubmission/set", moment);
+    bench.writing.send(id);
+    await rest();
+    expect(bench.writing.find(id)?.sending?.stage).toBe("submitting");
+    bench.writing.undo(id);
+    await bench.clock.pass(3000);
+    expect(bench.writing.getState().event).toMatchObject({ kind: "back" });
+    expect(await bench.left(ANA)).toBe(0);
+    await bench.clock.pass(20 * MINUTE);
+    expect(await bench.left(ANA)).toBe(0);
+    expect(bench.writing.find(id)?.subject).toBe("Hola");
+  });
+
+  it("before it left the phone asks nobody", async () => {
+    const bench = await SendingBench.open();
+    bench.offline = true;
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await rest();
+    bench.writing.undo(id);
+    await rest();
+    expect(bench.writing.getState().event).toMatchObject({ kind: "back" });
+    expect(bench.writing.find(id)?.sending).toBeUndefined();
+  });
+});
+
+describe("a message with a date", () => {
+  it("is the server's from then on", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    const sendAt = new Date(bench.clock.now + 24 * 60 * MINUTE).toISOString();
+    bench.writing.send(id, { sendAt });
+    await bench.clock.pass(MINUTE);
+    expect(bench.writing.getState().event).toMatchObject({ kind: "scheduled", sendAt });
+    expect(bench.writing.find(id)).toBeUndefined();
+    expect(await bench.left(ANA)).toBe(1);
+    // Still a draft, until then: only one.
+    expect(await bench.inside(ANA, "drafts")).toHaveLength(1);
+  });
+});
+
+describe("what was written", () => {
+  it("is on the phone in half a second, whatever happens next", async () => {
+    const bench = await SendingBench.open();
+    bench.offline = true;
+    const id = await bench.write(ANA, { body: { text: "No te pierdas", spans: [] } });
+    await bench.clock.pass(500);
+    await bench.kill();
+    expect(bench.writing.find(id)?.body.text).toBe("No te pierdas");
+  });
+
+  it("is on the phone at once when the app leaves the screen", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    await bench.writing.leaveScreen();
+    await bench.kill();
+    expect(bench.writing.find(id)?.subject).toBe("Hola");
+  });
+
+  it("goes to Drafts, one copy however many times it changes", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    for (let turn = 0; turn < 5; turn += 1) {
+      bench.writing.edit(id, (draft) => ({ ...draft, subject: `Hola ${turn}` }));
+      await bench.clock.pass(MINUTE);
+    }
+    expect((await bench.inside(ANA, "drafts")).map(({ subject }) => subject)).toEqual(["Hola 4"]);
+    expect(await bench.inside(ANA, "trash")).toEqual([]);
+  });
+
+  it("survives a copy whose answer was lost, without leaving two", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.lose = lost("Email/set", "after", 2);
+    await bench.clock.pass(5 * MINUTE);
+    await bench.kill();
+    await bench.clock.pass(5 * MINUTE);
+    expect(await bench.inside(ANA, "drafts")).toHaveLength(1);
+    expect(bench.writing.find(id)?.saved).toBeDefined();
+  });
+
+  it("says when the phone cannot keep it", async () => {
+    const bench = await SendingBench.open();
+    bench.disk.broken = true;
+    const id = await bench.write(ANA);
+    await bench.clock.pass(500);
+    expect(bench.writing.getState().unstored.has(id)).toBe(true);
+    // Not on the phone first, so not to the server either.
+    bench.writing.send(id);
+    await rest();
+    expect(await bench.left(ANA)).toBe(0);
+    bench.disk.broken = false;
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+
+  it("is not kept when it is nothing, and is thrown away when asked", async () => {
+    const bench = await SendingBench.open();
+    const empty = await bench.write(ANA, { to: [], subject: "", body: { text: "", spans: [] } });
+    bench.writing.leave(empty);
+    await rest();
+    expect(bench.writing.find(empty)).toBeUndefined();
+    const id = await bench.write(ANA);
+    await bench.clock.pass(MINUTE);
+    bench.writing.discard(id);
+    await rest();
+    expect(await bench.inside(ANA, "drafts")).toEqual([]);
+    expect(await bench.inside(ANA, "trash")).toHaveLength(1);
+    expect([...bench.disk.held.keys()]).toEqual([]);
+  });
+
+  it("does not take a sent message for an old copy of itself", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    await bench.clock.pass(MINUTE);
+    const [copy] = await bench.inside(ANA, "drafts");
+    // Sent from the computer meanwhile.
+    await bench.servers.get("ana")?.server.fetch(`${ANA.server}/jmap/api`, {
+      method: "POST",
+      body: JSON.stringify({
+        methodCalls: [
+          ["Email/set", { accountId: "a1", update: { [copy?.id as string]: { mailboxIds: { sent: true }, "keywords/$draft": null } } }, "u"],
+        ],
+      }),
+    });
+    bench.writing.edit(id, (draft) => ({ ...draft, subject: "Hola de nuevo" }));
+    await bench.clock.pass(MINUTE);
+    expect(await bench.inside(ANA, "sent")).toHaveLength(1);
+    // And it is not sent again without asking.
+    expect(bench.writing.send(id)).toBe("changedElsewhere");
+    expect(bench.writing.send(id, { anyway: true })).toBeUndefined();
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+});
+
+describe("files", () => {
+  const PLAN = { name: "plano.pdf", type: "application/pdf", size: 4 };
+  const copyIn = (bench: SendingBench) => (path: string) => {
+    bench.disk.held.set(path, "%PDF");
+    return Promise.resolve(4);
+  };
+
+  it("go up while the person writes, and the message waits for them", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.lose = lost("upload", "before");
+    await bench.writing.attach(id, PLAN, copyIn(bench));
+    bench.writing.send(id);
+    await rest();
+    expect(await bench.left(ANA)).toBe(0);
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+    const [sent] = await bench.inside(ANA, "sent");
+    expect(sent?.attachments).toMatchObject([{ name: "plano.pdf", type: "application/pdf" }]);
+    expect([...bench.disk.held.keys()]).toEqual([]);
+  });
+
+  it("go up again after the app was closed in the middle", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.offline = true;
+    await bench.writing.attach(id, PLAN, copyIn(bench));
+    bench.writing.send(id);
+    await rest();
+    await bench.kill();
+    bench.offline = false;
+    bench.writing.resume();
+    await bench.clock.pass(MINUTE);
+    expect((await bench.inside(ANA, "sent"))[0]?.attachments).toHaveLength(1);
+  });
+
+  it.each([
+    [{ ...PLAN, size: 60_000_000 }, "tooLarge"],
+    [{ ...PLAN, size: 30_000_000 }, "tooLarge"],
+    [{ ...PLAN, name: "factura.pdf.exe" }, "blocked"],
+  ])("that cannot go are named before they are copied: %o", async (file, problem) => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    const copy = jest.fn(() => Promise.resolve(1));
+    await bench.writing.attach(id, file, copy);
+    expect(copy).not.toHaveBeenCalled();
+    expect(bench.writing.find(id)?.files).toMatchObject([{ problem }]);
+    expect(bench.writing.send(id)).toBe("files");
+  });
+
+  it("that do not fit together are named too", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    const copy = (path: string) => {
+      bench.disk.held.set(path, "x");
+      return Promise.resolve(20_000_000);
+    };
+    await bench.writing.attach(id, { ...PLAN, size: 20_000_000 }, copy);
+    await bench.writing.attach(id, { ...PLAN, size: 20_000_000 }, copy);
+    expect(bench.writing.find(id)?.files.map(({ problem }) => problem)).toEqual([undefined, "tooMuch"]);
+  });
+
+  it("taken off leave nothing on the phone", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    await bench.writing.attach(id, PLAN, copyIn(bench));
+    bench.writing.detach(id, bench.writing.find(id)?.files[0]?.id ?? "");
+    await rest();
+    expect([...bench.disk.held.keys()].filter((path) => path.includes("files"))).toEqual([]);
+  });
+
+  it("the server let go of go up again", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    await bench.writing.attach(id, PLAN, copyIn(bench));
+    await rest();
+    // A day went by.
+    bench.servers.get("ana")?.server.forgetUploads();
+    bench.writing.send(id);
+    await bench.clock.pass(MINUTE);
+    expect((await bench.inside(ANA, "sent"))[0]?.attachments).toHaveLength(1);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+});
+
+describe("several accounts", () => {
+  it("never mix: each message goes out through its own", async () => {
+    const bench = await SendingBench.open();
+    const ana = await bench.write(ANA, { subject: "De Ana" });
+    const eva = await bench.write(EVA, { subject: "De Eva" });
+    bench.writing.send(eva);
+    bench.writing.send(ana);
+    await bench.clock.pass(MINUTE);
+    expect((await bench.inside(ANA, "sent")).map(({ subject, from }) => [subject, from])).toEqual([
+      ["De Ana", [{ name: "ana", email: "ana@example.com" }]],
+    ]);
+    expect((await bench.inside(EVA, "sent")).map(({ subject, from }) => [subject, from])).toEqual([
+      ["De Eva", [{ name: "eva", email: "eva@example.net" }]],
+    ]);
+  });
+
+  it("leave nothing behind when one is erased, even with a save on its way", async () => {
+    const bench = await SendingBench.open();
+    const ana = await bench.write(ANA);
+    const eva = await bench.write(EVA);
+    await bench.clock.pass(500);
+    bench.writing.edit(ana, (draft) => ({ ...draft, subject: "Un secreto" }));
+    expect(await bench.files.erase("ana")).toBe(true);
+    await bench.clock.pass(MINUTE);
+    expect(bench.writing.find(ana)).toBeUndefined();
+    expect([...bench.disk.held].filter(([path, text]) => path.startsWith("ana") || text.includes("Un secreto"))).toEqual([]);
+    expect(bench.writing.find(eva)).toBeDefined();
+  });
+
+  it("does not read what an account that is not here left", async () => {
+    const bench = await SendingBench.open();
+    await bench.write(ANA);
+    await bench.clock.pass(500);
+    await bench.start(["eva"]);
+    expect(bench.writing.getState().drafts.size).toBe(0);
+    expect([...bench.disk.held.keys()]).toEqual([]);
+  });
+
+  it("goes on with it when the same person enters again", async () => {
+    const bench = await SendingBench.open();
+    bench.disconnect(ANA);
+    const id = await bench.write(ANA);
+    await bench.clock.pass(500);
+    const { server } = bench.servers.get("ana") ?? {};
+    if (server === undefined) throw new Error("no server");
+    const again = { ...ANA, signInId: "ana2" };
+    bench.servers.set("ana2", { ref: again, server });
+    await bench.files.adopt("ana", "ana2");
+    await bench.files.erase("ana");
+    await rest();
+    expect(bench.writing.find(id)?.account).toEqual(again);
+    expect(bench.writing.find(id)?.subject).toBe("Hola");
+    await bench.connect(again);
+    bench.writing.send(id);
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+
+  it("finds the draft of a message only in its account", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    await bench.clock.pass(MINUTE);
+    const emailId = bench.writing.find(id)?.saved?.emailId ?? "";
+    expect(bench.writing.ofEmail(accountKey(ANA), emailId)?.id).toBe(id);
+    expect(bench.writing.ofEmail(accountKey(EVA), emailId)).toBeUndefined();
+  });
+});
