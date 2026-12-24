@@ -180,12 +180,16 @@ it. Your Mailcow is never modified.
   renewed session open for hours. A renewal now loses to a revocation, and
   signing out ends every renewal of the same sign-in.
 - **Signing in to the webmail says less, and fails more fairly.** Every refused
-  password now takes 3 seconds, so that the time no longer tells which mailboxes
-  exist. When Mailcow cannot check passwords the answer is 503 and not "wrong
-  password", and it counts against nobody. With `MUU_TRUSTED_PROXIES` set, a
-  sign-in from an address the mailbox used in the last 30 days no longer waits
-  for the budget of failures that strangers spend. New:
-  `muu_signin_floor_exceeded_total{where}`, a table in migration 0018.
+  password now takes at least 4 seconds (`MUU_SIGNIN_FAILURE_FLOOR`), so that the
+  time no longer tells which mailboxes exist. The limits on failures are taken
+  before an attempt and not after it, so a burst no longer slips past them. When
+  Mailcow cannot check passwords the answer is 503 and not "wrong password", and
+  it counts against nobody. A password over 1024 bytes or with control characters
+  is refused without asking Dovecot. With `MUU_TRUSTED_PROXIES` set, a sign-in
+  from an address the mailbox used in the last 30 days no longer waits for the
+  budget of failures that strangers spend. New:
+  `muu_signin_floor_exceeded_total{where}`, `muu_signin_refusal_seconds{where}`,
+  a table in migration 0018.
 - **One address cannot use up everyone's sign-in attempts.** With
   `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
   logins Muu allows itself every ten minutes, and then waits alone.
@@ -197,8 +201,8 @@ it. Your Mailcow is never modified.
   where a person signs in with their mailbox password. The exchange that gives
   the app a session comes later. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
   `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
-  `MUU_OAUTH_FAILURE_FLOOR`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP`
-  (both for development), `muu_oauth_authorize_total{result}`.
+  `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both for development),
+  `muu_oauth_authorize_total{result}`.
 - **An edge of your own needs three changes**, best made before the feature is
   turned on: send `/oauth/*` and `/.well-known/oauth-*` to muud, set
   `Referrer-Policy` only when the response has none (`?Referrer-Policy`), and
