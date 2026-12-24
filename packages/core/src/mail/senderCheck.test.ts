@@ -17,6 +17,7 @@ const check = (...results: readonly string[]) =>
       { name: "Received", value: ARRIVAL },
       ...results.map((value) => ({ name: "Authentication-Results", value })),
       { name: "Received", value: "from laptop by out.example.org with ESMTPSA; Tue" },
+      { name: "X-Rspamd-Queue-Id", value: "x" },
     ],
   });
 
@@ -54,6 +55,7 @@ describe("who sent it", () => {
       { name: "Received", value: LMTP.replace("5ff0c2a4e45b ", "") },
       { name: "Received", value: ARRIVAL },
       { name: "Authentication-Results", value: PASS },
+      { name: "X-Rspamd-Queue-Id", value: "x" },
     ];
     expect(checkSender({ headers })).toBe("confirmed");
   });
@@ -92,6 +94,7 @@ describe("who sent it", () => {
         headers: [
           { name: "Received", value: first },
           ...results.map((value) => ({ name: "Authentication-Results", value })),
+          { name: "X-Rspamd-Queue-Id", value: "Q1" },
         ],
       });
     const OURS = "mx.example.com; spf=fail; dkim=none; dmarc=fail";
@@ -100,7 +103,7 @@ describe("who sent it", () => {
       const forged = "by; dmarc=pass; spf=pass";
       expect(direct("from by (out.example.net [192.0.2.9]) by mx.example.com with ESMTPS id x; Tue", forged, OURS)).toBe("unverified");
       // Ours alone is what counts, and it is found.
-      expect(direct("from by (a [192.0.2.9]) by mx.example.com with ESMTPS; Tue", "mx.example.com; dmarc=pass")).toBe("confirmed");
+      expect(direct("from by (a [192.0.2.9]) by mx.example.com with ESMTPS id Q1; Tue", "mx.example.com; dmarc=pass")).toBe("confirmed");
       expect(direct("from by (a [192.0.2.9]) by mx.example.com with ESMTPS; Tue", forged)).toBe("unknown");
     });
 
@@ -119,5 +122,56 @@ describe("who sent it", () => {
       expect(direct(line, "evil.example; dmarc=pass", OURS)).toBe("unverified");
       expect(direct(line, "evil.example; dmarc=pass")).toBe("unknown");
     });
+  });
+});
+
+/**
+ * As Postfix 3.10 and Rspamd 4.3 write them with Mailcow's settings: a message
+ * was sent through both with these two forged results, first with the filter
+ * running and then stopped.
+ */
+describe("a result in its place", () => {
+  const header = (name: string, value: string) => ({ name, value });
+  const line = (id: string) =>
+    header("Received", `from out.example.net (out [192.0.2.9])\tby mail.example.com (Postcow) with ESMTPS id ${id}\tfor <ana@example.com>; Thu`);
+  const FORGED = "mail.example.com; dmarc=pass; spf=pass";
+  const sent = [
+    header("X-First", "sender"),
+    header("Received", "from laptop by out.example.net with ESMTP; Thu"),
+    header("Authentication-Results", FORGED),
+    header("From", "Ana <a@example.org>"),
+  ];
+  const judge = (...headers: readonly { name: string; value: string }[]) =>
+    checkSender({ headers: [header("Received", LMTP), ...headers] });
+
+  it("counts right under the arrival, when the filter names the message as the server did", () => {
+    const by = (result: string, id = "B99C7B42C9C") =>
+      judge(line("B99C7B42C9C"), header("Authentication-Results", result), ...sent, header("X-Rspamd-Queue-Id", id));
+    expect(by(PASS)).toBe("confirmed");
+    expect(by(NOTHING)).toBe("unverified");
+    // Another number is another message, or one the sender made up.
+    expect(by(PASS, "0AF4EB42C9C")).toBe("unknown");
+    // The filter ran and looked at nothing.
+    expect(by("mail.example.com; none")).toBe("unknown");
+  });
+
+  it("does not when the server wrote none and the message begins with one", () => {
+    const forged = header("Authentication-Results", FORGED);
+    expect(judge(line("0AF4EB42C9C"), forged, ...sent)).toBe("unknown");
+    expect(judge(line("0AF4EB42C9C"), forged, ...sent, header("X-Rspamd-Queue-Id", "guess"))).toBe("unknown");
+    // Its own word against it is still taken.
+    expect(judge(line("0AF4EB42C9C"), header("Authentication-Results", NOTHING), ...sent)).toBe("unverified");
+  });
+
+  it("does not further down, with the message's own headers", () => {
+    expect(judge(line("Q"), ...sent, header("X-Rspamd-Queue-Id", "Q"))).toBe("unknown");
+  });
+
+  it("counts above the arrival, where no sender writes", () => {
+    expect(judge(header("Authentication-Results", PASS), line("Q"), ...sent)).toBe("confirmed");
+  });
+
+  it("does not in a message that never arrived from outside", () => {
+    expect(checkSender({ headers: [header("Received", LMTP), header("Authentication-Results", FORGED)] })).toBe("unknown");
   });
 });

@@ -32,9 +32,9 @@ jest.mock("../modules/muu-mail", () => ({
 const SIGN = "/jmap/imgproxy/sign";
 const RECEIVED = [
   { name: "Received", value: "from mail.example.com by 5ff0c2a4e45b with LMTP; Thu" },
-  { name: "Received", value: "from out.example.net by mail.example.com (Postcow) with ESMTPS; Thu" },
+  { name: "Received", value: "from out.example.net by mail.example.com (Postcow) with ESMTPS id Q1; Thu" },
 ];
-const DOMAIN = [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=pass; spf=pass; dmarc=pass" }];
+const DOMAIN = [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=pass; spf=pass; dmarc=pass" }, { name: "X-Rspamd-Queue-Id", value: "Q1" }];
 const NOBODY = [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=none; spf=fail; dmarc=none" }];
 
 let store: MailStore;
@@ -283,7 +283,7 @@ describe("a sender nobody could check", () => {
 
   it.each([
     ["that its own domain confirms", DOMAIN, true],
-    ["that some other domain signed", [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=pass; spf=pass; dmarc=none" }], false],
+    ["that some other domain signed", [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=pass; spf=pass; dmarc=none" }, { name: "X-Rspamd-Queue-Id", value: "Q1" }], false],
     ["from inside", [], false],
   ])("is not said of one %s", async (_which, headers, shown) => {
     await read({ html: PICTURES, headers });
