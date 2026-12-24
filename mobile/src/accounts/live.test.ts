@@ -148,7 +148,8 @@ const until = async (what: string, check: () => boolean, ms = 20_000): Promise<n
     expect(state.accounts[0]?.brand.picture).toMatch(/^https:/);
     const picture = await wire(state.accounts[0]?.brand.picture ?? "");
     expect(picture.headers.get("Content-Type")).toBe("image/png");
-    expect(state.list.rows[0]?.messages).toHaveLength(2);
+    // Not the first row: the server may have put its notice of a new device there.
+    expect(state.list.rows.slice(0, 4).some((row) => row.messages.length === 2)).toBe(true);
   });
 
   it("pages, archives with undo, stars and deletes, and the server agrees", async () => {
