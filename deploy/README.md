@@ -1415,6 +1415,12 @@ the log.
 in, use the mailbox and stay signed in: until 90 days pass without it using its
 session, or for seven days if the session is a limited one.
 
+**Adding a phone without typing the password.** *Your devices → Add a phone* shows a
+QR code for two minutes; the app reads it and shows a number to type in the webmail.
+It needs the Mailcow key, the mailbox password (not an app password), and one that is
+not less than seven days old. `MUU_PAIRING=0` takes it out;
+`muu_pairing_total{result}` counts it.
+
 **The person is in control of their own devices.** *Settings → Account → Your
 devices* lists the phones that have their mail open, closes one or all of them, and
 asks a phone to erase the mail it keeps, which is ticked unless they say otherwise.

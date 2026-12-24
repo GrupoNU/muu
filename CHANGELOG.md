@@ -222,6 +222,9 @@ it. Your Mailcow is never modified.
   `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
   `muu_oauth_refresh_reuse_total{rule}`, the audit actions `session.create` and
   `session.reuse_detected`.
+- **Add a phone with a QR code**, from the webmail: the phone shows a number and the
+  person types it. `MUU_PAIRING`, `muu_pairing_total{result}`, the audit actions
+  `pairing.approve` and `pairing.deny`.
 - **"Your devices", in Settings → Account**: the phones that have the mailbox open,
   signing out of one or all of them, and asking a phone to erase the mail it keeps.
   A message in the Inbox tells of each new device (`MUU_NEW_DEVICE_NOTICE`,
