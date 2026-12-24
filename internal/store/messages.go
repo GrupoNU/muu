@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,7 +50,10 @@ const messageStateColumns = `message_id, account_id, mailbox_id, uid, uidvalidit
 // inserted, positionally aligned with msgs. A skipped entry is reported as id 0
 // so the alignment survives — a caller adding blob references must skip those
 // rather than referencing a message it did not create.
-func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage) ([]int64, error) {
+//
+// hooks run last, inside the same transaction, over the ids that were created;
+// see InsertHook for what they may and may not do to it.
+func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage, hooks ...InsertHook) ([]int64, error) {
 	if len(msgs) == 0 {
 		return nil, nil
 	}
@@ -159,12 +163,60 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage) ([]int64,
 					len(orphans), err)
 			}
 		}
-		return nil
+		return runInsertHooks(ctx, tx, ids, hooks)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return ids, nil
+}
+
+// InsertHook adds rows of a derived feature to the transaction that stores new
+// messages, so that they exist exactly when the messages do.
+//
+// The messages do not depend on it. It runs in a savepoint: whatever goes wrong
+// in it is undone alone and reported to Failed, and the mail is stored all the
+// same. It may not wait either: a lock it cannot have at once, or a statement
+// that takes long, is one more thing that went wrong.
+type InsertHook struct {
+	// Run gets the ids of the messages this call created, never none.
+	Run func(ctx context.Context, tx pgx.Tx, ids []int64) error
+	// Failed is told why Run's work was undone.
+	Failed func(error)
+}
+
+// hookLimits is how long a hook may hold up the mail: 100 ms for a lock, one
+// second for a statement. They end with the savepoint or the transaction.
+const hookLimits = `SELECT set_config('lock_timeout', '100ms', true), set_config('statement_timeout', '1s', true)`
+
+func runInsertHooks(ctx context.Context, tx pgx.Tx, ids []int64, hooks []InsertHook) error {
+	created := slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return id == 0 })
+	if len(created) == 0 {
+		return nil
+	}
+	for _, h := range hooks {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("opening a savepoint: %w", err)
+		}
+		if _, err = savepoint.Exec(ctx, hookLimits); err == nil {
+			err = h.Run(ctx, savepoint, created)
+		}
+		if err == nil {
+			_, err = savepoint.Exec(ctx, `SET LOCAL statement_timeout TO DEFAULT`)
+		}
+		if err == nil {
+			if err = savepoint.Commit(ctx); err != nil {
+				return fmt.Errorf("releasing the savepoint: %w", err)
+			}
+			continue
+		}
+		if rerr := savepoint.Rollback(ctx); rerr != nil {
+			return fmt.Errorf("undoing the savepoint: %w", rerr)
+		}
+		h.Failed(err)
+	}
+	return nil
 }
 
 // UpdateFlags applies a batch of flag and keyword changes.

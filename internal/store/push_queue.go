@@ -1,0 +1,391 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// The push queue (docs/specs/L2-push.md §8.1): from "a message was stored" to
+// "a subscription was told".
+
+const (
+	// firstAppearance is how long before a message a copy of it must have
+	// existed for the message not to be news (P-18). Copies of one delivery land
+	// in several folders within seconds of each other, and all of them count.
+	firstAppearance = "2 minutes"
+	// heldTooLong is when a candidate nobody released is taken for abandoned:
+	// the process died between storing the message and threading it.
+	heldTooLong = 30 * time.Second
+
+	// The visible budget of a subscription (§9.3): a burst, and one more every
+	// so often.
+	pushBurst    = 10
+	pushInterval = 90 * time.Second
+)
+
+// HoldPushCandidates records, in the transaction that stores them, that these
+// messages of one mailbox may be news. A message is not if the account already
+// had its content: moved, copied, or back from being snoozed. Rows marked as
+// deleted count, because that is what a move leaves behind.
+func HoldPushCandidates(ctx context.Context, tx pgx.Tx, mailboxID int64, messageIDs []int64, batchSize int) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO push_candidates (account_id, kind, message_id, mailbox_id, batch_size, state)
+		SELECT m.account_id, 'delivery', m.id, $1, $3, 'held'
+		  FROM messages m
+		 WHERE m.id = ANY($2)
+		   AND NOT EXISTS (
+		       SELECT 1 FROM messages o
+		        WHERE o.account_id = m.account_id AND o.raw_sha256 = m.raw_sha256 AND o.id <> m.id
+		          AND o.created_at < m.created_at - interval '`+firstAppearance+`')`,
+		mailboxID, messageIDs, batchSize)
+	if err != nil {
+		return fmt.Errorf("recording push candidates: %w", err)
+	}
+	return nil
+}
+
+// ReadyPushCandidates releases the candidates of messages that now have their
+// conversation.
+func (s *Store) ReadyPushCandidates(ctx context.Context, messageIDs []int64) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE push_candidates SET state = 'ready' WHERE message_id = ANY($1) AND state = 'held'`, messageIDs); err != nil {
+		return fmt.Errorf("releasing push candidates: %w", err)
+	}
+	return nil
+}
+
+// PushAccounts lists the accounts somebody wants to hear about.
+func (s *Store) PushAccounts(ctx context.Context) ([]int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT a.account_id
+		  FROM push_subscription_accounts a JOIN push_subscriptions s ON s.id = a.subscription_id
+		 WHERE s.state IN ('active', 'suspended') AND s.email_push ? a.account_id::text`)
+	if err != nil {
+		return nil, fmt.Errorf("listing accounts with push: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("listing accounts with push: %w", err)
+	}
+	return out, nil
+}
+
+// PushMessage is what a notification about a message can depend on, as the
+// store has it now.
+type PushMessage struct {
+	ID        int64
+	AccountID int64
+	ThreadID  int64
+	RawSHA256 []byte
+	Subject   string
+	// From is the JSON list of senders.
+	From           json.RawMessage
+	HasAttachments bool
+	// ReceivedAt is the server's date for the message.
+	ReceivedAt time.Time
+
+	MailboxID   int64
+	MailboxName string
+	MailboxRole MailboxRole
+	Flags       Flags
+	Keywords    []string
+	// Gone: expunged, or no longer in the store at all.
+	Gone bool
+	// AccountLive is false for an account that is disabled, suspended or being
+	// deleted.
+	AccountLive bool
+}
+
+// pushMessageColumns and pushMessageJoins read a PushMessage for the row alias
+// q, which has account_id and message_id.
+const (
+	pushMessageColumns = `q.message_id, q.account_id, COALESCE(m.thread_id, 0), COALESCE(m.raw_sha256, ''::bytea),
+	COALESCE(m.subject, ''), COALESCE(m.addresses->'from', '[]'::jsonb), COALESCE(m.has_attachments, false),
+	COALESCE(m.internal_date, m.created_at, to_timestamp(0)),
+	COALESCE(ms.mailbox_id, 0), COALESCE(mb.name, ''), COALESCE(mb.role, ''),
+	GREATEST(COALESCE(ms.flags, 0), 0), COALESCE(ms.keywords, '{}'),
+	ms.message_id IS NULL OR ms.deleted_at IS NOT NULL,
+	COALESCE(acc.state = 'active' AND NOT acc.suspended AND acc.deleting_since IS NULL, false)`
+	pushMessageJoins = `
+	LEFT JOIN messages m ON m.id = q.message_id AND m.account_id = q.account_id
+	LEFT JOIN message_state ms ON ms.message_id = m.id
+	LEFT JOIN mailboxes mb ON mb.id = ms.mailbox_id
+	LEFT JOIN accounts acc ON acc.id = q.account_id`
+)
+
+func (m *PushMessage) targets() []any {
+	return []any{&m.ID, &m.AccountID, &m.ThreadID, &m.RawSHA256, &m.Subject, &m.From, &m.HasAttachments,
+		&m.ReceivedAt, &m.MailboxID, &m.MailboxName, &m.MailboxRole, &m.Flags, &m.Keywords, &m.Gone, &m.AccountLive}
+}
+
+// PushCandidate is a delivery nobody has been told about yet.
+type PushCandidate struct {
+	ID        int64
+	BatchSize int
+	CreatedAt time.Time
+	Message   PushMessage
+}
+
+// EvaluatePushCandidates turns candidates into queued notifications: decide is
+// asked for each candidate and each subscription that mentions its account.
+// It returns how many candidates it consumed; ask again until that is zero.
+//
+// A content already queued or told is dropped, which is the second net under
+// two passes that store the same mail at once.
+func (s *Store) EvaluatePushCandidates(
+	ctx context.Context, limit int, now time.Time, decide func(PushSubscription, PushCandidate) bool,
+) (n int, err error) {
+	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			WITH q AS (
+				SELECT * FROM push_candidates
+				 WHERE kind = 'delivery' AND (state = 'ready' OR created_at < $2)
+				 ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+			SELECT q.id, q.batch_size, q.created_at, `+pushMessageColumns+`
+			  FROM q `+pushMessageJoins+` ORDER BY q.id`, limit, now.Add(-heldTooLong))
+		if err != nil {
+			return err
+		}
+		candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (c PushCandidate, err error) {
+			err = row.Scan(append([]any{&c.ID, &c.BatchSize, &c.CreatedAt}, c.Message.targets()...)...)
+			return c, err
+		})
+		if err != nil || len(candidates) == 0 {
+			return err
+		}
+		n = len(candidates)
+		ids := make([]int64, 0, n)
+		accounts := make([]int64, 0, n)
+		for _, c := range candidates {
+			ids, accounts = append(ids, c.ID), append(accounts, c.Message.AccountID)
+		}
+		rows, err = tx.Query(ctx, `
+			SELECT `+pushSubscriptionColumns+` FROM push_subscriptions s
+			 WHERE s.state IN ('active', 'suspended') AND EXISTS (
+			       SELECT 1 FROM push_subscription_accounts a WHERE a.subscription_id = s.id AND a.account_id = ANY($1))
+			 ORDER BY s.id FOR KEY SHARE`, accounts)
+		if err != nil {
+			return err
+		}
+		subs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PushSubscription, error) {
+			return scanPushSubscription(row)
+		})
+		if err != nil {
+			return err
+		}
+		batch := &pgx.Batch{}
+		for _, c := range candidates {
+			for _, sub := range subs {
+				if !decide(sub, c) {
+					continue
+				}
+				m := &c.Message
+				batch.Queue(`
+					INSERT INTO push_pending (subscription_id, account_id, kind, message_id, raw_sha256, internal_date, batch_size, created_at)
+					SELECT $1, $2, 'delivery', $3, $4, $5, $6, $7
+					 WHERE NOT EXISTS (SELECT 1 FROM push_alerted WHERE subscription_id = $1 AND raw_sha256 = $4)
+					ON CONFLICT DO NOTHING`,
+					sub.ID, m.AccountID, m.ID, m.RawSHA256, m.ReceivedAt, c.BatchSize, c.CreatedAt)
+			}
+		}
+		batch.Queue(`DELETE FROM push_candidates WHERE id = ANY($1)`, ids)
+		return tx.SendBatch(ctx, batch).Close()
+	})
+	if err != nil {
+		return 0, fmt.Errorf("evaluating push candidates: %w", err)
+	}
+	return n, nil
+}
+
+// budgetLeft is what makes a visible notification allowed at $1 (§9.3).
+var budgetLeft = fmt.Sprintf(`(visible_budget_at IS NULL OR visible_budget_at <= $1::timestamptz + interval '%d seconds')`,
+	int((pushBurst-1)*pushInterval/time.Second))
+
+// ClaimPush leases one subscription that has something to send and may be sent
+// it now, or reports ErrNotFound. Until the lease ends nobody else sends to it;
+// no row stays locked meanwhile.
+func (s *Store) ClaimPush(ctx context.Context, now time.Time, lease time.Duration) (PushSubscription, error) {
+	p, err := scanPushSubscription(s.pool.QueryRow(ctx, `
+		UPDATE push_subscriptions s SET lease_until = $2
+		 WHERE s.id = (
+		       SELECT id FROM push_subscriptions c
+		        WHERE state = 'active'
+		          AND (expires_at IS NULL OR expires_at > $1)
+		          AND (lease_until IS NULL OR lease_until <= $1)
+		          AND (next_visible_at IS NULL OR next_visible_at <= $1)
+		          AND `+budgetLeft+`
+		          AND EXISTS (SELECT 1 FROM push_pending WHERE subscription_id = c.id)
+		        ORDER BY next_visible_at NULLS FIRST, id
+		        LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING `+pushSubscriptionColumns, now, now.Add(lease)))
+	if err != nil {
+		return PushSubscription{}, notFound(err, "push subscription to send to")
+	}
+	return p, nil
+}
+
+// ReleasePush ends a claim. notBefore, unless zero, is when to look again.
+func (s *Store) ReleasePush(ctx context.Context, p *PushSubscription, notBefore time.Time) error {
+	var until *time.Time
+	if !notBefore.IsZero() {
+		until = &notBefore
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE push_subscriptions SET lease_until = NULL, next_visible_at = COALESCE($3, next_visible_at)
+		 WHERE id = $1 AND lease_until = $2`, p.ID, p.LeaseUntil, until); err != nil {
+		return fmt.Errorf("releasing push subscription %d: %w", p.ID, err)
+	}
+	return nil
+}
+
+// QueuedPush is one queued notification with its message.
+type QueuedPush struct {
+	ID int64
+	// Seq is the number it was last sent under, or 0.
+	Seq       int64
+	CreatedAt time.Time
+	Message   PushMessage
+}
+
+// QueuedPushes lists what a subscription has yet to be told, newest mail first.
+func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit int) ([]QueuedPush, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT q.id, COALESCE(q.seq, 0), q.created_at, `+pushMessageColumns+`
+		  FROM push_pending q `+pushMessageJoins+`
+		 WHERE q.subscription_id = $1 AND q.kind = 'delivery'
+		 ORDER BY q.seq NULLS LAST, q.internal_date DESC, q.id DESC LIMIT $2`, subscriptionID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing queued notifications: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (q QueuedPush, err error) {
+		err = row.Scan(append([]any{&q.ID, &q.Seq, &q.CreatedAt}, q.Message.targets()...)...)
+		return q, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing queued notifications: %w", err)
+	}
+	return out, nil
+}
+
+// DropQueuedPushes removes notifications that are no longer due.
+func (s *Store) DropQueuedPushes(ctx context.Context, ids []int64) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM push_pending WHERE id = ANY($1)`, ids); err != nil {
+		return fmt.Errorf("dropping queued notifications: %w", err)
+	}
+	return nil
+}
+
+// ReservePush gives the notification made of these queued rows its number, takes
+// it off the budget and renews the lease. repeat, unless 0, is the number an
+// earlier attempt used. It reports ErrNotFound when the claim is no longer the
+// caller's, the subscription is gone, or the budget is spent: then nothing may
+// be sent.
+//
+// The number is written down before the request leaves, so that a process that
+// dies in between repeats the notification instead of sending it as another.
+func (s *Store) ReservePush(ctx context.Context, p *PushSubscription, ids []int64, repeat int64, now time.Time, lease time.Duration) (seq int64, err error) {
+	until := now.Add(lease)
+	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			UPDATE push_subscriptions SET seq = CASE WHEN $5::bigint = 0 THEN seq + 1 ELSE seq END, lease_until = $4,
+			       visible_budget_at = GREATEST(visible_budget_at, $1) + make_interval(secs => $6)
+			 WHERE id = $2 AND lease_until = $3 AND state = 'active' AND `+budgetLeft+`
+			RETURNING seq`, now, p.ID, p.LeaseUntil, until, repeat, pushInterval.Seconds()).Scan(&seq); err != nil {
+			return notFound(err, "push claim")
+		}
+		if repeat != 0 {
+			seq = repeat
+		}
+		_, err := tx.Exec(ctx, `UPDATE push_pending SET seq = $2 WHERE id = ANY($1)`, ids, seq)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reserving a notification for push subscription %d: %w", p.ID, err)
+	}
+	p.LeaseUntil = &until
+	return seq, nil
+}
+
+// AcceptPush records that the service took a notification: its rows leave the
+// queue and are remembered as told.
+func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int64, now time.Time) error {
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		// Destroyed meanwhile: its queue went with it, and there is nothing to
+		// remember.
+		var id int64
+		err := tx.QueryRow(ctx, `
+			UPDATE push_subscriptions SET last_success_at = $2, failure_streak = 0, failing_since = NULL,
+			       rejected_streak = 0, not_found_at = NULL, next_visible_at = NULL
+			 WHERE id = $1 RETURNING id`, subscriptionID, now).Scan(&id)
+		if isNoRows(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			WITH told AS (DELETE FROM push_pending WHERE id = ANY($2) RETURNING *)
+			INSERT INTO push_alerted (subscription_id, raw_sha256, account_id, message_id, alerted_at)
+			SELECT $1, raw_sha256, account_id, message_id, $3 FROM told WHERE raw_sha256 IS NOT NULL
+			ON CONFLICT (subscription_id, raw_sha256) DO UPDATE SET message_id = excluded.message_id, alerted_at = excluded.alerted_at`,
+			subscriptionID, ids, now)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("recording an accepted notification: %w", err)
+	}
+	return nil
+}
+
+// PushFailure is what a delivery that did not succeed changes.
+type PushFailure struct {
+	// Refused means the service answered, so the notification is known not to
+	// have been taken and its number is free again.
+	Refused bool
+	// NotFound means the answer was that the endpoint does not exist.
+	NotFound bool
+	// Until is when to try again.
+	Until time.Time
+}
+
+// FailPush keeps the notification numbered seq queued and holds the
+// subscription back. It ends the claim.
+func (s *Store) FailPush(ctx context.Context, p *PushSubscription, seq int64, f PushFailure, now time.Time) error {
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE push_subscriptions
+			   SET lease_until = NULL, next_visible_at = $3, failure_streak = failure_streak + 1,
+			       failing_since = COALESCE(failing_since, $4),
+			       not_found_at = CASE WHEN $5 THEN $4 ELSE not_found_at END,
+			       seq = CASE WHEN $6 AND seq = $7 THEN seq - 1 ELSE seq END
+			 WHERE id = $1 AND lease_until = $2`,
+			p.ID, p.LeaseUntil, f.Until, now, f.NotFound, f.Refused, seq); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE push_pending SET attempts = attempts + 1, seq = CASE WHEN $3 THEN NULL ELSE seq END
+			 WHERE subscription_id = $1 AND seq = $2`, p.ID, seq, f.Refused)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("recording a failed notification: %w", err)
+	}
+	return nil
+}
+
+// PushServiceMissing reports whether so many of a service's endpoints are "not
+// found" that the fault must be the service's: more than three, and more than
+// one in ten of the active ones (L2-push §8.3).
+func (s *Store) PushServiceMissing(ctx context.Context, service string, since time.Time) (bool, error) {
+	var missing, active int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE not_found_at >= $2), count(*)
+		  FROM push_subscriptions WHERE service = $1 AND state = 'active'`, service, since).Scan(&missing, &active); err != nil {
+		return false, fmt.Errorf("counting missing endpoints: %w", err)
+	}
+	return missing > 3 && missing*10 > active, nil
+}
