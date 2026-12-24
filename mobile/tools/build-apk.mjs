@@ -3,6 +3,9 @@
  *
  *   npm run apk                      both ARM ABIs, which cover real phones
  *   npm run apk -- --abi x86_64      for an emulator
+ *   npm run apk -- --clean           generate android/ again from nothing
+ *   npm run apk -- --keep-native     or leave it as it is
+ *   npm run apk -- --exclude <task>  skip a Gradle task whose output is there
  *
  * The result is a test build: minified and optimised like a release, but
  * signed with a debug key generated here, which no store accepts.
@@ -28,12 +31,20 @@ const { values } = parseArgs({
   options: {
     abi: { type: "string", default: "armeabi-v7a,arm64-v8a" },
     clean: { type: "boolean", default: false },
+    "keep-native": { type: "boolean", default: false },
+    exclude: { type: "string", multiple: true, default: [] },
   },
 });
 
-// Java reserves a share of the machine's memory at the start. The C++ build
-// starts one small Java program after another, which need none of it.
-const env = { MUU_CXX_JOBS: "2", ...process.env, JAVA_TOOL_OPTIONS: "-Xms32m -XX:+UseSerialGC" };
+// One bundler process and two C++ compilers at a time. Java reserves a share of
+// the machine's memory when it starts, and the C++ build starts one small Java
+// program after another that need none of it.
+const env = {
+  MUU_CXX_JOBS: "2",
+  MUU_METRO_WORKERS: "1",
+  ...process.env,
+  JAVA_TOOL_OPTIONS: "-Xms32m -XX:+UseSerialGC",
+};
 
 function run(command, args, cwd = root) {
   // The .bat wrappers of npx and gradlew need a shell on Windows.
@@ -63,7 +74,7 @@ if (!existsSync(key)) {
 }
 
 const prebuild = ["expo", "prebuild", "--platform", "android", "--no-install"];
-run("npx", values.clean ? [...prebuild, "--clean"] : prebuild);
+if (!values["keep-native"]) run("npx", values.clean ? [...prebuild, "--clean"] : prebuild);
 copyFileSync(key, join(android, "app", "debug.keystore"));
 
 const compileSdk = process.env.MUU_ANDROID_COMPILE_SDK;
@@ -83,6 +94,7 @@ run(
     `-PreactNativeArchitectures=${values.abi}`,
     "--init-script",
     `"${join(root, "tools", "cxx.init.gradle")}"`,
+    ...values.exclude.flatMap((task) => ["-x", `"${task}"`]),
     ...(compileSdk ? [`-Pandroid.compileSdkVersion=${compileSdk}`] : []),
   ],
   android,

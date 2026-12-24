@@ -9,4 +9,8 @@ const config = getDefaultConfig(__dirname);
 config.watchFolders = [path.resolve(__dirname, "../packages/core")];
 config.resolver.nodeModulesPaths = [path.resolve(__dirname, "node_modules")];
 
+// One bundler process per half of the processors is too much for a machine that
+// is building the native side at the same time (tools/build-apk.mjs).
+if (process.env.MUU_METRO_WORKERS) config.maxWorkers = Number(process.env.MUU_METRO_WORKERS);
+
 module.exports = config;
