@@ -95,7 +95,7 @@ export function parseColor(raw: string): ParsedColor | undefined {
   if (named !== undefined) return { hex: named, alpha: 1 };
   const digits = /^#([0-9a-f]{3,8})$/.exec(value)?.[1];
   if (digits !== undefined) {
-    const full = digits.length <= 4 ? [...digits].map((d) => d + d).join("") : digits;
+    const full = digits.length <= 4 ? digits.replace(/./g, "$&$&") : digits;
     if (full.length !== 6 && full.length !== 8) return undefined;
     return { hex: `#${full.slice(0, 6)}`, alpha: full.length === 8 ? parseInt(full.slice(6), 16) / 255 : 1 };
   }
