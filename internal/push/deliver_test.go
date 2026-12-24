@@ -137,7 +137,7 @@ func TestTheFilterDecidesWhichCopyIsTold(t *testing.T) {
 
 // S-14: the session is asked about before every request, and not only when the
 // hook has had its turn.
-func TestNothingIsSentOnceTheSessionIsOver(t *testing.T) {
+func TestS14NothingIsSentOnceTheSessionIsOver(t *testing.T) {
 	r := newRig(t)
 	p := r.phone()
 	p.subscribed(r.endpoint("one"))

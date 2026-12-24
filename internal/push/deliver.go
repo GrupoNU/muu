@@ -12,6 +12,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/jmap/mail"
 	"github.com/GrupoNU/muu/internal/store"
+	syncengine "github.com/GrupoNU/muu/internal/sync"
 	"github.com/GrupoNU/muu/internal/webpush"
 )
 
@@ -24,7 +25,14 @@ const (
 	// maxPerRound is how many notifications one account may cause at once.
 	maxPerRound = 3
 	// queueRead is how many queued mails are read for one round.
-	queueRead = 500
+	queueRead = 5000
+
+	// joinedQuiet is how long mail that comes in bulk must have stopped coming
+	// before it is told: a pass is stored a hundred messages at a time, and a
+	// server that was away has several folders to go through. joinedWait bounds
+	// the wait.
+	joinedQuiet = 5 * time.Second
+	joinedWait  = time.Minute
 
 	// goneRetry is when an endpoint reported missing is tried once more.
 	goneRetry = time.Hour
@@ -125,10 +133,22 @@ func (s *Service) suppressed(cfg emailPushConfig, m *store.PushMessage) string {
 		return "folder" // S-3, also when the filter names it
 	case !cfg.Filter.matches(m.MailboxID):
 		return "filter" // S-2, and S-5 for a mail moved since
+	case m.Muted && syncengine.MuteSilences(m.Addresses, m.OwnAddresses):
+		return "muted" // S-6, whether or not the archiver could move it
+	case m.SentFromHere && fromOneself(m):
+		return "own copy" // S-7
 	case m.ReceivedAt.Before(s.opts.Now().Add(-s.opts.CatchUpMaxAge)):
 		return "old" // S-11
 	}
 	return ""
+}
+
+// fromOneself reports whether the user is the one sender of a mail.
+func fromOneself(m *store.PushMessage) bool {
+	from := senders(m.Addresses)
+	return len(from) == 1 && slices.ContainsFunc(m.OwnAddresses, func(own string) bool {
+		return strings.EqualFold(own, from[0].Email)
+	})
 }
 
 // deliver sends a claimed subscription what it is due. stop ends it between
@@ -195,6 +215,7 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 		return
 	}
 
+	var wait time.Time // until when something is better held back
 	for accountID, due := range accounts {
 		if ok, err := s.reaches(ctx, p.SessionID, accountID); err != nil {
 			later("checking the session", err)
@@ -222,7 +243,11 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 		if urgency == "" {
 			urgency = webpush.UrgencyNormal
 		}
-		for _, n := range s.compose(due, accountID, state, cfg) {
+		notices, held := s.compose(due, accountID, state, cfg)
+		if held {
+			wait = s.opts.Now().Add(joinedQuiet)
+		}
+		for _, n := range notices {
 			select {
 			case <-stop:
 				release(time.Time{})
@@ -234,18 +259,23 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 			}
 		}
 	}
-	release(time.Time{})
+	release(wait)
 }
 
 // compose divides an account's queued mail into notifications. The ones that
 // already have a number, because it is not known whether they arrived, are made
 // again as they were: a mail added to one would be lost on a phone that did get
 // it and discards the repetition.
-func (s *Service) compose(due []store.QueuedPush, accountID int64, state string, cfg emailPushConfig) []notification {
+//
+// Mail that is late (S-10) or came in bulk (S-12) makes one notification that
+// shows the newest and counts the others. held says that some is still coming
+// in and was left for later.
+func (s *Service) compose(due []store.QueuedPush, accountID int64, state string, cfg emailPushConfig) (out []notification, held bool) {
 	render := func(m store.PushMessage, room int) json.RawMessage {
 		return renderEmail(m, cfg.Properties, s.opts.Content, room)
 	}
-	var out []notification
+	now := s.opts.Now()
+	late := func(r store.QueuedPush) bool { return r.Message.ReceivedAt.Before(now.Add(-s.opts.FreshWindow)) }
 	for len(due) > 0 && due[0].Seq != 0 { // they come first, by number
 		seq, end := due[0].Seq, 1
 		for end < len(due) && due[end].Seq == seq {
@@ -255,7 +285,42 @@ func (s *Service) compose(due []store.QueuedPush, accountID int64, state string,
 		n.repeat = seq
 		out, due = append(out, n), due[end:]
 	}
-	return append(out, pack(due, accountID, state, maxPerRound, render)...)
+
+	var fresh, joined []store.QueuedPush
+	for _, r := range due {
+		if late(r) || r.BatchSize > s.opts.BulkThreshold {
+			joined = append(joined, r)
+		} else {
+			fresh = append(fresh, r)
+		}
+	}
+	if len(joined) > 0 {
+		first, last := joined[0].CreatedAt, joined[0].CreatedAt
+		for _, r := range joined {
+			if r.CreatedAt.Before(first) {
+				first = r.CreatedAt
+			}
+			if r.CreatedAt.After(last) {
+				last = r.CreatedAt
+			}
+		}
+		if last.After(now.Add(-joinedQuiet)) && first.After(now.Add(-joinedWait)) {
+			held, joined = true, nil
+		}
+	}
+	if len(joined) > 0 {
+		// After an outage nobody wants the unanswered one apart from the rest.
+		// That it may be counted twice is the lesser evil.
+		for len(out) > 0 && late(out[len(out)-1].rows[0]) {
+			joined = append(joined, out[len(out)-1].rows...)
+			out = out[:len(out)-1]
+		}
+		slices.SortStableFunc(joined, func(a, b store.QueuedPush) int { return b.Message.ReceivedAt.Compare(a.Message.ReceivedAt) })
+		n := pack(joined[:1], accountID, state, 1, render)[0]
+		n.rows = joined
+		out = append(out, n)
+	}
+	return append(out, pack(fresh, accountID, state, maxPerRound, render)...), held
 }
 
 // send makes one request, and writes down what came of it. It reports whether

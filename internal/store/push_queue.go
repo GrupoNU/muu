@@ -82,8 +82,8 @@ type PushMessage struct {
 	ThreadID  int64
 	RawSHA256 []byte
 	Subject   string
-	// From is the JSON list of senders.
-	From           json.RawMessage
+	// Addresses is the message's address JSON (Message.Addresses).
+	Addresses      json.RawMessage
 	HasAttachments bool
 	// ReceivedAt is the server's date for the message.
 	ReceivedAt time.Time
@@ -98,18 +98,39 @@ type PushMessage struct {
 	// AccountLive is false for an account that is disabled, suspended or being
 	// deleted.
 	AccountLive bool
+	// Muted: its conversation is.
+	Muted bool
+	// SentFromHere: Muu sent a message with this Message-ID for this account
+	// around the time this one arrived. Anybody can copy a Message-ID, so this
+	// alone does not make it the user's own.
+	SentFromHere bool
+	// OwnAddresses are the ones that reach the account: its own and those of its
+	// identities.
+	OwnAddresses []string
 }
+
+// ownSendWindow is how far apart the sending and the arrival of a user's own
+// copy may be (P-14). It is measured from the arrival and not from now, so that
+// a notification that had to wait is judged like one that did not.
+const ownSendWindow = "10 minutes"
 
 // pushMessageColumns and pushMessageJoins read a PushMessage for the row alias
 // q, which has account_id and message_id.
 const (
 	pushMessageColumns = `q.message_id, q.account_id, COALESCE(m.thread_id, 0), COALESCE(m.raw_sha256, ''::bytea),
-	COALESCE(m.subject, ''), COALESCE(m.addresses->'from', '[]'::jsonb), COALESCE(m.has_attachments, false),
+	COALESCE(m.subject, ''), COALESCE(m.addresses, '{}'::jsonb), COALESCE(m.has_attachments, false),
 	COALESCE(m.internal_date, m.created_at, to_timestamp(0)),
 	COALESCE(ms.mailbox_id, 0), COALESCE(mb.name, ''), COALESCE(mb.role, ''),
 	GREATEST(COALESCE(ms.flags, 0), 0), COALESCE(ms.keywords, '{}'),
 	ms.message_id IS NULL OR ms.deleted_at IS NOT NULL,
-	COALESCE(acc.state = 'active' AND NOT acc.suspended AND acc.deleting_since IS NULL, false)`
+	COALESCE(acc.state = 'active' AND NOT acc.suspended AND acc.deleting_since IS NULL, false),
+	EXISTS (SELECT 1 FROM threads t JOIN mutes mu ON mu.thread_id = t.id
+	         WHERE t.account_id = q.account_id AND t.thread_id = m.thread_id AND t.destroyed_at IS NULL),
+	EXISTS (SELECT 1 FROM intents i
+	         WHERE i.account_id = q.account_id AND i.kind = 'send' AND i.message_rfc_id = m.message_id AND m.message_id <> ''
+	           AND (i.state = 'in_flight' OR i.accepted_at BETWEEN COALESCE(m.internal_date, m.created_at) - interval '` + ownSendWindow + `'
+	                AND COALESCE(m.internal_date, m.created_at) + interval '` + ownSendWindow + `')),
+	ARRAY(SELECT acc.email WHERE acc.email IS NOT NULL UNION SELECT email FROM identities WHERE account_id = q.account_id)`
 	pushMessageJoins = `
 	LEFT JOIN messages m ON m.id = q.message_id AND m.account_id = q.account_id
 	LEFT JOIN message_state ms ON ms.message_id = m.id
@@ -118,8 +139,9 @@ const (
 )
 
 func (m *PushMessage) targets() []any {
-	return []any{&m.ID, &m.AccountID, &m.ThreadID, &m.RawSHA256, &m.Subject, &m.From, &m.HasAttachments,
-		&m.ReceivedAt, &m.MailboxID, &m.MailboxName, &m.MailboxRole, &m.Flags, &m.Keywords, &m.Gone, &m.AccountLive}
+	return []any{&m.ID, &m.AccountID, &m.ThreadID, &m.RawSHA256, &m.Subject, &m.Addresses, &m.HasAttachments,
+		&m.ReceivedAt, &m.MailboxID, &m.MailboxName, &m.MailboxRole, &m.Flags, &m.Keywords, &m.Gone, &m.AccountLive,
+		&m.Muted, &m.SentFromHere, &m.OwnAddresses}
 }
 
 // PushCandidate is a delivery nobody has been told about yet.
@@ -246,7 +268,9 @@ func (s *Store) ReleasePush(ctx context.Context, p *PushSubscription, notBefore 
 type QueuedPush struct {
 	ID int64
 	// Seq is the number it was last sent under, or 0.
-	Seq       int64
+	Seq int64
+	// BatchSize is how many messages came in the same pass to the same folder.
+	BatchSize int
 	CreatedAt time.Time
 	Message   PushMessage
 }
@@ -254,7 +278,7 @@ type QueuedPush struct {
 // QueuedPushes lists what a subscription has yet to be told, newest mail first.
 func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit int) ([]QueuedPush, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT q.id, COALESCE(q.seq, 0), q.created_at, `+pushMessageColumns+`
+		SELECT q.id, COALESCE(q.seq, 0), q.batch_size, q.created_at, `+pushMessageColumns+`
 		  FROM push_pending q `+pushMessageJoins+`
 		 WHERE q.subscription_id = $1 AND q.kind = 'delivery'
 		 ORDER BY q.seq NULLS LAST, q.internal_date DESC, q.id DESC LIMIT $2`, subscriptionID, limit)
@@ -262,7 +286,7 @@ func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit in
 		return nil, fmt.Errorf("listing queued notifications: %w", err)
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (q QueuedPush, err error) {
-		err = row.Scan(append([]any{&q.ID, &q.Seq, &q.CreatedAt}, q.Message.targets()...)...)
+		err = row.Scan(append([]any{&q.ID, &q.Seq, &q.BatchSize, &q.CreatedAt}, q.Message.targets()...)...)
 		return q, err
 	})
 	if err != nil {

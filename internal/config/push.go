@@ -25,6 +25,12 @@ type PushConfig struct {
 	// CatchUpMaxAge is the age past which a mail is not notified, after an
 	// outage or an import (MUU_PUSH_CATCHUP_MAX_AGE).
 	CatchUpMaxAge time.Duration
+	// FreshWindow is the age past which mails are joined in one notification
+	// (MUU_PUSH_FRESH_WINDOW).
+	FreshWindow time.Duration
+	// BulkThreshold is how many mails arriving together in a folder are joined in
+	// one notification (MUU_PUSH_BULK_THRESHOLD).
+	BulkThreshold int
 	// SendTimeout bounds one request (MUU_PUSH_SEND_TIMEOUT).
 	SendTimeout time.Duration
 	// Workers is how many requests may be on their way at once
@@ -58,6 +64,7 @@ func loadPush() (PushConfig, error) {
 		// FCM holds a message for four weeks at most.
 		{"MUU_PUSH_ALERT_TTL", &p.AlertTTL, 48 * time.Hour, time.Minute, 28 * 24 * time.Hour},
 		{"MUU_PUSH_CATCHUP_MAX_AGE", &p.CatchUpMaxAge, 24 * time.Hour, time.Minute, 7 * 24 * time.Hour},
+		{"MUU_PUSH_FRESH_WINDOW", &p.FreshWindow, 10 * time.Minute, time.Minute, 24 * time.Hour},
 		{"MUU_PUSH_SEND_TIMEOUT", &p.SendTimeout, 10 * time.Second, time.Second, time.Minute},
 	} {
 		v, err := envDuration(f.key)
@@ -71,6 +78,12 @@ func loadPush() (PushConfig, error) {
 			return PushConfig{}, fmt.Errorf("%s: %s is not between %s and %s", f.key, v, f.min, f.max)
 		}
 		*f.dst = v
+	}
+	if p.BulkThreshold, err = envPositiveInt("MUU_PUSH_BULK_THRESHOLD"); err != nil {
+		return PushConfig{}, err
+	}
+	if p.BulkThreshold == 0 {
+		p.BulkThreshold = 20
 	}
 	if p.Workers, err = envPositiveInt("MUU_PUSH_WORKERS"); err != nil {
 		return PushConfig{}, err
@@ -89,6 +102,6 @@ func (p PushConfig) String() string {
 	if !p.Enabled {
 		return ""
 	}
-	return fmt.Sprintf(" push_enabled=true push_allow=%s push_content=%s push_alert_ttl=%s push_catchup_max_age=%s push_send_timeout=%s push_workers=%d",
-		p.Allow, p.Content, p.AlertTTL, p.CatchUpMaxAge, p.SendTimeout, p.Workers)
+	return fmt.Sprintf(" push_enabled=true push_allow=%s push_content=%s push_alert_ttl=%s push_catchup_max_age=%s push_fresh_window=%s push_bulk_threshold=%d push_send_timeout=%s push_workers=%d",
+		p.Allow, p.Content, p.AlertTTL, p.CatchUpMaxAge, p.FreshWindow, p.BulkThreshold, p.SendTimeout, p.Workers)
 }

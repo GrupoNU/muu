@@ -31,7 +31,7 @@ func pushConfig(t *testing.T, dsn string) config.Config {
 	return config.Config{DatabaseURL: dsn,
 		Sync: config.SyncConfig{Enabled: true, WatcherEnabled: true, BlobRoot: t.TempDir()},
 		Push: config.PushConfig{Enabled: true, Allow: "test=relay.example.test;private", Content: config.PushContentSummary,
-			AlertTTL: time.Hour, CatchUpMaxAge: time.Hour, SendTimeout: time.Second, Workers: 1}}
+			AlertTTL: time.Hour, CatchUpMaxAge: time.Hour, FreshWindow: time.Minute, BulkThreshold: 20, SendTimeout: time.Second, Workers: 1}}
 }
 
 func exposition(t *testing.T, m *metrics.Metrics) string {

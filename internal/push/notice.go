@@ -142,7 +142,7 @@ func renderEmail(m store.PushMessage, properties []string, content string, room 
 			var cut bool
 			switch name {
 			case "from":
-				v, cut = sender(m.From)
+				v, cut = sender(m.Addresses)
 			case "subject":
 				v, cut = shorten(m.Subject, maxSubject)
 			case "keywords":
@@ -195,9 +195,20 @@ type emailAddress struct {
 	Email string  `json:"email"`
 }
 
+// senders are the addresses of a message's From.
+func senders(addresses json.RawMessage) []emailAddress {
+	var doc struct {
+		From []emailAddress `json:"from"`
+	}
+	if json.Unmarshal(addresses, &doc) != nil {
+		return nil
+	}
+	return doc.From
+}
+
 // sender is the first sender of a message.
-func sender(raw json.RawMessage) (from []emailAddress, cut bool) {
-	if json.Unmarshal(raw, &from) != nil || len(from) == 0 {
+func sender(addresses json.RawMessage) (from []emailAddress, cut bool) {
+	if from = senders(addresses); len(from) == 0 {
 		return []emailAddress{}, false
 	}
 	cut = len(from) > 1

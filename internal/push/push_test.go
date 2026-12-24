@@ -175,12 +175,12 @@ func TestNotificationsAlwaysFit(t *testing.T) {
 		for i := range keywords {
 			keywords[i] = fmt.Sprintf("k%02d%s", i, strings.Repeat("y", 200))
 		}
-		from, err := json.Marshal([]map[string]string{{"name": text, "email": long(3000) + "@example.test"}, {"name": "b", "email": "b@example.test"}})
+		from, err := json.Marshal(map[string]any{"from": []map[string]string{{"name": text, "email": long(3000) + "@example.test"}, {"name": "b", "email": "b@example.test"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		row := store.QueuedPush{ID: 1, Message: store.PushMessage{ID: 1 << 60, ThreadID: 1 << 60, MailboxID: 1 << 60,
-			Subject: text, From: from, Keywords: keywords, ReceivedAt: time.Now()}}
+			Subject: text, Addresses: from, Keywords: keywords, ReceivedAt: time.Now()}}
 		got := pack([]store.QueuedPush{row, row, row}, account, state, 2, func(m store.PushMessage, room int) json.RawMessage {
 			return renderEmail(m, emailProperties, ContentSummary, room)
 		})

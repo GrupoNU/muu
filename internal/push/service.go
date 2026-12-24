@@ -69,6 +69,10 @@ type Options struct {
 	AlertTTL time.Duration
 	// CatchUpMaxAge is the age past which a mail is not worth telling about.
 	CatchUpMaxAge time.Duration
+	// FreshWindow is the age past which mails are joined in one notification.
+	FreshWindow time.Duration
+	// BulkThreshold is how many messages at once are joined in one.
+	BulkThreshold int
 	SendTimeout   time.Duration
 	// Workers is how many notifications may be on their way at once.
 	Workers int
@@ -132,7 +136,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	if opts.Content != ContentSummary && opts.Content != ContentNone {
 		return nil, fmt.Errorf("push: unknown content policy %q", opts.Content)
 	}
-	if opts.AlertTTL <= 0 || opts.CatchUpMaxAge <= 0 || opts.SendTimeout <= 0 || opts.Workers <= 0 || opts.MaxPerAccount <= 0 {
+	if opts.AlertTTL <= 0 || opts.CatchUpMaxAge <= 0 || opts.FreshWindow <= 0 || opts.BulkThreshold <= 0 || opts.SendTimeout <= 0 || opts.Workers <= 0 || opts.MaxPerAccount <= 0 {
 		return nil, errors.New("push: every limit must be positive")
 	}
 	if opts.Now == nil {

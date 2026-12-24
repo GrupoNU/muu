@@ -202,6 +202,7 @@ type rig struct {
 	engine    *jmap.Engine
 	uid       int64
 	errors    int
+	passSize  int // of the next deliveries; 0 is one
 }
 
 func newRig(t *testing.T, change ...func(*Options)) *rig {
@@ -232,7 +233,7 @@ func (r *rig) service(change ...func(*Options)) *Service {
 	r.directory = store.SessionDirectory{Store: r.st, Now: r.clock.now}
 	opts := Options{
 		Store: r.st, Keyring: r.keyring, Sessions: r.directory, EmailState: adapter.EmailState,
-		Allow: allow, Content: ContentSummary, AlertTTL: 48 * time.Hour, CatchUpMaxAge: 24 * time.Hour,
+		Allow: allow, Content: ContentSummary, AlertTTL: 48 * time.Hour, CatchUpMaxAge: 24 * time.Hour, FreshWindow: 10 * time.Minute, BulkThreshold: 20,
 		SendTimeout: 5 * time.Second, Workers: 4, MaxPerAccount: 40,
 		Logger:         slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		CandidateError: func() { r.errors++ },
@@ -487,7 +488,7 @@ func (r *rig) deliver(mb store.Mailbox, subject string, change ...func(*store.Ne
 	if r.svc.Wanted(mb.AccountID) {
 		hooks = append(hooks, store.InsertHook{
 			Run: func(ctx context.Context, tx pgx.Tx, ids []int64) error {
-				return r.svc.Hold(ctx, tx, msg.State.MailboxID, ids, 1)
+				return r.svc.Hold(ctx, tx, msg.State.MailboxID, ids, max(1, r.passSize))
 			},
 			Failed: func(err error) { r.svc.HoldFailed(mb.AccountID, err) },
 		})
@@ -496,6 +497,12 @@ func (r *rig) deliver(mb store.Mailbox, subject string, change ...func(*store.Ne
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	if _, err := r.st.AssignThreads(context.Background(), mb.AccountID, ids, []store.ThreadCandidate{{
+		MessageID: msg.Message.MessageID, References: msg.Message.ReferencesIDs, Subject: msg.Message.Subject}}); err != nil {
+		r.t.Fatal(err)
+	}
+	// The database keeps the real time, the service the test's.
+	r.exec(`UPDATE push_candidates SET created_at = $2 WHERE message_id = $1`, ids[0], r.clock.now())
 	r.svc.Ready(ids)
 	return ids[0]
 }
