@@ -191,6 +191,7 @@ const en = {
   "phone.expandMessage": "Shows the whole message",
   "phone.collapseMessage": "Shows only the first line",
   "phone.asText": "This is the text of the message: its design could not be shown safely on this phone.",
+  "phone.cutShort": "This message is very long, and only its beginning is shown here. On the computer you can download it whole.",
   "phone.oldWebView":
     "This is the text of the message. To see its design, update “Android System WebView” in the app store: the one on this phone is too old to show images safely.",
   "phone.linkElsewhere": "This link goes somewhere else",
@@ -454,6 +455,7 @@ const es: MobileStrings = {
   "phone.expandMessage": "Muestra el mensaje completo",
   "phone.collapseMessage": "Muestra solo el primer renglón",
   "phone.asText": "Este es el texto del correo: su diseño no se pudo mostrar de forma segura en este teléfono.",
+  "phone.cutShort": "Este correo es muy largo y acá se ve solo el comienzo. En la computadora lo podés descargar entero.",
   "phone.oldWebView":
     "Este es el texto del correo. Para ver su diseño, actualizá «Android System WebView» en la tienda de apps: la de este teléfono es muy vieja para mostrar imágenes de forma segura.",
   "phone.linkElsewhere": "Este enlace va a otro lado",

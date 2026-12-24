@@ -178,7 +178,7 @@ MUU_ENGINE_LOG=$PWD/engine.log npx jest tools/engine-check
 ```
 
 **A very long message** arrives cut at 512 KB for each part, and the reader shows
-it up to there and says so.
+its beginning, and says so before it.
 
 **On iOS** none of the native half exists yet. Messages are shown as text and
 attachments are not opened.

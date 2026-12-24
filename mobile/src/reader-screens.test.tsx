@@ -221,7 +221,7 @@ describe("a message the server had to cut", () => {
       bodyValues: { "1": { value: `<p>Hola</p><p>Un corte en <a href="https://exam`, isEncodingProblem: false, isTruncated: true } },
     });
     expect((await web()).document).toContain("<p>Hola</p><p>Un corte en </p>");
-    expect(screen.getByText(/se acortó/)).toBeTruthy();
+    expect(screen.getByText(/muy largo y acá se ve solo el comienzo/)).toBeTruthy();
   });
 });
 

@@ -37,7 +37,7 @@ describe("the address reader of the phone", () => {
 const LOG = process.env.MUU_ENGINE_LOG as string | undefined;
 (LOG === undefined ? describe.skip : describe)("a phone", () => {
   const said = LOG === undefined ? "" : readFileSync(LOG, "utf8");
-  const pieces = [...said.matchAll(/MUUENGINE (\w+) ?(?:(\d+) (\d+) )?([^\r\n']*)/g)];
+  const pieces = [...said.matchAll(/MUUENGINE (\w+) ?(?:(\d+) (\d+) )?([^\r\n]*)/g)];
 
   it("runs Hermes, with the class these tests know", () => {
     const value = (kind: string): string | undefined => pieces.find((piece) => piece[1] === kind)?.[4];

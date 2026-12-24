@@ -208,6 +208,12 @@ function OpenMessage({
         )
       )}
 
+      {/* Before the text: its end can be a hundred screens away. */}
+      {content.truncated && (
+        <Text size="note" color="muted" style={styles.cut}>
+          {t("phone.cutShort")}
+        </Text>
+      )}
       {content.html !== undefined && (
         <MailHtml
           html={content.html}
@@ -239,11 +245,6 @@ function OpenMessage({
             />
             {quoted && <Paragraphs text={body.quoted} muted />}
           </>
-        )}
-        {content.truncated && (
-          <Text size="note" color="muted">
-            {t("reader.bodyTruncated")}
-          </Text>
         )}
       </View>
 
@@ -302,5 +303,6 @@ const styles = StyleSheet.create({
   name: { flexDirection: "row", alignItems: "baseline", gap: 8 },
   summary: { flexDirection: "row", alignItems: "center" },
   details: { marginHorizontal: MARGIN, marginBottom: 14, padding: 14, borderRadius: 14, gap: 4 },
+  cut: { paddingHorizontal: MARGIN, paddingBottom: 12 },
   body: { paddingHorizontal: MARGIN, gap: 12 },
 });
