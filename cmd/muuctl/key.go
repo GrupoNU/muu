@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/GrupoNU/muu/internal/crypto"
+	"github.com/GrupoNU/muu/internal/push"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -170,6 +171,16 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 		resealed++
 		e.logger.Debug("re-sealed credential", "account_id", a.ID, "key_id", primary)
 	}
+
+	// What server push keeps sealed: the application server key and what
+	// addresses each phone. All or nothing, unlike the accounts: a value that
+	// does not open means the old key is still needed.
+	pushMoved, err := push.Reseal(ctx, st, keyring, *dryRun)
+	if err != nil {
+		failed++
+		outf(e.stderr, "  server push: %v\n", err)
+	}
+	resealed += pushMoved
 
 	verb := "Re-sealed"
 	if *dryRun {
