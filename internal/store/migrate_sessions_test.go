@@ -167,7 +167,7 @@ func TestMigrationDownWithDeviceSessions(t *testing.T) {
 	insertDevice(t, s, doomed.ID, now)
 	insertDelegated(t, s, doomed.ID, now)
 	newer := insertDelegated(t, s, account, now)
-	if err := s.DeleteAccount(ctx, doomed.ID); err != nil {
+	if err := s.DeleteAccount(ctx, doomed.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `

@@ -132,7 +132,7 @@ func (s *apiStore) GetAccountByEmail(_ context.Context, email string) (store.Acc
 	return a, nil
 }
 
-func (s *apiStore) DeleteAccount(context.Context, int64) error { return nil }
+func (s *apiStore) DeleteAccount(context.Context, int64, time.Time) error { return nil }
 
 func (s *apiStore) AccountSyncSummary(context.Context, int64) (store.AccountSyncSummary, error) {
 	return store.AccountSyncSummary{Messages: 3, EverSynced: true}, nil

@@ -45,7 +45,7 @@ func newMigrationEnv(t *testing.T, accounts, messagesEach int) *migrationEnv {
 			}
 			id := acct.ID
 			t.Cleanup(func() {
-				if err := base.store.DeleteAccount(context.Background(), id); err != nil {
+				if err := base.store.DeleteAccount(context.Background(), id, time.Now()); err != nil {
 					t.Logf("cleanup: deleting account %d: %v", id, err)
 				}
 			})

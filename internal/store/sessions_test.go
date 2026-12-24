@@ -325,7 +325,7 @@ func TestTombstoneSurvivesAccountDelete(t *testing.T) {
 	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: id}, session.ReasonUserRevoked, true, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	account, reason, wipe, revoked := tombstone(t, s, id)
@@ -353,7 +353,7 @@ func TestAccountDeleteWithLiveSession(t *testing.T) {
 	if _, err := s.Pool().Exec(ctx, `INSERT INTO holds VALUES ($1)`, acct.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); err == nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err == nil {
 		t.Fatal("the held account was deleted")
 	}
 	for _, id := range []int64{portal.ID, phone, stale.ID} {
@@ -365,7 +365,7 @@ func TestAccountDeleteWithLiveSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatalf("deleting an account with live sessions: %v", err)
 	}
 	for id, wantWipe := range map[int64]bool{portal.ID: false, phone: true, stale.ID: false} {
@@ -379,7 +379,7 @@ func TestAccountDeleteWithLiveSession(t *testing.T) {
 	if err != nil || got.RevokedAt == nil || got.AccountID != 0 {
 		t.Errorf("the portal session after the deletion = %+v, %v", got, err)
 	}
-	if err := s.DeleteAccount(ctx, acct.ID); !errors.Is(err, store.ErrNotFound) {
+	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("second deletion: %v, want ErrNotFound", err)
 	}
 }
@@ -404,7 +404,7 @@ func TestAccountDeleteWaitsForASessionBeingCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	deleted := make(chan error, 1)
-	go func() { deleted <- s.DeleteAccount(ctx, acct.ID) }()
+	go func() { deleted <- s.DeleteAccount(ctx, acct.ID, time.Now()) }()
 	select {
 	case err := <-deleted:
 		t.Fatalf("the deletion did not wait: %v", err)

@@ -32,7 +32,7 @@ type MailcowAPI interface {
 // Store is the slice of internal/store this service uses.
 type Store interface {
 	GetAccountByEmail(ctx context.Context, email string) (store.Account, error)
-	DeleteAccount(ctx context.Context, accountID int64) error
+	DeleteAccount(ctx context.Context, accountID int64, now time.Time) error
 	AccountSyncSummary(ctx context.Context, accountID int64) (store.AccountSyncSummary, error)
 
 	SetAccountFacts(ctx context.Context, accountID int64, f store.AccountFacts) error

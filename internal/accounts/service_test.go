@@ -225,7 +225,7 @@ func (s *fakeStore) GetAccountByEmail(_ context.Context, email string) (store.Ac
 	return a, nil
 }
 
-func (s *fakeStore) DeleteAccount(_ context.Context, id int64) error {
+func (s *fakeStore) DeleteAccount(_ context.Context, id int64, _ time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for email, a := range s.accounts {

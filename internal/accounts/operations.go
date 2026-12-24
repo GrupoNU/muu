@@ -563,7 +563,7 @@ func (s *Service) Purge(ctx context.Context) (int, error) {
 	}
 	purged := 0
 	for _, a := range pending {
-		if err := s.store.DeleteAccount(ctx, a.ID); err != nil {
+		if err := s.store.DeleteAccount(ctx, a.ID, s.now()); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}

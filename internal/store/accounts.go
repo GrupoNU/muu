@@ -157,7 +157,7 @@ func (s *Store) SetAccountState(ctx context.Context, accountID int64, state Acco
 // Its sessions are revoked in the same transaction, whether or not the caller
 // revoked them before: what stays of them is a tombstone, so that a phone that
 // was offline learns its session is over (L2-device-sessions §5.10).
-func (s *Store) DeleteAccount(ctx context.Context, accountID int64) error {
+func (s *Store) DeleteAccount(ctx context.Context, accountID int64, now time.Time) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("deleting account %d: %w", accountID, err)
@@ -170,7 +170,7 @@ func (s *Store) DeleteAccount(ctx context.Context, accountID int64) error {
 	if err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, accountID).Scan(&id); err != nil {
 		return notFound(err, fmt.Sprintf("deleting account %d", accountID))
 	}
-	if err := revokeAllForDeletion(ctx, tx, accountID, time.Now()); err != nil {
+	if err := revokeAllForDeletion(ctx, tx, accountID, now); err != nil {
 		return fmt.Errorf("deleting account %d: revoking its sessions: %w", accountID, err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM accounts WHERE id = $1`, accountID); err != nil {
