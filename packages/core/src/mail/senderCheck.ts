@@ -37,8 +37,12 @@ export function checkSender(email: { readonly headers?: Email["headers"] | null 
   const headers = email.headers ?? [];
   if (!headers.some(({ name }) => isResult(name))) return "unknown";
   const server = readServer(headers);
-  // Lines that cannot be read tell nobody apart. The sender may have made them so.
-  if (server === undefined) return "unverified";
+  // The first line is always from who put the message here, and no sender writes
+  // in it. Unreadable, it is another server's: mail brought from Gmail starts with
+  // "by 2002:a05:...". This one gave no word.
+  if (server === undefined) return "unknown";
+  // The line of the arrival names the sender, who may have made it so.
+  if (server === "unreadable") return "unverified";
   const verdictsOf = (some: readonly EmailHeader[]): readonly SenderCheck[] =>
     some
       .filter(({ name }) => isResult(name))
@@ -85,9 +89,10 @@ interface Server {
 /**
  * The mailbox's server. The first `Received` is the delivery to the mailbox;
  * when that came over LMTP, the one below is the same server taking the message
- * from outside. Undefined when one of them cannot be read.
+ * from outside. Undefined when the delivery cannot be read, and "unreadable" when
+ * the arrival below it cannot.
  */
-function readServer(headers: readonly EmailHeader[]): Server | undefined {
+function readServer(headers: readonly EmailHeader[]): Server | "unreadable" | undefined {
   const lines = headers.flatMap(({ name, value }, index) => (name.toLowerCase() === "received" ? [{ index, value }] : []));
   const [first, second] = lines;
   const delivery = first === undefined ? undefined : readReceived(first.value);
@@ -96,7 +101,7 @@ function readServer(headers: readonly EmailHeader[]): Server | undefined {
   // Written in this server: it did not arrive, and nobody checked it.
   if (second === undefined) return { names: new Set(), arrival: first.index, id: "" };
   const arrival = readReceived(second.value);
-  if (arrival === undefined) return undefined;
+  if (arrival === undefined) return "unreadable";
   const names = [delivery.by, delivery.from, arrival.by].filter((name) => name !== "");
   return { names: new Set(names), arrival: second.index, id: arrival.id };
 }

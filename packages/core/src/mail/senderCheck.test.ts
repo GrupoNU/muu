@@ -113,8 +113,28 @@ describe("who sent it", () => {
       ["a comment without an end", "from a (b) by mx.example.com (Postcow with ESMTPS; Tue"],
       ["a name of two words", "from a b (c) by mx.example.com with ESMTPS; Tue"],
       ["nothing where the host goes", "from a (b)"],
-    ])("doubts %s", (_what, line) => {
-      expect(direct(line, "evil.example; dmarc=pass", "a; dmarc=pass")).toBe("unverified");
+    ])("says nothing after %s", (_what, line) => {
+      expect(direct(line, "evil.example; dmarc=pass", "a; dmarc=pass")).toBe("unknown");
+    });
+
+    it("doubts a line of arrival that a sender's name made unreadable", () => {
+      const line = "from a( (b [192.0.2.9]) by mail.example.com (Postcow) with ESMTPS id Q1; Tue";
+      expect(direct(LMTP)).toBe("unknown");
+      expect(
+        checkSender({
+          headers: [
+            { name: "Received", value: LMTP },
+            { name: "Received", value: line },
+            { name: "Authentication-Results", value: PASS },
+          ],
+        }),
+      ).toBe("unverified");
+    });
+
+    it("does not warn of mail brought from another server", () => {
+      // Copied from Gmail by imapsync: nothing here ever received it.
+      expect(direct("by 2002:a05:6a10:1234:b0:5b2:1 with SMTP id x9csp123; Tue", "mx.google.com; dkim=fail; dmarc=fail")).toBe("unknown");
+      expect(checkSender({ headers: [{ name: "Authentication-Results", value: NOTHING }] })).toBe("unknown");
     });
 
     it("does not believe a protocol that is only a name", () => {
