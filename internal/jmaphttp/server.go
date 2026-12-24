@@ -208,6 +208,10 @@ type Config struct {
 	// everywhere, so an installation that never configures an issuer has no
 	// second authentication path at all.
 	Delegated *DelegatedConfig
+	// OAuth is the authorization server native apps sign in through (epic M1,
+	// oauth.go). nil, the default, leaves its routes answering the generic 404
+	// and everything else exactly as it is without it.
+	OAuth *OAuthConfig
 	// Sessions ends the sessions of an account that is suspended, deleted or
 	// without a credential, whatever kind they are and whether or not delegated
 	// sign-in is on. nil falls back to Delegated's store; with neither, this
@@ -354,6 +358,8 @@ type Server struct {
 	accountsAPI *accountsAPI
 	// Delegated sign-in (M2). nil when not configured. See delegated.go.
 	delegated *delegatedAPI
+	// The authorization server for apps. nil when not configured.
+	oauth *oauthAPI
 	// sessions ends sessions of any kind; nil when none can exist.
 	sessions SessionEnder
 }
@@ -428,6 +434,11 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		}
 	}
 
+	oauthServer, err := newOAuthAPI(&cfg, auth, brandingStore)
+	if err != nil {
+		return nil, err
+	}
+
 	sessions := cfg.Sessions
 	if sessions == nil && delegated != nil {
 		sessions = delegated.sessions
@@ -461,6 +472,7 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		tokens:           tokens,
 		accountsAPI:      newAccountsAPI(cfg.Accounts),
 		delegated:        delegated,
+		oauth:            oauthServer,
 		sessions:         sessions,
 	}, nil
 }

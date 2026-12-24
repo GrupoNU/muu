@@ -121,6 +121,13 @@ describe("sw.js navigation caching", () => {
     expect(worker.storedShell()).toBeUndefined();
   });
 
+  it("never intercepts the sign-in for native apps", async () => {
+    const worker = loadWorker(html);
+    expect(await worker.navigate("/oauth/authorize?client_id=x")).toBeUndefined();
+    expect(await worker.navigate("/.well-known/oauth-authorization-server")).toBeUndefined();
+    expect(worker.storedShell()).toBeUndefined();
+  });
+
   it("still handles the delegated LANDING route, which is a PWA screen", async () => {
     const worker = loadWorker(html);
     const response = await worker.navigate("/auth/delegated");

@@ -3,8 +3,10 @@ package jmaphttp
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
-	"strings"
+	"net"
+	"strconv"
 
 	"github.com/GrupoNU/muu/internal/imap"
 )
@@ -80,23 +82,38 @@ func (v *IMAPLoginValidator) Validate(ctx context.Context, username, password st
 	return false, err
 }
 
-// isLoginRejection reports whether err is Dovecot refusing the credentials,
-// as opposed to the connection failing around the LOGIN.
-//
-// HONEST LIMITATION: internal/imap does not (yet) export a typed
-// authentication error — its redaction step (conn.go redactErr) deliberately
-// flattens the server response to "<TYPE> <CODE>" text to keep credentials
-// out of logs. So this classification reads the error STRING produced by
-// code we own: Connect wraps a LOGIN failure as "login failed for …: <err>",
-// and a server rejection's redacted form carries the IMAP status "NO" or
-// "BAD". An I/O error during LOGIN produces the same "login failed" prefix
-// but no status token, and correctly classifies as unavailable. The right
-// fix is a typed imap.ErrAuthRejected in internal/imap — out of this epic's
-// scope (J1 may not touch other packages); flagged in the epic report.
-func isLoginRejection(err error) bool {
-	msg := err.Error()
-	if !strings.Contains(msg, "login failed") {
-		return false
+var _ ReachabilityChecker = (*IMAPLoginValidator)(nil)
+
+// Reachable reports whether Dovecot answers, without trying anybody's
+// password: it connects, reads the greeting and leaves.
+func (v *IMAPLoginValidator) Reachable(ctx context.Context) error {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(v.Host, strconv.Itoa(v.Port)))
+	if err != nil {
+		return err
 	}
-	return strings.Contains(msg, ": NO") || strings.Contains(msg, ": BAD")
+	defer func() { _ = conn.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	greeting := make([]byte, len("* OK"))
+	if _, err := io.ReadFull(conn, greeting); err != nil {
+		return err
+	}
+	if string(greeting) != "* OK" {
+		return errors.New("jmaphttp: Dovecot did not greet")
+	}
+	return nil
+}
+
+// isLoginRejection reports whether err is a verdict on what was typed, as
+// opposed to Dovecot having none to give (imap.ErrAuthUnavailable: Mailcow's
+// password check is failing) or not being there.
+//
+// A LOGIN the server calls malformed counts as a rejection: whoever typed the
+// password chose it to be so, and must not get another answer for a mailbox
+// that exists than for one that does not.
+func isLoginRejection(err error) bool {
+	return errors.Is(err, imap.ErrAuthRejected) || errors.Is(err, imap.ErrAuthMalformed)
 }

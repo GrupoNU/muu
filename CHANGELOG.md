@@ -179,9 +179,40 @@ it. Your Mailcow is never modified.
   revoking, at the very moment the session renewed itself could leave the
   renewed session open for hours. A renewal now loses to a revocation, and
   signing out ends every renewal of the same sign-in.
+- **Signing in to the webmail says less, and fails more fairly.** Every refused
+  password now takes at least 4 seconds (`MUU_SIGNIN_FAILURE_FLOOR`), so that the
+  time no longer tells which mailboxes exist. The limits on failures are taken
+  before an attempt and not after it, so a burst no longer slips past them. When
+  Mailcow cannot check passwords the answer is 503 and not "wrong password", and
+  it counts against nobody. A password over 1024 bytes or with control characters
+  is refused without asking Dovecot. With `MUU_TRUSTED_PROXIES` set, a sign-in
+  from an address the mailbox used in the last 30 days no longer waits for the
+  budget of failures that strangers spend. New:
+  `muu_signin_floor_exceeded_total{where}`, `muu_signin_refusal_seconds{where}`,
+  a table in migration 0018.
 - **One address cannot use up everyone's sign-in attempts.** With
   `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
-  logins Muu allows itself every ten minutes, and then waits alone.
+  logins Muu allows itself every ten minutes, and then waits alone. Every limit
+  per address now counts an IPv6 address by its /64.
+- **A busy server no longer looks like a failed sign-in.** When the server says to
+  come back later, or is restarting, the webmail waits and tries again. Before, a
+  reload could show the sign-in form, and a session opened from a portal ended
+  and lost its offline mail.
+
+#### Sign-in for native apps (in development)
+
+- **Off by default, and not usable yet.** `MUU_OAUTH=1` serves the documents an
+  app finds this server by, its registration, and a page of the host's brand
+  where a person signs in with their mailbox password. The exchange that gives
+  the app a session comes later. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+  `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
+  `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both for development),
+  `muu_oauth_authorize_total{result}`.
+- **An edge of your own needs three changes**, best made before the feature is
+  turned on: send `/oauth/*` and `/.well-known/oauth-*` to muud, set
+  `Referrer-Policy` only when the response has none (`?Referrer-Policy`), and
+  keep `login_hint`, `device_name`, the `Location` response header and the `DPoP`
+  request header out of the access log. `deploy/Caddyfile` has them.
 
 #### Accounts API and delegated sign-in (experimental)
 

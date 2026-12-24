@@ -83,7 +83,9 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		},
 		Directory: st,
 		CacheTTL:  cfg.JMAP.AuthCacheTTL,
-		Logger:    logger,
+		// Both ways in: the webmail's and the page for apps.
+		FailureFloor: cfg.JMAP.OAuth.FailureFloor,
+		Logger:       logger,
 	}
 	classifier, err := buildSigninClassifier(st, keyring, cfg.JMAP.SigninSeenTTL, logger)
 	if err != nil {
@@ -94,14 +96,19 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// Never a typed nil inside the interface: nil must keep meaning "none".
 		authCfg.Classifier = classifier
 		authCfg.Auditor = signinAudit{st: st, logger: logger}
-		if m != nil {
-			authCfg.Recorder = m
-		}
+	}
+	if m != nil {
+		authCfg.Recorder = m
 	}
 	if len(cfg.JMAP.TrustedProxies) > 0 {
 		// Without a trusted proxy every client is the proxy's address, and one
 		// address's share would be everybody's.
 		authCfg.PerIPFailureBudget = jmaphttp.DefaultPerIPFailureBudget
+		if authCfg.AddressKey, err = keyring.Derive(jmaphttp.AddressKeyLabel); err != nil {
+			st.Close()
+			return nil, fmt.Errorf("deriving the key of the sign-in addresses: %w", err)
+		}
+		authCfg.History = st
 	}
 	auth, err := jmaphttp.NewAuthenticator(authCfg)
 	if err != nil {
@@ -286,6 +293,14 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, err
 	}
 
+	oauthCfg, err := buildOAuthConfig(cfg.JMAP.OAuth, st, keyring, classifier, m)
+	if err != nil {
+		accountsComp.shutdown(context.Background())
+		writer.Close()
+		st.Close()
+		return nil, err
+	}
+
 	srv, err := jmaphttp.New(jmaphttp.Config{
 		BaseURL:        cfg.JMAP.ExternalURL,
 		AllowedOrigins: cfg.JMAP.CORSOrigins,
@@ -327,6 +342,9 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// /auth/delegated/* route answering the generic 404 and the Bearer
 		// scheme refused everywhere.
 		Delegated: delegatedCfg,
+		// M1: nil when MUU_OAUTH is off, which leaves the routes of the app
+		// sign-in answering the generic 404.
+		OAuth: oauthCfg,
 		// AUTH-2: the proxy networks whose X-Forwarded-For is believed, so
 		// the per-IP limiters see real clients instead of one Caddy address.
 		TrustedProxies: cfg.JMAP.TrustedProxies,

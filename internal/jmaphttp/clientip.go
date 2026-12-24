@@ -152,8 +152,32 @@ func (s *Server) clientIPMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// clientIP is the key every per-IP limiter uses: the address the middleware
-// resolved, or the TCP peer when no trusted proxy is configured.
+// clientNetwork is the key of everything that is counted per client address.
+//
+// It is not the address itself, because over IPv6 a client does not have one:
+// it has a /64, which is what a provider gives a household or a phone, and
+// takes a new address out of it whenever it likes. Counted one by one they
+// would be a limit for whoever does not try.
+func clientNetwork(r *http.Request) string { return networkOf(clientIP(r)) }
+
+// networkOf is the /64 of an IPv6 address, and anything else as it came.
+func networkOf(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	if addr = addr.Unmap().WithZone(""); !addr.Is6() {
+		return addr.String()
+	}
+	p, err := addr.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
+}
+
+// clientIP is the address the middleware resolved, or the TCP peer when no
+// trusted proxy is configured. For logs; limits count by clientNetwork.
 func clientIP(r *http.Request) string {
 	if ip, ok := r.Context().Value(clientIPKey{}).(string); ok && ip != "" {
 		return ip

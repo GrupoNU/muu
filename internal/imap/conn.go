@@ -328,6 +328,12 @@ func loginError(err error) error {
 			// Any other code says something other than "wrong credential".
 		}
 	}
+	if imapErr.Type == goimap.StatusResponseTypeNo && imapErr.Code == goimap.ResponseCodeUnavailable {
+		return fmt.Errorf("%w: %w: %w", sentinel, ErrAuthTemporary, redactErr(err))
+	}
+	if imapErr.Type == goimap.StatusResponseTypeBad {
+		return fmt.Errorf("%w: %w: %w", sentinel, ErrAuthMalformed, redactErr(err))
+	}
 	return fmt.Errorf("%w: %w", sentinel, redactErr(err))
 }
 

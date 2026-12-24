@@ -49,8 +49,12 @@ function Router(): React.JSX.Element {
        */
       return (
         <div className={styles.splash} role="status" aria-live="polite">
-          <span className="visually-hidden">{t("app.loading")}</span>
           <span className={styles.spinner} aria-hidden="true" />
+          {state.waiting === true ? (
+            <p className={styles.waiting}>{t("app.waiting")}</p>
+          ) : (
+            <span className="visually-hidden">{t("app.loading")}</span>
+          )}
         </div>
       );
 

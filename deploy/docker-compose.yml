@@ -33,7 +33,8 @@
 # Optional features stay OFF in this file and are switched on without editing
 # it: the per-domain accounts API with docker-compose.accounts.yml (it needs a
 # Mailcow WRITE key, a credential you hand over deliberately), delegated
-# sign-in with MUU_DELEGATED_ISSUERS in .env. See env.example.
+# sign-in with MUU_DELEGATED_ISSUERS in .env, the sign-in for native apps with
+# MUU_OAUTH. See env.example.
 
 name: muu
 
@@ -254,6 +255,16 @@ services:
       # a secret (issuers and JWKS URLs are public), so a plain variable.
       MUU_DELEGATED_ISSUERS: ${MUU_DELEGATED_ISSUERS:-}
       MUU_DELEGATED_SESSION_MAX: ${MUU_DELEGATED_SESSION_MAX:-168h}
+
+      # The least a refused password takes, in the webmail too. See env.example.
+      MUU_SIGNIN_FAILURE_FLOOR: ${MUU_SIGNIN_FAILURE_FLOOR:-4s}
+
+      # --- Sign-in for native apps. OFF unless set. See env.example.
+      MUU_OAUTH: ${MUU_OAUTH:-0}
+      MUU_OAUTH_HOSTS: ${MUU_OAUTH_HOSTS:-}
+      MUU_OAUTH_UNVERIFIED_SIGNIN: ${MUU_OAUTH_UNVERIFIED_SIGNIN:-refuse}
+      MUU_DEVICE_SESSIONS_PER_ACCOUNT: ${MUU_DEVICE_SESSIONS_PER_ACCOUNT:-20}
+      MUU_OAUTH_LOOPBACK: ${MUU_OAUTH_LOOPBACK:-0}
 
       # --- Operational HTTP: /healthz and /metrics, on their own listener.
       # /metrics demands this bearer token (INFRA-8): muud also sits on
