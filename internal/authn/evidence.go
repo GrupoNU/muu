@@ -30,6 +30,10 @@ type Evidence struct {
 // sign-in gives only a limited session.
 const RecentPasswordAge = 7 * 24 * time.Hour
 
+// databaseZones is the most a DATETIME read as UTC can be ahead of the real
+// instant.
+const databaseZones = 14 * time.Hour
+
 // markerZoneSlack is the most a DATETIME read as UTC can be behind the real
 // instant: Mailcow writes it in the zone its database runs in, and does not
 // say which.
@@ -57,7 +61,7 @@ func (c *Classifier) Examine(ctx context.Context, who Subject, secret string) (E
 			"account_id", who.AccountID, "reason", got.Reason)
 	}
 	return Evidence{
-		Classification: got, PasswordMarker: string(box.Attributes.PasswordUpdate), RecentPassword: recentPassword(box, c.now()),
+		Classification: got, PasswordMarker: string(box.Attributes.PasswordUpdate), RecentPassword: recentPassword(box, who.Since, c.now()),
 	}, nil
 }
 
@@ -77,9 +81,15 @@ const creationSlack = time.Minute
 // Mailcow stamps passwd_update when it creates a mailbox too, but then there is
 // no previous password for Dovecot to go on accepting: such a stamp is as old as
 // the mailbox itself. The two are compared as they came, since the same clock
-// wrote both. The one thing it cannot see is a mailbox deleted and created
-// again under the same address: the password of the first is not in the second.
-func recentPassword(m mailcow.Mailbox, now time.Time) bool {
+// wrote both.
+//
+// A mailbox deleted and created again under its address did have a previous
+// password, the old one's. It shows in Muu having served the address since
+// before the mailbox was created. How long before cannot be told to better than
+// databaseZones, so one recreated within hours of being added to Muu is missed.
+// Unix seconds are never taken for a creation: there is no zone to compare them
+// with the creation date in.
+func recentPassword(m mailcow.Mailbox, served, now time.Time) bool {
 	marker := string(m.Attributes.PasswordUpdate)
 	if marker == "" {
 		// Mailcow does not keep the password; an identity provider does.
@@ -93,7 +103,9 @@ func recentPassword(m mailcow.Mailbox, now time.Time) bool {
 		return true
 	}
 	if created, err := databaseTime(m.Created); err == nil {
-		if d := changed.Sub(created); d >= 0 && d <= creationSlack {
+		d := changed.Sub(created)
+		recreated := !served.IsZero() && created.Sub(served) > databaseZones
+		if d >= 0 && d <= creationSlack && !recreated {
 			return false
 		}
 	}

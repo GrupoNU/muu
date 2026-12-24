@@ -83,14 +83,16 @@ func TestRecentPassword(t *testing.T) {
 		m.Attributes.PasswordUpdate = mailcow.FlexText(tc.marker)
 		// Whatever a creation date far from the change says, or none at all.
 		for _, m.Created = range []string{"", "2020-01-01 00:00:00"} {
-			if got := recentPassword(m, now); got != tc.want {
+			if got := recentPassword(m, time.Time{}, now); got != tc.want {
 				t.Errorf("%s (%q): recent = %t, want %t", tc.name, tc.marker, got, tc.want)
 			}
 		}
 	}
 }
 
-// A password that is as old as its mailbox replaced none.
+// A password that is as old as its mailbox replaced none. The pairs have the
+// shape a Mailcow 2026-12a gives: two DATETIMEs of the same zone, equal to the
+// second in every mailbox whose password was never changed.
 func TestFirstPasswordIsNotAChange(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
@@ -108,8 +110,37 @@ func TestFirstPasswordIsNotAChange(t *testing.T) {
 	} {
 		m := mailcow.Mailbox{Created: tc.created}
 		m.Attributes.PasswordUpdate = mailcow.FlexText(tc.changed)
-		if got := recentPassword(m, now); got != tc.want {
+		if got := recentPassword(m, time.Time{}, now); got != tc.want {
 			t.Errorf("%s: recent = %t, want %t", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A mailbox created again under its address had a password before: the old one's.
+func TestRecreatedMailboxHadAPassword(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	m := mailcow.Mailbox{Created: "2026-12-22 09:30:00"}
+	m.Attributes.PasswordUpdate = "2026-12-22 09:30:00"
+	created := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		served time.Time
+		want   bool
+	}{
+		{"served for a month before it existed", created.AddDate(0, -1, 0), true},
+		{"served since the day before", created.Add(-25 * time.Hour), true},
+		{"added to Muu a minute later", created.Add(time.Minute), false},
+		{"the same, with Mailcow in the zone farthest ahead", created.Add(time.Minute - databaseZones), false},
+		{"nobody knows since when", time.Time{}, false},
+	} {
+		if got := recentPassword(m, tc.served, now); got != tc.want {
+			t.Errorf("%s: recent = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	// Seconds since 1970 are in no zone, so they cannot be set against created.
+	m.Attributes.PasswordUpdate = mailcow.FlexText(strconv.FormatInt(created.Unix(), 10))
+	if !recentPassword(m, created.Add(time.Minute), now) {
+		t.Error("Unix seconds were taken for a creation")
 	}
 }

@@ -123,6 +123,9 @@ func (c Classification) Result() string {
 type Subject struct {
 	AccountID int64
 	Mailbox   string
+	// Since is when Muu began to serve the mailbox, for Examine. Zero is
+	// unknown.
+	Since time.Time
 }
 
 // Mailcow is the slice of the API client the classifier needs.
