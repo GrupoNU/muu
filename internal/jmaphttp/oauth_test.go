@@ -113,6 +113,10 @@ type fakeExaminer struct {
 	err    error
 	// after runs once the answer has been given.
 	after func(*fakeExaminer)
+	// gone and holdsErr are what Holds answers, asked what it was asked about.
+	gone     bool
+	holdsErr error
+	asked    []int64
 }
 
 func (f *fakeExaminer) Examine(context.Context, authn.Subject, string) (authn.Evidence, error) {
@@ -131,6 +135,9 @@ type fakeOAuthStore struct {
 	codes   []store.OAuthCode
 	devices int
 	err     error
+	// accounts and sessions are for the exchange (device_test.go).
+	accounts *fakeDirectory
+	sessions []store.Session
 }
 
 func (f *fakeOAuthStore) CreateOAuthCode(_ context.Context, c store.OAuthCode) error {
@@ -151,6 +158,8 @@ type oauthCounter struct {
 	signinCounter
 	results  []string
 	exceeded []string
+	tokens   []string
+	proofs   []string
 }
 
 func (c *oauthCounter) IncOAuthAuthorize(r string) {
@@ -237,6 +246,7 @@ func newOAuthFixture(t *testing.T, mutate func(*Config, *AuthConfig)) *oauthFixt
 		Classification: authn.Classification{Kind: authn.MailboxPassword}, PasswordMarker: "marker-1", // secret-guard:allow
 	}}
 	fx.dir.put(anaAccount())
+	fx.store.accounts = fx.dir
 	writeBrandFile(t, fx.brand, oaHost, branding.File{
 		Name: "Aurora Arquitectura", Domains: []string{"example.test"},
 		SupportURL: "mailto:help@example.test",
@@ -252,7 +262,7 @@ func newOAuthFixture(t *testing.T, mutate func(*Config, *AuthConfig)) *oauthFixt
 		Logger: logger, BrandingDir: fx.brand,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("192.0.2.0/24")},
 		OAuth: &OAuthConfig{
-			Store: fx.store, ClientKey: bytes.Repeat([]byte{1}, 32), TransactionKey: bytes.Repeat([]byte{2}, 32),
+			Store: fx.store, ClientKey: bytes.Repeat([]byte{1}, 32), TransactionKey: bytes.Repeat([]byte{2}, 32), Sealer: fakeSealer{},
 			Hosts: []string{"webmail.example.test"}, Classifier: fx.api, Recorder: fx.counter,
 			now: fx.clock.Now, official: []string{"com.example.muu"},
 		},
@@ -499,7 +509,7 @@ func TestExternalURLThatCannotBeAnIssuer(t *testing.T) {
 	}
 	auth, _, _, _ := setupAuth(t, func(a *AuthConfig) { a.PerIPFailureBudget = 1 })
 	if _, err := New(Config{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, OAuth: &OAuthConfig{
-		Store: &fakeOAuthStore{}, ClientKey: make([]byte, 32), TransactionKey: make([]byte, 32),
+		Sealer: fakeSealer{}, Store: &fakeOAuthStore{}, ClientKey: make([]byte, 32), TransactionKey: make([]byte, 32),
 		Hosts: []string{"https://mail.example.test"},
 	}}, auth); err == nil || !strings.Contains(err.Error(), "MUU_OAUTH_HOSTS") {
 		t.Errorf("a URL as a host: %v", err)
@@ -1706,7 +1716,7 @@ func TestUsualAddressIsNotHeldByTheGlobalBudget(t *testing.T) {
 func TestOAuthNeedsTrustedProxies(t *testing.T) {
 	t.Parallel()
 	oauthCfg := func() *OAuthConfig {
-		return &OAuthConfig{Store: &fakeOAuthStore{}, ClientKey: make([]byte, 32), TransactionKey: make([]byte, 32)}
+		return &OAuthConfig{Store: &fakeOAuthStore{}, Sealer: fakeSealer{}, ClientKey: make([]byte, 32), TransactionKey: make([]byte, 32)}
 	}
 	auth, _, _, _ := setupAuth(t, nil)
 	if _, err := New(Config{OAuth: oauthCfg()}, auth); err == nil || !strings.Contains(err.Error(), "MUU_TRUSTED_PROXIES") {

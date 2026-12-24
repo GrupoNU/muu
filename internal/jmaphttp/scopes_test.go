@@ -71,10 +71,11 @@ func caller(scopes ...string) *Identity {
 	return &Identity{Account: acct, AccountID: jmap.EncodeAccountID(acct.ID), scopes: scopes}
 }
 
-// phone is a caller with a device session, which no route authenticates yet.
+// phone is a caller with a device session, past its observation.
 func phone(authn string, scopes ...string) *Identity {
 	id := caller()
-	sess := store.Session{ID: 9, PublicID: "dv_x", Kind: session.KindDevice, Authn: authn, AccountID: id.Account.ID,
+	trusted := time.Now()
+	sess := store.Session{ID: 9, PublicID: "dv_x", TrustedAt: &trusted, Kind: session.KindDevice, Authn: authn, AccountID: id.Account.ID,
 		Host: "mail.example.test", Scopes: scopes}
 	id.Session, id.scopes, id.session = infoOf(sess), effectiveScopes(sess), sessionKeyOf(sess)
 	return id
@@ -366,7 +367,8 @@ func TestScopesByWayOfSigningIn(t *testing.T) {
 		{session.KindBrowser, store.AuthnMailboxPassword, all, nil},
 		{"something new", store.AuthnMailboxPassword, all, nil},
 	} {
-		sess := store.Session{Kind: tc.kind, Authn: tc.authn, Scopes: tc.granted}
+		trusted := time.Now()
+		sess := store.Session{Kind: tc.kind, Authn: tc.authn, Scopes: tc.granted, TrustedAt: &trusted}
 		if got := effectiveScopes(sess); !slices.Equal(got, tc.want) {
 			t.Errorf("%s by %s with %v may %v, want %v", tc.kind, tc.authn, tc.granted, got, tc.want)
 		}

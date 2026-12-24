@@ -30,6 +30,8 @@ func buildOAuthConfig(cfg config.OAuthConfig, st jmaphttp.OAuthStore, keyring *c
 		Store:             st,
 		ClientKey:         clientKey,
 		TransactionKey:    transactionKey,
+		Sealer:            keyring,
+		AccessTTL:         cfg.AccessTTL,
 		Hosts:             cfg.Hosts,
 		LimitUnverified:   cfg.LimitUnverified,
 		DevicesPerAccount: cfg.DevicesPerAccount,
