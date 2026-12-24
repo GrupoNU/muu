@@ -57,6 +57,7 @@ export const en = {
   // --- application chrome ---
   "app.skipToContent": "Skip to main content",
   "app.loading": "Loading…",
+  "app.waiting": "We are still trying to connect. You do not need to do anything.",
 
   // --- login screen ---
   "login.heading": "Sign in",
@@ -1818,6 +1819,7 @@ export type FormatKey = {
 export const es: Strings = {
   "app.skipToContent": "Saltar al contenido principal",
   "app.loading": "Cargando…",
+  "app.waiting": "Seguimos intentando conectar. No hace falta que hagas nada.",
 
   "login.heading": "Iniciá sesión",
   "login.subheading": "Usá tu dirección de correo completa y su contraseña.",
