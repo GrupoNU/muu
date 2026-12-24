@@ -398,7 +398,7 @@ export class MailStore {
           const before = this.pages.get(runtime.account.key);
           // A list that changed meanwhile has asked for itself.
           if (top === undefined || request !== this.listRequest || this.writing > 0) return;
-          this.pages.set(runtime.account.key, before === undefined ? top : withNewTop(before, top));
+          this.pages.set(runtime.account.key, before === undefined ? top : keepingSame(before, withNewTop(before, top)));
           this.publish();
         }),
     );
@@ -593,7 +593,8 @@ export class MailStore {
     const entries = await Promise.all(
       runtimes.map(async (runtime) => {
         try {
-          return [runtime.account.key, await loadAccountMail(runtime)] as const;
+          const { key } = runtime.account;
+          return [key, same(this.state.mail[key], await loadAccountMail(runtime))] as const;
         } catch {
           return undefined;
         }
@@ -869,6 +870,15 @@ export function mergePages(pages: readonly Pick<Page, "rows" | "more">[]): reado
     .flatMap((page) => page.rows)
     .filter((row) => bounds.every((bound) => compareRows(row, bound) <= 0))
     .sort(compareRows);
+}
+
+/** What did not change stays the same object, and is not drawn again. */
+const same = <T>(before: T | undefined, next: T): T =>
+  before !== undefined && JSON.stringify(before) === JSON.stringify(next) ? before : next;
+
+function keepingSame(before: Page, next: Page): Page {
+  const known = new Map(before.rows.map((row) => [row.key, row]));
+  return { ...next, rows: next.rows.map((row) => same(known.get(row.key), row)) };
 }
 
 /** A first page that came again, with the older rows that were already there. */

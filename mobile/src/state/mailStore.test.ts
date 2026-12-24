@@ -58,6 +58,32 @@ describe("starting", () => {
   });
 });
 
+describe("news from the server", () => {
+  it("draws again only what changed, and leaves the older rows where they were", async () => {
+    const { store } = await start(120);
+    await store.loadMore();
+    const { rows } = store.getState().list;
+    const { mail, active } = store.getState();
+    await store.hear(active!);
+    expect(store.getState().list.rows).toHaveLength(rows.length);
+    expect(store.getState().list.rows.every((row, index) => row === rows[index])).toBe(true);
+    expect(store.getState().mail[active!]).toBe(mail[active!]);
+    while (store.getState().list.more) await store.loadMore();
+    const keys = store.getState().list.rows.map((row) => row.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("waits for a change of ours to get there, and does not bring back what left", async () => {
+    const { store } = await start();
+    const [first] = store.getState().list.rows;
+    const work = store.act("archive", [first!]);
+    await store.hear(store.getState().active!);
+    expect(store.getState().list.rows.some((row) => row.key === first!.key)).toBe(false);
+    await work;
+    expect(store.getState().list.rows.some((row) => row.key === first!.key)).toBe(false);
+  });
+});
+
 describe("paging", () => {
   it("brings older conversations without repeating or skipping any", async () => {
     const { store } = await start(120);
