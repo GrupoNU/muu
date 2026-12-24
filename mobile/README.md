@@ -5,10 +5,14 @@ Architecture. It shares its mail logic with the PWA through
 [`@muu/core`](../packages/core/README.md) and talks standard JMAP to a Muu
 server.
 
-**Today it is a demonstration.** The mail is invented and lives in memory; the
-app talks to no server. Accounts, storage, writing, HTML messages and
-notifications arrive epic by epic, following the
-[mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish).
+**In development.** It adds real accounts and reads, archives, deletes and
+stars their mail, live while the app is open. It keeps no mail on the phone:
+storage, writing, HTML messages and notifications arrive epic by epic, following
+the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
+demonstration with invented mail is one tap away on the first screen, and later
+in Settings.
+
+The server needs `MUU_OAUTH=1` ([deploy/README.md](../deploy/README.md)).
 
 ## What you need
 
@@ -68,18 +72,49 @@ take in.
 |---|---|
 | `app.config.ts` | The native projects, as configuration. `android/` and `ios/` are generated from it and never edited or committed |
 | `src/app/` | One file per screen (Expo Router) |
+| `src/accounts/` | Adding an account, its session, what can go wrong, taking it off the phone |
+| `src/device/`, `modules/muu-device/` | The key in the phone's security chip, the keychain, SRV records. The module is ours, in Kotlin and Swift |
+| `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
 | `src/demo/` | The invented mail, and the JMAP server in memory that serves it |
 | `src/net/` | The platform's `fetch`, adapted to what `@muu/core` expects |
 
+### How an account works
+
+The wire is [app-sign-in-contract.md](../docs/specs/app-sign-in-contract.md), and
+the protocol is in `@muu/core` (`signin/`). In the app:
+
+- `accounts/signIns.ts` has every sign-in of the phone: adding, renewing, ending,
+  erasing. Its rules matter more than its code. Only `invalid_grant`, or
+  `sessionRevoked` on a request, ends a session: a network that fails never does.
+  Only `wipe: true` erases, apart from the person removing the account. New
+  tokens are read back from the phone before they are used, and one renewal runs
+  at a time.
+- `accounts/records.ts` says what is stored and where. No password ever is.
+- `accounts/mailroom.ts` keeps the mail store showing the sign-ins there are.
+- On a phone with little memory the system closes the app behind the browser. The
+  sign-in is stored before the page opens and goes on when it answers.
+
 ### How the demonstration works
 
 `src/demo/server.ts` answers JMAP requests inside the app. The real client of
 `@muu/core` talks to it through its `fetchImpl` option, so the screens and the
-store do not know there is no network. Connecting to a real server replaces that
-function and nothing above it.
+store do not know there is no network.
+
+### Against a real server
+
+`src/accounts/live.test.ts` signs in and handles mail on a server of yours, with
+mailboxes made for it; the file says how to point it at one. To use such a server
+from a phone when it has no public name, make a test build:
+
+```sh
+EXPO_PUBLIC_MUU_TEST_TUNNEL=mail.example.com=8443 npm run apk
+adb reverse tcp:8443 tcp:8443   # and an edge listening there, on plain HTTP
+```
+
+`tools/test-tunnel/wire.ts` explains it. No other build contains that code.
 
 ### Rules worth knowing before a change
 
@@ -104,12 +139,18 @@ function and nothing above it.
 |---|---|
 | `MUU_APP_ID` | The application id. The committed `com.example.muu` is a placeholder: an id can never change once an app is published, so the publisher supplies it at build time |
 | `MUU_APP_NAME` | The app's name. Default: Muu |
+| `MUU_CLIENT_NAME` | What the app calls itself to a server, which shows it on the sign-in page. Default: the app's name, or "Test build" with the placeholder id: servers keep the name "Muu" for the published app |
 | `MUU_SOURCE_URL` | The repository "About" links to. If you distribute a modified app, point it at your source: the AGPL asks for it |
 | `MUU_COMMIT` | The commit "About" links to, when building without git |
 
 ## Dependencies
 
-Expo's own modules and React Native's basics, all MIT:
+Expo's own modules and React Native's basics, all MIT. For the key there is no
+package: none that is maintained makes one P-256 key per sign-in in StrongBox or
+the Secure Enclave and signs with it without also asking for a fingerprint or
+bringing its own protocol, and what is needed is a hundred lines of each system's
+own calls. `react-dom` is only a peer of the router's web half, and is pinned to
+React's version so that `npm ci` accepts it.
 
 | Package | Why |
 |---|---|
@@ -119,5 +160,7 @@ Expo's own modules and React Native's basics, all MIT:
 | `react-native-svg` | Icons and logos, sharp at any size and in any colour |
 | `expo-localization` | The phone's languages and region |
 | `expo-network` | Whether there is a connection |
+| `expo-secure-store` | The tokens, in the Keychain or encrypted with the Android Keystore |
+| `expo-web-browser` | The sign-in page in the system's own browser sheet, which the app cannot read |
 | `expo-splash-screen`, `expo-status-bar`, `expo-navigation-bar`, `expo-system-ui` | The first frame, and the system's bars in both themes |
 | `expo-dev-client` | Our own development build. Not in a release |
