@@ -636,6 +636,7 @@ func (s *Server) endSessions(ctx context.Context, f store.SessionFilter, reason 
 	if s.delegated != nil {
 		now = s.delegated.now()
 	}
+	defer s.announceEnded()
 	_, err := s.sessions.RevokeSessions(ctx, f, reason, reason == session.ReasonAccountDeleted, now)
 	return err
 }

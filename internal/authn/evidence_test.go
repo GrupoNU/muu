@@ -93,6 +93,35 @@ func TestRecentPassword(t *testing.T) {
 // A password that is as old as its mailbox replaced none. The pairs have the
 // shape a Mailcow 2026-12a gives: two DATETIMEs of the same zone, equal to the
 // second in every mailbox whose password was never changed.
+func TestSameMarker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"2026-12-01 10:00:00", "2026-12-01 10:00:00", true},
+		{"2026-12-01 10:00:00", "2026-12-01 10:00:00.000000", true},
+		{"2026-12-01 10:00:00", "2026-12-01T10:00:00Z", true},
+		{"2026-12-01 10:00:00", "2026-12-01 10:00:01", false},
+		{"2026-12-01 10:00:00", "2026-12-01 13:00:00", false},
+		{"2026-12-01 10:00:00", "1796119200", true}, // the same second
+		{"2026-12-01 07:00:00", "1796119200", true}, // three zones away
+		{"2026-12-01 07:00:01", "1796119200", false},
+		{"2026-12-02 10:00:00", "1796119200", false},
+		{"1796119200", "1796122800", false},
+		{"what is this", "2026-12-01 10:00:00", false},
+		{"what is this", "what is this", true},
+		{"", "2026-12-01 10:00:00", false},
+	} {
+		if got := SameMarker(tc.a, tc.b); got != tc.want {
+			t.Errorf("%q and %q: %t", tc.a, tc.b, got)
+		}
+		if got := SameMarker(tc.b, tc.a); got != tc.want {
+			t.Errorf("%q and %q: %t", tc.b, tc.a, got)
+		}
+	}
+}
+
 func TestFirstPasswordIsNotAChange(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)

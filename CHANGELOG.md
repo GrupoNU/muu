@@ -207,8 +207,9 @@ it. Your Mailcow is never modified.
   app its session. The session is bound to a key in the phone (DPoP, RFC 9449)
   and opens the same routes a password does, except the brand's. It lasts until
   90 days pass without the app refreshing it; every refresh changes its tokens,
-  and a copy of an old one ends it. **There is no list of devices to close one
-  from yet, and changing the password does not end a session**; until then it is
+  and a copy of an old one ends it. It ends too
+  when the mailbox password changes in Mailcow, or the app password it was opened
+  with is gone. **The person has no list of their devices yet**; until then it is
   not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
   `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
   `MUU_OAUTH_ACCESS_TTL`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both
@@ -216,6 +217,19 @@ it. Your Mailcow is never modified.
   `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
   `muu_oauth_refresh_reuse_total{rule}`, the audit actions `session.create` and
   `session.reuse_detected`.
+- **`muuctl session list` and `session revoke [-wipe]`**: who is signed in from a
+  phone or a portal, and ending one phone or all of a mailbox's. `-wipe` asks
+  first, unless `-yes`.
+- **Without an answer from Mailcow for a day, phones wait** instead of going on
+  with a password that may have changed. They are not signed out, and go on when it
+  answers. There is an error in the log from the first hour, and a new alert rule,
+  `MuuMailcowSilentForPhones`.
+- **A clock that jumps ahead by days signs nobody out.** New settings:
+  `MUU_DEVICE_SESSION_IDLE`, `MUU_DEVICE_SESSION_MAX`, `MUU_SESSION_TOMBSTONE`,
+  `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE`, `MUU_APP_PASSWORD_CHECK_GRACE`,
+  `MUU_SESSIONS_RECORD_IP`. New metrics: `muu_sessions_active{kind}`,
+  `muu_sessions_revoked_total{kind,reason}`, `muu_session_hook_pending`,
+  `muu_session_credential_check_total{what,result}`.
 - **`muuctl key rotate` also re-seals the keys of the phones signed in.** Run it
   before taking an old master key out, or they cannot refresh.
 - **Apps find the server from a mail address.** `GET /oauth/discovery?domain=`

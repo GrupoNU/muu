@@ -10,6 +10,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/accounts"
 	"github.com/GrupoNU/muu/internal/blob"
+	"github.com/GrupoNU/muu/internal/clockguard"
 	"github.com/GrupoNU/muu/internal/config"
 	"github.com/GrupoNU/muu/internal/crypto"
 	"github.com/GrupoNU/muu/internal/jmap"
@@ -293,6 +294,15 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, err
 	}
 
+	// Read before anything here leaves a trace of its own.
+	lastTrace, err := st.ClockTrace(ctx)
+	if err != nil {
+		accountsComp.shutdown(context.Background())
+		writer.Close()
+		st.Close()
+		return nil, err
+	}
+	clock := clockguard.New(lastTrace, logger)
 	oauthCfg, err := buildOAuthConfig(cfg.JMAP.OAuth, st, keyring, classifier, m)
 	if err != nil {
 		accountsComp.shutdown(context.Background())
@@ -301,6 +311,10 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, err
 	}
 
+	if oauthCfg != nil {
+		oauthCfg.ClockDoubtful = clock.Doubtful
+	}
+	sweepSoon := make(sweepSignal, 1)
 	srv, err := jmaphttp.New(jmaphttp.Config{
 		BaseURL:        cfg.JMAP.ExternalURL,
 		AllowedOrigins: cfg.JMAP.CORSOrigins,
@@ -313,7 +327,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// registered, the J1 rule).
 		Submission: true,
 		// Every kind of session, also with delegated sign-in off.
-		Sessions: st,
+		Sessions:      st,
+		SessionsEnded: sweepSoon.now,
 		// Muu's vendor preference capability (E0), advertised because
 		// RegisterPrefsMethods is called below — advertised == registered, the
 		// same J1 rule the submission flag follows.
@@ -446,7 +461,14 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		go classifier.Run(sweepCtx)
 		go watchSignin(sweepCtx, classifier, st, signinCheckRetry, logger)
 	}
-	go newSessionSweeper(st, pushComp.hook(), logger).run(sweepCtx)
+	sweeper := newSessionSweeper(st, pushComp.hook(), logger)
+	sweeper.soon, sweeper.ended, sweeper.doubtful = sweepSoon, srv.SessionEnded, clock.Doubtful
+	sweeper.keep = store.SessionRetention{Tombstone: cfg.JMAP.OAuth.Tombstone, UnsignaledWipe: cfg.JMAP.OAuth.DeviceIdle}
+	if m != nil {
+		sweeper.revoked = m.IncSessionRevoked
+		installSessionCollectors(m, st, logger)
+	}
+	go sweeper.run(sweepCtx)
 
 	logger.Info("jmap server listening",
 		"addr", ln.Addr().String(),

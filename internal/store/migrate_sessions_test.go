@@ -249,7 +249,7 @@ func TestMigrationSessionsTiming(t *testing.T) {
 			}
 		}
 		start = time.Now()
-		purged, err := s.PurgeSessions(ctx, at)
+		purged, err := s.PurgeSessions(ctx, at, retention)
 		if err != nil {
 			t.Fatal(err)
 		}

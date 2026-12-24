@@ -74,12 +74,18 @@ type OAuthStore interface {
 	// store.ErrNotFound for a session of another kind.
 	GetDeviceSession(ctx context.Context, tokenHash []byte) (store.Session, error)
 	GetDeviceSessionByID(ctx context.Context, id int64) (store.Session, error)
-	TouchSession(ctx context.Context, id int64, now time.Time) error
+	TouchDevice(ctx context.Context, id int64, now time.Time, ip string) error
 	// UpdateDevice has decide say what becomes of a session, and writes it, one
 	// decision at a time. ConfirmDevice records that a session's newest access
 	// token is in use, and reports whether it still works.
 	UpdateDevice(ctx context.Context, id session.DeviceID, now time.Time, decide func(store.Device) (store.DeviceChange, error)) error
-	ConfirmDevice(ctx context.Context, tokenHash []byte, now, previousUntil time.Time) (bool, error)
+	ConfirmDevice(ctx context.Context, tokenHash []byte, now, previousUntil, idleUntil time.Time) (bool, error)
+	// EndDevices ends the live device sessions a filter names and returns them.
+	EndDevices(ctx context.Context, f store.DeviceFilter, reason string, wipe bool, actor string, now time.Time) ([]int64, error)
+	// DevicePasswordMarkers lists the markers its live sessions were born under.
+	DevicePasswordMarkers(ctx context.Context, accountID int64) ([]string, error)
+	// MarkWipeSignaled records the first time a device was told to erase.
+	MarkWipeSignaled(ctx context.Context, sessionID int64, now time.Time) error
 	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)
 }
 
@@ -92,6 +98,9 @@ type OAuthRecorder interface {
 	// (oauth_token.go has their labels).
 	IncOAuthToken(grant, result string)
 	IncDPoPProof(where, result string)
+	// IncSessionCredentialCheck counts one question about the credentials of a session
+	// (sessions_end.go has the labels).
+	IncSessionCredentialCheck(what, result string)
 	// IncOAuthRefreshReuse counts one session ended because its refresh tokens
 	// were copied, by the rule that noticed (oauth_refresh.go).
 	IncOAuthRefreshReuse(rule string)
@@ -125,6 +134,30 @@ type OAuthConfig struct {
 
 	// AccessTTL is how long an access token lasts; zero means DefaultAccessTTL.
 	AccessTTL time.Duration
+
+	// Standing says what became of the credentials a session was born from. Nil —
+	// no Mailcow API key — is never knowing.
+	Standing CredentialStanding
+	// KeepOnPasswordChange leaves sessions open when the mailbox password changes
+	// (MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE=0).
+	KeepOnPasswordChange bool
+	// AppPasswordGrace is how long a session tied to an app password goes on
+	// being refreshed while nobody can say whether that still holds. Zero means
+	// DefaultAppPasswordGrace.
+	AppPasswordGrace time.Duration
+
+	// DeviceIdle is how long a session lives without a refresh (zero means
+	// store.DefaultDeviceIdle), and DeviceMax how long at all (zero means no
+	// limit).
+	DeviceIdle time.Duration
+	DeviceMax  time.Duration
+
+	// ClockDoubtful reports that the clock may be wrong by days. Meanwhile no
+	// session is told that it ran out. Nil is never.
+	ClockDoubtful func() bool
+
+	// RecordIP keeps the address each device was created from and last seen at.
+	RecordIP bool
 
 	// Hosts are issuers besides the ones a brand declares and the external
 	// URL's (MUU_OAUTH_HOSTS).
@@ -180,6 +213,14 @@ type oauthAPI struct {
 	// good where it was given (RFC 9449 §9).
 	sealer         Sealer
 	accessTTL      time.Duration
+	idle           time.Duration
+	maxLife        time.Duration
+	recordIP       bool
+	doubtful       func() bool
+	standing       CredentialStanding
+	keepOnChange   bool
+	grace          time.Duration
+	unanswered     unanswered
 	tokenRequests  *ipRateLimiter
 	unknownTokens  *ipRateLimiter
 	refreshes      *ipRateLimiter
@@ -231,13 +272,26 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 	if now == nil {
 		now = time.Now
 	}
-	accessTTL := c.AccessTTL
-	if accessTTL <= 0 {
-		accessTTL = DefaultAccessTTL
+	orDefault := func(d, otherwise time.Duration) time.Duration {
+		if d <= 0 {
+			return otherwise
+		}
+		return d
+	}
+	doubtful := c.ClockDoubtful
+	if doubtful == nil {
+		doubtful = func() bool { return false }
 	}
 	o := &oauthAPI{
 		sealer:         c.Sealer,
-		accessTTL:      accessTTL,
+		accessTTL:      orDefault(c.AccessTTL, DefaultAccessTTL),
+		idle:           orDefault(c.DeviceIdle, store.DefaultDeviceIdle),
+		maxLife:        c.DeviceMax,
+		recordIP:       c.RecordIP,
+		doubtful:       doubtful,
+		standing:       c.Standing,
+		keepOnChange:   c.KeepOnPasswordChange,
+		grace:          orDefault(c.AppPasswordGrace, DefaultAppPasswordGrace),
 		tokenRequests:  newIPRateLimiter(tokenRequestsPerMinute, time.Minute, now),
 		unknownTokens:  newIPRateLimiter(unknownTokensPerMinute, time.Minute, now),
 		refreshes:      newIPRateLimiter(refreshesPerMinute, time.Minute, now),
@@ -317,7 +371,7 @@ func (o *oauthAPI) logConfiguration(c *OAuthConfig) {
 		o.log.Info("oauth: apps can sign in", attrs...)
 	case c.LimitUnverified:
 		o.log.Warn("oauth: apps can sign in, but without a Mailcow API key the kind of secret cannot be told: "+
-			"every session is limited", attrs...)
+			"every session is limited, and none ends when the mailbox password changes", attrs...)
 	default:
 		o.log.Warn("oauth: without a Mailcow API key no app can sign in; "+
 			"MUU_OAUTH_UNVERIFIED_SIGNIN=limited allows limited sessions", attrs...)

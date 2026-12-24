@@ -32,6 +32,11 @@ func TestOAuthResultConstantsAgree(t *testing.T) {
 		{jmaphttp.OAuthResultRevoked, metrics.OAuthRevoked},
 		{jmaphttp.RefreshReuseReplaced, metrics.RefreshReuseReplaced},
 		{jmaphttp.RefreshReuseRetries, metrics.RefreshReuseRetries},
+		{jmaphttp.CheckPassword, metrics.CheckPassword},
+		{jmaphttp.CheckAppPassword, metrics.CheckAppPassword},
+		{jmaphttp.CheckUnchanged, metrics.CheckUnchanged},
+		{jmaphttp.CheckChanged, metrics.CheckChanged},
+		{jmaphttp.CheckUnknown, metrics.CheckUnknown},
 		{jmaphttp.DPoPAtToken, metrics.DPoPAtToken},
 		{jmaphttp.DPoPAtResource, metrics.DPoPAtResource},
 		{jmaphttp.DPoPResultOK, metrics.DPoPOK},
@@ -71,7 +76,7 @@ func TestOAuthWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A typed nil in either would be taken for the real thing.
-	if on.Classifier != nil || on.Recorder != nil || on.Discovery != nil {
+	if on.Classifier != nil || on.Standing != nil || on.Recorder != nil || on.Discovery != nil {
 		t.Errorf("%+v", on)
 	}
 	if on.Sealer == nil || on.AccessTTL != 20*time.Minute {

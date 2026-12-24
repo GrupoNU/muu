@@ -74,7 +74,8 @@ ALTER TABLE sessions
     ADD COLUMN idle_expires_at timestamptz,
     ADD COLUMN dpop_jkt text,
     ADD COLUMN app_password_id bigint,
-    ADD COLUMN app_password_checked_at timestamptz,
+    -- When Mailcow last said that what the session was opened with still holds.
+    ADD COLUMN credentials_checked_at timestamptz,
     ADD COLUMN trusted_at timestamptz,
     ADD COLUMN paired_by text,
     ADD COLUMN pw_marker text,
@@ -184,6 +185,13 @@ CREATE INDEX signin_addresses_last_seen ON signin_addresses (last_seen_at);
 COMMENT ON TABLE signin_addresses IS
     'Addresses a mailbox signed in from in the last thirty days, by HMAC.';
 
+-- What the clock said the last time it was believed (internal/clockguard). Apart
+-- from the dates of the sessions, which are written whatever the clock says.
+CREATE TABLE clock_trace (
+    one         boolean PRIMARY KEY DEFAULT true CHECK (one),
+    believed_at timestamptz NOT NULL
+);
+
 -- +goose StatementEnd
 
 -- +goose Down
@@ -192,7 +200,7 @@ COMMENT ON TABLE signin_addresses IS
 -- Phones sign in again; the portal's sessions stay. A tombstone whose account
 -- is gone has no place in the old table, which required one: the old schema
 -- would have deleted it with the account.
-DROP TABLE oauth_codes, signin_addresses;
+DROP TABLE oauth_codes, signin_addresses, clock_trace;
 
 DROP INDEX sessions_ended, sessions_hook_pending;
 
@@ -225,7 +233,7 @@ ALTER TABLE sessions
     DROP COLUMN idle_expires_at,
     DROP COLUMN dpop_jkt,
     DROP COLUMN app_password_id,
-    DROP COLUMN app_password_checked_at,
+    DROP COLUMN credentials_checked_at,
     DROP COLUMN trusted_at,
     DROP COLUMN paired_by,
     DROP COLUMN pw_marker,

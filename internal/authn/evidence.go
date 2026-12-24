@@ -112,6 +112,39 @@ func recentPassword(m mailcow.Mailbox, served, now time.Time) bool {
 	return now.Sub(changed) < RecentPasswordAge+markerZoneSlack
 }
 
+// SameMarker reports whether two password markers are the record of the same
+// change. Mailcow may come to write the same instant in another way, and that must
+// not pass for a new password in every mailbox at once.
+//
+// A DATETIME is in a zone nobody says, so against Unix seconds only a whole
+// number of quarters of an hour, which is what zones are apart by, is the same.
+func SameMarker(a, b string) bool {
+	if a == b {
+		return true
+	}
+	at, aUnix, aOK := markerTime(a)
+	bt, bUnix, bOK := markerTime(b)
+	if !aOK || !bOK {
+		return false
+	}
+	apart := at.Sub(bt).Abs()
+	if aUnix == bUnix {
+		return apart == 0
+	}
+	return apart <= databaseZones && apart%(15*time.Minute) == 0
+}
+
+// markerTime reads a marker to the second, and says whether it was Unix seconds.
+func markerTime(s string) (at time.Time, unix, ok bool) {
+	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return time.Unix(secs, 0), true, true
+	}
+	if at, err := databaseTime(strings.TrimSuffix(strings.Replace(s, "T", " ", 1), "Z")); err == nil {
+		return at, false, true
+	}
+	return time.Time{}, false, false
+}
+
 // databaseTime reads a DATETIME as if it were UTC.
 func databaseTime(s string) (time.Time, error) {
 	s, _, _ = strings.Cut(s, ".")
