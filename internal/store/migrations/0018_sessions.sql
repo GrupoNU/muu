@@ -31,7 +31,7 @@ ALTER TABLE delegated_sessions RENAME TO sessions;
 ALTER SEQUENCE delegated_sessions_id_seq RENAME TO sessions_id_seq;
 ALTER TABLE sessions RENAME CONSTRAINT delegated_sessions_pkey TO sessions_pkey;
 ALTER TABLE sessions RENAME CONSTRAINT delegated_sessions_token_hash_key TO sessions_token_hash_key;
-ALTER TABLE sessions RENAME CONSTRAINT delegated_sessions_expiry_order TO sessions_expiry_order;
+ALTER TABLE sessions DROP CONSTRAINT delegated_sessions_expiry_order;
 ALTER INDEX delegated_sessions_account_live RENAME TO sessions_account_live;
 
 -- One ALTER, so the table is rewritten once.
@@ -118,6 +118,10 @@ ALTER TABLE sessions
     -- What 0013 said with NOT NULL, now only about its own kind.
     ADD CONSTRAINT sessions_delegated_complete
         CHECK (kind <> 'delegated' OR (issuer IS NOT NULL AND absolute_expires_at IS NOT NULL)),
+    -- A device's expires_at is its access token's, which may outlast the
+    -- session's own ceiling.
+    ADD CONSTRAINT sessions_expiry_order
+        CHECK (kind <> 'delegated' OR expires_at <= absolute_expires_at + interval '60 seconds'),
     -- A device session without its key binding would be a bearer session.
     ADD CONSTRAINT sessions_device_complete
         CHECK (kind <> 'device' OR (host IS NOT NULL AND rt_key_sealed IS NOT NULL
@@ -177,6 +181,9 @@ ALTER TABLE sessions
     DROP CONSTRAINT sessions_delegated_complete,
     DROP CONSTRAINT sessions_device_complete,
     DROP CONSTRAINT sessions_account_id_fkey,
+    DROP CONSTRAINT sessions_expiry_order,
+    ADD CONSTRAINT delegated_sessions_expiry_order
+        CHECK (expires_at <= absolute_expires_at + interval '60 seconds'),
     DROP COLUMN public_id,
     DROP COLUMN kind,
     DROP COLUMN scopes,
@@ -216,7 +223,6 @@ ALTER TABLE sessions
     ALTER COLUMN account_id SET NOT NULL;
 
 ALTER INDEX sessions_account_live RENAME TO delegated_sessions_account_live;
-ALTER TABLE sessions RENAME CONSTRAINT sessions_expiry_order TO delegated_sessions_expiry_order;
 ALTER TABLE sessions RENAME CONSTRAINT sessions_token_hash_key TO delegated_sessions_token_hash_key;
 ALTER TABLE sessions RENAME CONSTRAINT sessions_pkey TO delegated_sessions_pkey;
 ALTER SEQUENCE sessions_id_seq RENAME TO delegated_sessions_id_seq;

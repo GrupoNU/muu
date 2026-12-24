@@ -528,3 +528,24 @@ func TestSessionDirectory(t *testing.T) {
 		t.Error("a revoked session is alive")
 	}
 }
+
+// M-2. The last refresh before the ceiling hands out an access token that
+// outlasts it.
+func TestDeviceTokenMayOutlastTheCeiling(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	phone, _ := insertDevice(t, s, acct.ID, now)
+	portal := insertDelegated(t, s, acct.ID, now)
+	const stmt = `UPDATE sessions SET expires_at = absolute_expires_at + interval '55 minutes' WHERE id = $1`
+	if _, err := s.Pool().Exec(ctx, `UPDATE sessions SET absolute_expires_at = $2 WHERE id = $1`, phone, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, stmt, phone); err != nil {
+		t.Errorf("a phone's refresh near its ceiling: %v", err)
+	}
+	if _, err := s.Pool().Exec(ctx, stmt, portal.ID); err == nil {
+		t.Error("a portal's session may now outlive its ceiling")
+	}
+}
