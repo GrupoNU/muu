@@ -1,0 +1,90 @@
+# muu-relay — example Prometheus alert rules (README.md, "Watching it").
+# Thresholds are starting points. The scrape job is assumed to be "muu-relay".
+
+groups:
+  - name: muu-relay
+    rules:
+      - alert: RelayDown
+        expr: up{job="muu-relay"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus cannot scrape the relay"
+          description: "No notification is being delivered while it is down. Nothing is lost: the Muu servers keep them and retry."
+
+      # Every device of that platform is without notifications, and only this
+      # relay's operator can fix it.
+      - alert: RelayCredentialRefused
+        expr: sum by (provider) (increase(relay_provider_requests_total{reason=~"credential_refused|TopicDisallowed|BadTopic|NOT_FOUND"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.provider }} refuses the relay's own credentials or configuration"
+          description: "The relay's log names the key and the platform's reason. See 'Changing keys' in deploy/relay/README.md."
+
+      - alert: RelayPlatformUnavailable
+        expr: |
+          sum by (provider) (rate(relay_provider_requests_total{result="unavailable"}[10m]))
+            / sum by (provider) (rate(relay_provider_requests_total[10m])) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.provider }} is failing one notification in five"
+
+      # Apple asks for fifteen minutes before a retry of these, so each one is a
+      # notification that arrives late. If they are common, that rule is worth
+      # discussing again (L2-push §10.5).
+      - alert: RelayAppleServerErrors
+        expr: sum by (reason) (increase(relay_provider_requests_total{reason=~"InternalServerError|ServiceUnavailable|Shutdown"}[1h])) > 50
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value | humanize }} notifications delayed fifteen minutes by {{ $labels.reason }}"
+
+      # Tokens are renewed when they are used, so age means something only while
+      # there is traffic.
+      - alert: RelayProviderTokenStale
+        expr: |
+          relay_provider_token_age_seconds > 3900
+            and on (provider) sum by (provider) (rate(relay_provider_requests_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The relay's {{ $labels.provider }} token is over an hour old"
+
+      # Anybody can send junk that raises the first counter, so only its share of
+      # the traffic says anything: most of it failing means the key file is wrong.
+      - alert: RelaySealKeyMissing
+        expr: rate(relay_unknown_seal_key_total[10m]) > 0.5 * sum(rate(relay_requests_total[10m]))
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Most requests name a seal key this relay does not have"
+          description: "Either RELAY_SEAL_KEYS_FILE is not the one that sealed them, or somebody is sending junk. See deploy/relay/README.md."
+
+      - alert: RelaySaturated
+        expr: increase(relay_rate_limited_total{scope="relay"}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The relay turned deliveries away because too many were in flight"
+
+      - alert: RelayServerOverQuota
+        expr: increase(relay_rate_limited_total{scope="key"}[1h]) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "A Muu server is over its request quota"
+          description: "The relay's log has the fingerprint of its key, once an hour."
+
+      - alert: RelaySlowPlatform
+        expr: histogram_quantile(0.95, sum by (provider, le) (rate(relay_provider_latency_seconds_bucket[10m]))) > 1
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.provider }} takes {{ $value | humanizeDuration }} at the 95th percentile"

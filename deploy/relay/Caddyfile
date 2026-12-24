@@ -1,0 +1,49 @@
+# The edge of a notification relay: TLS in front, muu-relay behind, and no
+# record of who asked or for which device.
+#
+# The path of every push request IS a device's endpoint, and its source address
+# is a mail server. The relay promises to write neither
+# (docs/specs/L2-push.md §10.7), and a proxy that logged them would break that
+# promise on its behalf. So this file has no access log, and it silences the
+# error log too: Caddy describes the whole request in it whenever the relay is
+# slow, restarting or gone.
+#
+# TestExampleProxyLogsNoRequest pins this file, and
+# TestRelayAndItsProxyWriteNothingAboutRequests runs a real Caddy on it under
+# load and searches everything it printed.
+#
+# Environment:
+#   RELAY_HOST         required. The relay's public host name.
+#   RELAY_ACME_EMAIL   required. Contact of the certificate account.
+#   RELAY_UPSTREAM     default muu-relay:8080
+#   RELAY_HTTP_PORT, RELAY_HTTPS_PORT   default 80 and 443, inside the container
+{
+	email {$RELAY_ACME_EMAIL}
+	admin off
+	http_port {$RELAY_HTTP_PORT:80}
+	https_port {$RELAY_HTTPS_PORT:443}
+
+	# An allow-list, not a list of exceptions: only what Caddy says about
+	# obtaining and renewing its certificate is written. Anything a request can
+	# cause, today or in a future version, is not on it. It also keeps an access
+	# log from being added by accident: with a `log` in the site below, Caddy
+	# refuses to start.
+	log default {
+		output stderr
+		format json
+		include tls.obtain tls.renew
+	}
+
+	servers {
+		# This is the first hop from the Internet: an X-Forwarded-For that
+		# arrives here was written by the client. Caddy discards it and sends
+		# the relay the address it saw, which the relay uses for quotas, in
+		# memory, and nothing else.
+		trusted_proxies static
+	}
+}
+
+{$RELAY_HOST} {
+	header -Server
+	reverse_proxy {$RELAY_UPSTREAM:muu-relay:8080}
+}

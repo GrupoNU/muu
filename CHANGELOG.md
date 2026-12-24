@@ -194,8 +194,9 @@ it. Your Mailcow is never modified.
   ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` does not send any
   yet. `muuctl push probe` encrypts a test notification and sends it to a push
   endpoint, and `muu-relay`, a separate program, carries encrypted notifications
-  to Apple without being able to read them. The relay is not part of the
-  released images.
+  to Apple and Google without being able to read them
+  ([guide](deploy/relay/README.md)). The relay is not part of the released
+  images.
 
 #### Operations
 
