@@ -184,14 +184,41 @@ describe("adding an account", () => {
     await title("Encontramos tu correo");
   });
 
-  it("goes back to the address when the person closes the page", async () => {
+  it("says so when the person closes the page, and offers it again", async () => {
     phone.person = () => Promise.resolve(undefined);
     await renderWith(undefined, <FirstScreen />, signIns);
     await type(ANA);
     await title("Encontramos tu correo");
     await press("Abrir la página");
+    await waitFor(() => screen.getByText("No llegaste a entrar"));
+    expect(screen.getByText(HOST)).toBeTruthy();
+    phone.person = (url) => Promise.resolve(aurora.signInAt(url, ANA));
+    await press("Abrir la página");
+    await waitFor(() => button(PLANS), { timeout: 5000 });
+  });
+
+  it("always has a way out of a page that never came up", async () => {
+    phone.person = () => new Promise(() => undefined);
+    await renderWith(undefined, <FirstScreen />, signIns);
+    await type(ANA);
+    await title("Encontramos tu correo");
+    await press("Abrir la página");
+    await title("Abriendo la página");
+    await waitFor(() => { expect(phone.pages).toHaveLength(1); });
+
+    // Going back lets go of it, and the next try is a whole one.
+    await press("Volver");
     await title("Agregá tu cuenta y listo");
-    expect(screen.getByLabelText("Tu dirección de correo").props.value).toBe(ANA);
+    await press("Continuar");
+    await title("Encontramos tu correo");
+    await press("Abrir la página");
+    await waitFor(() => { expect(phone.pages).toHaveLength(2); });
+
+    // The same page again, and this time it comes up.
+    phone.person = (url) => Promise.resolve(aurora.signInAt(url, ANA));
+    await press("Abrirla otra vez");
+    await waitFor(() => button(PLANS), { timeout: 5000 });
+    expect(phone.pages[2]).toBe(phone.pages[1]);
   });
 });
 

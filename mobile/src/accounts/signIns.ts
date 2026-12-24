@@ -58,6 +58,7 @@ export const OFFLINE = "offline";
 export const BUSY = "busy";
 export const INSECURE = "insecure";
 export const NO_BROWSER = "no_browser";
+export const NOT_OPENED = "page_not_opened";
 
 /** Discovery's answers, and the one only the phone's own network code can give. */
 export type Found = DiscoveryResult | { readonly status: "insecure"; readonly domain: string; readonly host: string };
@@ -95,7 +96,7 @@ export class SignIns {
   private busy = false;
   /** Several requests learn at once that a session is over. */
   private readonly ending = new Set<string>();
-  private opened: { readonly state: string; readonly resolve: (url: string) => void } | undefined;
+  private opened: { readonly settle: (url: string | undefined) => void; readonly again: () => void } | undefined;
 
   /** The tokens in use, and the one renewal that may be under way for each sign-in. */
   private readonly tokens = new Map<string, DeviceTokens>();
@@ -215,7 +216,7 @@ export class SignIns {
       const key = await keys.create(id);
       const { url, pending } = beginSignIn(server, client, app, key, crypto, address);
       await this.records.savePending({ id, address, startedAt: this.now(), request: pending });
-      const back = await this.openPage(url, pending.redirectUri, pending.state);
+      const back = await this.openPage(url, pending.redirectUri);
       if (back === undefined) {
         // A server that lost its key shows its page an error for our
         // registration, which looks like this from here: the next try makes a
@@ -233,13 +234,29 @@ export class SignIns {
     }
   }
 
-  private openPage(url: string, redirectUri: string, state: string): Promise<string | undefined> {
-    return new Promise((resolve, reject) => {
-      this.opened = { state, resolve };
-      this.phone.openPage(url, redirectUri).then(resolve, reject);
+  private openPage(url: string, redirectUri: string): Promise<string | undefined> {
+    return new Promise<string | undefined>((resolve, reject) => {
+      const again = (): void => {
+        this.phone.openPage(url, redirectUri).then(resolve, reject);
+      };
+      this.opened = { settle: resolve, again };
+      again();
     }).finally(() => {
       this.opened = undefined;
-    }) as Promise<string | undefined>;
+    });
+  }
+
+  /**
+   * The page did not come up, and the system does not always say so. The same
+   * page again: its address is good until somebody signs in with it.
+   */
+  openAgain(): void {
+    this.opened?.again();
+  }
+
+  /** The person gave up waiting for the page. */
+  cancel(): void {
+    this.opened?.settle(undefined);
   }
 
   /**
@@ -249,7 +266,7 @@ export class SignIns {
    */
   async resume(url: string): Promise<SignInOutcome | undefined> {
     if (this.opened !== undefined) {
-      this.opened.resolve(url);
+      this.opened.settle(url);
       return undefined;
     }
     // The system may deliver the same address twice, at the same time.
@@ -687,7 +704,9 @@ export function problemOf(error: unknown): SignInProblem {
     case "rate-limited":
     case "server-error":
       return { code: BUSY };
-    default:
-      return { code: (error as { readonly code?: unknown }).code === NO_BROWSER ? NO_BROWSER : "unknown" };
+    default: {
+      const { code } = error as { readonly code?: unknown };
+      return { code: code === NO_BROWSER || code === NOT_OPENED ? code : "unknown" };
+    }
   }
 }

@@ -3,6 +3,7 @@ import { Linking } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
 import { useMail, useMailStore, useOffline, useSignIns } from "../mail/MailProvider";
+import { Banner } from "../mail/notices";
 import type { Account, Trouble } from "../state/accounts";
 import { Button } from "../ui/Button";
 import { CompanyLogo } from "../ui/CompanyLogo";
@@ -27,15 +28,23 @@ export function TroubleView({ account, trouble }: TroubleViewProps) {
   );
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<SignInProblem>();
+  const [closed, setClosed] = useState(false);
   const record = signIns?.find(account.ref.signInId);
 
   const enter = async (): Promise<void> => {
     if (signIns === undefined || record === undefined) return;
+    if (busy) {
+      // Still waiting for a page that did not come up.
+      signIns.openAgain();
+      return;
+    }
     setBusy(true);
     setProblem(undefined);
+    setClosed(false);
     const outcome = await signIns.signIn(record.server, record.login);
     setBusy(false);
     if (outcome.kind === "failed") setProblem(outcome.problem);
+    setClosed(outcome.kind === "closed");
   };
   const again = (
     <Button
@@ -96,12 +105,13 @@ export function TroubleView({ account, trouble }: TroubleViewProps) {
           buttons={
             <>
               {reason !== "account_deleted" && (
-                <Button label={t("phone.signInAgain")} disabled={busy} onPress={() => void enter()} />
+                <Button label={t(busy ? "phone.openAgain" : "phone.signInAgain")} onPress={() => void enter()} />
               )}
               {elsewhere}
             </>
           }
         >
+          {closed && <Banner icon="error" title={t("phone.notIn")} body={t("phone.notInBody")} />}
           {reason !== "account_deleted" && (
             <DetailBox label={account.address} strong={format("phone.goingTo", host)} />
           )}

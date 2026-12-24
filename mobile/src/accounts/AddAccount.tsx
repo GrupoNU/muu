@@ -25,8 +25,9 @@ export interface AddAccountProps {
 type Step =
   | { readonly kind: "address"; readonly invalid?: boolean; readonly offline?: boolean }
   | { readonly kind: "looking" }
-  | { readonly kind: "found"; readonly found: Found }
-  | { readonly kind: "opening"; readonly server: MuuServer }
+  /** `closed`: the page was open and nobody signed in. */
+  | { readonly kind: "found"; readonly found: Found; readonly closed?: boolean }
+  | { readonly kind: "opening"; readonly server: MuuServer; readonly found: Found }
   | { readonly kind: "problem"; readonly problem: SignInProblem };
 
 const stepAfter = (outcome: SignInOutcome | undefined): Step =>
@@ -59,6 +60,7 @@ export function AddAccount({ onClose, onDone }: AddAccountProps) {
 
   const back = (): void => {
     search.current?.abort();
+    signIns?.cancel();
     setStep({ kind: "address" });
   };
   const atStart = step.kind === "address";
@@ -66,13 +68,14 @@ export function AddAccount({ onClose, onDone }: AddAccountProps) {
     if (atStart) return undefined;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       search.current?.abort();
+      signIns?.cancel();
       setStep({ kind: "address" });
       return true;
     });
     return () => {
       subscription.remove();
     };
-  }, [atStart]);
+  }, [atStart, signIns]);
 
   const look = async (): Promise<void> => {
     if (domain === "") {
@@ -91,11 +94,20 @@ export function AddAccount({ onClose, onDone }: AddAccountProps) {
     else setStep({ kind: "found", found });
   };
 
-  const open = async (server: MuuServer): Promise<void> => {
-    setStep({ kind: "opening", server });
+  const open = async (server: MuuServer, found: Found): Promise<void> => {
+    setStep({ kind: "opening", server, found });
     const outcome = await signIns?.signIn(server, address.trim());
     if (outcome?.kind === "done") onDone?.();
-    else setStep(stepAfter(outcome));
+    // Not where the person already went back to.
+    else {
+      setStep((now) =>
+        now.kind !== "opening"
+          ? now
+          : outcome?.kind === "failed"
+            ? { kind: "problem", problem: outcome.problem }
+            : { kind: "found", found, closed: true },
+      );
+    }
   };
 
   const other = <Button outlined label={t("phone.otherAddress")} onPress={back} />;
@@ -121,7 +133,21 @@ export function AddAccount({ onClose, onDone }: AddAccountProps) {
 
     case "opening":
       return (
-        <StatementScreen icon="shield" title={t("phone.opening")} paragraphs={[t("phone.foundBody2")]} onBack={back}>
+        <StatementScreen
+          icon="shield"
+          title={t("phone.opening")}
+          paragraphs={[t("phone.foundBody2"), t("phone.openAgainNote")]}
+          onBack={back}
+          buttons={
+            <Button
+              outlined
+              label={t("phone.openAgain")}
+              onPress={() => {
+                signIns?.openAgain();
+              }}
+            />
+          }
+        >
           <DetailBox label={t("phone.pageAt")} strong={step.server.host} />
           <ActivityIndicator accessibilityLabel={t("phone.opening")} style={styles.busy} />
         </StatementScreen>
@@ -153,7 +179,12 @@ export function AddAccount({ onClose, onDone }: AddAccountProps) {
     }
 
     case "found": {
-      const { found } = step;
+      const { found, closed = false } = step;
+      const notIn = closed && (
+        <View style={styles.wide}>
+          <Banner icon="error" title={t("phone.notIn")} body={t("phone.notInBody")} />
+        </View>
+      );
       switch (found.status) {
         case "found":
           return (
@@ -164,11 +195,12 @@ export function AddAccount({ onClose, onDone }: AddAccountProps) {
               onBack={back}
               buttons={
                 <>
-                  <Button label={t("phone.openPage")} onPress={() => void open(found.server)} />
+                  <Button label={t("phone.openPage")} onPress={() => void open(found.server, found)} />
                   {other}
                 </>
               }
             >
+              {notIn}
               <DetailBox label={t("phone.pageAt")} strong={found.server.host} />
               <Text size="note" color="muted">
                 {t("phone.notMine")}
@@ -199,10 +231,11 @@ export function AddAccount({ onClose, onDone }: AddAccountProps) {
               buttons={
                 <>
                   <Button outlined label={t("phone.confirmNo")} onPress={back} />
-                  <Button outlined label={t("phone.confirmYes")} onPress={() => void open(found.server)} />
+                  <Button outlined label={t("phone.confirmYes")} onPress={() => void open(found.server, found)} />
                 </>
               }
             >
+              {notIn}
               <DetailBox label={t("phone.pageAt")} strong={found.server.host} warn={unverified} />
             </StatementScreen>
           );

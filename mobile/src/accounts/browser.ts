@@ -3,7 +3,7 @@ import * as WebBrowser from "expo-web-browser";
 import { AppState, Platform } from "react-native";
 
 import { pageAddress } from "../net/wire";
-import { NO_BROWSER } from "./signIns";
+import { NO_BROWSER, NOT_OPENED } from "./signIns";
 
 /** The address that brings the browser back may come a moment after the app does. */
 const GRACE_MS = 1500;
@@ -25,7 +25,9 @@ export async function openPage(address: string, redirectUri: string): Promise<st
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await new Promise<string | undefined>((resolve, reject) => {
-      let away = false;
+      // The person may have left while the app was getting ready. Android then
+      // opens nothing, and says nothing either: coming back has to end the wait.
+      let away = AppState.currentState !== "active";
       subscriptions.push(
         Linking.addEventListener("url", (event) => {
           if (event.url.startsWith(redirectUri)) resolve(event.url);
@@ -37,8 +39,10 @@ export async function openPage(address: string, redirectUri: string): Promise<st
           else if (away) timer = setTimeout(() => { resolve(undefined); }, GRACE_MS);
         }),
       );
-      WebBrowser.openBrowserAsync(url, { showTitle: true }).catch(() => {
-        reject(Object.assign(new Error("no browser could be opened"), { code: NO_BROWSER }));
+      WebBrowser.openBrowserAsync(url, { showTitle: true }).catch((error: unknown) => {
+        const { code = "" } = error as { readonly code?: string };
+        const none = /MATCHING_ACTIVITY|PREFERRED_PACKAGE/.test(code);
+        reject(Object.assign(new Error(`the page could not be opened: ${code}`), { code: none ? NO_BROWSER : NOT_OPENED }));
       });
     });
   } finally {

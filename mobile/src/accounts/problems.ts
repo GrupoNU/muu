@@ -1,6 +1,6 @@
 import type { MobilePlainKey } from "@muu/core/i18n/mobileStrings";
 
-import { BUSY, NO_BROWSER, OFFLINE, type SignInProblem } from "./signIns";
+import { BUSY, INSECURE, NO_BROWSER, OFFLINE, type SignInProblem } from "./signIns";
 
 export interface ProblemWords {
   readonly title: MobilePlainKey;
@@ -20,6 +20,7 @@ const WORDS: Readonly<Record<string, ProblemWords>> = {
   [OFFLINE]: LOST,
   [BUSY]: BUSY_NOW,
   [NO_BROWSER]: { title: "phone.problem.browserTitle", body: "phone.problem.browserBody" },
+  [INSECURE]: { title: "phone.insecureTitle", body: "phone.insecureBody2", code: INSECURE },
   temporarily_unavailable: BUSY_NOW,
   server_error: BUSY_NOW,
   clock_skew: CLOCK,
