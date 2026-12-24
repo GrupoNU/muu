@@ -60,8 +60,8 @@ func (*failingSessions) GetDelegatedSession(context.Context, []byte) (store.Sess
 	return store.Session{}, store.ErrNotFound
 }
 func (*failingSessions) TouchSession(context.Context, int64, time.Time) error { return nil }
-func (*failingSessions) SetDelegatedSessionExpiry(context.Context, int64, time.Time) error {
-	return nil
+func (*failingSessions) RenewDelegatedSession(context.Context, int64, store.Session, time.Time) (store.Session, error) {
+	return store.Session{}, errors.New("unused")
 }
 func (f *failingSessions) RevokeSessions(_ context.Context, _ store.SessionFilter, reason string, _ bool, _ time.Time) (int64, error) {
 	f.reason = reason

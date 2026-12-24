@@ -139,11 +139,11 @@ func TestMigrationKeepsLiveDelegatedSessions(t *testing.T) {
 	}
 	// It goes on as before: renewed, used and revoked by the code that will
 	// serve it.
-	if err := s.SetDelegatedSessionExpiry(ctx, live, now.Add(time.Minute)); err != nil {
+	if _, err := s.RenewDelegatedSession(ctx, live, renewalOf(t, got), now.Add(time.Minute)); err != nil {
 		t.Error(err)
 	}
-	if n, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: account}, session.ReasonAccountSuspended, false, now); err != nil || n != 1 {
-		t.Errorf("revoked %d, %v; want the live one", n, err)
+	if n, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: account}, session.ReasonAccountSuspended, false, now); err != nil || n != 2 {
+		t.Errorf("revoked %d, %v; want the live one and its renewal", n, err)
 	}
 }
 

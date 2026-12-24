@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/branding"
 	"github.com/GrupoNU/muu/internal/jmap"
@@ -528,13 +529,14 @@ func TestDelegatedSessionsRecordHostAndReason(t *testing.T) {
 		t.Fatalf("renew: %d", w.Code)
 	}
 	fx.do(http.MethodPost, PathDelegatedLogout, "", bearer(first.SessionToken))
-	if n := rows(session.ReasonUserSignedOut); n != 1 {
-		t.Errorf("%d sessions signed out, want 1", n)
+	if n := rows(session.ReasonUserSignedOut); n != 2 {
+		t.Errorf("%d sessions signed out, want the first and its renewal", n)
 	}
+	fx.session(t, tokenSpec{})
 	revoke := signToken(t, fx.keys, fx.clock.Now(), tokenSpec{claims: map[string]any{"purpose": purposeRevoke}})
 	fx.do(http.MethodPost, PathDelegatedRevoke, exchangeBody(revoke), nil)
-	if n := rows(session.ReasonUserSignedOut); n != 2 {
-		t.Errorf("%d sessions signed out after the issuer's revocation, want 2", n)
+	if n := rows(session.ReasonUserSignedOut); n != 3 {
+		t.Errorf("%d sessions signed out after the issuer's revocation, want 3", n)
 	}
 	fx.session(t, tokenSpec{})
 	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
@@ -550,5 +552,59 @@ func TestDelegatedSessionsRecordHostAndReason(t *testing.T) {
 		if strings.Contains(fx.logs.String(), hex.EncodeToString([]byte(hash))) || strings.Contains(fx.logs.String(), b64([]byte(hash))) {
 			t.Error("a token's hash reached the log")
 		}
+	}
+}
+
+// revokingStore ends the session between the moment a renewal is authenticated
+// and the moment it is written.
+type revokingStore struct {
+	*fakeDelegatedStore
+	at time.Time
+}
+
+func (s *revokingStore) RenewDelegatedSession(ctx context.Context, oldID int64, next store.Session, grace time.Time) (store.Session, error) {
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: next.AccountID}, session.ReasonUserSignedOut, false, s.at); err != nil {
+		return store.Session{}, err
+	}
+	return s.fakeDelegatedStore.RenewDelegatedSession(ctx, oldID, next, grace)
+}
+
+// M-1, on the wire: the tab whose session was revoked while it renewed is
+// signed out like any other revoked one, and holds no new token.
+func TestRenewalOfASessionJustRevoked(t *testing.T) {
+	t.Parallel()
+	fx := newDelegatedFixture(t, nil)
+	sess := fx.session(t, tokenSpec{})
+	fx.s.delegated.sessions = &revokingStore{fx.store, fx.clock.Now()}
+	w := fx.do(http.MethodPost, PathDelegatedRenew, "", bearer(sess.SessionToken))
+	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "sessionToken") {
+		t.Fatalf("renew: %d %s, want 401", w.Code, w.Body)
+	}
+	fx.store.mu.Lock()
+	defer fx.store.mu.Unlock()
+	for _, row := range fx.store.sessions {
+		if row.RevokedAt == nil {
+			t.Errorf("session %d is alive", row.ID)
+		}
+	}
+}
+
+// Signing out ends the renewals of the same sign-in, whichever token says it.
+func TestLogoutEndsTheWholeSignIn(t *testing.T) {
+	t.Parallel()
+	fx := newDelegatedFixture(t, nil)
+	first := fx.session(t, tokenSpec{})
+	fx.clock.Advance(time.Second)
+	other := fx.session(t, tokenSpec{})
+	w := fx.do(http.MethodPost, PathDelegatedRenew, "", bearer(first.SessionToken))
+	var second sessionResponse
+	mustJSON(t, w.Body.Bytes(), &second)
+	// The tab never saw the renewal's answer and signs out with the old token.
+	fx.do(http.MethodPost, PathDelegatedLogout, "", bearer(first.SessionToken))
+	if w := fx.do(http.MethodGet, PathWellKnown, "", bearer(second.SessionToken)); w.Code != http.StatusUnauthorized {
+		t.Errorf("the renewed session after signing out: %d, want 401", w.Code)
+	}
+	if w := fx.do(http.MethodGet, PathWellKnown, "", bearer(other.SessionToken)); w.Code != http.StatusOK {
+		t.Errorf("another sign-in: %d, want 200", w.Code)
 	}
 }

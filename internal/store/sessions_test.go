@@ -65,9 +65,10 @@ func TestDelegatedSessionRoundTrip(t *testing.T) {
 		t.Fatalf("unknown hash: err = %v, want ErrNotFound", err)
 	}
 
-	// The sliding expiry moves (renewal grace) and last-seen records use.
-	if err := s.SetDelegatedSessionExpiry(ctx, created.ID, now.Add(time.Minute)); err != nil {
-		t.Fatalf("SetDelegatedSessionExpiry: %v", err)
+	// A renewal leaves the old token a grace, and last-seen records use.
+	renewed, err := s.RenewDelegatedSession(ctx, created.ID, renewalOf(t, created), now.Add(time.Minute))
+	if err != nil || renewed.ID == created.ID || renewed.PublicID == created.PublicID || renewed.Issuer != created.Issuer {
+		t.Fatalf("RenewDelegatedSession = %+v, %v", renewed, err)
 	}
 	if err := s.TouchSession(ctx, created.ID, now); err != nil {
 		t.Fatalf("TouchSession: %v", err)
@@ -87,10 +88,21 @@ func TestDelegatedSessionRoundTrip(t *testing.T) {
 	if got.RevokedAt == nil {
 		t.Fatal("session not revoked")
 	}
-	// A revoked session's expiry can no longer be moved (a renewal that
-	// raced a revoke must lose).
-	if err := s.SetDelegatedSessionExpiry(ctx, created.ID, now.Add(time.Hour)); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("expiry on revoked session: err = %v, want ErrNotFound", err)
+	// The grace only ever shortens.
+	last := renewalOf(t, renewed)
+	if _, err := s.RenewDelegatedSession(ctx, renewed.ID, last, now.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetDelegatedSession(ctx, renewed.TokenHash); !got.ExpiresAt.Equal(renewed.ExpiresAt) {
+		t.Errorf("a renewal extended the old token to %s", got.ExpiresAt)
+	}
+	// A revoked session is not renewed, and nothing is left behind.
+	orphan := renewalOf(t, created)
+	if _, err := s.RenewDelegatedSession(ctx, created.ID, orphan, now.Add(time.Minute)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("renewing a revoked session: err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetDelegatedSession(ctx, orphan.TokenHash); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the refused renewal created a session: %v", err)
 	}
 }
 
@@ -214,6 +226,14 @@ func insertDelegated(t *testing.T, s *store.Store, accountID int64, now time.Tim
 	return sess
 }
 
+// renewalOf is the session that takes the place of old.
+func renewalOf(t *testing.T, old store.Session) store.Session {
+	t.Helper()
+	next := old
+	next.TokenHash = hashOf(t)
+	return next
+}
+
 // tombstone reads what is left of a session, whatever its kind.
 func tombstone(t *testing.T, s *store.Store, id int64) (accountID *int64, reason string, wipe, revoked bool) {
 	t.Helper()
@@ -263,8 +283,12 @@ func TestDelegatedLookupIgnoresOtherKinds(t *testing.T) {
 	if _, err := s.GetDelegatedSession(ctx, hash); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a device token resolved as a delegated session: %v", err)
 	}
-	if err := s.SetDelegatedSessionExpiry(ctx, id, now); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("a delegated renewal moved a device's expiry: %v", err)
+	like := insertDelegated(t, s, acct.ID, now)
+	if _, err := s.RenewDelegatedSession(ctx, id, renewalOf(t, like), now); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a delegated renewal replaced a device session: %v", err)
+	}
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: like.ID}, session.ReasonUserSignedOut, false, now); err != nil {
+		t.Fatal(err)
 	}
 	if after, _ := s.CountActiveDelegatedSessions(ctx, now); after != before {
 		t.Errorf("a device session is counted as delegated: %d, was %d", after, before)
@@ -289,8 +313,8 @@ func TestRevokeSessionsRecordsWhy(t *testing.T) {
 	if _, reason, wipe, revoked := tombstone(t, s, phone); !revoked || reason != session.ReasonAdminRevoked || !wipe {
 		t.Errorf("phone: revoked=%v reason=%q wipe=%v", revoked, reason, wipe)
 	}
-	if _, _, _, revoked := tombstone(t, s, portal.ID); revoked {
-		t.Error("an expired delegated session was revoked again")
+	if _, _, wipe, revoked := tombstone(t, s, portal.ID); !revoked || wipe {
+		t.Errorf("the expired portal session: revoked=%v wipe=%v; it is marked, not counted, and has nothing to erase", revoked, wipe)
 	}
 	// The first reason stays.
 	if n, err := s.RevokeSessions(ctx, store.SessionFilter{ID: phone}, session.ReasonUserRevoked, false, later); err != nil || n != 0 {
@@ -526,6 +550,128 @@ func TestSessionDirectory(t *testing.T) {
 	}
 	if alive(first) {
 		t.Error("a revoked session is alive")
+	}
+}
+
+func liveSessions(t *testing.T, s *store.Store, accountID int64) (n int) {
+	t.Helper()
+	if err := s.Pool().QueryRow(context.Background(),
+		`SELECT count(*) FROM sessions WHERE account_id = $1 AND revoked_at IS NULL`, accountID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// M-1. A renewal that has already locked the old session commits a row the
+// revocation could not see when it started. The revocation must not finish
+// without it.
+func TestRevocationWaitsForARenewal(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	old := insertDelegated(t, s, acct.ID, now)
+
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// What RenewDelegatedSession does, stopped before its commit.
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET expires_at = expires_at WHERE id = $1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sessions (public_id, kind, authn, token_hash, account_id, issuer, scopes, created_at, expires_at, absolute_expires_at)
+		SELECT encode($2, 'hex'), kind, authn, $2, account_id, issuer, scopes, created_at, expires_at, absolute_expires_at
+		  FROM sessions WHERE id = $1`, old.ID, hashOf(t)); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		n   int64
+		err error
+	}
+	revoked := make(chan result, 1)
+	go func() {
+		n, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID, Issuer: old.Issuer}, session.ReasonUserSignedOut, false, now)
+		revoked <- result{n, err}
+	}()
+	select {
+	case r := <-revoked:
+		t.Fatalf("the revocation did not wait: %+v", r)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-revoked; r.err != nil || r.n != 2 {
+		t.Errorf("revoked %+v, want the old session and the new one", r)
+	}
+	if n := liveSessions(t, s, acct.ID); n != 0 {
+		t.Errorf("%d sessions are alive after the revocation", n)
+	}
+}
+
+// The same with the real methods, many times over: whichever wins, nobody is
+// left signed in.
+func TestRenewalRacingARevocationLeavesNoLiveSession(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	renewedOnce, refusedOnce := false, false
+	for i := range 100 {
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		sess := insertDelegated(t, s, acct.ID, now)
+		filter := store.SessionFilter{AccountID: acct.ID, Kind: session.KindDelegated, Issuer: sess.Issuer, AbsoluteExpiresAt: sess.AbsoluteExpiresAt}
+		first := renewalOf(t, sess)
+		second := renewalOf(t, sess)
+		renewals := make(chan bool, 1)
+		go func() {
+			next, err := s.RenewDelegatedSession(ctx, sess.ID, first, now.Add(time.Minute))
+			if err != nil {
+				renewals <- false
+				return
+			}
+			_, _ = s.RenewDelegatedSession(ctx, next.ID, second, now.Add(time.Minute))
+			renewals <- true
+		}()
+		time.Sleep(time.Duration(i%10) * 200 * time.Microsecond)
+		if _, err := s.RevokeSessions(ctx, filter, session.ReasonUserSignedOut, false, now); err != nil {
+			t.Fatal(err)
+		}
+		if <-renewals {
+			renewedOnce = true
+		} else {
+			refusedOnce = true
+		}
+		if n := liveSessions(t, s, acct.ID); n != 0 {
+			t.Fatalf("race %d left %d live sessions", i, n)
+		}
+	}
+	t.Logf("renewed first: %v, refused: %v", renewedOnce, refusedOnce)
+}
+
+// A sign-out names one sign-in: its renewals go with it, another stays.
+func TestRevokeOneSignInWithItsRenewals(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	mine, other := insertDelegated(t, s, acct.ID, now), insertDelegated(t, s, acct.ID, now.Add(time.Second))
+	renewed, err := s.RenewDelegatedSession(ctx, mine.ID, renewalOf(t, mine), now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID, Issuer: mine.Issuer, AbsoluteExpiresAt: mine.AbsoluteExpiresAt},
+		session.ReasonUserSignedOut, false, now)
+	if err != nil || n != 2 {
+		t.Fatalf("revoked %d, %v; want the session and its renewal", n, err)
+	}
+	if got, _ := s.GetDelegatedSession(ctx, renewed.TokenHash); got.RevokedAt == nil {
+		t.Error("the renewal outlived the sign-out")
+	}
+	if got, _ := s.GetDelegatedSession(ctx, other.TokenHash); got.RevokedAt != nil {
+		t.Error("another sign-in was ended")
 	}
 }
 

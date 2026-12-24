@@ -91,23 +91,67 @@ func newPublicID(prefix string) (string, error) {
 // CreateDelegatedSession inserts a delegated session and returns it with its
 // ids. Kind, PublicID and Authn are this method's, whatever d carries.
 func (s *Store) CreateDelegatedSession(ctx context.Context, d Session) (Session, error) {
+	out, err := insertDelegated(ctx, s.pool, d)
+	if err != nil {
+		return Session{}, fmt.Errorf("creating delegated session for account %d: %w", d.AccountID, err)
+	}
+	return out, nil
+}
+
+// RenewDelegatedSession replaces the session oldID with d and leaves the old
+// token working until graceUntil at most. ErrNotFound when the old session has
+// been revoked or its account is gone: then nothing is created.
+//
+// The two happen together because of a revocation arriving in between. With the
+// old row read first and the new one inserted later, a sign-out could end the
+// old session and miss the new one, which then lived for hours. Here the old
+// row stays locked until the new one is committed, and RevokeSessions, which
+// waits for that lock, looks again afterwards.
+func (s *Store) RenewDelegatedSession(ctx context.Context, oldID int64, d Session, graceUntil time.Time) (Session, error) {
+	var out Session
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		// The account before the session, the order DeleteAccount locks them in.
+		var id int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE id = $1 FOR KEY SHARE`, d.AccountID).Scan(&id); err != nil {
+			return notFound(err, "account")
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE sessions SET expires_at = LEAST(expires_at, $3)
+			 WHERE id = $1 AND account_id = $2 AND kind = 'delegated' AND revoked_at IS NULL`,
+			oldID, d.AccountID, graceUntil)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		out, err = insertDelegated(ctx, tx, d)
+		return err
+	})
+	if err != nil {
+		return Session{}, fmt.Errorf("renewing session %d: %w", oldID, err)
+	}
+	return out, nil
+}
+
+// rowQuerier is a pool or a transaction.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func insertDelegated(ctx context.Context, q rowQuerier, d Session) (Session, error) {
 	publicID, err := newPublicID(delegatedPublicIDPrefix)
 	if err != nil {
 		return Session{}, err
 	}
-	row := s.pool.QueryRow(ctx, `
+	return scanSession(q.QueryRow(ctx, `
 		INSERT INTO sessions
 		    (public_id, kind, authn, token_hash, account_id, host, issuer, scopes,
 		     created_at, expires_at, absolute_expires_at)
 		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8, $9, $10, $11)
 		RETURNING `+sessionColumns,
 		publicID, session.KindDelegated, AuthnDelegated, d.TokenHash, d.AccountID, d.Host, d.Issuer,
-		append([]string{}, d.Scopes...), d.CreatedAt, d.ExpiresAt, d.AbsoluteExpiresAt)
-	out, err := scanSession(row)
-	if err != nil {
-		return Session{}, fmt.Errorf("creating delegated session for account %d: %w", d.AccountID, err)
-	}
-	return out, nil
+		append([]string{}, d.Scopes...), d.CreatedAt, d.ExpiresAt, d.AbsoluteExpiresAt))
 }
 
 // GetDelegatedSession looks a DELEGATED session up by its token hash, whatever
@@ -137,21 +181,6 @@ func (s *Store) TouchSession(ctx context.Context, id int64, now time.Time) error
 	return nil
 }
 
-// SetDelegatedSessionExpiry moves a session's sliding expiry — the renewal
-// path uses it to give the OLD token its 60 s grace instead of killing it.
-func (s *Store) SetDelegatedSessionExpiry(ctx context.Context, id int64, expiresAt time.Time) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE sessions SET expires_at = $2 WHERE id = $1 AND kind = $3 AND revoked_at IS NULL`,
-		id, expiresAt, session.KindDelegated)
-	if err != nil {
-		return fmt.Errorf("setting expiry of delegated session %d: %w", id, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("setting expiry of delegated session %d: %w", id, ErrNotFound)
-	}
-	return nil
-}
-
 // SessionFilter names the sessions to revoke. Every field that is set narrows
 // it, and it must name one session or one account.
 type SessionFilter struct {
@@ -159,34 +188,57 @@ type SessionFilter struct {
 	AccountID int64
 	Kind      string
 	Issuer    string
+	// AbsoluteExpiresAt, with the account and the issuer, names one delegated
+	// sign-in: the session it began with and every renewal of it, which copy
+	// the two unchanged.
+	AbsoluteExpiresAt time.Time
 }
 
-// RevokeSessions ends every live session the filter names, recording why, and
+// RevokeSessions ends every session the filter names, recording why, and
 // returns how many were alive. It is the one place a session is revoked;
 // deleting an account does the same inside its own transaction (DeleteAccount).
+// wipe asks the devices among them to erase their local mail.
 //
 // Idempotent: a session already revoked keeps its first reason, and revoking
 // nothing is not an error, because a sign-out must never fail on the user
-// (accounts contract §3.5). A delegated session past its expiry is already over
-// and is not counted; a device session is not, because its expires_at is only
-// its access token's.
+// (accounts contract §3.5). A delegated session past its expiry is marked but
+// not counted: it was over. A device session is counted, because its expires_at
+// is only its access token's.
+//
+// It repeats until it finds nothing to revoke. A renewal in progress holds the
+// old row, so the first pass waits for it, but does not see the row it added:
+// the pass after does (RenewDelegatedSession).
 func (s *Store) RevokeSessions(ctx context.Context, f SessionFilter, reason string, wipe bool, now time.Time) (int64, error) {
 	if f.ID == 0 && f.AccountID == 0 {
 		return 0, errors.New("revoking sessions: the filter names neither a session nor an account")
 	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE sessions SET revoked_at = $1, revoked_reason = $2, wipe = $3
-		 WHERE revoked_at IS NULL
-		   AND ($4::bigint = 0 OR id = $4)
-		   AND ($5::bigint = 0 OR account_id = $5)
-		   AND ($6::text = '' OR kind = $6)
-		   AND ($7::text = '' OR issuer = $7)
-		   AND (kind <> 'delegated' OR expires_at > $1)`,
-		now, reason, wipe, f.ID, f.AccountID, f.Kind, f.Issuer)
-	if err != nil {
-		return 0, fmt.Errorf("revoking sessions (%s) of account %d: %w", reason, f.AccountID, err)
+	var absolute *time.Time
+	if !f.AbsoluteExpiresAt.IsZero() {
+		absolute = &f.AbsoluteExpiresAt
 	}
-	return tag.RowsAffected(), nil
+	var total int64
+	for {
+		var ended, live int64
+		err := s.pool.QueryRow(ctx, `
+			WITH ended AS (
+				UPDATE sessions SET revoked_at = $1, revoked_reason = $2, wipe = ($3 AND kind = 'device')
+				 WHERE revoked_at IS NULL
+				   AND ($4::bigint = 0 OR id = $4)
+				   AND ($5::bigint = 0 OR account_id = $5)
+				   AND ($6::text = '' OR kind = $6)
+				   AND ($7::text = '' OR issuer = $7)
+				   AND ($8::timestamptz IS NULL OR absolute_expires_at = $8)
+				RETURNING kind <> 'delegated' OR expires_at > $1 AS live)
+			SELECT count(*), count(*) FILTER (WHERE live) FROM ended`,
+			now, reason, wipe, f.ID, f.AccountID, f.Kind, f.Issuer, absolute).Scan(&ended, &live)
+		if err != nil {
+			return total, fmt.Errorf("revoking sessions (%s) of account %d: %w", reason, f.AccountID, err)
+		}
+		if ended == 0 {
+			return total, nil
+		}
+		total += live
+	}
 }
 
 // revokeAllForDeletion revokes whatever the account still has, inside the
