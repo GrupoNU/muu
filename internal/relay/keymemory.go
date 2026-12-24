@@ -40,7 +40,8 @@ func (s *Sealer) RememberKeys(path string) error {
 		if !here || hex.EncodeToString(key.check[:]) != check {
 			return fmt.Errorf("relay: seal key %q has been in use and the key file no longer has it, or has another "+
 				"one under its name. Every endpoint sealed with it would fail: restore the file. "+
-				"If the key was given up on purpose, list it as %s:%s", kid, retiredPrefix, kid)
+				"If the key was given up on purpose, list it as %s:%s. If you do not recognize the name, it is %s "+
+				"that is damaged: delete that file, and it will be made again", kid, retiredPrefix, kid, path)
 		}
 	}
 	for kid, key := range s.keys {

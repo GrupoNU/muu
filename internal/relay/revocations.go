@@ -29,6 +29,12 @@ type Revocations struct {
 	entries map[[sha256.Size]byte]time.Time
 }
 
+// maxRevocations bounds the list, about 50 MB of it. Each entry took somebody a
+// registration, so it is out of reach of an honest relay; full, it confirms no more
+// revocations, which the device tries again, and their endpoints expire by
+// themselves. It never drops one it has confirmed.
+const maxRevocations = 500_000
+
 // OpenRevocations loads the list, creating it if it does not exist.
 //
 // A last line without a newline is a write the process did not finish, so its
@@ -130,6 +136,9 @@ func (r *Revocations) revoke(id registrationID, expires time.Time) error {
 	defer r.mu.Unlock()
 	if _, ok := r.entries[hash]; ok {
 		return nil
+	}
+	if len(r.entries) >= maxRevocations {
+		return errors.New("relay: the revocation list is full")
 	}
 	n, err := r.file.WriteString(formatRevocation(hash, expires))
 	if err == nil {

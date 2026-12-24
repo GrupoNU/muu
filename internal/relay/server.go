@@ -100,18 +100,20 @@ type Server struct {
 
 	quiet *quietLog
 
-	perKey          *bucketLimiter
+	perKey          *quotas
+	perAddress      *quotas
+	unseen          *quotas
 	places          *placeLimiter
 	silent          *silentLimiter
-	registerNetwork *windowLimiter
-	registerAddress *windowLimiter
-	registerUnseen  *windowLimiter
-	invalidTokens   *windowLimiter // per address
-	invalidTotal    *windowLimiter // per platform
-	keyReports      *windowLimiter
-	paused          *pauses // addresses
-	dead            *pauses // devices a platform has disowned
-	cautious        *pauses // platforms
+	registerNetwork *quotas
+	registerAddress *quotas
+	registerUnseen  *quotas
+	invalidTokens   *quotas // per address
+	invalidTotal    *quotas // per platform
+	keyReports      *quotas
+	paused          marks // addresses
+	dead            marks // devices a platform has disowned
+	cautious        marks // platforms
 	inFlight        map[Platform]chan struct{}
 
 	verifiedMu sync.Mutex
@@ -150,19 +152,21 @@ func NewServer(opts Options) (*Server, error) {
 		opts:            opts,
 		origin:          origin,
 		events:          newEvents(),
-		perKey:          newBucketLimiter(l.RequestsPerKeyBurst, time.Second/time.Duration(l.RequestsPerKeyPerSecond)),
+		perKey:          newQuotas(l.RequestsPerKeyBurst, time.Second/time.Duration(l.RequestsPerKeyPerSecond)),
+		perAddress:      newQuotas(60*l.RequestsPerAddressPerSecond, time.Second/time.Duration(l.RequestsPerAddressPerSecond)),
+		unseen:          newQuotas(10*l.RequestsUnseenPerSecond, time.Second/time.Duration(l.RequestsUnseenPerSecond)),
 		quiet:           newQuietLog(opts.Logger, opts.Now),
 		places:          newPlaceLimiter(),
 		silent:          newSilentLimiter(),
-		registerNetwork: newWindowLimiter(l.RegistrationsPerNetworkPerHour, time.Hour),
-		registerAddress: newWindowLimiter(l.RegistrationsPerAddressPerHour, time.Hour),
-		registerUnseen:  newWindowLimiter(l.RegistrationsUnseenPerMinute, time.Minute),
-		invalidTokens:   newWindowLimiter(l.InvalidTokensPerAddressPerHour, time.Hour),
-		invalidTotal:    newWindowLimiter(l.InvalidTokensPerMinute, time.Minute),
-		keyReports:      newWindowLimiter(1, time.Hour),
-		paused:          newPauses(),
-		dead:            newPauses(),
-		cautious:        newPauses(),
+		registerNetwork: newQuotas(l.RegistrationsPerNetworkPerHour, time.Hour/time.Duration(l.RegistrationsPerNetworkPerHour)),
+		registerAddress: newQuotas(l.RegistrationsPerAddressPerHour, time.Hour/time.Duration(l.RegistrationsPerAddressPerHour)),
+		registerUnseen:  newQuotas(l.RegistrationsUnseenPerMinute, time.Minute/time.Duration(l.RegistrationsUnseenPerMinute)),
+		invalidTokens:   newQuotas(l.InvalidTokensPerAddressPerHour, time.Hour/time.Duration(l.InvalidTokensPerAddressPerHour)),
+		invalidTotal:    newQuotas(l.InvalidTokensPerMinute, time.Minute/time.Duration(l.InvalidTokensPerMinute)),
+		keyReports:      newQuotas(1, time.Hour),
+		paused:          newMarks(),
+		dead:            newMarks(),
+		cautious:        newMarks(),
 		inFlight:        make(map[Platform]chan struct{}),
 		verified:        make(map[[sha256.Size]byte]time.Time),
 	}
@@ -206,14 +210,9 @@ func (s *Server) Run(ctx context.Context) {
 
 func (s *Server) sweep() {
 	now := s.opts.Now()
-	for _, l := range []interface{ sweep(time.Time) }{
-		s.perKey, s.places, s.silent,
-		s.registerNetwork, s.registerAddress, s.registerUnseen,
-		s.invalidTokens, s.invalidTotal, s.keyReports, s.quiet.recent,
-		s.paused, s.dead, s.cautious, s.opts.Revocations,
-	} {
-		l.sweep(now)
-	}
+	s.places.sweep(now)
+	s.silent.sweep(now)
+	s.opts.Revocations.sweep(now)
 	s.verifiedMu.Lock()
 	defer s.verifiedMu.Unlock()
 	for id, until := range s.verified {
@@ -526,14 +525,23 @@ func (s *Server) verify(c webpush.Credentials, now time.Time) bool {
 // the code and the wait of the first one that is exhausted.
 func (s *Server) overLimit(reg registration, class Class, address string, now time.Time) (scope, code string, wait time.Duration) {
 	if wait := s.paused.remaining(address, now); address != "" && wait > 0 {
-		return "address", codeRateLimitedKey, wait
+		return "address_paused", codeRateLimitedKey, wait
+	}
+	if address == "" {
+		if ok, wait := s.unseen.take("unseen", now); !ok {
+			return "unseen", codeRateLimited, wait
+		}
+	} else if ok, wait := s.perAddress.take(address, now); !ok {
+		// Not the key's code: several servers can share an address, and that code
+		// makes a server hold back everything it has.
+		return "address", codeRateLimited, wait
 	}
 	if wait := s.cautious.remaining(string(reg.platform), now); wait > 0 && now.Sub(reg.issued) < youngEndpoint {
 		return "young_endpoint", codeRateLimited, wait
 	}
 	if ok, wait := s.perKey.take(string(reg.vapidKey), now); !ok {
 		if first, _ := s.keyReports.take(string(reg.vapidKey), now); first {
-			s.opts.Logger.Warn("a server is over its request quota", "key_fingerprint", fingerprint(reg.vapidKey))
+			s.quiet.report("a server is over its request quota", slog.String("key_fingerprint", fingerprint(reg.vapidKey)))
 		}
 		return "key", codeRateLimitedKey, wait
 	}

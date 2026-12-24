@@ -121,20 +121,82 @@ func TestInvalidTokensPauseTheAddressNotTheKey(t *testing.T) {
 	}
 }
 
-func TestLimitersForgetIdleKeys(t *testing.T) {
-	b := newBucketLimiter(2, time.Minute)
-	w := newWindowLimiter(2, time.Hour)
-	b.take("a", testStart)
-	w.take("a", testStart)
-	b.sweep(testStart.Add(30 * time.Second))
-	w.sweep(testStart.Add(30 * time.Minute))
-	if len(b.buckets) != 1 || len(w.events) != 1 {
-		t.Error("a sweep forgot a key that still counts")
+// The guarantee behind every quota by key or by address: a refusal is always for
+// what that very key did. However many there are, whatever they collide with, and
+// whoever comes first.
+func TestNobodyPaysForAnother(t *testing.T) {
+	q := newQuotas(1, time.Hour) // one each, so a single unit charged to the wrong key shows
+	m := newMarks()
+	const keys = 5 * tableSets * tableWays
+	for i := range keys {
+		key := fmt.Sprint("key ", i)
+		if ok, _ := q.take(key, testStart); !ok {
+			t.Fatalf("%s was refused the first time it was seen", key)
+		}
+		if m.remaining(key, testStart) != 0 {
+			t.Fatalf("%s was found marked before anyone marked it", key)
+		}
+		m.set(key, testStart.Add(time.Hour))
 	}
-	b.sweep(testStart.Add(time.Hour))
-	w.sweep(testStart.Add(2 * time.Hour))
-	if len(b.buckets) != 0 || len(w.events) != 0 {
-		t.Error("idle keys are kept forever")
+	// Whoever owes most is remembered through any number of newcomers.
+	q = newQuotas(300, time.Second/5)
+	for range 300 {
+		q.take("abuser", testStart)
+	}
+	for i := range keys {
+		q.take(fmt.Sprint("newcomer ", i), testStart)
+	}
+	if ok, _ := q.take("abuser", testStart); ok {
+		t.Error("a flood of new keys wiped an abuser's debt")
+	}
+}
+
+// Free keys by the hundred thousand do not turn a single server away, least of
+// all with the code that makes it stop sending altogether.
+func TestAFloodOfKeysDoesNotRefuseAServer(t *testing.T) {
+	r := newRig(t)
+	for i := range 200_000 {
+		r.server.perKey.take(fmt.Sprint("free key ", i), r.now)
+	}
+	for range 20 {
+		r.signer = newSender(t)
+		expect(t, "a server not seen lately", r.push(r.sealed()), http.StatusCreated, "")
+	}
+}
+
+func TestDeliveriesPerAddress(t *testing.T) {
+	limits := DefaultLimits()
+	limits.RequestsPerAddressPerSecond = 1 // sixty at once
+	limits.RequestsUnseenPerSecond = 2     // twenty at once
+	r := newRig(t, func(o *Options) { o.Limits = limits })
+	phone := 0
+	send := func(peer string) int { // from a new key to a new phone each time
+		phone++
+		r.signer = newSender(t)
+		w := r.push(r.sealed(func(g *registration) { g.token = fmt.Sprintf("%064x", phone) }), from(peer))
+		if w.Code == http.StatusTooManyRequests && !strings.Contains(w.Body.String(), `"relay.rate_limited"`) {
+			t.Fatalf("an address quota answered %s, which holds back a whole server", w.Body)
+		}
+		return w.Code
+	}
+	through := func(peer string) (n int) {
+		for range 100 {
+			if send(peer) != http.StatusCreated {
+				return n
+			}
+			n++
+		}
+		return n
+	}
+	if n := through("198.51.100.1:1"); n != 60 {
+		t.Errorf("one address delivered %d, want 60", n)
+	}
+	if n := send("198.51.100.2:1"); n != http.StatusCreated {
+		t.Errorf("another address got %d", n)
+	}
+	// Behind a proxy nobody declared there are no addresses, and one ceiling.
+	if n := through("172.18.0.5:1"); n != 20 {
+		t.Errorf("addresses the relay cannot see delivered %d, want 20 together", n)
 	}
 }
 

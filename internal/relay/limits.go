@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"hash/maphash"
 	"sync"
 	"time"
 )
@@ -21,6 +22,11 @@ type Limits struct {
 	SilentPerFCMDevicePerHour  int `json:"silentPerFcmDevicePerHour"`
 	RequestsPerKeyPerSecond    int `json:"requestsPerKeyPerSecond"`
 	RequestsPerKeyBurst        int `json:"requestsPerKeyBurst"`
+	// An address may send for several servers, so its limit is over a key's, and
+	// is a minute's worth at once. The clients whose address the relay cannot see
+	// have one ceiling together.
+	RequestsPerAddressPerSecond int `json:"requestsPerAddressPerSecond"`
+	RequestsUnseenPerSecond     int `json:"-"`
 
 	RegistrationsPerAddressPerHour int `json:"registrationsPerAddressPerHour"`
 	RegistrationsPerNetworkPerHour int `json:"registrationsPerNetworkPerHour"` // an IPv6 /48
@@ -54,6 +60,8 @@ func DefaultLimits() Limits {
 		SilentPerFCMDevicePerHour:      12,
 		RequestsPerKeyPerSecond:        5,
 		RequestsPerKeyBurst:            300,
+		RequestsPerAddressPerSecond:    10,
+		RequestsUnseenPerSecond:        500,
 		RegistrationsPerAddressPerHour: 10,
 		RegistrationsPerNetworkPerHour: 100,
 		RegistrationsPerAccountPerHour: 4,
@@ -75,160 +83,113 @@ const (
 	// which is what a flood is made of.
 	caution       = 10 * time.Minute
 	youngEndpoint = 24 * time.Hour
-	// maxTracked bounds each limiter's memory. A full limiter refuses new keys
-	// rather than forgetting old ones, which would be a way around it. All of
-	// them full is TestLimitersFitInTheContainer.
-	maxTracked = 1 << 16
-	// saturatedRetry is what a full limiter answers.
-	saturatedRetry = time.Minute
 )
 
-// bucketLimiter allows a burst and then a steady rate, per key.
-type bucketLimiter struct {
-	burst float64
-	every time.Duration // one token
+// allowance is a token bucket in one number: the moment, in nanoseconds, at which
+// the bucket will be full again.
+type allowance int64
 
-	mu      sync.Mutex
-	buckets map[string]bucket
-	swept   time.Time
-}
-
-type bucket struct {
-	tokens float64
-	at     time.Time
-}
-
-func newBucketLimiter(burst int, every time.Duration) *bucketLimiter {
-	return &bucketLimiter{burst: float64(burst), every: every, buckets: make(map[string]bucket)}
-}
-
-func (l *bucketLimiter) level(b bucket, now time.Time) float64 {
-	return min(l.burst, b.tokens+float64(now.Sub(b.at))/float64(l.every))
-}
-
-// take spends one token of key, or says how long until there is one.
-func (l *bucketLimiter) take(key string, now time.Time) (bool, time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	b, ok := l.buckets[key]
-	if !ok {
-		if len(l.buckets) >= maxTracked && !l.sweepLocked(now) {
-			return false, saturatedRetry
-		}
-		b = bucket{tokens: l.burst, at: now}
+// take spends one unit of a bucket of burst units, refilled one every interval,
+// or says how long until there is one.
+func (a *allowance) take(burst int, every time.Duration, now time.Time) (bool, time.Duration) {
+	full := max(int64(*a), now.UnixNano())
+	if over := full - now.UnixNano() - int64(burst-1)*int64(every); over > 0 {
+		return false, time.Duration(over)
 	}
-	tokens := l.level(b, now)
-	if tokens < 1 {
-		return false, time.Duration((1 - tokens) * float64(l.every))
-	}
-	l.buckets[key] = bucket{tokens: tokens - 1, at: now}
+	*a = allowance(full + int64(every))
 	return true, 0
 }
 
-func (l *bucketLimiter) sweep(now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.sweepLocked(now)
+const (
+	tableSets = 1 << 13
+	tableWays = 8
+)
+
+// table remembers a moment for each of many keys, in a fixed amount of memory.
+//
+// It has room for 65,536 and no state in which it is full. When a key's place is
+// taken, the newcomer takes over the entry closest to being worthless, so what is
+// lost is somebody's nearly expired debt, and never anybody's service.
+//
+// An entry holds its whole key, and only that key is judged by it. So no key can
+// be refused for what another one did, however many there are and wherever they
+// fall: TestNobodyPaysForAnother.
+type table struct {
+	seed maphash.Seed
+
+	mu   sync.Mutex
+	sets [][tableWays]entry
 }
 
-// sweepLocked forgets full buckets, which are the same as none, and reports
-// whether there is room. It runs at most once a second, so a limiter under
-// attack does not spend its time here.
-func (l *bucketLimiter) sweepLocked(now time.Time) bool {
-	if now.Sub(l.swept) >= time.Second {
-		l.swept = now
-		for key, b := range l.buckets {
-			if l.level(b, now) >= l.burst {
-				delete(l.buckets, key)
-			}
+type entry struct {
+	key   string
+	until allowance // in the past, the entry means nothing
+}
+
+func newTable() *table {
+	return &table{seed: maphash.MakeSeed(), sets: make([][tableWays]entry, tableSets)}
+}
+
+// find returns key's entry, or nil and the one it may take over. t.mu is held.
+func (t *table) find(key string) (mine, spare *entry) {
+	set := &t.sets[maphash.String(t.seed, key)%tableSets]
+	spare = &set[0]
+	for i := range set {
+		if set[i].key == key {
+			return &set[i], nil
+		}
+		if set[i].until < spare.until {
+			spare = &set[i]
 		}
 	}
-	return len(l.buckets) < maxTracked
+	return nil, spare
 }
 
-// windowLimiter allows at most n events in ANY period, per key. It remembers
-// each one, so there is no window boundary to straddle.
-type windowLimiter struct {
-	n      int
-	period time.Duration
-
-	mu     sync.Mutex
-	events map[string][]time.Time
-	swept  time.Time
-}
-
-func newWindowLimiter(n int, period time.Duration) *windowLimiter {
-	return &windowLimiter{n: n, period: period, events: make(map[string][]time.Time)}
-}
-
-// take records one event of key, or says how long until it may happen. A
-// refused event is not recorded.
-func (l *windowLimiter) take(key string, now time.Time) (bool, time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	events, ok := l.events[key]
-	if !ok && len(l.events) >= maxTracked && !l.sweepLocked(now) {
-		return false, saturatedRetry
+// at returns key's entry, making one if there is none.
+func (t *table) at(key string) *entry {
+	mine, spare := t.find(key)
+	if mine == nil {
+		*spare = entry{key: key}
+		mine = spare
 	}
-	for len(events) > 0 && now.Sub(events[0]) >= l.period {
-		events = events[1:]
+	return mine
+}
+
+// quotas gives every key a token bucket of the same size.
+type quotas struct {
+	*table
+	burst int
+	every time.Duration
+}
+
+func newQuotas(burst int, every time.Duration) *quotas {
+	return &quotas{table: newTable(), burst: burst, every: every}
+}
+
+// take spends one unit of key's, or says how long until there is one.
+func (q *quotas) take(key string, now time.Time) (bool, time.Duration) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.at(key).until.take(q.burst, q.every, now)
+}
+
+// marks remembers that something holds for a key until a moment.
+type marks struct{ *table }
+
+func newMarks() marks { return marks{newTable()} }
+
+func (m marks) set(key string, until time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.at(key).until = allowance(until.UnixNano())
+}
+
+func (m marks) remaining(key string, now time.Time) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mine, _ := m.find(key)
+	if mine == nil {
+		return 0
 	}
-	if len(events) >= l.n {
-		l.events[key] = events
-		return false, events[0].Add(l.period).Sub(now)
-	}
-	l.events[key] = append(events, now)
-	return true, 0
-}
-
-func (l *windowLimiter) sweep(now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.sweepLocked(now)
-}
-
-func (l *windowLimiter) sweepLocked(now time.Time) bool {
-	if now.Sub(l.swept) >= time.Second {
-		l.swept = now
-		for key, events := range l.events {
-			if now.Sub(events[len(events)-1]) >= l.period {
-				delete(l.events, key)
-			}
-		}
-	}
-	return len(l.events) < maxTracked
-}
-
-// pauses holds keys off until a moment.
-type pauses struct {
-	mu    sync.Mutex
-	until map[string]time.Time
-}
-
-func newPauses() *pauses { return &pauses{until: make(map[string]time.Time)} }
-
-// set holds key off. When there is no room it does nothing: these are
-// protections on top of the quotas, which refuse.
-func (p *pauses) set(key string, until time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if _, ok := p.until[key]; ok || len(p.until) < maxTracked {
-		p.until[key] = until
-	}
-}
-
-func (p *pauses) remaining(key string, now time.Time) time.Duration {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return max(0, p.until[key].Sub(now))
-}
-
-func (p *pauses) sweep(now time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for key, until := range p.until {
-		if !until.After(now) {
-			delete(p.until, key)
-		}
-	}
+	return max(0, time.Duration(int64(mine.until)-now.UnixNano()))
 }

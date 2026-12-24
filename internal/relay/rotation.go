@@ -70,11 +70,14 @@ func (r *rotation) refusedFor(sender string, now time.Time, proven bool) bool {
 type quietLog struct {
 	logger *slog.Logger
 	now    func() time.Time
-	recent *windowLimiter
+	recent *quotas
+
+	mu      sync.Mutex
+	reports allowance
 }
 
 func newQuietLog(logger *slog.Logger, now func() time.Time) *quietLog {
-	return &quietLog{logger: logger, now: now, recent: newWindowLimiter(1, time.Minute)}
+	return &quietLog{logger: logger, now: now, recent: newQuotas(1, time.Minute)}
 }
 
 // say logs msg unless the same key was logged in the last minute. key and attrs
@@ -82,5 +85,16 @@ func newQuietLog(logger *slog.Logger, now func() time.Time) *quietLog {
 func (q *quietLog) say(level slog.Level, key, msg string, attrs ...slog.Attr) {
 	if ok, _ := q.recent.take(key, q.now()); ok {
 		q.logger.LogAttrs(context.Background(), level, msg, attrs...)
+	}
+}
+
+// report writes a line that says something different each time, such as whose
+// quota ran out, up to ten in a burst and then one every six seconds.
+func (q *quietLog) report(msg string, attrs ...slog.Attr) {
+	q.mu.Lock()
+	ok, _ := q.reports.take(10, 6*time.Second, q.now())
+	q.mu.Unlock()
+	if ok {
+		q.logger.LogAttrs(context.Background(), slog.LevelWarn, msg, attrs...)
 	}
 }

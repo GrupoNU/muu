@@ -35,21 +35,6 @@ const (
 	turnGrace = 10 * time.Minute
 )
 
-// allowance is a token bucket in one number: the moment, in nanoseconds, at which
-// the bucket will be full again.
-type allowance int64
-
-// take spends one unit of a bucket of burst units, refilled one every interval,
-// or says how long until there is one.
-func (a *allowance) take(burst int, every time.Duration, now time.Time) (bool, time.Duration) {
-	full := max(int64(*a), now.UnixNano())
-	if over := full - now.UnixNano() - int64(burst-1)*int64(every); over > 0 {
-		return false, time.Duration(over)
-	}
-	*a = allowance(full + int64(every))
-	return true, 0
-}
-
 // placeLimiter gives each account of a device a budget of its own. There is no
 // common pot, so no account can spend what another needs; and since the places
 // are few, the device as a whole has a strict ceiling: their number, plus one,

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"hash/maphash"
 	"io"
@@ -298,6 +299,15 @@ func TestLostKeyIsTheRelaysFaultAndARetiredOneIsNot(t *testing.T) {
 func TestALostSealKeyStopsTheRelayFromStarting(t *testing.T) {
 	first, second := randomKey(t), randomKey(t)
 	path := filepath.Join(t.TempDir(), "seal-keys-seen")
+	if err := os.WriteFile(path, []byte("k\x00# nonsense\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := newSealer(t, "k1:"+first).RememberKeys(path); err == nil || !strings.Contains(err.Error(), "delete that file") {
+		t.Errorf("a damaged list: %v; want the way out", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	for _, step := range []struct {
 		name, ring string
 		ok         bool
@@ -608,9 +618,6 @@ func TestAnIPv6NetworkCannotRegisterForever(t *testing.T) {
 	if accepted != 100 {
 		t.Errorf("one /48 registered %d times in an hour, want 100", accepted)
 	}
-	if n := len(r.server.registerAddress.events); n > 100 {
-		t.Errorf("%d addresses remembered for it", n)
-	}
 }
 
 // What the limits remember, at the capacity the documentation states and in the
@@ -648,18 +655,24 @@ func TestLimitersFitInTheContainer(t *testing.T) {
 	for i := range placeRecords * 40 {
 		s.places.use(fmt.Sprintf("junk %d", i), "x", r.now, spend)
 	}
-	for i := range maxTracked + 10 {
+	for i := range 10 * tableSets * tableWays {
 		key := fmt.Sprintf("%064x", i)
-		s.perKey.take(key, r.now)
-		for _, l := range []*windowLimiter{s.registerNetwork, s.registerAddress, s.invalidTokens, s.keyReports} {
-			l.take(key, r.now)
+		for _, q := range []*quotas{s.perKey, s.perAddress, s.registerNetwork, s.registerAddress, s.invalidTokens, s.keyReports} {
+			q.take(key, r.now)
 		}
-		s.paused.set(key, r.now.Add(time.Hour))
-		s.dead.set(key, r.now.Add(time.Hour))
+		for _, m := range []marks{s.paused, s.dead} {
+			m.set(key, r.now.Add(time.Hour))
+		}
+	}
+	for i := range maxRevocations {
+		s.opts.Revocations.entries[sha256.Sum256(fmt.Append(nil, i))] = r.now.Add(time.Hour)
+	}
+	if err := s.opts.Revocations.revoke(registrationID{9}, r.now.Add(time.Hour)); err == nil {
+		t.Error("a full revocation list confirmed one more")
 	}
 	worst := megabytes() - before
 	t.Logf("everything full: %d MB", worst)
-	if worst > 300 {
+	if worst > 330 {
 		t.Errorf("full limiters hold %d MB; the container has 512", worst)
 	}
 	runtime.KeepAlive(s)

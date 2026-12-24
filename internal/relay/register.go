@@ -48,7 +48,7 @@ func canonicalToken(p Platform, token string) (string, bool) {
 func (s *Server) admitRegistration(r *http.Request, now time.Time) (bool, time.Duration) {
 	address := s.addressKey(r)
 	if address == "" {
-		return s.registerUnseen.take("", now)
+		return s.registerUnseen.take("unseen", now)
 	}
 	if client, _ := s.client(r); client.Is6() {
 		if ok, wait := s.registerNetwork.take(networkKey(client, 48), now); !ok {
