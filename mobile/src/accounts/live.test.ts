@@ -13,13 +13,14 @@ import { readFileSync } from "node:fs";
 import { request } from "node:https";
 import { connect } from "node:net";
 import { Readable } from "node:stream";
+import { connect as secureConnect } from "node:tls";
 
 import { LiveMail } from "../live/liveMail";
 import { MailStore } from "../state/mailStore";
 import { TestPhone } from "../test/phone";
 import { SignIns } from "./signIns";
 
-const { MUU_LIVE_USERS, MUU_LIVE_CA, MUU_LIVE_TUNNEL } = process.env;
+const { MUU_LIVE_USERS, MUU_LIVE_CA, MUU_LIVE_TUNNEL } = process.env as Readonly<Record<string, string | undefined>>;
 const users = MUU_LIVE_USERS === undefined ? [] : readUsers(MUU_LIVE_USERS);
 
 function readUsers(file: string): { address: string; password: string }[] {
@@ -45,7 +46,7 @@ const wire: typeof fetch = (input, init) =>
         headers: { ...(init?.headers as Record<string, string>), Host: url.hostname },
         ...(MUU_LIVE_CA === undefined ? {} : { ca: readFileSync(MUU_LIVE_CA) }),
         createConnection: () =>
-          (jest.requireActual("node:tls") as typeof import("node:tls")).connect({
+          secureConnect({
             socket: connect(Number(port), host),
             servername: url.hostname,
             ...(MUU_LIVE_CA === undefined ? {} : { ca: readFileSync(MUU_LIVE_CA) }),
