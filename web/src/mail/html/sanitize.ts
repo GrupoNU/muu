@@ -48,11 +48,10 @@
 
 import DOMPurify from "dompurify";
 
-import { normalizeCid } from "@muu/core/mail/html/cid";
+import { ImageLedger, keepsCite, linkKind } from "@muu/core/mail/html/elementRules";
 import {
   EMAIL_ALLOWED_ATTRIBUTES,
   EMAIL_ALLOWED_TAGS,
-  canonicalRemoteUrl,
   classifyUrl,
   sanitizeStyleValue,
 } from "@muu/core/mail/html/policy";
@@ -91,21 +90,13 @@ export interface SanitizedEmailHtml {
   readonly inlineImageCids: readonly string[];
 }
 
-interface HookState {
-  options: SanitizeEmailHtmlOptions;
-  remote: Set<string>;
-  blocked: number;
-  droppedInline: number;
-  inlineCids: Set<string>;
-}
-
 /**
  * A dedicated DOMPurify instance, so this module's hooks cannot collide with
  * any other future use of the shared default instance.
  */
 const purify = DOMPurify(window);
 
-let state: HookState | null = null;
+let state: ImageLedger | null = null;
 
 /**
  * The DOMPurify configuration, frozen so a later call cannot drift it.
@@ -151,7 +142,7 @@ purify.addHook("afterSanitizeAttributes", (node) => {
 
   // cite= (blockquote/q/del/ins) is semantic, never fetched — but there is
   // no reason to store a non-web URL in it.
-  if (node.hasAttribute("cite") && classifyUrl(node.getAttribute("cite") ?? "") !== "web") {
+  if (node.hasAttribute("cite") && !keepsCite(node.getAttribute("cite") ?? "")) {
     node.removeAttribute("cite");
   }
 });
@@ -179,14 +170,12 @@ function applyLinkPolicy(node: Element): void {
     node.removeAttribute("target");
     return;
   }
-  const cls = classifyUrl(href);
-  switch (cls) {
+  switch (linkKind(href)) {
     case "web":
       node.setAttribute("target", "_blank");
       node.setAttribute("rel", "noopener noreferrer");
       return;
-    case "mailto":
-    case "tel":
+    case "app":
       // Handled by the OS/registered app, not a browsing context; a target
       // would only create an about:blank tab on some platforms.
       node.removeAttribute("target");
@@ -203,47 +192,12 @@ function applyLinkPolicy(node: Element): void {
   }
 }
 
-function applyImagePolicy(node: Element, current: HookState): void {
+function applyImagePolicy(node: Element, images: ImageLedger): void {
   const src = node.getAttribute("src");
   if (src === null) return;
-
-  const cls = classifyUrl(src);
-  if (cls === "data-image") return; // inline bytes: no fetch, no tracking.
-
-  if (cls === "cid") {
-    const cid = normalizeCid(src);
-    current.inlineCids.add(cid);
-    const inline = current.options.inlineImageFor?.(cid);
-    // Accepted ONLY as a raster data: URL — the resolver's word is not enough.
-    if (inline !== undefined && classifyUrl(inline) === "data-image") {
-      node.setAttribute("src", inline);
-      return;
-    }
-    node.removeAttribute("src");
-    current.droppedInline += 1;
-    return;
-  }
-
-  if (cls === "web") {
-    const canonical = canonicalRemoteUrl(src);
-    if (canonical !== undefined) {
-      current.remote.add(canonical);
-      if (current.options.allowRemoteImages) {
-        const proxied = current.options.proxiedUrlFor?.(canonical) ?? "";
-        if (proxied.startsWith("/jmap/imgproxy?")) {
-          node.setAttribute("src", proxied);
-          return;
-        }
-      }
-    }
-    node.removeAttribute("src");
-    current.blocked += 1;
-    return;
-  }
-
-  // refused schemes
-  node.removeAttribute("src");
-  current.blocked += 1;
+  const kept = images.resolve(src);
+  if (kept === undefined) node.removeAttribute("src");
+  else if (kept !== src) node.setAttribute("src", kept);
 }
 
 /**
@@ -258,22 +212,23 @@ export function sanitizeEmailHtml(
   html: string,
   options: SanitizeEmailHtmlOptions,
 ): SanitizedEmailHtml {
-  const local: HookState = {
-    options,
-    remote: new Set<string>(),
-    blocked: 0,
-    droppedInline: 0,
-    inlineCids: new Set<string>(),
-  };
+  const local = new ImageLedger({
+    ...options,
+    accepts: {
+      proxied: (path) => path.startsWith("/jmap/imgproxy?"),
+      // ONLY a raster data: URL — the resolver's word is not enough.
+      inline: (url) => classifyUrl(url) === "data-image",
+    },
+  });
   state = local;
   try {
     const out = purify.sanitize(html, PURIFY_CONFIG);
     return {
       html: out,
-      remoteImageUrls: [...local.remote],
+      remoteImageUrls: local.remoteUrls,
       blockedImageCount: local.blocked,
       droppedInlineImageCount: local.droppedInline,
-      inlineImageCids: [...local.inlineCids],
+      inlineImageCids: local.inlineCids,
     };
   } finally {
     state = null;
