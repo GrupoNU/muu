@@ -553,13 +553,19 @@ func (w *WriteExecutor) target(ctx context.Context, accountID, messageID int64) 
 	return st, mb, nil
 }
 
+// errUIDValidityMoved is the reason checkUIDValidity gives.
+var errUIDValidityMoved = errors.New("uidvalidity moved")
+
 // checkUIDValidity refuses to write when the selected mailbox's UIDVALIDITY
 // no longer matches the row's: every local UID then names a different message
 // (RFC 3501 §2.3.1.1), and a write against it would hit an arbitrary one. The
 // incremental pass repairs the divergence; the caller retries after.
+//
+// It is the first thing a write does, before any command. withMailbox relies on
+// that.
 func checkUIDValidity(sel imap.SelectResult, st store.MessageState) error {
 	if int64(sel.UIDValidity) != st.UIDValidity {
-		return fmt.Errorf("%w: uidvalidity moved from %d to %d", ErrWriteConflict, st.UIDValidity, sel.UIDValidity)
+		return fmt.Errorf("%w: %w from %d to %d", ErrWriteConflict, errUIDValidityMoved, st.UIDValidity, sel.UIDValidity)
 	}
 	return nil
 }
@@ -774,10 +780,16 @@ func (w *WriteExecutor) withMailbox(ctx context.Context, account store.Account, 
 		// The condition is deliberately narrow: only a CACHED selection is
 		// retried (a fresh SELECT already proved the connection alive, so a
 		// failure after it is fn's own), and only for isConnectionDead errors.
-		// Anything else — a NO from the server, a UIDVALIDITY mismatch, a write
+		// Anything else — a NO from the server, a write
 		// conflict — is returned untouched, because those mean the server saw
 		// the command and answered it.
-		if cached && attempt == 0 && isConnectionDead(ferr) {
+		//
+		// A remembered selection may also be the one that is out of date: the
+		// folder was renumbered, and the row knows. Nothing was sent, so it is
+		// asked again, on a new connection: the server may not let this one see
+		// the folder any more. Without this every write to it failed for as long
+		// as nobody wrote to another.
+		if cached && attempt == 0 && (isConnectionDead(ferr) || errors.Is(ferr, errUIDValidityMoved)) {
 			ac.discard()
 			lastErr = ferr
 			continue

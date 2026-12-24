@@ -47,7 +47,7 @@ func (s *Syncer) runRecent(ctx context.Context, account store.Account, boxes []s
 			return nil
 		}
 
-		cp, err := s.loadMailboxCheckpoint(ctx, account.ID, inbox.row.ID, sel.UIDValidity)
+		cp, err := s.resumePoint(ctx, account.ID, inbox.row, sel.UIDValidity)
 		if err != nil {
 			return err
 		}
@@ -90,6 +90,7 @@ func (s *Syncer) runRecent(ctx context.Context, account store.Account, boxes []s
 		if err := s.store.SetBackfillProgress(ctx, inbox.row.ID, store.BackfillRecentDone, &low); err != nil {
 			return fmt.Errorf("recording recent progress: %w", err)
 		}
+		inbox.row.BackfillState = store.BackfillRecentDone // for the phase that follows
 		return nil
 	})
 
@@ -228,16 +229,28 @@ func (s *Syncer) runBackfill(ctx context.Context, account store.Account, boxes [
 // Every window is a unit of work whose completion is recorded only after its
 // data is committed, which is what makes a kill -9 at any point cost at most
 // one window of repeated work and never a message.
-func (s *Syncer) backfillMailbox(ctx context.Context, account store.Account, mb syncMailbox, log *slog.Logger) (phaseStats, error) {
+//
+// It waits for a connection. Whoever holds one already calls backfillOn: waiting
+// for another while holding the last is waiting for ever.
+func (s *Syncer) backfillMailbox(ctx context.Context, account store.Account, mb syncMailbox, log *slog.Logger) (stats phaseStats, err error) {
+	err = s.conns.withConn(ctx, func(c imap.Client) error {
+		stats, err = s.backfillOn(ctx, c, account, mb, log)
+		return err
+	})
+	return stats, err
+}
+
+// backfillOn is backfillMailbox on a connection the caller holds.
+func (s *Syncer) backfillOn(ctx context.Context, c imap.Client, account store.Account, mb syncMailbox, log *slog.Logger) (phaseStats, error) {
 	var stats phaseStats
 
-	err := s.conns.withConn(ctx, func(c imap.Client) error {
+	err := func() error {
 		sel, err := s.selectMailbox(ctx, c, account, &mb)
 		if err != nil {
 			return err
 		}
 
-		cp, err := s.loadMailboxCheckpoint(ctx, account.ID, mb.row.ID, sel.UIDValidity)
+		cp, err := s.resumePoint(ctx, account.ID, mb.row, sel.UIDValidity)
 		if err != nil {
 			return err
 		}
@@ -293,7 +306,7 @@ func (s *Syncer) backfillMailbox(ctx context.Context, account store.Account, mb 
 		}
 
 		return s.markComplete(ctx, account.ID, mb, cp)
-	})
+	}()
 	if err != nil {
 		return stats, err
 	}
@@ -307,8 +320,29 @@ func (s *Syncer) backfillMailbox(ctx context.Context, account store.Account, mb 
 	return stats, nil
 }
 
-// markComplete records that a mailbox's history is fully local.
+// resumePoint is where the walk of a mailbox goes on. A mailbox with nothing
+// begun has none, whatever its checkpoint says: it may be from before a change
+// of UIDVALIDITY that did not get to replace it, and the number may have come
+// back.
+func (s *Syncer) resumePoint(ctx context.Context, accountID int64, row store.Mailbox, uidValidity uint32) (mailboxCheckpoint, error) {
+	if row.BackfillState == store.BackfillPending {
+		return mailboxCheckpoint{Version: checkpointVersion, UIDValidity: uidValidity}, nil
+	}
+	return s.loadMailboxCheckpoint(ctx, accountID, row.ID, uidValidity)
+}
+
+// markComplete records that a mailbox's history is fully local. What a change of
+// UIDVALIDITY left without a counterpart on the server goes now, and not before:
+// until the walk has seen everything, nobody knows what is missing.
 func (s *Syncer) markComplete(ctx context.Context, accountID int64, mb syncMailbox, cp mailboxCheckpoint) error {
+	gone, err := s.store.RetireDetached(ctx, mb.row.ID)
+	if err != nil {
+		return err
+	}
+	if gone > 0 {
+		s.opts.Logger.Info("messages that did not come back with the new uidvalidity were removed",
+			"account_id", accountID, "mailbox", mb.info.Name, "messages", gone)
+	}
 	cp.Complete = true
 	cp.UIDLow = 1
 	if err := s.saveMailboxCheckpoint(ctx, accountID, mb.row.ID, cp); err != nil {
@@ -331,10 +365,17 @@ func (s *Syncer) markComplete(ctx context.Context, accountID int64, mb syncMailb
 // identities — the one failure mode in this engine that produces visibly wrong
 // mail rather than merely missing mail.
 //
-// So the mailbox is invalidated and restarted from scratch. It is not as
-// expensive as it sounds: InvalidateMailbox drops the rows but leaves the
-// blobs, so the resync recovers content by sha256 without re-downloading
-// anything already held (S2 H8).
+// So every row is detached from its number (store.DetachMailbox) and the walk
+// starts again from the top. The messages stay, and stay visible: one that is
+// found again, by its bytes, gets its new number and keeps its id, its
+// conversation and whatever hangs from them (commitBatch). What is not found is
+// removed when the walk ends.
+//
+// # The cursor
+//
+// It is written here only if there is none for this UIDVALIDITY. Moving one that
+// exists would skip what arrived and changed since it was written: resuming a
+// walk is not a pass, and only a pass may advance it.
 func (s *Syncer) selectMailbox(ctx context.Context, c imap.Client, account store.Account, mb *syncMailbox) (imap.SelectResult, error) {
 	var known uint32
 	if mb.row.UIDValidity != nil && *mb.row.UIDValidity > 0 {
@@ -350,16 +391,15 @@ func (s *Syncer) selectMailbox(ctx context.Context, c imap.Client, account store
 
 	changed := known != 0 && sel.UIDValidity != known
 	if changed {
-		s.opts.Logger.Warn("uidvalidity changed; invalidating mailbox",
+		s.opts.Logger.Warn("uidvalidity changed; numbering the mailbox again",
 			"account_id", account.ID, "mailbox", mb.info.Name,
 			"was", known, "now", sel.UIDValidity)
 
-		if err := s.store.InvalidateMailbox(ctx, mb.row.ID); err != nil {
-			return imap.SelectResult{}, fmt.Errorf("invalidating %q: %w", mb.info.Name, err)
+		if err := s.store.DetachMailbox(ctx, mb.row.ID); err != nil {
+			return imap.SelectResult{}, fmt.Errorf("detaching %q: %w", mb.info.Name, err)
 		}
-		// The checkpoint is reset too: loadMailboxCheckpoint would discard it
-		// on the UIDVALIDITY mismatch anyway, but leaving a stale record behind
-		// makes an operator's reading of sync_log wrong.
+		// The checkpoint is reset too: resumePoint ignores it anyway, but leaving
+		// a stale record behind makes an operator's reading of sync_log wrong.
 		if err := s.saveMailboxCheckpoint(ctx, account.ID, mb.row.ID, mailboxCheckpoint{
 			UIDValidity: sel.UIDValidity,
 		}); err != nil {
@@ -373,6 +413,9 @@ func (s *Syncer) selectMailbox(ctx context.Context, c imap.Client, account store
 		mb.row = fresh
 	}
 
+	if validity, modSeq := mailboxCursor(mb.row); validity == sel.UIDValidity && modSeq > 0 {
+		return sel, nil
+	}
 	if err := s.store.SetMailboxSyncState(ctx, mb.row.ID,
 		uidValidityToDB(sel.UIDValidity), uidNextToDB(sel.UIDNext),
 		modSeqToDB(sel.HighestModSeq)); err != nil {

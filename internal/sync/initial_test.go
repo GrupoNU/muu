@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -295,8 +296,9 @@ func TestUIDValidityChangeInvalidatesAndResyncs(t *testing.T) {
 	}
 
 	// Exactly the new corpus, nothing of the old one.
-	if got := env.countMessages(t); got != 12 {
-		t.Errorf("after the uidvalidity change the store holds %d messages, want 12", got)
+	live := (&syncedEnv{testEnv: env}).shown(t, "INBOX")
+	if len(live) != 12 {
+		t.Errorf("after the uidvalidity change the folder shows %d messages, want 12", len(live))
 	}
 
 	mb, err := env.store.GetMailboxByRole(context.Background(), env.account.ID, store.RoleInbox)
@@ -310,15 +312,10 @@ func TestUIDValidityChangeInvalidatesAndResyncs(t *testing.T) {
 	// The stored subjects must be the new ones: this is the assertion that
 	// would catch an implementation that kept the old rows and merely bumped
 	// the uidvalidity column.
-	var subject string
-	err = env.store.Pool().QueryRow(context.Background(),
-		`SELECT subject FROM messages WHERE account_id = $1 ORDER BY id LIMIT 1`,
-		env.account.ID).Scan(&subject)
-	if err != nil {
-		t.Fatalf("reading a stored subject: %v", err)
-	}
-	if want := "Recreated"; len(subject) < len(want) || subject[:len(want)] != want {
-		t.Errorf("stored subject is %q, want one starting with %q", subject, want)
+	for subject := range live {
+		if !strings.HasPrefix(subject, "Recreated") {
+			t.Errorf("%q is still shown", subject)
+		}
 	}
 }
 

@@ -156,23 +156,24 @@ func (s *Store) SetBackfillProgress(ctx context.Context, mailboxID int64, state 
 	return nil
 }
 
-// InvalidateMailbox clears the sync state after a UIDVALIDITY change, which
-// means the server's UIDs no longer refer to what we stored (L2 §2.5).
+// A detached row has lost its number on the server and not yet got another. Its
+// uidvalidity is this, which no server sends (RFC 3501: a non-zero number), so
+// that nothing which looks for a UID can find it, and its uid is its own id,
+// which keeps it unique.
+const detached = 0
+
+// DetachMailbox clears the sync state after a UIDVALIDITY change, which means
+// that the server's UIDs no longer refer to what we stored (L2 §2.5).
 //
-// The message rows are deleted — their IMAP identity is void — but the blobs
-// they referenced survive with a dropped refcount, so the resync recovers the
-// content by sha256 without re-downloading anything already held. That is the
-// whole reason content identity is separate from IMAP identity (S2 H8).
-func (s *Store) InvalidateMailbox(ctx context.Context, mailboxID int64) error {
+// The rows are kept and detached, the deleted ones too: a UIDVALIDITY that comes
+// back would otherwise find its old UIDs there and take other messages for known.
+// updated_at does not move, because nothing a client can see has changed.
+func (s *Store) DetachMailbox(ctx context.Context, mailboxID int64) error {
 	return s.InTx(ctx, func(tx pgx.Tx) error {
-		// message_state rows cascade from messages; deleting the messages of
-		// this mailbox is enough. The join is on message_state because that is
-		// where the mailbox association lives (A5).
 		if _, err := tx.Exec(ctx, `
-			DELETE FROM messages m
-			 USING message_state ms
-			 WHERE ms.message_id = m.id AND ms.mailbox_id = $1`, mailboxID); err != nil {
-			return fmt.Errorf("invalidating mailbox %d: deleting messages: %w", mailboxID, err)
+			UPDATE message_state SET uidvalidity = $2, uid = message_id, modseq_seen = 0
+			 WHERE mailbox_id = $1 AND uidvalidity <> $2`, mailboxID, detached); err != nil {
+			return fmt.Errorf("detaching the messages of mailbox %d: %w", mailboxID, err)
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE mailboxes
@@ -184,6 +185,76 @@ func (s *Store) InvalidateMailbox(ctx context.Context, mailboxID int64) error {
 		}
 		return nil
 	})
+}
+
+// ReattachMessages gives their new number to the detached messages of a mailbox
+// that are among msgs, which are recognized by their bytes, and reports which of
+// msgs those were. Two copies of the same bytes are two messages.
+func (s *Store) ReattachMessages(ctx context.Context, mailboxID int64, msgs []NewMessage) ([]bool, error) {
+	found := make([]bool, len(msgs))
+	hashes := make([][]byte, len(msgs))
+	for i := range msgs {
+		hashes[i] = msgs[i].Message.RawSHA256
+	}
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT ms.message_id, m.raw_sha256
+			  FROM message_state ms JOIN messages m ON m.id = ms.message_id
+			 WHERE ms.mailbox_id = $1 AND ms.uidvalidity = $2 AND ms.deleted_at IS NULL AND m.raw_sha256 = ANY($3)
+			 ORDER BY ms.message_id FOR UPDATE OF ms`, mailboxID, detached, hashes)
+		if err != nil {
+			return err
+		}
+		waiting := map[string][]int64{}
+		var id int64
+		var hash []byte
+		if _, err := pgx.ForEachRow(rows, []any{&id, &hash}, func() error {
+			waiting[string(hash)] = append(waiting[string(hash)], id)
+			return nil
+		}); err != nil {
+			return err
+		}
+		for i := range msgs {
+			ids := waiting[string(hashes[i])]
+			if len(ids) == 0 {
+				continue
+			}
+			st := &msgs[i].State
+			// Clients hear of it only if something they can see changed. Another
+			// pass may have stored this very UID meanwhile: then it stays detached.
+			tag, err := tx.Exec(ctx, `
+				UPDATE message_state
+				   SET uid = $2, uidvalidity = $3, modseq_seen = $6, flags = $4, keywords = $5,
+				       updated_at = CASE WHEN flags = $4 AND keywords @> $5 AND keywords <@ $5 THEN updated_at ELSE now() END
+				 WHERE message_id = $1 AND NOT EXISTS (
+				       SELECT 1 FROM message_state WHERE mailbox_id = $7 AND uidvalidity = $3 AND uid = $2)`,
+				ids[0], st.UID, st.UIDValidity, st.Flags.toDB(), textArray(st.Keywords), st.ModSeqSeen, mailboxID)
+			if err != nil {
+				return err
+			}
+			found[i] = true
+			if tag.RowsAffected() > 0 {
+				waiting[string(hashes[i])] = ids[1:]
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("numbering the messages of mailbox %d again: %w", mailboxID, err)
+	}
+	return found, nil
+}
+
+// RetireDetached marks as deleted what is still detached once the whole mailbox
+// has been read again: the server does not have it any more.
+func (s *Store) RetireDetached(ctx context.Context, mailboxID int64) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE message_state SET deleted_at = now(), updated_at = now()
+		 WHERE mailbox_id = $1 AND uidvalidity = $2 AND deleted_at IS NULL`, mailboxID, detached)
+	if err != nil {
+		return 0, fmt.Errorf("removing what mailbox %d does not have any more: %w", mailboxID, err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // RenameMailbox changes a mailbox's IMAP name IN PLACE, carrying its children

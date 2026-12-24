@@ -38,6 +38,9 @@ it. Your Mailcow is never modified.
   CONDSTORE/QRESYNC, and a NOTIFY watcher that observes every folder of an
   account over one connection. New mail reaches the store in well under a
   second.
+- A folder that is restored or migrated under a new UIDVALIDITY is matched again
+  by the content of its messages: it stays readable meanwhile, and what is
+  attached to each message (its conversation, a mute, a scheduled send) stays.
 - A reconciler that detects and repairs divergence between the store and the
   server, and reports what it cannot repair.
 - A MIME parser cascade (go-message, then enmime, then the raw message) that
