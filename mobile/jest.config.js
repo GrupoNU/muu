@@ -3,7 +3,7 @@ const { transformIgnorePatterns: PRESET } = require("jest-expo/jest-preset");
 /** @type {import("jest").Config} */
 module.exports = {
   preset: "jest-expo",
-  roots: ["<rootDir>/src"],
+  roots: ["<rootDir>/src", "<rootDir>/tools"],
   testMatch: ["**/*.test.{ts,tsx}"],
   // The preset would report an empty run as a success.
   passWithNoTests: false,

@@ -11,5 +11,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["jest", "node"]
   },
-  "include": ["src", "modules", "tools/test-tunnel", "app.config.ts", ".expo/types/**/*.ts", "expo-env.d.ts"]
+  "include": ["src", "modules", "tools/test-tunnel", "tools/engine-check", "app.config.ts", ".expo/types/**/*.ts", "expo-env.d.ts"]
 }
