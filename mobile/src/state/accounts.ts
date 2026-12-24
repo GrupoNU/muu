@@ -1,3 +1,4 @@
+import type { ApiErrorKind } from "@muu/core/api/errors";
 import type { JmapSession } from "@muu/core/api/jmap";
 
 /**
@@ -55,6 +56,20 @@ export function accountKey(ref: AccountRef): AccountKey {
   return [ref.server, ref.signInId, ref.accountId].map(encode).join("|") as AccountKey;
 }
 
+/**
+ * Why the accounts of a sign-in cannot be used right now. Codes come from the
+ * server and may be new: read them with a default.
+ */
+export type Trouble =
+  /** The session ended. `erased`: the server told this phone to erase, and it did. */
+  | { readonly kind: "ended"; readonly reason: string; readonly erased: boolean }
+  /** The session is good and the mailbox is not: suspended, disabled... */
+  | { readonly kind: "blocked"; readonly code: string }
+  /** This phone's clock is wrong. */
+  | { readonly kind: "clock" }
+  /** The server has not answered yet since the app started. */
+  | { readonly kind: "unreachable"; readonly error: ApiErrorKind };
+
 /** What the interface shows about an account. */
 export interface Account {
   readonly key: AccountKey;
@@ -65,6 +80,8 @@ export interface Account {
   /** Every address that means "me" in this account. */
   readonly ownAddresses: readonly string[];
   readonly isPersonal: boolean;
+  /** The server takes no mail to send from it. Reading and tidying go on. */
+  readonly readOnly: boolean;
   readonly brand: AccountBrand;
 }
 
@@ -74,6 +91,10 @@ export interface AccountBrand {
   readonly onPrimary?: string | undefined;
   /** An SVG document drawn inside the coloured square; none: the initials. */
   readonly glyph?: string | undefined;
+  /** The company's picture, square and with its own ground, on its own server. */
+  readonly picture?: string | undefined;
+  /** Where the company says to ask for help: a web or a mail address. */
+  readonly support?: string | undefined;
 }
 
 /**
@@ -97,7 +118,14 @@ export function accountsOf(signIn: SignIn, session: JmapSession, brand: AccountB
         address,
         ownAddresses: [address],
         isPersonal: info.isPersonal,
-        brand: { primary: brand.primary, onPrimary: brand.onPrimary, glyph: brand.glyph },
+        readOnly: info.isReadOnly,
+        brand: {
+          primary: brand.primary,
+          onPrimary: brand.onPrimary,
+          glyph: brand.glyph,
+          picture: brand.picture,
+          support: brand.support,
+        },
         isPrimary,
       };
     })

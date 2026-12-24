@@ -1,0 +1,136 @@
+import type { ClientRegistration, DeviceTokens, PendingSignIn } from "@muu/core/signin/authorization";
+import type { MuuServer } from "@muu/core/signin/discovery";
+
+import { readJson, type Vault } from "../device/vault";
+import type { Account } from "../state/accounts";
+
+/**
+ * What the phone keeps of each sign-in, and where:
+ *
+ *   signins       the ids, in order. Written last when one is added and before
+ *                 anything else when one is removed: what is not listed does not
+ *                 exist, whatever a crash left behind.
+ *   signin.<id>   who and where: enough to draw the account before its server
+ *                 answers.
+ *   tokens.<id>   what opens it, useless without the key of the same id.
+ *   client.<host> the app's registration at that server. Nobody's in particular.
+ *   pending       a sign-in waiting for the browser. On a phone with little
+ *                 memory the system closes the app behind the page.
+ */
+
+/** Why a session ended. `reason` is the server's code; read it with a default. */
+export interface Ended {
+  readonly reason: string;
+  /** The server told this phone to erase. */
+  readonly wipe: boolean;
+  /** It was erased, and checked. Only then may the screen say so. */
+  readonly erased: boolean;
+}
+
+export interface SignInRecord {
+  readonly id: string;
+  readonly server: MuuServer;
+  /** The address that signed in. */
+  readonly login: string;
+  readonly client: ClientRegistration;
+  /** The accounts as they were last seen, with their names and colours. */
+  readonly accounts: readonly Account[];
+  readonly ended?: Ended;
+}
+
+export interface PendingRecord {
+  readonly id: string;
+  readonly address: string;
+  readonly startedAt: number;
+  readonly request: PendingSignIn;
+}
+
+const LIST = "signins";
+const PENDING = "pending";
+const record = (id: string): string => `signin.${id}`;
+const tokens = (id: string): string => `tokens.${id}`;
+const client = (host: string): string => `client.${host}`;
+
+export class Records {
+  constructor(private readonly vault: Vault) {}
+
+  async load(): Promise<SignInRecord[]> {
+    const ids = await this.ids();
+    const all = await Promise.all(ids.map((id) => readJson(this.vault, record(id))));
+    return all.filter((item): item is SignInRecord => isObject(item) && typeof item.id === "string");
+  }
+
+  private async ids(): Promise<readonly string[]> {
+    const ids = await readJson(this.vault, LIST);
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+  }
+
+  /** `replacing` keeps the place in the list of a sign-in that is entered again. */
+  async add(item: SignInRecord, granted: DeviceTokens, replacing?: string): Promise<void> {
+    await this.vault.set(tokens(item.id), JSON.stringify(granted));
+    await this.save(item);
+    const ids = await this.ids();
+    const at = replacing === undefined ? -1 : ids.indexOf(replacing);
+    await this.vault.set(LIST, JSON.stringify(at < 0 ? [...ids, item.id] : ids.with(at, item.id)));
+  }
+
+  save(item: SignInRecord): Promise<void> {
+    return this.vault.set(record(item.id), JSON.stringify(item));
+  }
+
+  async tokens(id: string): Promise<DeviceTokens | undefined> {
+    const value = await readJson(this.vault, tokens(id));
+    return isObject(value) && typeof value.accessToken === "string" ? (value as unknown as DeviceTokens) : undefined;
+  }
+
+  saveTokens(id: string, granted: DeviceTokens): Promise<void> {
+    return this.vault.set(tokens(id), JSON.stringify(granted));
+  }
+
+  eraseTokens(id: string): Promise<void> {
+    return this.vault.erase(tokens(id));
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.vault.set(LIST, JSON.stringify((await this.ids()).filter((other) => other !== id)));
+    await this.vault.erase(tokens(id));
+    await this.vault.erase(record(id));
+  }
+
+  /** What is still there of a sign-in: the check after erasing. */
+  async remains(id: string): Promise<{ readonly tokens: boolean; readonly record: boolean }> {
+    const [held, item] = await Promise.all([this.vault.get(tokens(id)), this.vault.get(record(id))]);
+    return { tokens: held !== undefined, record: item !== undefined };
+  }
+
+  async client(host: string): Promise<ClientRegistration | undefined> {
+    const value = await readJson(this.vault, client(host));
+    return isObject(value) && typeof value.clientId === "string"
+      ? (value as unknown as ClientRegistration)
+      : undefined;
+  }
+
+  saveClient(host: string, registration: ClientRegistration): Promise<void> {
+    return this.vault.set(client(host), JSON.stringify(registration));
+  }
+
+  forgetClient(host: string): Promise<void> {
+    return this.vault.erase(client(host));
+  }
+
+  async pending(): Promise<PendingRecord | undefined> {
+    const value = await readJson(this.vault, PENDING);
+    return isObject(value) && isObject(value.request) ? (value as unknown as PendingRecord) : undefined;
+  }
+
+  savePending(item: PendingRecord): Promise<void> {
+    return this.vault.set(PENDING, JSON.stringify(item));
+  }
+
+  erasePending(): Promise<void> {
+    return this.vault.erase(PENDING);
+  }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);

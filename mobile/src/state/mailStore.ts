@@ -1,6 +1,7 @@
 import { JmapClient } from "@muu/core/api/jmap";
-import { apiErrorFromThrown, type ApiErrorKind } from "@muu/core/api/errors";
-import { mergeBranding } from "@muu/core/branding/branding";
+import { ApiError, apiErrorFromThrown, type ApiErrorKind } from "@muu/core/api/errors";
+import { isTemporary, pauseBeforeReopening } from "@muu/core/api/patience";
+import { fetchBranding } from "@muu/core/branding/branding";
 import { type MessageAction } from "@muu/core/mail/actions";
 import { fetchEmailsByIds, fetchMailboxes, queryEmails } from "@muu/core/mail/api";
 import { isLabelKeyword } from "@muu/core/mail/labels";
@@ -16,7 +17,14 @@ import { isFlagged, isSeen, type Email, type Mailbox } from "@muu/core/mail/type
 import { inverseActionFor } from "@muu/core/mail/undo";
 import { destroyMessages, fetchIdentities, hasFailures, moveMessages, refetchEmails, setKeyword } from "@muu/core/mail/write";
 
-import { accountsOf, type Account, type AccountBrand, type AccountKey, type SignIn } from "./accounts";
+import {
+  accountsOf,
+  type Account,
+  type AccountBrand,
+  type AccountKey,
+  type SignIn,
+  type Trouble,
+} from "./accounts";
 import { compareRows, makeRow, type Row } from "./rows";
 import { byRole, filterFor, hiddenMailboxes, INBOX, mailboxOf, sameView, type View } from "./view";
 
@@ -24,8 +32,16 @@ import { byRole, filterFor, hiddenMailboxes, INBOX, mailboxOf, sameView, type Vi
 export interface Connection {
   readonly signIn: SignIn;
   readonly fetchImpl: typeof fetch;
-  /** Sent as a bearer credential. The app never holds a password (P3). */
-  readonly token: string;
+  /** Sent as a bearer credential. Without it, `fetchImpl` signs each request itself. */
+  readonly token?: string;
+  /** For what needs no session, such as the brand. Default: `fetchImpl`. */
+  readonly publicFetch?: typeof fetch;
+  /** The accounts as they were last seen, to show before the server answers. */
+  readonly known?: readonly Account[];
+  /** The server announces changes, and it is worth listening. */
+  readonly live?: boolean;
+  /** Told what the server says the accounts are. */
+  readonly onAccounts?: (accounts: readonly Account[]) => void;
   /** What the brand document cannot carry: the drawing of an invented logo. */
   readonly glyph?: AccountBrand["glyph"];
 }
@@ -62,6 +78,8 @@ export interface MailState {
   readonly accounts: readonly Account[];
   readonly active: AccountKey | undefined;
   readonly mail: Readonly<Record<AccountKey, AccountMail>>;
+  /** By sign-in. One in trouble does not hold up the others. */
+  readonly trouble: Readonly<Record<string, Trouble>>;
   readonly view: View;
   readonly list: ListState;
   readonly selection: ReadonlySet<string>;
@@ -78,9 +96,11 @@ export const PAGE_SIZE = 40;
 const LOADING: ListState = { status: "loading", rows: [], more: false, refreshing: false };
 const NO_SELECTION: ReadonlySet<string> = new Set();
 
-interface AccountRuntime {
+export interface AccountRuntime {
   readonly account: Account;
   readonly client: JmapClient;
+  readonly fetchImpl: typeof fetch;
+  readonly live: boolean;
 }
 
 /** One account's share of the list on screen. */
@@ -104,6 +124,7 @@ export class MailStore {
     accounts: [],
     active: undefined,
     mail: {},
+    trouble: {},
     view: INBOX,
     list: LOADING,
     selection: NO_SELECTION,
@@ -116,6 +137,11 @@ export class MailStore {
   private listRequest = 0;
   private loadingMore = false;
   private undoCount = 0;
+  private connections = new Map<string, Connection>();
+  private readonly retries = new Map<string, { readonly timer: ReturnType<typeof setTimeout> | undefined; readonly tries: number }>();
+  /** Changes on their way to a server. News from it waits for them. */
+  private writing = 0;
+  private news = new Set<AccountKey>();
   private undoWork: (() => Promise<void>) | undefined;
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -130,51 +156,251 @@ export class MailStore {
     for (const listener of this.listeners) listener();
   }
 
-  /** Opens every sign-in, then the first account's inbox. */
+  /**
+   * Opens every sign-in, then the first account's inbox.
+   *
+   * Accounts that are already known are on screen from the start, and each
+   * sign-in opens on its own: a server that does not answer holds up nobody
+   * else's mail. Without any, there is nothing to show until all have answered.
+   */
   async start(connections: readonly Connection[]): Promise<void> {
-    this.runtimes.clear();
-    this.pages.clear();
-    this.undoWork = undefined;
-    try {
-      const opened = await Promise.all(connections.map((connection) => this.open(connection)));
-      const accounts = opened.flat();
-      for (const runtime of accounts) this.runtimes.set(runtime.account.key, runtime);
-      const mail = Object.fromEntries(
-        await Promise.all(
-          accounts.map(async (runtime) => [runtime.account.key, await loadAccountMail(runtime)] as const),
-        ),
-      );
-      this.patch({
-        ready: true,
-        startError: undefined,
-        accounts: accounts.map(({ account }) => account),
-        active: accounts[0]?.account.key,
-        mail,
-        selection: NO_SELECTION,
-        undo: undefined,
-      });
-      await this.show(INBOX, true);
-    } catch (error) {
-      this.patch({ ready: false, startError: apiErrorFromThrown(error).kind });
+    this.close();
+    this.connections = new Map(connections.map((connection) => [connection.signIn.id, connection]));
+    const known = connections.flatMap((connection) => connection.known ?? []);
+    this.patch({
+      ready: known.length > 0,
+      startError: undefined,
+      accounts: known,
+      active: known[0]?.key,
+      mail: {},
+      trouble: {},
+      view: INBOX,
+      list: LOADING,
+      selection: NO_SELECTION,
+      undo: undefined,
+    });
+    if (known.length > 0) {
+      await Promise.all(connections.map((connection) => this.open([connection])));
+    } else {
+      await this.open(connections);
     }
   }
 
-  private async open({ signIn, fetchImpl, token, glyph }: Connection): Promise<AccountRuntime[]> {
-    const client = new JmapClient({ token }, { baseUrl: signIn.server, fetchImpl });
-    const session = await client.fetchSession();
-    // Public, and optional: a server without a brand is shown by its initials.
-    const brand = mergeBranding(
-      await fetchImpl(`${signIn.server}/branding`).then(
-        (response) => (response.ok ? response.json() : undefined),
-        () => undefined,
-      ),
+  /** Forgets everything in memory. */
+  close(): void {
+    for (const { timer } of this.retries.values()) clearTimeout(timer);
+    this.retries.clear();
+    this.connections.clear();
+    this.runtimes.clear();
+    this.pages.clear();
+    this.news.clear();
+    this.undoWork = undefined;
+    this.listRequest += 1;
+    this.patch({ ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING });
+  }
+
+  /** Adds one sign-in to the others, and shows its inbox. */
+  async add(connection: Connection, replacing?: string): Promise<void> {
+    const before = [...this.connections.values()].filter(({ signIn }) => signIn.id !== connection.signIn.id);
+    const at = before.findIndex(({ signIn }) => signIn.id === replacing);
+    if (at < 0) before.push(connection);
+    else before.splice(at, 1, connection);
+    if (replacing !== undefined) this.forget(replacing);
+    this.connections = new Map(before.map((item) => [item.signIn.id, item]));
+    await this.open([connection]);
+    const mine = this.state.accounts.find((account) => account.ref.signInId === connection.signIn.id);
+    if (mine !== undefined) await this.switchAccount(mine.key);
+  }
+
+  /** Takes a sign-in and its mail out of memory. */
+  drop(signInId: string): void {
+    this.connections.delete(signInId);
+    this.forget(signInId);
+    const accounts = this.state.accounts.filter((account) => account.ref.signInId !== signInId);
+    const { [signInId]: _gone, ...trouble } = this.state.trouble;
+    const active = accounts.some(({ key }) => key === this.state.active) ? this.state.active : accounts[0]?.key;
+    this.patch({ accounts, trouble, ready: accounts.length > 0 });
+    if (active !== undefined && active !== this.state.active) void this.switchAccount(active);
+    else this.patch({ active });
+  }
+
+  /** The mail of a sign-in, and what could bring it back, out of memory. */
+  private forget(signInId: string): void {
+    clearTimeout(this.retries.get(signInId)?.timer);
+    this.retries.delete(signInId);
+    const mail = { ...this.state.mail };
+    for (const [key, { account }] of this.runtimes) {
+      if (account.ref.signInId !== signInId) continue;
+      this.runtimes.delete(key);
+      this.pages.delete(key);
+      this.news.delete(key);
+      delete mail[key];
+    }
+    // An undo may hold rows of this mail. The offer goes with it.
+    this.undoWork = undefined;
+    this.listRequest += 1;
+    this.patch({ mail, undo: undefined, selection: NO_SELECTION });
+    if (this.pages.size > 0) this.publish();
+    else this.patch({ list: LOADING });
+  }
+
+  /**
+   * What stands between a sign-in and its mail, or nothing any more. A session
+   * that ended takes its mail off the screen; `erase` takes it out of memory.
+   */
+  setTrouble(signInId: string, trouble: Trouble | undefined, erase = false): void {
+    if (!this.connections.has(signInId)) return;
+    if (erase) this.forget(signInId);
+    const { [signInId]: _before, ...others } = this.state.trouble;
+    this.patch({ trouble: trouble === undefined ? others : { ...others, [signInId]: trouble } });
+  }
+
+  troubleOf(account: Account | undefined): Trouble | undefined {
+    return account === undefined ? undefined : this.state.trouble[account.ref.signInId];
+  }
+
+  /** Tries again to open what could not be: the person asked, or the network is back. */
+  async reopen(signInId?: string): Promise<void> {
+    const waiting = [...this.connections.values()].filter(({ signIn: { id } }) => {
+      const kind = this.state.trouble[id]?.kind;
+      return (signInId === undefined || id === signInId) && kind !== undefined && kind !== "ended";
+    });
+    await Promise.all(waiting.map((connection) => this.open([connection])));
+  }
+
+  /** Opens sign-ins together and lets in the accounts of those that answered. */
+  private async open(connections: readonly Connection[]): Promise<void> {
+    const opened = await Promise.all(connections.map((connection) => this.openOne(connection)));
+    const runtimes = opened.flat();
+    if (runtimes.length === 0) {
+      if (this.state.accounts.length === 0) {
+        const trouble = connections.map(({ signIn }) => this.state.trouble[signIn.id]);
+        const first = trouble.find((item) => item?.kind === "unreachable");
+        this.patch({ ready: false, startError: first?.kind === "unreachable" ? first.error : "unknown" });
+      }
+      return;
+    }
+    for (const runtime of runtimes) this.runtimes.set(runtime.account.key, runtime);
+    const mail = Object.fromEntries(runtimes.map(({ account, mail: folders }) => [account.key, folders]));
+    // In the order of the sign-ins, whichever answered first.
+    const accounts = [...this.connections.keys()].flatMap((id) => {
+      const live = [...this.runtimes.values()].filter(({ account }) => account.ref.signInId === id);
+      return live.length > 0
+        ? live.map(({ account }) => account)
+        : this.state.accounts.filter((account) => account.ref.signInId === id);
+    });
+    const active = this.stillActive(accounts);
+    this.patch({ ready: true, startError: undefined, accounts, active, mail: { ...this.state.mail, ...mail } });
+    if (this.state.view.kind === "allInboxes" || runtimes.some(({ account }) => account.key === active)) {
+      await this.reload();
+    }
+  }
+
+  /**
+   * The active account among these. The one of a sign-in nobody had opened yet
+   * gets its real id only now, and is still the one the person is looking at.
+   */
+  private stillActive(accounts: readonly Account[]): AccountKey | undefined {
+    if (accounts.some(({ key }) => key === this.state.active)) return this.state.active;
+    const before = this.state.accounts.find(({ key }) => key === this.state.active)?.ref.signInId;
+    return (accounts.find(({ ref }) => ref.signInId === before) ?? accounts[0])?.key;
+  }
+
+  private async openOne(connection: Connection): Promise<(AccountRuntime & { readonly mail: AccountMail })[]> {
+    const { signIn, fetchImpl, token, glyph, publicFetch = fetchImpl, onAccounts } = connection;
+    if (signIn.status === "revoked") return [];
+    const { id, server } = signIn;
+    const current = (): boolean => this.connections.get(id) === connection;
+    if (this.state.trouble[id]?.kind === "blocked" || this.state.trouble[id]?.kind === "clock") {
+      // Asking again: what it said last time is no answer to this one.
+      this.setTrouble(id, undefined);
+    }
+    try {
+      const client = new JmapClient(token === undefined ? undefined : { token }, { baseUrl: server, fetchImpl });
+      const [session, brand] = await Promise.all([
+        client.fetchSession(),
+        // Public, and optional: a server without a brand is shown by its initials.
+        fetchBranding({ fetchImpl: publicFetch, endpoint: `${server}/branding` }),
+      ]);
+      const before = connection.known?.[0];
+      const lost = brand.isDefault && before !== undefined;
+      const accounts = accountsOf(signIn, session, {
+        ...(brand.isDefault ? {} : { name: brand.name }),
+        primary: brand.colors.primary,
+        onPrimary: brand.colors.onPrimary,
+        glyph,
+        ...(brand.isDefault || (brand.logoUrl === "" && brand.iconUrl === undefined)
+          ? {}
+          : { picture: `${server}/branding/icons/apple-touch-icon.png` }),
+        ...(brand.supportUrl === "" ? {} : { support: brand.supportUrl }),
+        // The default brand is also what a request that failed looks like.
+        ...(lost ? { ...before.brand, name: before.name } : {}),
+      });
+      const runtimes = await Promise.all(
+        accounts.map(async (account) => {
+          const runtime = { account, client, fetchImpl, live: connection.live === true };
+          return { ...runtime, mail: await loadAccountMail(runtime) };
+        }),
+      );
+      if (!current()) return [];
+      this.retries.delete(id);
+      this.setTrouble(id, undefined);
+      onAccounts?.(accounts);
+      return runtimes;
+    } catch (thrown) {
+      if (!current()) return [];
+      const error = apiErrorFromThrown(thrown);
+      // The session itself may have said more, on its way here.
+      const said = this.state.trouble[id]?.kind;
+      if (said === undefined || said === "unreachable") {
+        this.setTrouble(id, { kind: "unreachable", error: error.kind });
+        this.retryLater(id, error);
+      }
+      return [];
+    }
+  }
+
+  private retryLater(id: string, error: ApiError): void {
+    if (!isTemporary(error)) return;
+    const before = this.retries.get(id);
+    clearTimeout(before?.timer);
+    const tries = (before?.tries ?? -1) + 1;
+    const timer = setTimeout(() => void this.reopen(id), pauseBeforeReopening(error, tries));
+    this.retries.set(id, { timer, tries });
+  }
+
+  /** The accounts whose server announces changes. */
+  liveAccounts(): readonly AccountRuntime[] {
+    return [...this.runtimes.values()].filter(
+      ({ live, account }) => live && this.state.trouble[account.ref.signInId] === undefined,
     );
-    return accountsOf(signIn, session, {
-      ...(brand.isDefault ? {} : { name: brand.name }),
-      primary: brand.colors.primary,
-      onPrimary: brand.colors.onPrimary,
-      glyph,
-    }).map((account) => ({ account, client }));
+  }
+
+  /**
+   * Something changed on the server. The top of the list and the folders are
+   * asked for again, and the person's place in the list stays.
+   */
+  async hear(key: AccountKey): Promise<void> {
+    this.news.add(key);
+    if (this.writing > 0) return;
+    const news = this.news;
+    this.news = new Set();
+    const request = this.listRequest;
+    const { view } = this.state;
+    const heard = [...news].flatMap((one) => this.runtimes.get(one) ?? []);
+    await this.reloadFolders(heard);
+    await Promise.all(
+      heard
+        .filter((runtime) => this.activeRuntimes(view).includes(runtime))
+        .map(async (runtime) => {
+          const top = await this.fetchPage(runtime, view, 0).catch(() => undefined);
+          const before = this.pages.get(runtime.account.key);
+          // A list that changed meanwhile has asked for itself.
+          if (top === undefined || request !== this.listRequest || this.writing > 0) return;
+          this.pages.set(runtime.account.key, before === undefined ? top : withNewTop(before, top));
+          this.publish();
+        }),
+    );
   }
 
   client(key: AccountKey): JmapClient | undefined {
@@ -186,7 +412,12 @@ export class MailStore {
   }
 
   private activeRuntimes(view: View): readonly AccountRuntime[] {
-    if (view.kind === "allInboxes") return [...this.runtimes.values()];
+    if (view.kind === "allInboxes") {
+      return [...this.runtimes.values()].filter(({ account }) => {
+        const kind = this.state.trouble[account.ref.signInId]?.kind;
+        return kind === undefined || kind === "unreachable";
+      });
+    }
     const active = this.state.active === undefined ? undefined : this.runtimes.get(this.state.active);
     return active === undefined ? [] : [active];
   }
@@ -196,7 +427,7 @@ export class MailStore {
   }
 
   async switchAccount(key: AccountKey): Promise<void> {
-    if (!this.runtimes.has(key)) return;
+    if (!this.state.accounts.some((account) => account.key === key)) return;
     this.patch({ active: key });
     await this.show(INBOX, true);
   }
@@ -210,26 +441,32 @@ export class MailStore {
 
   async refresh(): Promise<void> {
     this.patch({ list: { ...this.state.list, refreshing: true } });
+    await this.reopen();
     await Promise.all([this.reload(), this.reloadFolders()]);
   }
 
   private async reload(): Promise<void> {
     const request = ++this.listRequest;
     const { view } = this.state;
-    try {
-      const pages = new Map(
-        await Promise.all(
-          this.activeRuntimes(view).map(
-            async (runtime) => [runtime.account.key, await this.fetchPage(runtime, view, 0)] as const,
-          ),
-        ),
-      );
-      if (request !== this.listRequest) return;
-      this.pages = pages;
-      this.publish();
-    } catch (error) {
-      if (request !== this.listRequest) return;
-      const { kind } = apiErrorFromThrown(error);
+    const runtimes = this.activeRuntimes(view);
+    // Nothing open yet to ask: the list waits for it.
+    if (runtimes.length === 0) {
+      if (view.kind === "allInboxes") this.pages = new Map();
+      this.patch({ list: { ...this.state.list, refreshing: false } });
+      return;
+    }
+    const answers = await Promise.allSettled(
+      runtimes.map(async (runtime) => [runtime.account.key, await this.fetchPage(runtime, view, 0)] as const),
+    );
+    if (request !== this.listRequest) return;
+    const pages = answers.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
+    const failed = answers.find((answer) => answer.status === "rejected");
+    // Of several accounts, those that answered are shown.
+    if (pages.length > 0) {
+      this.pages = new Map(pages);
+      this.publish(failed === undefined ? undefined : apiErrorFromThrown(failed.reason).kind);
+    } else if (failed !== undefined) {
+      const { kind } = apiErrorFromThrown(failed.reason);
       // What was already on screen stays: losing the network is no reason to
       // take away mail the person was reading.
       const { rows } = this.state.list;
@@ -338,7 +575,7 @@ export class MailStore {
   }
 
   /** Puts the accounts' pages together, newest first. */
-  private publish(): void {
+  private publish(error?: ApiErrorKind): void {
     const pages = [...this.pages.values()];
     this.patch({
       list: {
@@ -346,13 +583,14 @@ export class MailStore {
         rows: mergePages(pages),
         more: pages.some((page) => page.more),
         refreshing: false,
+        error,
       },
     });
   }
 
-  private async reloadFolders(): Promise<void> {
+  private async reloadFolders(runtimes: readonly AccountRuntime[] = this.liveRuntimes()): Promise<void> {
     const entries = await Promise.all(
-      [...this.runtimes.values()].map(async (runtime) => {
+      runtimes.map(async (runtime) => {
         try {
           return [runtime.account.key, await loadAccountMail(runtime)] as const;
         } catch {
@@ -363,6 +601,12 @@ export class MailStore {
     this.patch({
       mail: { ...this.state.mail, ...Object.fromEntries(entries.filter((entry) => entry !== undefined)) },
     });
+  }
+
+  private liveRuntimes(): readonly AccountRuntime[] {
+    return [...this.runtimes.values()].filter(
+      ({ account }) => this.state.trouble[account.ref.signInId] === undefined,
+    );
   }
 
   toggleSelected(key: string): void {
@@ -406,6 +650,7 @@ export class MailStore {
     this.clearSelection();
 
     const offer = this.undoCount;
+    this.writing += 1;
     try {
       const outcomes = await Promise.all(jobs.map((job) => job.run()));
       if (outcomes.some(hasFailures)) throw new Error("the server refused");
@@ -417,7 +662,15 @@ export class MailStore {
         ...(leaves && this.state.undo?.id === offer ? { undo: undefined } : {}),
       });
     }
-    await this.reloadFolders();
+    await this.settled();
+  }
+
+  /** A change reached the server, or did not. What it announced meanwhile is read now. */
+  private async settled(): Promise<void> {
+    this.writing -= 1;
+    const [key] = this.news;
+    if (this.writing === 0 && key !== undefined) await this.hear(key);
+    else await this.reloadFolders();
   }
 
   /** The reader marked these as read; the list and the counters follow. */
@@ -514,12 +767,13 @@ export class MailStore {
     this.undoWork = undefined;
     this.patch({ undo: undefined });
     if (work === undefined) return;
+    this.writing += 1;
     try {
       await work();
     } catch {
       this.patch({ failedAction: this.state.failedAction + 1 });
     }
-    await this.reloadFolders();
+    await this.settled();
   }
 
   /** The offer expired, or was dismissed. */
@@ -616,7 +870,18 @@ export function mergePages(pages: readonly Pick<Page, "rows" | "more">[]): reado
     .sort(compareRows);
 }
 
-async function loadAccountMail({ account, client }: AccountRuntime): Promise<AccountMail> {
+/** A first page that came again, with the older rows that were already there. */
+function withNewTop(before: Page, top: Page): Page {
+  const last = top.rows[top.rows.length - 1];
+  if (!top.more || last === undefined) return top;
+  const fresh = new Set(top.rows.map((row) => row.key));
+  const older = before.rows.filter((row) => !fresh.has(row.key) && compareRows(row, last) > 0);
+  return older.length === 0
+    ? top
+    : { rows: [...top.rows, ...older], position: top.position + older.length, more: before.more };
+}
+
+async function loadAccountMail({ account, client }: Pick<AccountRuntime, "account" | "client">): Promise<AccountMail> {
   const { accountId } = account.ref;
   const mailboxes = await fetchMailboxes(client, accountId);
   const session = client.currentSession;
