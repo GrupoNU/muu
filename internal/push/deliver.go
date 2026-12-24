@@ -166,10 +166,16 @@ func (s *Service) suppressed(cfg emailPushConfig, m *store.PushMessage) string {
 		return "muted" // S-6, whether or not the archiver could move it
 	case m.SentFromHere && fromOneself(m):
 		return "own_copy" // S-7
-	case m.ReceivedAt.Before(s.opts.Now().Add(-s.opts.CatchUpMaxAge)):
+	case s.tooOld(m.ReceivedAt):
 		return "old" // S-11
 	}
 	return ""
+}
+
+// tooOld reports whether something is past being told about. Nothing is while the
+// clock may be days ahead.
+func (s *Service) tooOld(at time.Time) bool {
+	return at.Before(s.opts.Now().Add(-s.opts.CatchUpMaxAge)) && !s.opts.ClockDoubtful()
 }
 
 // notCurrent says why a mail is nothing to be told about any more, or "". It is
@@ -606,15 +612,17 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 		return true
 	}
 
+	// With the clock in doubt no word is noted, and none is acted on.
+	inDoubt := s.opts.ClockDoubtful()
 	full := a.verdict() == originFull
 	doubt, condemned := a.condemns()
 	believed := false
-	if condemned {
+	if condemned && !inDoubt {
 		believed, doubt = s.believes(ctx, p, doubt, now)
 	}
 	switch {
 	case believed,
-		!full && !a.everyone && s.dead(ctx, p, now):
+		!inDoubt && !full && !a.everyone && s.dead(ctx, p, now):
 		s.destroyed.add(p.Service, now)
 		reason := store.PushEndDead
 		if condemned {
@@ -640,7 +648,7 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 	switch {
 	case condemned:
 		wait = now.Add(doubt)
-		f.NotFound, f.VisibleUntil, f.SilentUntil = true, wait, wait
+		f.NotFound, f.VisibleUntil, f.SilentUntil = !inDoubt, wait, wait
 	case a.status == http.StatusTooManyRequests && !full:
 		// Holding one class back says nothing about the other: to an iPhone a
 		// refused counter is the ordinary thing, and must not delay the mail.
@@ -679,7 +687,7 @@ func (s *Service) rejected(ctx context.Context, p *store.PushSubscription, n not
 		}
 		return false
 	}
-	if n.attempts < maxRejections {
+	if n.attempts < maxRejections || s.opts.ClockDoubtful() {
 		log.Warn("push: a notification was refused; it will be tried again", "attempt", n.attempts+1)
 		if err := s.opts.Store.RejectPush(ctx, p, n.ids(), seq, now.Add(backoffAfter(n.attempts)), now); err != nil {
 			log.Warn("push: recording a refused notification failed", "error", err)
@@ -874,7 +882,7 @@ func (s *Service) verify(p store.PushSubscription, account, endpoint string, to 
 		s.refusedVerifications.take(account, s.opts.Now())
 	}
 	log.Info("push: an endpoint could not be verified", "answer", a.word(), "code", knownCode(a.code))
-	if a.status >= 300 && a.status < 500 {
+	if a.status >= 300 && a.status < 500 && !s.opts.ClockDoubtful() {
 		// It never will be. Without an answer the code may still have arrived,
 		// and the row waits its quarter of an hour.
 		gone, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0, store.PushEndVerifyFailed)

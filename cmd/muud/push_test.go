@@ -120,7 +120,7 @@ func TestPushStarts(t *testing.T) {
 		t.Errorf("with push on, four tabs count as %d", n)
 	}
 	if comp.advertiser().ApplicationServerKey() == "" || comp.arrivals().Wanted(-1) ||
-		comp.notices() == nil || comp.mailReturned() == nil || comp.sendFailed() == nil {
+		comp.clockGuard() == nil || comp.notices() == nil || comp.mailReturned() == nil || comp.sendFailed() == nil {
 		t.Error("the service is not ready")
 	}
 	if !strings.Contains(log.String(), "relay.example.test") {
@@ -144,7 +144,7 @@ func TestPushIsWired(t *testing.T) {
 		t.Error("the content policies are written differently in config and in push")
 	}
 	found := map[string]bool{}
-	for _, name := range []string{"main.go", "sync.go", "jmap.go"} {
+	for _, name := range []string{"main.go", "sync.go", "jmap.go", "push.go"} {
 		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -152,7 +152,7 @@ func TestPushIsWired(t *testing.T) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.KeyValueExpr:
-				if k, ok := n.Key.(*ast.Ident); ok && (k.Name == "Arrivals" || k.Name == "Push" || k.Name == "Returned") {
+				if k, ok := n.Key.(*ast.Ident); ok && (k.Name == "Arrivals" || k.Name == "Push" || k.Name == "Returned" || k.Name == "ClockDoubtful") {
 					found[k.Name] = true
 				}
 			case *ast.SelectorExpr:
@@ -163,7 +163,7 @@ func TestPushIsWired(t *testing.T) {
 			return true
 		})
 	}
-	for _, want := range []string{"Arrivals", "Push", "Returned", "arrivals", "mailReturned", "sendFailed", "hook", "advertiser", "register", "start", "shutdown"} {
+	for _, want := range []string{"Arrivals", "Push", "Returned", "ClockDoubtful", "arrivals", "mailReturned", "sendFailed", "clockGuard", "hook", "advertiser", "register", "start", "shutdown"} {
 		if !found[want] {
 			t.Errorf("%s is not wired", want)
 		}

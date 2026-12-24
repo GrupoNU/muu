@@ -294,15 +294,18 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, err
 	}
 
-	// Read before anything here leaves a trace of its own.
-	lastTrace, err := st.ClockTrace(ctx)
-	if err != nil {
-		accountsComp.shutdown(context.Background())
-		writer.Close()
-		st.Close()
-		return nil, err
+	clock := pushComp.clockGuard()
+	if clock == nil {
+		// Read before anything here leaves a trace of its own.
+		lastTrace, err := st.ClockTrace(ctx)
+		if err != nil {
+			accountsComp.shutdown(context.Background())
+			writer.Close()
+			st.Close()
+			return nil, err
+		}
+		clock = clockguard.New(lastTrace, logger)
 	}
-	clock := clockguard.New(lastTrace, logger)
 	oauthCfg, err := buildOAuthConfig(cfg.JMAP.OAuth, st, keyring, classifier, m)
 	if err != nil {
 		accountsComp.shutdown(context.Background())
