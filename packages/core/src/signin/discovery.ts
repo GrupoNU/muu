@@ -76,6 +76,8 @@ export interface MuuServer {
   readonly authorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly registrationEndpoint: string;
+  /** Where an app says it is leaving. Absent on a server that does not offer it. */
+  readonly revocationEndpoint?: string;
 }
 
 export type ConfirmReason = "delegated" | "unverified" | "guessed";
@@ -366,6 +368,7 @@ class Search {
     const authorizationEndpoint = endpoint("authorization_endpoint");
     const tokenEndpoint = endpoint("token_endpoint");
     const registrationEndpoint = endpoint("registration_endpoint");
+    const revocationEndpoint = endpoint("revocation_endpoint");
     if (authorizationEndpoint === undefined || tokenEndpoint === undefined || registrationEndpoint === undefined) {
       return undefined;
     }
@@ -376,6 +379,7 @@ class Search {
       authorizationEndpoint,
       tokenEndpoint,
       registrationEndpoint,
+      ...(revocationEndpoint === undefined ? {} : { revocationEndpoint }),
     };
   }
 }

@@ -113,12 +113,17 @@ const NOT_APP_CODE = [
    */
   "@muu/core/testing/delegatedFetch.ts",
   /*
-   * M1's discovery: how the phone app finds the server of a mail address. The
-   * web app is already at its server and must never import it. A third kind, and
-   * a temporary one: it leaves this list when `mobile/` and its entry point
-   * arrive (see "The shared package" above).
+   * Signing in from the phone app: finding the server of a mail address, and
+   * the session bound to a key of the phone's. The web app is already at its
+   * server and must never import any of it.
    */
   "@muu/core/signin/discovery.ts",
+  "@muu/core/signin/proof.ts",
+  "@muu/core/signin/authorization.ts",
+  "@muu/core/signin/deviceFetch.ts",
+  // The server's side of that, for the tests of both.
+  "@muu/core/testing/fakeMuu.ts",
+  "@muu/core/testing/softwareKey.ts",
 ];
 
 /** Extensions a bare specifier may resolve to, in the order Vite tries them. */
