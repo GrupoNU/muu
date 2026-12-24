@@ -218,7 +218,7 @@ func TestMigrationSessionsTiming(t *testing.T) {
 	if n == 0 {
 		t.Skip("set MUU_BENCH_SESSIONS to the number of rows to measure")
 	}
-	db, _, account := atMigration17(t)
+	db, s, account := atMigration17(t)
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO delegated_sessions (token_hash, account_id, issuer, expires_at, absolute_expires_at, revoked_at)
@@ -240,6 +240,21 @@ func TestMigrationSessionsTiming(t *testing.T) {
 	}
 	up := time.Since(start)
 	t.Logf("up: %d rows in %s, %d KiB to %d KiB", n, up, before/1024, size("sessions")/1024)
+	for _, what := range []string{"purging nothing", "purging everything"} {
+		at := time.Now()
+		if what == "purging everything" {
+			at = at.Add(365 * 24 * time.Hour)
+			if _, err := db.ExecContext(ctx, `UPDATE sessions SET hook_done_at = now() WHERE revoked_at IS NOT NULL`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start = time.Now()
+		purged, err := s.PurgeSessions(ctx, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %d rows in %s", what, purged, time.Since(start))
+	}
 	start = time.Now()
 	if err := store.MigrateDownTo(ctx, db, beforeSessions); err != nil {
 		t.Fatal(err)

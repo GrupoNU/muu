@@ -328,6 +328,93 @@ func scanSession(row scanner) (Session, error) {
 	return d, err
 }
 
+// How long a session that is over stays in the table (§5.14).
+const (
+	// SessionTombstone is how long a device that comes back is told that its
+	// session was revoked, and why.
+	SessionTombstone = 30 * 24 * time.Hour
+	// UnsignaledWipe is how long an order to erase waits for a device that has
+	// not collected it: as long as a device may stay away and still be signed
+	// in, or the order would lapse before the session it ends.
+	UnsignaledWipe = 90 * 24 * time.Hour
+)
+
+// EndExpiredDevices revokes the device sessions that ran past their inactivity
+// limit or their ceiling, so that they are announced and purged like any other.
+// They were already refused; this only records it.
+func (s *Store) EndExpiredDevices(ctx context.Context, now time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET revoked_at = $1,
+		       revoked_reason = CASE WHEN absolute_expires_at <= $1 THEN $2 ELSE $3 END
+		 WHERE kind = 'device' AND revoked_at IS NULL
+		   AND (idle_expires_at <= $1 OR absolute_expires_at <= $1)`,
+		now, session.ReasonMaxLifetime, session.ReasonIdleExpired)
+	if err != nil {
+		return 0, fmt.Errorf("ending expired device sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// PendingRevocations lists revocations the hook has not acknowledged, by id,
+// starting after the given one.
+func (s *Store) PendingRevocations(ctx context.Context, afterID int64, limit int) ([]session.DeviceRevoked, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, public_id, COALESCE(account_id, 0), kind, COALESCE(revoked_reason, $3), wipe, revoked_at
+		  FROM sessions
+		 WHERE revoked_at IS NOT NULL AND hook_done_at IS NULL AND id > $1
+		 ORDER BY id LIMIT $2`, afterID, limit, session.ReasonUnknown)
+	if err != nil {
+		return nil, fmt.Errorf("listing pending revocations: %w", err)
+	}
+	defer rows.Close()
+	var out []session.DeviceRevoked
+	for rows.Next() {
+		var ev session.DeviceRevoked
+		if err := rows.Scan(&ev.SessionID, &ev.Device, &ev.AccountID, &ev.Kind, &ev.Reason, &ev.Wipe, &ev.At); err != nil {
+			return nil, fmt.Errorf("listing pending revocations: %w", err)
+		}
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing pending revocations: %w", err)
+	}
+	return out, nil
+}
+
+// AcknowledgeRevocation records that the hook was told about ev. If the session
+// has been revoked anew since (revokeForDeletion), that newer event stays
+// pending.
+func (s *Store) AcknowledgeRevocation(ctx context.Context, ev session.DeviceRevoked, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET hook_done_at = $3 WHERE id = $1 AND revoked_at = $2`, ev.SessionID, ev.At, now)
+	if err != nil {
+		return fmt.Errorf("acknowledging the revocation of session %d: %w", ev.SessionID, err)
+	}
+	return nil
+}
+
+// PurgeSessions deletes the sessions that are over and that nobody needs any
+// more, and returns how many. A delegated session is over when it expires; a
+// device session, only once it is revoked (EndExpiredDevices).
+//
+// Two things keep a row longer: a hook that has not been told, and an order to
+// erase that its device has not collected.
+func (s *Store) PurgeSessions(ctx context.Context, now time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, purgeSessionsSQL, now.Add(-SessionTombstone), now.Add(-UnsignaledWipe))
+	if err != nil {
+		return 0, fmt.Errorf("purging sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// The first two conditions are the index sessions_ended, word for word.
+const purgeSessionsSQL = `
+	DELETE FROM sessions
+	 WHERE (revoked_at IS NOT NULL OR kind = 'delegated')
+	   AND COALESCE(revoked_at, expires_at) < $1
+	   AND (revoked_at IS NULL OR hook_done_at IS NOT NULL)
+	   AND NOT (wipe AND wipe_signaled_at IS NULL AND revoked_at >= $2)`
+
 // liveDevice is what makes a device session alive at $1: not revoked, and
 // inside both its limits. expires_at is deliberately absent: it is the access
 // token's, and a phone in a pocket has an expired one most of the time.

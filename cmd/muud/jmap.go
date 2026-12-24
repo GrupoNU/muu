@@ -16,6 +16,7 @@ import (
 	"github.com/GrupoNU/muu/internal/jmap/mail"
 	"github.com/GrupoNU/muu/internal/jmaphttp"
 	"github.com/GrupoNU/muu/internal/metrics"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 	"github.com/GrupoNU/muu/internal/submit"
 	syncengine "github.com/GrupoNU/muu/internal/sync"
@@ -35,8 +36,9 @@ type jmapComponents struct {
 	// accounts is the M1 export runner's lifecycle; nil when the accounts
 	// API is off, and shutdown is nil-safe.
 	accounts *accountsComponents
-	// stopSignin ends the purge of remembered app passwords.
-	stopSignin context.CancelFunc
+	// stopSweeps ends the background purges: remembered app passwords and
+	// sessions.
+	stopSweeps context.CancelFunc
 	log        *slog.Logger
 }
 
@@ -417,11 +419,12 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, fmt.Errorf("starting the outbox: %w", err)
 	}
 
-	signinCtx, stopSignin := context.WithCancel(context.Background())
+	sweepCtx, stopSweeps := context.WithCancel(context.Background())
 	if classifier != nil {
-		go classifier.Run(signinCtx)
-		go watchSignin(signinCtx, classifier, st, signinCheckRetry, logger)
+		go classifier.Run(sweepCtx)
+		go watchSignin(sweepCtx, classifier, st, signinCheckRetry, logger)
 	}
+	go newSessionSweeper(st, session.NopRevocationHook{}, logger).run(sweepCtx)
 
 	logger.Info("jmap server listening",
 		"addr", ln.Addr().String(),
@@ -431,7 +434,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	)
 	return &jmapComponents{
 		store: st, server: httpSrv, ln: ln, writer: writer,
-		outbox: outbox, accounts: accountsComp, stopSignin: stopSignin, log: logger,
+		outbox: outbox, accounts: accountsComp, stopSweeps: stopSweeps, log: logger,
 	}, nil
 }
 
@@ -490,7 +493,7 @@ func (c *jmapComponents) shutdown(ctx context.Context) {
 		c.log.Warn("jmap server did not drain in time, closing", "error", err)
 		_ = c.server.Close()
 	}
-	c.stopSignin()
+	c.stopSweeps()
 	c.outbox.shutdown(ctx)
 	// The export runner stops after the HTTP server drains, so a request that
 	// was starting a job finds a runner that is still alive to claim it.

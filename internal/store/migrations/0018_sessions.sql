@@ -127,6 +127,13 @@ ALTER TABLE sessions
         CHECK (kind <> 'device' OR (host IS NOT NULL AND rt_key_sealed IS NOT NULL
                AND dpop_jkt IS NOT NULL AND client_hash IS NOT NULL));
 
+-- What the sweep looks for: sessions that are over (PurgeSessions), and
+-- revocations nobody has been told about yet.
+CREATE INDEX sessions_ended ON sessions (COALESCE(revoked_at, expires_at))
+    WHERE revoked_at IS NOT NULL OR kind = 'delegated';
+CREATE INDEX sessions_hook_pending ON sessions (id)
+    WHERE revoked_at IS NOT NULL AND hook_done_at IS NULL;
+
 COMMENT ON TABLE sessions IS
     'Every session Muu issues: a portal''s (delegated) and a phone''s (device). '
     'token_hash is SHA-256 of an opaque token; no token is ever stored. '
@@ -171,6 +178,8 @@ COMMENT ON TABLE oauth_codes IS
 -- is gone has no place in the old table, which required one: the old schema
 -- would have deleted it with the account.
 DROP TABLE oauth_codes;
+
+DROP INDEX sessions_ended, sessions_hook_pending;
 
 DELETE FROM sessions WHERE kind <> 'delegated' OR account_id IS NULL;
 

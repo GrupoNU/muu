@@ -745,3 +745,170 @@ func TestDeviceTokenMayOutlastTheCeiling(t *testing.T) {
 		t.Error("a portal's session may now outlive its ceiling")
 	}
 }
+
+func TestExpiredDevicesEndWithTheirReason(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	idle, _ := insertDevice(t, s, acct.ID, now)
+	capped, _ := insertDevice(t, s, acct.ID, now)
+	alive, _ := insertDevice(t, s, acct.ID, now)
+	portal := insertDelegated(t, s, acct.ID, now)
+	if _, err := s.Pool().Exec(ctx, `
+		UPDATE sessions SET idle_expires_at  = CASE WHEN id = $1 THEN $3::timestamptz ELSE $3::timestamptz + interval '1 year' END,
+		                absolute_expires_at = CASE WHEN id = $2 THEN $3::timestamptz END
+		 WHERE kind = 'device'`, idle, capped, now.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.EndExpiredDevices(ctx, now.Add(48*time.Hour)); err != nil || n != 2 {
+		t.Fatalf("ended %d, %v; want 2", n, err)
+	}
+	for id, want := range map[int64]string{idle: session.ReasonIdleExpired, capped: session.ReasonMaxLifetime, alive: "", portal.ID: ""} {
+		if _, reason, wipe, revoked := tombstone(t, s, id); reason != want || wipe || revoked != (want != "") {
+			t.Errorf("session %d: reason=%q revoked=%v, want %q", id, reason, revoked, want)
+		}
+	}
+}
+
+func TestRevocationsArePendingUntilAcknowledged(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	first, _ := insertDevice(t, s, acct.ID, now)
+	second, _ := insertDevice(t, s, acct.ID, now)
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID}, session.ReasonAccountSuspended, false, now); err != nil {
+		t.Fatal(err)
+	}
+	pending := func(after int64, limit int) []session.DeviceRevoked {
+		t.Helper()
+		evs, err := s.PendingRevocations(ctx, after, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	evs := pending(0, 1)
+	if len(evs) != 1 || evs[0].SessionID != first || evs[0].AccountID != acct.ID || evs[0].Kind != session.KindDevice ||
+		evs[0].Reason != session.ReasonAccountSuspended || evs[0].Wipe || !evs[0].At.Equal(now) || !strings.HasPrefix(string(evs[0].Device), "dv_") {
+		t.Fatalf("pending = %+v", evs)
+	}
+	if evs := pending(first, 10); len(evs) != 1 || evs[0].SessionID != second {
+		t.Errorf("the next page = %+v", evs)
+	}
+	if err := s.AcknowledgeRevocation(ctx, evs[0], now); err != nil {
+		t.Fatal(err)
+	}
+	if evs := pending(0, 10); len(evs) != 1 || evs[0].SessionID != second {
+		t.Errorf("after acknowledging the first: %+v", evs)
+	}
+	// The account is deleted while the hook is still busy with the suspension:
+	// acknowledging the old event does not swallow the new one.
+	stale := pending(0, 10)[0]
+	if err := s.DeleteAccount(ctx, acct.ID, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcknowledgeRevocation(ctx, stale, now); err != nil {
+		t.Fatal(err)
+	}
+	evs = pending(0, 10)
+	if len(evs) != 2 || !evs[1].Wipe || evs[1].Reason != session.ReasonAccountDeleted || evs[1].AccountID != 0 {
+		t.Errorf("after the deletion: %+v, want both phones announced again with the order to erase", evs)
+	}
+}
+
+func TestPurgeSessions(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const day = 24 * time.Hour
+	device := func(set string) int64 {
+		t.Helper()
+		id, _ := insertDevice(t, s, acct.ID, now.Add(-200*day))
+		if _, err := s.Pool().Exec(ctx, `UPDATE sessions SET `+set+` WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	ago := func(d time.Duration) string { return "'" + now.Add(-d).Format(time.RFC3339Nano) + "'" }
+	want := map[int64]bool{
+		device(`revoked_at = ` + ago(31*day) + `, hook_done_at = now()`):                                        false,
+		device(`revoked_at = ` + ago(29*day) + `, hook_done_at = now()`):                                        true,
+		device(`revoked_at = ` + ago(400*day)):                                                                  true, // the hook has not been told
+		device(`revoked_at = ` + ago(89*day) + `, hook_done_at = now(), wipe = true`):                           true, // the phone has not come by
+		device(`revoked_at = ` + ago(91*day) + `, hook_done_at = now(), wipe = true`):                           false,
+		device(`revoked_at = ` + ago(31*day) + `, hook_done_at = now(), wipe = true, wipe_signaled_at = now()`): false,
+		// In a pocket for months, its access token long expired: still signed in.
+		device(`idle_expires_at = now() + interval '1 day'`): true,
+		insertDelegated(t, s, acct.ID, now.Add(-31*day)).ID:  false,
+		insertDelegated(t, s, acct.ID, now.Add(-29*day)).ID:  true,
+		insertDelegated(t, s, acct.ID, now).ID:               true,
+	}
+	n, err := s.PurgeSessions(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := int64(0)
+	for id, kept := range want {
+		var there bool
+		if err := s.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1)`, id).Scan(&there); err != nil {
+			t.Fatal(err)
+		}
+		if there != kept {
+			t.Errorf("session %d: kept=%v, want %v", id, there, kept)
+		}
+		if !kept {
+			gone++
+		}
+	}
+	if n != gone {
+		t.Errorf("purged %d, want %d", n, gone)
+	}
+}
+
+// The hourly purge and the half-minute sweep must cost nothing when there is
+// nothing to do.
+func TestSessionSweepsUseTheirIndexes(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	if _, err := s.Pool().Exec(ctx, `
+		INSERT INTO sessions (public_id, kind, authn, token_hash, account_id, issuer, scopes, expires_at, absolute_expires_at, revoked_at, hook_done_at)
+		SELECT 'ss_' || i, 'delegated', 'delegated', sha256(i::text::bytea), $1, 'https://id.example.test', '{}', now(), now(),
+		       CASE WHEN i % 4 = 0 THEN now() END, now()
+		  FROM generate_series(1, 20000) i`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, `ANALYZE sessions`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for index, q := range map[string]struct {
+		sql  string
+		args []any
+	}{
+		"sessions_ended":        {store.PurgeSessionsSQL, []any{now.Add(-store.SessionTombstone), now.Add(-store.UnsignaledWipe)}},
+		"sessions_hook_pending": {`SELECT id FROM sessions WHERE revoked_at IS NOT NULL AND hook_done_at IS NULL AND id > $1 ORDER BY id LIMIT 100`, []any{0}},
+	} {
+		rows, err := s.Pool().Query(ctx, `EXPLAIN `+q.sql, q.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if p := strings.Join(plan, "\n"); !strings.Contains(p, index) || strings.Contains(p, "Seq Scan") {
+			t.Errorf("%s is not used:\n%s", index, p)
+		}
+	}
+}
