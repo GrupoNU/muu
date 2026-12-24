@@ -212,6 +212,10 @@ type Config struct {
 	// sign-in is on. nil falls back to Delegated's store; with neither, this
 	// server has issued no session to end.
 	Sessions SessionEnder
+
+	// SessionsEnded is called after sessions were ended, so that whoever has to
+	// know is told now and not at the next sweep. Optional; it must not block.
+	SessionsEnded func()
 	// TrustedProxies are the networks of the reverse proxies in front of
 	// this server (MUU_TRUSTED_PROXIES). Only a request whose TCP peer is in
 	// one of them has its client address taken from X-Forwarded-For — the

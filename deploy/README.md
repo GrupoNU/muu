@@ -144,7 +144,12 @@ are stored as HMACs under a key derived from the master key, IPv6 by its /64; wh
 has both the database and that key can recover them. `account_audit` keeps the
 mailbox address of administrative actions and refused sign-ins, and the edge's
 access log keeps client addresses in clear (section 5.2). Deleting an account
-deletes its `signin_addresses`.
+deletes its `signin_addresses`. With the sign-in for apps on, `sessions` keeps what
+each phone calls itself, and no address unless you turn `MUU_SESSIONS_RECORD_IP`
+on: then, in clear, the one it signed in from and the last it was seen at. Say so in
+your privacy notice before you do. A session that is over stays
+for `MUU_SESSION_TOMBSTONE`, also after its account is deleted, or for
+`MUU_DEVICE_SESSION_IDLE` if its phone has not collected an order to erase.
 
 There is no one-command "rebuild from Dovecot", so treat the store as data and
 back it up (section 5.4).
@@ -1346,6 +1351,7 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `MuuStuckDivergence` | `sum by (account) (increase(muu_sync_stuck_divergences_total[1h])) > 10` | A mailbox the reconciler cannot repair; the WARN line `reconciler could not repair a divergence` names it |
 | `MuuCredentialNeedsAction` | `sum by (state) (muu_account_credential_state{state=~"revoked\|needs-scope\|mailbox-inactive"}) > 0` | An account whose credential Mailcow refuses; the log names the account and the command (needs the write key) |
 | `MuuExportQueueStuck` | `muu_pending_exports > 0` for 1 h | The export runner is not draining (accounts API) |
+| `MuuMailcowSilentForPhones` | `muu_session_credential_check_total` counts `unknown` and nothing else for 2 h | Mailcow's API does not answer muud. After a day of it phones stop (section 4.8) |
 
 #### The catalogue
 
@@ -1380,7 +1386,10 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_signin_classification_total{where,result}` | What was typed at new sign-ins: `mailbox_password`, `app_password` (with the three protocols), `app_password_scope` (refused), `remembered` (an app password known from before that is no longer listed, or that Mailcow could not confirm), `unverifiable`. A rising `unverifiable` means Mailcow's API is not answering and app passwords are not being told apart. `where` is `basic` (the webmail) or `authorize` (the page for apps), which also counts `rate_limited` |
 | `muu_oauth_authorize_total{result}` | The sign-in page for apps: `ok`, `invalid_credentials`, `rate_limited`, `account` (not served, another host, too many devices), `app_password` (not enough), `unverifiable`, `client_invalid` (a bad request or an expired page), `backend` |
 | `muu_oauth_token_total{grant,result}` | Requests of apps to the token endpoint: `ok`, `retry` (a refresh whose answer was lost, repeated: normal on bad networks), `invalid`, `account` (it cannot sign in now), `revoked` (the session was over), `reuse` (**a code or a refresh token used twice, and its session ended**), `dpop`, `rate_limited`, `backend`. `grant` is `code`, `refresh` or `other` |
-| `muu_oauth_refresh_reuse_total{rule}` | **Worth an alert.** Sessions ended because their refresh tokens seem to have been copied: `r4` (a replaced one came back; also a phone restored from a backup), `r6` (three answers in a row had to be repeated). `account_audit` has the mailbox, as `session.reuse_detected` |
+| `muu_sessions_active{kind}`, `muu_session_hook_pending` | Sessions alive (`device`, `delegated`), and ended ones still to be acted on: more than a few for minutes means that what follows a revocation is failing |
+| `muu_sessions_revoked_total{kind,reason}` | Sessions that ended and why, whichever process ended them. A burst of `password_changed` with no such change means that Mailcow changed how it records them |
+| `muu_session_credential_check_total{what,result}` | What Mailcow said about the `password` or `app_password` of phones that refreshed: `unchanged`, `changed`, `unknown`. A rising `unknown` means its API does not answer: **worth an alert**, since phones stop after a day of it |
+| `muu_oauth_refresh_reuse_total{rule}` | Sessions ended by what their refresh tokens did. `r4`, a replaced one came back: **worth an alert**, though a phone restored from a backup does it too. `r6`, three answers in a row had to be repeated: a copied token, or just a very bad network. `account_audit` has the mailbox, as `session.reuse_detected` |
 | `muu_dpop_proof_total{where,result}` | Signatures of apps, at the token endpoint (`token`) and everywhere else (`resource`): `ok`, `nonce` (asked to repeat with a new one; normal every few minutes), `replay` (a request sent twice), `invalid`, `key_mismatch` (**a token used without its phone**), `skew` (a wrong clock), `full` (more than 4096 requests of one phone in ten minutes) |
 | `muu_signin_refusal_seconds{where}` | How long Dovecot took to refuse a password (`basic`, the webmail; `authorize`, the page for apps). `MUU_SIGNIN_FAILURE_FLOOR` belongs above its 99th percentile |
 | `muu_signin_floor_exceeded_total{where}` | Refusals that took longer than that floor. A few are normal; a steady rate means the floor is too low |
@@ -1398,32 +1407,55 @@ the log.
 
 **Off by default. Turn it on for test mailboxes, not for people yet.** An app
 can sign in, use the mailbox and stay signed in: until 90 days pass without it
-refreshing its session, or for seven days if the session is a limited one. What is
-missing is what a person needs to be in control of that:
+using its session, or for seven days if the session is a limited one. What is
+missing is what the person needs to be in control of that: **a list of their own
+devices, a way to close one, and a notice when a new one signs in.** Until that
+exists, they have to ask you.
 
-- **Changing the mailbox password, or deleting the app password it signed in with,
-  does not end a session.** A lost phone goes on reading and sending mail.
-- **The person cannot close it.** There is no list of devices, in the webmail or in
-  `muuctl`, and no notice when a new one signs in.
-
-**So you have to end them.** For the phones of one mailbox:
+**Who is signed in, and ending it:**
 
 ```bash
-docker compose exec postgres psql -U muu -d muu -v address=user@example.com <<'SQL'
-BEGIN;
-DELETE FROM oauth_codes WHERE used_at IS NULL
-   AND account_id = (SELECT id FROM accounts WHERE email = :'address');
-UPDATE sessions SET revoked_at = now(), revoked_reason = 'admin_revoked'
- WHERE kind = 'device' AND revoked_at IS NULL
-   AND account_id = (SELECT id FROM accounts WHERE email = :'address');
-COMMIT;
-SQL
+docker compose exec muud muuctl session list -account user@example.com
+docker compose exec muud muuctl session revoke -id dv_...            # one phone
+docker compose exec muud muuctl session revoke -account user@example.com  # all of them
+docker compose exec muud muuctl session revoke -id dv_... -wipe      # and erase its mail
 ```
 
-Each phone finds out on its next request, and open streams end within a minute; the
-webmail is not touched, and the person can sign in again. Suspending the mailbox
-(section 4.5) ends its sessions of every kind and keeps them out until it is
-resumed. `MUU_OAUTH=0` and a restart shut every app out at once.
+`-wipe` asks before doing it; in a script, add `-yes` and take `-T` for `exec`.
+
+It holds from the phone's next request, and an open stream closes within half a
+minute. The webmail and portals are not touched. **Somebody who knows the password
+can sign in again: for a stolen phone, change it first.** With `-wipe` the phone is
+asked to erase the mail it keeps the next time it connects, and
+`session list -all` says whether it has been told. That is a request to the app and
+no proof that it did it.
+
+**What ends sessions without you:**
+
+| What happens | When |
+|---|---|
+| The mailbox password changes in Mailcow (needs the Mailcow key, and a password that Mailcow itself keeps) | When any phone of the mailbox next refreshes: within `MUU_OAUTH_ACCESS_TTL` (an hour) and five minutes. Until then a stolen phone goes on, with whatever it has open; `session revoke` does not wait |
+| The app password a phone signed in with is deleted, deactivated or loses a protocol | The same, 15 minutes and five |
+| The mailbox is suspended or deleted; deleting also asks the phones to erase | At once |
+| `muuctl account disable` | Half a minute |
+| Mailcow revokes the credential Muu runs the mailbox on | When Muu finds out |
+| A refresh token that was replaced comes back, or three answers in a row have to be repeated | At once (`muu_oauth_refresh_reuse_total`) |
+| `MUU_DEVICE_SESSION_IDLE` passes without the phone; a day, if it never used its session at all | At the limit |
+
+**A broken Mailcow API key stops phones after a day.** While Mailcow does not
+answer, nobody can say whether a password changed. A phone goes on refreshing for
+24 hours since it was last known, or for `MUU_APP_PASSWORD_CHECK_GRACE` (six) if it
+signed in with an app password, and then waits, showing the mail it has: it is not
+signed out, erases nothing, and goes on by itself when Mailcow answers. One that was
+switched off for longer than that waits at once. From the first hour the log has an
+error, `oauth: Mailcow does not say whether passwords have changed`, and the alert
+`MuuMailcowSilentForPhones` (section 4.7) covers it. The same happens if you take the
+key away.
+
+**If this server's clock jumps ahead by more than a day**, no session ends or is
+forgotten for lack of use until it is right again, or for a day, and phones whose
+time seems to be over are told to retry later. The log says `clock:`. After a real
+stop of days there is nothing to do.
 
 `MUU_OAUTH=1` turns it on; off, every route of it answers the generic 404. The
 other variables are in [`env.example`](env.example); a value out of range stops
@@ -1997,6 +2029,8 @@ file reads, with defaults. The compose file sets muud's internal variables
 | `key rotate [-dry-run]` | Re-seal every credential under the primary key |
 | `branding set\|show\|list\|unset\|grant\|revoke` | Brands and brand admins (sections 4.1, 4.2) |
 | `service-account create\|list\|revoke` | Accounts-API keys (section 4.5) |
+| `session list [-account <email>] [-all]` | The phones and portals signed in (section 4.8) |
+| `session revoke (-id <dv_…>\|-account <email>) [-wipe]` | End the session of a phone, or of every phone of a mailbox |
 | `signin forget <email>` | Forget the app passwords recognized at a mailbox's sign-ins (section 4.4) |
 
 Run them as `docker compose exec muud muuctl …`, or as `docker compose run

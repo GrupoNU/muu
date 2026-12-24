@@ -73,3 +73,17 @@ groups:
         annotations:
           summary: "Mailbox exports have been pending for over an hour"
           description: "{{ $value }} export job(s) pending or running. Each one is a copy of a mailbox on disk."
+
+      # Without an answer from Mailcow, phones stop being able to refresh their
+      # sessions after a day (six hours with an app password). This fires a couple
+      # of hours in. It needs MUU_OAUTH and at least one phone signed in.
+      - alert: MuuMailcowSilentForPhones
+        expr: |
+          sum(increase(muu_session_credential_check_total{result="unknown"}[2h])) > 0
+            unless sum(increase(muu_session_credential_check_total{result=~"unchanged|changed"}[2h])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mailcow does not say whether passwords have changed"
+          description: "Phones wait with 'verification_unavailable' after a day of this, and go on by themselves when Mailcow answers. Check MUU_MAILCOW_API_KEY and its allowed addresses."

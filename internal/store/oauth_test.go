@@ -200,7 +200,7 @@ func TestExchangeCreatesTheSessionOfItsCode(t *testing.T) {
 	var checkedAt *time.Time
 	if err := s.Pool().QueryRow(ctx, `
 		SELECT client_hash, rt_key_sealed, client_name, client_software_id, device_name, user_agent, pw_marker,
-		       notice_state, app_password_id, app_password_checked_at FROM sessions WHERE id = $1`, sess.ID).Scan(
+		       notice_state, app_password_id, credentials_checked_at FROM sessions WHERE id = $1`, sess.ID).Scan(
 		&clientHash, &sealed, &client, &software, &device, &agent, &marker, &notice, &appPassword, &checkedAt); err != nil {
 		t.Fatal(err)
 	}
