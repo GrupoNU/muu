@@ -80,10 +80,11 @@ type signinPage struct {
 	Form    bool
 	Txn     string
 	Address string
-	// Known is Muu's own app; any other is shown as what App says it is.
-	Known  bool
-	App    string
-	Device string
+	// Expected is an app with the scheme of Muu's, which says that it is Muu and
+	// may not be; any other goes by App, with a warning.
+	Expected bool
+	App      string
+	Device   string
 	// Named says Device is a name the app gave, and not our words for it.
 	Named bool
 
@@ -115,7 +116,7 @@ func (s *Server) handleAuthorizePage(w http.ResponseWriter, r *http.Request, iss
 		return
 	}
 
-	if !req.Official && (oauth.Confusable(req.ClientName, page.Brand.Name) || oauth.Confusable(req.ClientName, page.Brand.short)) {
+	if oauth.NameTaken(req.ClientName, req.OwnScheme, page.Brand.Name, page.Brand.short) {
 		// Registered before this brand had its name, or at another host.
 		s.oauth.count(OAuthResultClientInvalid)
 		s.writeSigninPage(w, page.tell(signinClientInvalid))
@@ -358,10 +359,8 @@ func (s *Server) newSigninPage(r *http.Request) *signinPage {
 func (p *signinPage) showForm(txn oauth.Transaction, sealed, address string) {
 	p.Form, p.Txn, p.formAction = true, sealed, txn.Request.RedirectURI
 	p.Address = oauth.CleanText(address, oauth.MaxAddressLen)
-	p.Known, p.App, p.Device = txn.Request.Official, txn.Request.ClientName, txn.Request.DeviceName
-	if p.Known {
-		p.App = oauth.OfficialName
-	}
+	p.App, p.Device = txn.Request.ClientName, txn.Request.DeviceName
+	p.Expected = txn.Request.OwnScheme && oauth.Confusable(p.App, oauth.OwnName)
 	if p.Named = p.Device != ""; !p.Named {
 		p.Device = p.Text.thisDevice(txn.Request.DevicePlatform)
 	}

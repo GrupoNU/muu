@@ -446,26 +446,6 @@ func (b *brandingStore) resolveEntry(host string) brandingEntry {
 	return e
 }
 
-// names returns the names and short names of every brand on this server.
-func (b *brandingStore) names() []string {
-	if b == nil || b.dir == "" {
-		return nil
-	}
-	entries, err := os.ReadDir(b.dir)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, e := range entries {
-		if host := e.Name(); e.IsDir() && resolveBrandingHost(host) == host {
-			if doc, _ := b.resolve(host); !doc.Default {
-				out = append(out, doc.Name, doc.ShortName)
-			}
-		}
-	}
-	return out
-}
-
 // invalidate forgets everything cached for one host — the document and every
 // icon rendered from it — so the next request re-reads the directory. The
 // admin API calls it after each write: the 60 s TTL is for the CLI path, and

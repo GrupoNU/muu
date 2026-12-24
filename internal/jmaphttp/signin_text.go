@@ -13,10 +13,11 @@ const signinDone = "done"
 type signinText struct {
 	Title, Greeting string
 	// The sentence that says what is about to be opened, where and by whom:
-	// Before device, then WithApp and Muu, or With Unknown Claims and the name
-	// the app gives itself; last, NotYou. Names go between Open and Close.
-	Before, WithApp, With, Unknown, Claims, NotYou string
-	Open, Close                                    string
+	// Before device With, then AsMuu, or Unknown Claims and the name the app gives
+	// itself; last, NotYou. Names go between Open and Close. No text may say that
+	// an app IS Muu's: that cannot be known (oauth/names.go).
+	Before, With, AsMuu, Unknown, Claims, NotYou string
+	Open, Close                                  string
 	// Caution goes with an app this server does not know.
 	Caution                   string
 	Address, Password, Submit string
@@ -40,8 +41,8 @@ var signinTexts = map[string]signinText{
 		Title:     "Entrar",
 		Greeting:  "Hola, qué bueno verte",
 		Before:    "Vas a abrir tu correo en ",
-		WithApp:   ", con la app ",
 		With:      ", con ",
+		AsMuu:     "una app que se presenta como Muu",
 		Unknown:   "una app que este correo no conoce",
 		Claims:    ", que dice llamarse ",
 		Open:      "«",
@@ -64,8 +65,8 @@ var signinTexts = map[string]signinText{
 		Title:     "Sign in",
 		Greeting:  "Hello, good to see you",
 		Before:    "You are about to open your mail on ",
-		WithApp:   ", with the app ",
 		With:      ", with ",
+		AsMuu:     "an app that introduces itself as Muu",
 		Unknown:   "an app this mail service does not know",
 		Claims:    ", which calls itself ",
 		Open:      "“",

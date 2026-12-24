@@ -80,7 +80,12 @@ func TestMalformedLoginIsTold(t *testing.T) {
 		t.Errorf("the server's text leaked: %v", bad)
 	}
 	down := loginError(&goimap.Error{Type: goimap.StatusResponseTypeNo, Code: goimap.ResponseCodeUnavailable})
-	if errors.Is(down, ErrAuthMalformed) {
+	if errors.Is(down, ErrAuthMalformed) || !errors.Is(down, ErrAuthTemporary) {
 		t.Errorf("%v", down)
+	}
+	// Hanging up is something the other side can be made to do.
+	bye := loginError(&goimap.Error{Type: goimap.StatusResponseTypeBye, Text: "Input buffer full, aborting"})
+	if errors.Is(bye, ErrAuthTemporary) || !errors.Is(bye, ErrAuthUnavailable) {
+		t.Errorf("%v", bye)
 	}
 }

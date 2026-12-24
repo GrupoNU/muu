@@ -129,10 +129,8 @@ type OAuthConfig struct {
 	// none (MUU_OAUTH_UNVERIFIED_SIGNIN=limited).
 	LimitUnverified bool
 
-	// DevicesPerAccount and FailureFloor: zero means the default, and for the
-	// floor that is the Authenticator's.
+	// DevicesPerAccount: zero means the default.
 	DevicesPerAccount int
-	FailureFloor      time.Duration
 
 	// AllowLoopback accepts apps that receive their answer on the person's own
 	// machine (oauth.ClientPolicy).
@@ -145,8 +143,8 @@ type OAuthConfig struct {
 	// Recorder is optional.
 	Recorder OAuthRecorder
 
-	now      func() time.Time
-	official []string
+	now        func() time.Time
+	ownSchemes []string
 }
 
 // oauthAPI is the assembled feature; a nil one is the feature off.
@@ -191,12 +189,12 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 			"of muud (deploy/README.md section 6.4). Without it every visitor looks like the same address, and " +
 			"twenty wrong passwords from anyone would keep everybody from signing in")
 	}
-	official := c.official
-	if official == nil {
-		official = oauth.OfficialSchemes()
+	ownSchemes := c.ownSchemes
+	if ownSchemes == nil {
+		ownSchemes = oauth.OwnSchemes()
 	}
 	clients, err := oauth.NewClients(c.ClientKey, oauth.ClientPolicy{
-		Official: official, Loopback: c.AllowLoopback, Brands: brands.names,
+		OwnSchemes: ownSchemes, Loopback: c.AllowLoopback,
 	})
 	if err != nil {
 		return nil, err
@@ -379,7 +377,8 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request, _ s
 			"the body could not be read, or is too long")
 		return
 	}
-	c, id, err := s.oauth.clients.Register(body)
+	brand := s.oauth.brands.of(resolveBrandingHost(r.Host), s.branding)
+	c, id, err := s.oauth.clients.Register(body, brand.Name, brand.short)
 	if refused := (*oauth.RegistrationError)(nil); errors.As(err, &refused) {
 		writeOAuthError(w, http.StatusBadRequest, refused.Code, refused.MuuCode, refused.Description)
 		return

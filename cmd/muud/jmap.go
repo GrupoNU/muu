@@ -84,7 +84,9 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		},
 		Directory: st,
 		CacheTTL:  cfg.JMAP.AuthCacheTTL,
-		Logger:    logger,
+		// Both ways in: the webmail's and the page for apps.
+		FailureFloor: cfg.JMAP.OAuth.FailureFloor,
+		Logger:       logger,
 	}
 	classifier, err := buildSigninClassifier(st, keyring, cfg.JMAP.SigninSeenTTL, logger)
 	if err != nil {

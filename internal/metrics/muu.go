@@ -179,6 +179,10 @@ type Metrics struct {
 	// for this Dovecot.
 	SigninFloorExceeded *Counter
 
+	// SigninRefusal is how long Dovecot took to refuse a password, by where. The
+	// floor belongs above its 99th percentile.
+	SigninRefusal *Histogram
+
 	// --- Triage (L3 epic E4)
 
 	// SnoozesWoken counts snoozed messages returned to their origin folder by
@@ -405,6 +409,9 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, invalid, account, reuse, dpop, rate_limited, backend)."),
 		DPoPProofs: r.Counter("muu_dpop_proof_total",
 			"DPoP proofs of apps, by where (token, resource) and result (ok, nonce, replay, invalid, key_mismatch, skew, full)."),
+		SigninRefusal: r.Histogram("muu_signin_refusal_seconds",
+			"How long Dovecot took to refuse a password, by where (basic, authorize).",
+			[]float64{1, 2, 2.25, 2.5, 3, 3.5, 4, 5, 6, 8, 10, 15}),
 		SigninFloorExceeded: r.Counter("muu_signin_floor_exceeded_total",
 			"Refused passwords that took longer than the floor meant to hide how long they take, by where (basic, authorize)."),
 
@@ -650,8 +657,13 @@ func (m *Metrics) IncDPoPProof(where, result string) {
 	m.DPoPProofs.Inc(Labels{"where": where, "result": result})
 }
 
-// IncSigninFloorExceeded counts one refusal slower than the floor. It satisfies
-// jmaphttp.FloorRecorder.
+// ObserveSigninRefusal records how long one refusal took. With
+// IncSigninFloorExceeded it satisfies jmaphttp.FloorRecorder.
+func (m *Metrics) ObserveSigninRefusal(where string, d time.Duration) {
+	m.SigninRefusal.Observe(Labels{"where": where}, d.Seconds())
+}
+
+// IncSigninFloorExceeded counts one refusal slower than the floor.
 func (m *Metrics) IncSigninFloorExceeded(where string) {
 	m.SigninFloorExceeded.Inc(Labels{"where": where})
 }

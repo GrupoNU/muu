@@ -90,16 +90,14 @@ func badMetadata(description string) error {
 
 // ClientPolicy is what an installation decides about apps.
 type ClientPolicy struct {
-	// Official are the redirect schemes of Muu's own app: OfficialSchemes().
-	Official []string
+	// OwnSchemes are the redirect schemes of Muu's app: OwnSchemes().
+	OwnSchemes []string
 	// Loopback also accepts redirects to the person's own machine, which is how
 	// a program under development or on a computer gets its answer. The profile
 	// asks every server to (§4.2); here it is a choice, because any website can
 	// register, and with this it could have a browser request a path of its
 	// choosing from whatever else listens there.
 	Loopback bool
-	// Brands are the names no other app may go by, besides Muu's.
-	Brands func() []string
 }
 
 // Clients issues and opens client ids.
@@ -117,25 +115,13 @@ func NewClients(key []byte, policy ClientPolicy) (*Clients, error) {
 	return &Clients{s: s, policy: policy}, nil
 }
 
-// Official reports whether c is Muu's own app: every place it can receive an
-// answer is that app's.
-func (cs *Clients) Official(c Client) bool {
+// OwnScheme reports whether every place c can receive an answer has the scheme
+// of Muu's app. It does not make it that app (names.go).
+func (cs *Clients) OwnScheme(c Client) bool {
 	return len(c.RedirectURIs) > 0 && !slices.ContainsFunc(c.RedirectURIs, func(uri string) bool {
 		scheme, _, _ := strings.Cut(uri, ":")
-		return !slices.Contains(cs.policy.Official, scheme)
+		return !slices.Contains(cs.policy.OwnSchemes, scheme)
 	})
-}
-
-// nameTaken reports whether c goes by a name that is not its own.
-func (cs *Clients) nameTaken(c Client) bool {
-	if cs.Official(c) {
-		return false
-	}
-	names := []string{OfficialName}
-	if cs.policy.Brands != nil {
-		names = append(names, cs.policy.Brands()...)
-	}
-	return slices.ContainsFunc(names, func(own string) bool { return Confusable(c.Name, own) })
 }
 
 // registration is the request body (RFC 7591 §2). Unknown members are ignored
@@ -156,8 +142,10 @@ type registration struct {
 }
 
 // Register validates a registration request (profile §4.1 to §4.3) and returns
-// what was accepted and its client_id. A refusal is a *RegistrationError.
-func (cs *Clients) Register(body []byte) (Client, string, error) {
+// what was accepted and its client_id. A refusal is a *RegistrationError. brands
+// are the names of the host that was asked, and of no other: refusing a name for
+// another's sake would tell a stranger which brands this server has.
+func (cs *Clients) Register(body []byte, brands ...string) (Client, string, error) {
 	var req registration
 	if err := json.Unmarshal(body, &req); err != nil {
 		return Client{}, "", badMetadata("the body must be one JSON object with the types RFC 7591 gives")
@@ -166,10 +154,10 @@ func (cs *Clients) Register(body []byte) (Client, string, error) {
 	if err != nil {
 		return Client{}, "", err
 	}
-	if cs.nameTaken(c) {
+	if NameTaken(c.Name, cs.OwnScheme(c), brands...) {
 		return Client{}, "", &RegistrationError{
 			Code: ErrInvalidClientMetadata, MuuCode: CodeNameTaken,
-			Description: "client_name could be taken for Muu or for the brand of a mail service here; use another",
+			Description: "client_name could be taken for Muu or for this mail service; use another",
 		}
 	}
 	plain, err := json.Marshal(c)
@@ -226,6 +214,9 @@ func (r registration) accept(loopback bool) (Client, error) {
 	}
 	if c.Name = CleanName(r.ClientName); c.Name == "" {
 		return Client{}, badMetadata("client_name is required")
+	}
+	if !OneAlphabet(c.Name) {
+		return Client{}, badMetadata("client_name must be written in one alphabet")
 	}
 	c.SoftwareID = CleanText(r.SoftwareID, maxIDRunes)
 	c.SoftwareVersion = CleanText(r.SoftwareVersion, maxVersionRunes)

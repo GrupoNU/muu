@@ -26,9 +26,9 @@ const (
 // Request is a validated authorization request: what the sign-in page shows
 // and what the code will be bound to.
 type Request struct {
-	// Official says it is Muu's own app; ClientName is what any other one calls
-	// itself.
-	Official       bool     `json:"o,omitempty"`
+	// OwnScheme says that its redirect has the scheme of Muu's app, which any app
+	// can declare; ClientName is what it calls itself.
+	OwnScheme      bool     `json:"o,omitempty"`
 	ClientName     string   `json:"n"`
 	ClientHash     []byte   `json:"h"`
 	RedirectURI    string   `json:"r"`
@@ -84,7 +84,7 @@ func ParseRequest(rawQuery, resource string, clients *Clients) (Request, error) 
 	}
 
 	r := Request{
-		Official:       clients.Official(client),
+		OwnScheme:      clients.OwnScheme(client),
 		ClientName:     client.Name,
 		ClientHash:     hash,
 		RedirectURI:    redirect,

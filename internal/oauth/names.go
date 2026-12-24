@@ -4,24 +4,30 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
 
-// Who an app is. A registration proves nothing, so of all the names an app can
-// give itself one is worth believing: the one this binary knows by the scheme
-// its redirect uses. Everything else is shown as what it is, a claim.
+// Who an app is cannot be known here. A registration proves nothing, and
+// neither does the scheme of a redirect: on Android and on iOS any app can
+// declare any private-use scheme, so one made to deceive would declare ours. An
+// address that the system itself verifies (App Links, Universal Links) would be
+// proof, and the profile does not allow it (§4.2).
+//
+// So nothing here ever says that an app IS Muu's. What the scheme decides is
+// only how much warning goes with it: an app with our scheme "introduces itself
+// as Muu", and any other is one this mail service does not know.
 
-// officialSchemes are the redirect schemes of Muu's own app, and nothing in a
-// deployment can add to them. Empty until the app has its final identifier
-// (spec D-S1): until then every app is one this server does not know.
-var officialSchemes = []string{}
+// ownSchemes are the redirect schemes of Muu's app, and nothing in a deployment
+// can add to them. Empty until the app has its final identifier (spec D-S1).
+var ownSchemes = []string{}
 
-// OfficialSchemes returns the compiled-in list.
-func OfficialSchemes() []string { return slices.Clone(officialSchemes) }
+// OwnSchemes returns the compiled-in list.
+func OwnSchemes() []string { return slices.Clone(ownSchemes) }
 
-// OfficialName is what the page calls Muu's own app, whatever it registered as.
-const OfficialName = "Muu"
+// OwnName is the name only an app with one of OwnSchemes may go by.
+const OwnName = "Muu"
 
 // MaxNameRunes is how much of an app's or a device's name is kept: enough for a
 // name, not for a sentence.
@@ -91,14 +97,64 @@ func squeeze(s string) string {
 // of them does not keep every app from using it.
 var commonWords = []string{"mail", "email", "correo", "webmail", "inbox", "app"}
 
+// NameTaken reports whether an app goes by a name of somebody else's: Muu's,
+// unless it has our scheme, or that of one of the brands.
+func NameTaken(name string, ownScheme bool, brands ...string) bool {
+	if !ownScheme && Confusable(name, OwnName) {
+		return true
+	}
+	return slices.ContainsFunc(brands, func(brand string) bool {
+		// A host without a brand goes by Muu too.
+		return Confusable(name, brand) && (!ownScheme || !Confusable(brand, OwnName))
+	})
+}
+
+// minBrandLetters is the shortest name that is protected: one of two letters
+// would keep half the apps there are from theirs.
+const minBrandLetters = 3
+
+// OneAlphabet reports whether a name is written in a single alphabet. A real
+// one is; a "Muu" with one Cyrillic letter is not, and no list of lookalikes is
+// complete. The East Asian ones, which are written together, count as one.
+func OneAlphabet(name string) bool {
+	seen := ""
+	for _, r := range norm.NFKC.String(name) {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		script := scriptOf(r)
+		if seen != "" && script != seen {
+			return false
+		}
+		seen = script
+	}
+	return true
+}
+
+func scriptOf(r rune) string {
+	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Bopomofo) {
+		return "East Asian"
+	}
+	if unicode.Is(unicode.Latin, r) {
+		return "Latin"
+	}
+	for name, table := range unicode.Scripts {
+		if name != "Common" && name != "Inherited" && unicode.Is(table, r) {
+			return name
+		}
+	}
+	// A letter of no script, such as the long vowel mark of Japanese.
+	return "East Asian"
+}
+
 // Confusable reports whether a person could take name for own: the same
 // letters, or own said in full inside it.
 func Confusable(name, own string) bool {
 	n, o := words(name), words(own)
-	if len(o) == 0 {
+	whole, target := strings.Join(n, ""), strings.Join(o, "")
+	if utf8.RuneCountInString(target) < minBrandLetters {
 		return false
 	}
-	whole, target := strings.Join(n, ""), strings.Join(o, "")
 	if squeeze(whole) == squeeze(target) {
 		return true
 	}
@@ -112,5 +168,5 @@ func Confusable(name, own string) bool {
 	}
 	// Written together: "MuuMail". A shorter name than this turns up inside
 	// words that have nothing to do with it; ours is the exception.
-	return (len(target) >= 5 || own == OfficialName) && strings.Contains(whole, target)
+	return (len(target) >= 5 || own == OwnName) && strings.Contains(whole, target)
 }

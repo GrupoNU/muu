@@ -24,9 +24,9 @@
 <h1 class="greeting">{{.Text.Greeting}}</h1>
 <p class="where">{{.Text.Before}}
 {{- if .Named}}{{.Text.Open}}<bdi>{{.Device}}</bdi>{{.Text.Close}}{{else}}{{.Device}}{{end}}
-{{- if .Known}}{{.Text.WithApp}}{{.App}}.
-{{- else}}{{.Text.With}}<strong>{{.Text.Unknown}}</strong>{{.Text.Claims}}{{.Text.Open}}<bdi>{{.App}}</bdi>{{.Text.Close}}.{{end}} {{.Text.NotYou}}</p>
-{{- if not .Known}}
+{{- .Text.With}}{{if .Expected}}{{.Text.AsMuu}}.
+{{- else}}<strong>{{.Text.Unknown}}</strong>{{.Text.Claims}}{{.Text.Open}}<bdi>{{.App}}</bdi>{{.Text.Close}}.{{end}} {{.Text.NotYou}}</p>
+{{- if not .Expected}}
 <p class="caution"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 2.5 20h19Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4M12 17v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>{{.Text.Caution}}</span></p>
 {{- end}}
 <form method="post" action="/oauth/authorize">

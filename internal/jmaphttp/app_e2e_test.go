@@ -86,7 +86,7 @@ func TestAnAppSignsInAndReadsItsMail(t *testing.T) {
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 		OAuth: &OAuthConfig{
 			Store: st, Sealer: keyring, ClientKey: bytes.Repeat([]byte{1}, 32), TransactionKey: bytes.Repeat([]byte{2}, 32),
-			Hosts: []string{oaHost}, official: []string{"com.example.muu"},
+			Hosts: []string{oaHost}, ownSchemes: []string{"com.example.muu"},
 			Classifier: &fakeExaminer{events: &events, ev: authn.Evidence{Classification: authn.Classification{Kind: authn.MailboxPassword}}},
 		},
 	}, auth)

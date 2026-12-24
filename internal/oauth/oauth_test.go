@@ -24,7 +24,7 @@ const (
 func newClients(t *testing.T, key byte) *Clients {
 	t.Helper()
 	cs, err := NewClients(bytes.Repeat([]byte{key}, 32), ClientPolicy{
-		Official: []string{"com.example.muu"}, Loopback: true, Brands: func() []string { return []string{"Aurora Arquitectura"} },
+		OwnSchemes: []string{"com.example.muu"}, Loopback: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +438,7 @@ func TestLoopbackHasToBeAllowed(t *testing.T) {
 	}
 }
 
-func TestOfficialIsDecidedByTheRedirect(t *testing.T) {
+func TestOwnSchemeIsDecidedByTheRedirect(t *testing.T) {
 	t.Parallel()
 	cs := newClients(t, 1)
 	for _, tc := range []struct {
@@ -452,22 +452,22 @@ func TestOfficialIsDecidedByTheRedirect(t *testing.T) {
 		{[]string{"http://127.0.0.1/com.example.muu:"}, false},
 		{nil, false},
 	} {
-		if got := cs.Official(Client{RedirectURIs: tc.uris, Name: "Muu"}); got != tc.want {
-			t.Errorf("%v: official = %t", tc.uris, got)
+		if got := cs.OwnScheme(Client{RedirectURIs: tc.uris, Name: "Muu"}); got != tc.want {
+			t.Errorf("%v: own scheme = %t", tc.uris, got)
 		}
 	}
-	// Until the app has its final identifier nobody is.
-	if got := OfficialSchemes(); len(got) != 0 {
-		t.Errorf("compiled in: %v; the page will call an app with this scheme Muu", got)
+	// Until the app has its final identifier nobody has it.
+	if got := OwnSchemes(); len(got) != 0 {
+		t.Errorf("compiled in: %v; apps with it get no warning", got)
 	}
 }
 
 func TestConfusable(t *testing.T) {
 	t.Parallel()
 	for name, own := range map[string]string{
-		"Muu": OfficialName, "muu": OfficialName, " M u u ": OfficialName, "Múú": OfficialName, "Mü\u0308u": OfficialName,
-		"Мuu": OfficialName, "Μυυ": OfficialName, "Muս": OfficialName, "Mцц": OfficialName, "Muuu": OfficialName, "Mu": OfficialName,
-		"Ｍｕｕ": OfficialName, "rnuu": OfficialName, "Muu Mail": OfficialName, "MuuMail": OfficialName, "App oficial de Muu": OfficialName, "M-u-u": OfficialName,
+		"Muu": OwnName, "muu": OwnName, " M u u ": OwnName, "Múú": OwnName, "Mü\u0308u": OwnName,
+		"Мuu": OwnName, "Μυυ": OwnName, "Muս": OwnName, "Mцц": OwnName, "Muuu": OwnName, "Mu": OwnName,
+		"Ｍｕｕ": OwnName, "rnuu": OwnName, "Muu Mail": OwnName, "MuuMail": OwnName, "App oficial de Muu": OwnName, "M-u-u": OwnName,
 		"aurora arquitectura": "Aurora Arquitectura", "Aur0ra  Arquitectura": "Aurora Arquitectura", "AuroraArquitectura": "Aurora Arquitectura",
 		"Аurоrа Arquitectura": "Aurora Arquitectura", "Mail": "Mail", "Soporte Ñandu": "Ñandú",
 	} {
@@ -476,7 +476,8 @@ func TestConfusable(t *testing.T) {
 		}
 	}
 	for name, own := range map[string]string{
-		"Thunderbird": OfficialName, "K-9 Mail": OfficialName, "Museo": OfficialName, "Mutt": OfficialName, "Community": OfficialName,
+		"Thunderbird": OwnName, "K-9 Mail": OwnName, "Museo": OwnName, "Mutt": OwnName, "Community": OwnName,
+		"Al Mail": "AL", "Bravo": "B",
 		"Aurora": "Aurora Arquitectura", "FairEmail": "Mail", "Spark Mail": "Mail", "Delta Chat": "Delta Sur", "x": "",
 	} {
 		if Confusable(name, own) {
@@ -494,6 +495,39 @@ func TestCleanName(t *testing.T) {
 	} {
 		if got := CleanName(in); got != want {
 			t.Errorf("%q becomes %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNameTaken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		own   bool
+		brand string
+		want  bool
+	}{
+		{"Muu", false, "Aurora", true},
+		{"Muu", true, "Aurora", false},
+		{"Muu", true, OwnName, false}, // a host without a brand
+		{"Aurora", true, "Aurora", true},
+		{"Aurora", false, "Aurora", true},
+		{"Correo Veloz", false, "Aurora", false},
+	} {
+		if got := NameTaken(tc.name, tc.own, tc.brand, ""); got != tc.want {
+			t.Errorf("%+v: %t", tc, got)
+		}
+	}
+}
+
+func TestOneAlphabet(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{
+		"Muu": true, "Ñandú 2 (beta)": true, "Почта": true, "微信メール": true, "ラーメン": true, "हिन्दी": true, "123": true, "": true,
+		"Мuu": false, "Muυ": false, "Muս": false, "Почта Mail": false, "Ꮇuu": false, "微信 Mail": false,
+	} {
+		if got := OneAlphabet(name); got != want {
+			t.Errorf("%q: one alphabet = %t, want %t", name, got, want)
 		}
 	}
 }

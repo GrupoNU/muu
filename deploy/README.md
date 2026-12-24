@@ -136,6 +136,15 @@ that exists **nowhere else**:
   and mutes, scheduled and undo-pending outgoing mail;
 - service accounts, delegated sessions and the accounts-API audit trail.
 
+**Personal data, besides the mail and the accounts themselves** (for your privacy
+notice): `signin_addresses` keeps, for 30 days, which network addresses each
+mailbox signed in from, so that strangers' failures do not keep people out. They
+are stored as HMACs under a key derived from the master key, IPv6 by its /64; whoever
+has both the database and that key can recover them. `account_audit` keeps the
+mailbox address of administrative actions and refused sign-ins, and the edge's
+access log keeps client addresses in clear (section 5.2). Deleting an account
+deletes its `signin_addresses`.
+
 There is no one-command "rebuild from Dovecot", so treat the store as data and
 back it up (section 5.4).
 
@@ -1371,7 +1380,8 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_oauth_authorize_total{result}` | The sign-in page for apps: `ok`, `invalid_credentials`, `rate_limited`, `account` (not served, another host, too many devices), `app_password` (not enough), `unverifiable`, `client_invalid` (a bad request or an expired page), `backend` |
 | `muu_oauth_token_total{grant,result}` | Requests of apps to the token endpoint: `ok`, `invalid`, `account` (it cannot sign in now), `reuse` (**a code exchanged twice, and its session ended**: a lost answer now and then, somebody copying codes if it goes on), `dpop`, `rate_limited`, `backend`. `grant` is `code`, `refresh` or `other` |
 | `muu_dpop_proof_total{where,result}` | Signatures of apps, at the token endpoint (`token`) and everywhere else (`resource`): `ok`, `nonce` (asked to repeat with a new one; normal every few minutes), `replay` (a request sent twice), `invalid`, `key_mismatch` (**a token used without its phone**), `skew` (a wrong clock), `full` (more than 4096 requests of one phone in ten minutes) |
-| `muu_signin_floor_exceeded_total{where}` | Refused passwords that took longer than the 3 seconds every refusal is held for (`basic`, the webmail), or than `MUU_OAUTH_FAILURE_FLOOR` (`authorize`, the page for apps). Their duration could tell whether a mailbox exists; a few are normal, a steady rate means this Dovecot is slower than the floor |
+| `muu_signin_refusal_seconds{where}` | How long Dovecot took to refuse a password (`basic`, the webmail; `authorize`, the page for apps). `MUU_SIGNIN_FAILURE_FLOOR` belongs above its 99th percentile |
+| `muu_signin_floor_exceeded_total{where}` | Refusals that took longer than that floor. A few are normal; a steady rate means the floor is too low |
 | `muu_build_info{version,commit,go}` | Always 1; identifies the running build |
 
 `/healthz` is a **liveness** probe: it reports that the process and its HTTP
@@ -1413,11 +1423,11 @@ and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
   changed because it leaked, empty Dovecot's cache too (section 4.4). Do it as
   well after deleting a mailbox and creating it again for somebody else, which
   Muu cannot tell from a new one.
-- **Any app can ask, and the page says who is asking.** Only Muu's own app, which
-  this version knows by an address compiled into it (none yet), is called "the
-  app Muu". Any other is "an app this mail service does not know", with the name
-  it gives itself and a warning. An app cannot register with a name that could be
-  taken for Muu or for one of your brands.
+- **Any app can ask, and nothing proves which one it is.** Any app on a phone can
+  declare the address that Muu's own app uses, so the page never says that an app
+  is Muu's: at most, that it "introduces itself as Muu". Any other is "an app this
+  mail service does not know", with the name it gives itself and a warning. None
+  can register with a name that could be taken for your brand's.
 - **Apps must support DPoP** (RFC 9449): every request is signed with a key that
   stays in the phone, so a token copied from a log or a backup opens nothing. The
   IETF profile this follows (draft-ietf-mailmaint-oauth-public) does not let a
@@ -1733,7 +1743,13 @@ matters:
   `429` for a while; signed-in sessions keep working, and so do sign-ins from an
   address the mailbox used in the last 30 days (kept as an HMAC, never in
   clear), which are held only by the two limits per address.
-- **Every refused password takes 3 seconds**, whether or not the mailbox exists.
+- **All of these are taken before an attempt is made**, and given back if it was
+  not a failure. No more than 32 attempts from one address, and 256 in all, are
+  under way at a time; one more gets `429` at once.
+- **Every refused password takes at least 4 seconds**, whether or not the mailbox
+  exists (`MUU_SIGNIN_FAILURE_FLOOR`). It has to be more than Dovecot takes, which
+  `muu_signin_refusal_seconds` measures: after a few weeks, set it above the 99th
+  percentile.
 - **Mailcow failing to check passwords is not a wrong password**: it answers `503`,
   strikes no lockout and spends no budget. A mailbox Muu does not serve gets the
   same `503`, going by how the last real login of anybody went.
