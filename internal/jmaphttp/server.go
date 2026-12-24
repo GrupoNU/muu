@@ -300,6 +300,9 @@ type Server struct {
 	notifier         StateNotifier
 	state            StateSource
 	maxSSEPerAccount int
+	// streams are the open EventSource responses, so a revocation can end
+	// them (streams.go).
+	streams *streamRegistry
 
 	// Branding (W-A1) and its authenticated administration (BA-1).
 	branding   *brandingStore
@@ -413,6 +416,7 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		notifier:         cfg.Notifier,
 		state:            cfg.State,
 		maxSSEPerAccount: maxSSE,
+		streams:          newStreamRegistry(),
 		branding:         brandingStore,
 		brandAdmin:       newBrandAdminAPI(&cfg, brandingStore, cfg.Logger),
 		imgproxy:         imgproxy,

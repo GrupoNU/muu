@@ -4,6 +4,7 @@ import type { Branding } from "@muu/core/branding/branding";
 import { BrandMark } from "../../components/BrandMark";
 import { useTranslation } from "../../i18n/I18nProvider";
 import { initialsFor } from "@muu/core/mail/format";
+import { GearIcon } from "./GearIcon";
 import styles from "./TopBar.module.css";
 
 /**
@@ -48,6 +49,13 @@ export interface TopBarProps {
   /** True when the left rail is collapsed to its icon width. */
   readonly sidebarCollapsed: boolean;
   readonly onToggleSidebar: () => void;
+  /** The `id` of the sidebar the button shows or hides. */
+  readonly sidebarId?: string;
+  /**
+   * True on a phone, where the button opens the sidebar as a drawer instead of
+   * collapsing it, and `sidebarCollapsed` means the drawer is closed.
+   */
+  readonly sidebarIsDrawer?: boolean;
   /** Opens the shortcuts dialog — Gmail's `?` help affordance. */
   readonly onOpenHelp: () => void;
   /** Opens the quick-settings docked panel (B2). */
@@ -71,12 +79,19 @@ export function TopBar({
   onSignOut,
   sidebarCollapsed,
   onToggleSidebar,
+  sidebarId,
+  sidebarIsDrawer = false,
   onOpenHelp,
   onOpenQuickSettings,
   quickSettingsOpen,
   children,
 }: TopBarProps): React.JSX.Element {
   const { t } = useTranslation();
+  const sidebarLabel = sidebarIsDrawer
+    ? t("shell.openMenu")
+    : sidebarCollapsed
+      ? t("shell.expandSidebar")
+      : t("shell.collapseSidebar");
   const menuId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
   const avatarRef = useRef<HTMLButtonElement | null>(null);
@@ -128,11 +143,11 @@ export function TopBar({
           onClick={onToggleSidebar}
           /* The label says what the press will DO. `aria-expanded` carries the
              current state, so the two together are unambiguous. */
-          aria-label={
-            sidebarCollapsed ? t("shell.expandSidebar") : t("shell.collapseSidebar")
-          }
-          title={sidebarCollapsed ? t("shell.expandSidebar") : t("shell.collapseSidebar")}
+          aria-label={sidebarLabel}
+          title={sidebarLabel}
           aria-expanded={!sidebarCollapsed}
+          aria-controls={sidebarId}
+          aria-haspopup={sidebarIsDrawer ? "dialog" : undefined}
         >
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true" focusable="false">
             <path d="M3 5.5h14M3 10h14M3 14.5h14" />
@@ -173,34 +188,7 @@ export function TopBar({
           title={t("settings.open")}
           aria-expanded={quickSettingsOpen}
         >
-          {/*
-            The gear, Material Symbols "settings" geometry (pilot review: the old one
-            "looks deformed", 2026-09-11).
-
-            What was here was drawn by hand as one long relative path, and its
-            teeth were genuinely uneven — different widths, different reaches,
-            and the ring was not concentric with the hub. At 18px that reads as
-            a smudge rather than as a gear, which is what the pilot user saw.
-
-            This one is GENERATED, not drawn: sixteen vertices, one every
-            22.5°, alternating between an outer radius of 8 and an inner radius
-            of 6.1 — so eight identical teeth, by construction rather than by a
-            careful hand. Every tip is exactly 8 from the centre and every root
-            exactly 6.1; `readerFooter`-style invariants for that live in
-            `TopBar.test.tsx`, which measures the path rather than trusting it.
-            `strokeLinejoin="round"` is what turns the polygon into Material's
-            rounded teeth.
-
-            `strokeWidth` is 1.6, matching the help `?` immediately to its left
-            — the old 1.5 made the gear read a shade lighter than its
-            neighbour, which is the kind of difference nobody reports and
-            everybody sees.
-          */}
-          <svg className={styles.gear} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-            <path d="M10 2L12.33 4.36L15.66 4.34L15.64 7.67L18 10L15.64 12.33L15.66 15.66L12.33 15.64L10 18L7.67 15.64L4.34 15.66L4.36 12.33L2 10L4.36 7.67L4.34 4.34L7.67 4.36Z" />
-            {/* The hub, concentric with the ring — which the old one was not. */}
-            <circle cx="10" cy="10" r="2.7" />
-          </svg>
+          <GearIcon className={styles.gear} />
         </button>
 
         <div className={styles.account}>

@@ -131,6 +131,22 @@ func (s *Store) RevokeDelegatedSessionsForAccount(ctx context.Context, accountID
 	return tag.RowsAffected(), nil
 }
 
+// DelegatedSignInLive reports whether any session of one sign-in is live.
+// Renewals copy the issuer and the absolute expiry unchanged, so the two name
+// the whole chain (jmaphttp's sessionKey).
+func (s *Store) DelegatedSignInLive(ctx context.Context, accountID int64, issuer string, absoluteExpiresAt, now time.Time) (bool, error) {
+	var live bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM delegated_sessions
+		 WHERE account_id = $1 AND issuer = $2 AND absolute_expires_at = $3
+		   AND revoked_at IS NULL AND expires_at > $4 AND absolute_expires_at > $4)`,
+		accountID, issuer, absoluteExpiresAt, now).Scan(&live)
+	if err != nil {
+		return false, fmt.Errorf("checking a delegated sign-in of account %d: %w", accountID, err)
+	}
+	return live, nil
+}
+
 // CountActiveDelegatedSessions is the sessions-active gauge's source: rows
 // neither revoked nor expired at `now`.
 func (s *Store) CountActiveDelegatedSessions(ctx context.Context, now time.Time) (int64, error) {

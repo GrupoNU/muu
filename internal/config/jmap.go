@@ -54,6 +54,11 @@ type JMAPConfig struct {
 	// minutes (arbitration J-A1).
 	AuthCacheTTL time.Duration
 
+	// SigninSeenTTL is how long a secret identified as an app password is
+	// remembered as one after it was last typed (MUU_SIGNIN_SEEN_TTL). Zero
+	// means the authn default of 30 days.
+	SigninSeenTTL time.Duration
+
 	// MaxSSEPerAccount caps concurrent EventSource push connections per
 	// account (MUU_SSE_MAX_CONN_PER_ACCOUNT, W-A4, default 4).
 	//
@@ -149,6 +154,10 @@ func loadJMAP() (JMAPConfig, error) {
 	j.IMAPServerName = envOr("MUU_JMAP_IMAP_SERVER_NAME", os.Getenv("MUU_IMAP_SERVER_NAME"))
 
 	if j.AuthCacheTTL, err = envDuration("MUU_JMAP_AUTH_CACHE_TTL"); err != nil {
+		return JMAPConfig{}, err
+	}
+
+	if j.SigninSeenTTL, err = envDuration("MUU_SIGNIN_SEEN_TTL"); err != nil {
 		return JMAPConfig{}, err
 	}
 

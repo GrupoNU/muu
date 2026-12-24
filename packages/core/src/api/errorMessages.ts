@@ -91,6 +91,15 @@ export function messageForError(error: ApiError, translation: Translation): Erro
           };
     }
 
+    case "app-password-scope":
+      return {
+        title: t("error.appPasswordScope.title"),
+        body: t("error.appPasswordScope.body"),
+        suggestsAdministrator: false,
+        // Another secret is exactly what the form is for.
+        retryable: true,
+      };
+
     case "rate-limited":
       return {
         title: t("error.rateLimited.title"),

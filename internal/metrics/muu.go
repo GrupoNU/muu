@@ -56,6 +56,9 @@ type Metrics struct {
 	SSEConnections *Gauge
 	// SSEEvents counts emitted server-sent events by kind ("state", "ping").
 	SSEEvents *Counter
+	// SSEClosed counts streams the SERVER ended, by reason ("revoked",
+	// "suspended", "token_voided", "expired"). A client that goes away is not counted.
+	SSEClosed *Counter
 
 	// --- Outbox (W3/W4b)
 
@@ -148,6 +151,13 @@ type Metrics struct {
 	// everyone, and the one worth alerting on). Never by host or mailbox:
 	// those are unbounded, and the log line carries them.
 	WrongHostRefusals *Counter
+
+	// SigninClassifications counts what the secrets of new sign-ins turned out
+	// to be, by where they were typed ("basic") and result
+	// ("mailbox_password", "app_password", "app_password_scope" — refused —,
+	// "remembered", "unverifiable"). A rising "unverifiable" is Mailcow's API
+	// not answering, and with it the protection being off.
+	SigninClassifications *Counter
 
 	// --- Triage (L3 epic E4)
 
@@ -351,6 +361,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Currently open JMAP EventSource connections."),
 		SSEEvents: r.Counter("muu_jmap_sse_events_total",
 			"Server-sent events emitted by the JMAP EventSource endpoint, by kind."),
+		SSEClosed: r.Counter("muu_eventsource_closed_total",
+			"EventSource streams ended by the server, by reason (revoked, suspended, token_voided, expired)."),
 
 		Submissions: r.Counter("muu_submissions_total",
 			"EmailSubmission terminal outcomes by result (sent, failed, canceled)."),
@@ -365,6 +377,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Delegated sessions that are currently live."),
 		WrongHostRefusals: r.Counter("muu_auth_wrong_host_total",
 			"Authenticated requests refused because the mailbox signs in through another host, by reason (other_host, unbound, conflict)."),
+		SigninClassifications: r.Counter("muu_signin_classification_total",
+			"Kinds of secret presented at new sign-ins, by where and result (mailbox_password, app_password, app_password_scope, remembered, unverifiable)."),
 
 		SnoozesWoken: r.Counter("muu_snoozes_woken_total",
 			"Snoozed messages returned to their origin folder by the waker."),
@@ -460,6 +474,12 @@ func (m *Metrics) IncSSEEvents(kind string) {
 	m.SSEEvents.Inc(Labels{"kind": kind})
 }
 
+// IncEventSourceClosed counts one event stream the server ended. It satisfies
+// jmaphttp.SSECloseRecorder, pinned at compile time in cmd/muud.
+func (m *Metrics) IncEventSourceClosed(reason string) {
+	m.SSEClosed.Inc(Labels{"reason": reason})
+}
+
 // The submission results Submissions counts. They are constants rather than
 // bare strings because the three are a closed set — the outbox's terminal
 // states — and a typo'd label would silently create a fourth series that no
@@ -548,6 +568,12 @@ func (m *Metrics) SetDelegatedSessionsActive(n int64) {
 // the request recorder; cmd/muud pins the assertion at compile time.
 func (m *Metrics) IncWrongHost(reason string) {
 	m.WrongHostRefusals.Inc(Labels{"reason": reason})
+}
+
+// IncSigninClassification counts one classified sign-in. It satisfies
+// jmaphttp.SigninRecorder.
+func (m *Metrics) IncSigninClassification(where, result string) {
+	m.SigninClassifications.Inc(Labels{"where": where, "result": result})
 }
 
 // IncSievePush counts one managed-script push (E6). result: "ok"/"error".

@@ -44,6 +44,12 @@ export type ApiErrorKind =
    * naming where to go when the server knows it.
    */
   | "wrong-host"
+  /**
+   * The secret was CORRECT, but it is a Mailcow app password that does not
+   * carry mail, sending and filters. 403 with `code: "appPasswordScope"`. The
+   * remedy is the user's own: sign in with the mailbox password.
+   */
+  | "app-password-scope"
   /** Too many attempts; the lockout is active. 429, with Retry-After. */
   | "rate-limited"
   /** The server is reachable but broken, or the auth backend is down. 5xx. */
@@ -105,6 +111,9 @@ export class ApiError extends Error {
 
 /** The `code` the server puts on the wrong-host 403 (jmaphttp hostbinding.go). */
 export const WRONG_HOST_CODE = "wrongHost";
+
+/** The `code` on the 403 for an app password that is not enough (auth.go). */
+export const APP_PASSWORD_SCOPE_CODE = "appPasswordScope";
 
 /**
  * Reduces a server-supplied origin to `https://host[:port]`, or undefined.
@@ -212,12 +221,15 @@ export function parseRetryAfter(response: Response): number | undefined {
  */
 export async function apiErrorFromResponse(response: Response): Promise<ApiError> {
   const { detail, code, origin } = await readProblem(response);
-  // A 403 is `not-provisioned` unless the server said it is the host
-  // binding: same status, different remedy (go elsewhere vs. ask an admin).
+  // A 403 is `not-provisioned` unless the server named another cause: same
+  // status, different remedy (go elsewhere, or use another password, vs. ask
+  // an admin).
   const kind =
     response.status === 403 && code === WRONG_HOST_CODE
       ? "wrong-host"
-      : kindForStatus(response.status);
+      : response.status === 403 && code === APP_PASSWORD_SCOPE_CODE
+        ? "app-password-scope"
+        : kindForStatus(response.status);
   const retryAfterSeconds = parseRetryAfter(response);
   return new ApiError(kind, detail ?? `HTTP ${response.status}`, {
     status: response.status,

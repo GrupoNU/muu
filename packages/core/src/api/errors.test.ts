@@ -165,6 +165,7 @@ describe("messageForError", () => {
     "invalid-credentials",
     "not-provisioned",
     "wrong-host",
+    "app-password-scope",
     "rate-limited",
     "server-error",
     "network",

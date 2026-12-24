@@ -73,6 +73,9 @@ it. Your Mailcow is never modified.
   collapsible navigation rail, list and reading pane with a draggable divider,
   a floating composer card, quick settings panel, and a full settings page with
   search.
+- On a phone, the menu button opens the folders and labels as a drawer over the
+  list, with Settings at its foot, and Compose floats at the bottom right. Back, Escape, a tap outside or
+  choosing a folder closes the drawer.
 - Conversation view (can be turned off), with older messages collapsed, quoted
   text trimmed, and inline reply and forward at the foot of the conversation.
 - Triage: archive, delete to Trash, star, read/unread, move, labels, report
@@ -145,6 +148,30 @@ it. Your Mailcow is never modified.
   logins, so Muu never gets its own address banned by Mailcow's fail2ban;
   real client IPs behind a trusted proxy (`MUU_TRUSTED_PROXIES`); offline mail
   wiped from the browser on sign-out.
+- **Open push streams end with their session.** Suspending or deleting an
+  account closes every event stream it has open, and signing a delegated
+  session out (or its issuer revoking it) closes that session's streams and no
+  others; before, a stream already open kept receiving change notifications
+  until its tab closed. `muuctl account disable`, which runs in another
+  process, or a delegated session expiring, reaches an open stream within a
+  minute. Counted in
+  `muu_eventsource_closed_total{reason}`.
+- **An app password no longer gets more in the webmail than it carries.** Muu
+  moves mail with its own credential, so an app password that could only read
+  mail could, in the webmail, also send it and create forwarding rules. With a
+  Mailcow API key configured, Muu now recognizes an app password at sign-in:
+  one without IMAP, SMTP and Sieve is refused with a message asking for
+  another password (403, `code: "appPasswordScope"`). An open session keeps its
+  unsent mail on the device for its owner: cached mail for 24 hours, the Outbox
+  for 7 days, and "Not me" on the sign-in form erases both at once. One with the three works for mail but does not administer the
+  brand. Signing in with the mailbox password is unchanged, unless it has the
+  same text as an app password. Without an API key everything is as before.
+  The startup log says whether the check works. New: `MUU_SIGNIN_SEEN_TTL`,
+  `muuctl signin forget`, `muu_signin_classification_total{where,result}`, the
+  audit action `signin.app_password_refused`, migration 0017.
+- **One address cannot use up everyone's sign-in attempts.** With
+  `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
+  logins Muu allows itself every ten minutes, and then waits alone.
 
 #### Accounts API and delegated sign-in (experimental)
 

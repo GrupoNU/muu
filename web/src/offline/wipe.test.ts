@@ -10,6 +10,7 @@ import { DEFAULT_CACHE_DEPTH, saveCacheDepth } from "./cache";
 import { DB_NAME, openDatabase, request, STORE_BODIES, withTransaction } from "./idb";
 import {
   ACCOUNT_LOCAL_KEYS,
+  KEPT_FOR_KEY,
   purgeServiceWorkerCaches,
   wipeAccountData,
   type CacheStorageLike,
@@ -106,7 +107,19 @@ describe("wipeAccountData", () => {
     };
     await expect(
       wipeAccountData({ indexedDB: undefined, caches: undefined, localStorage: throwing }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(true); // no IndexedDB: nothing was stored
+  });
+
+  it("forgets whose data was kept only once the browser confirms the erasure", async () => {
+    const factory = new FakeIndexedDB();
+    const storage = recordingStorage();
+    storage.setItem(KEPT_FOR_KEY, "x");
+    const targets = { indexedDB: factory as unknown as IDBFactory, localStorage: storage };
+    factory.failNextTransaction = true;
+    expect(await wipeAccountData(targets)).toBe(false);
+    expect(storage.getItem(KEPT_FOR_KEY)).toBe("x");
+    expect(await wipeAccountData(targets)).toBe(true);
+    expect(storage.getItem(KEPT_FOR_KEY)).toBeNull();
   });
 });
 

@@ -7,6 +7,7 @@ import { useTranslation } from "../../i18n/I18nProvider";
 import { BrandPanel } from "./BrandPanel";
 import { PasswordField } from "./PasswordField";
 import { ErrorNotice } from "./ErrorNotice";
+import { KeptDataNotice } from "./KeptDataNotice";
 import { BrandMark } from "../../components/BrandMark";
 import { LegalFooter } from "../../components/LegalFooter";
 import styles from "./LoginScreen.module.css";
@@ -238,6 +239,8 @@ export function LoginScreen(): React.JSX.Element {
               {submitting ? t("login.submitting") : t("login.submit")}
             </button>
           </form>
+
+          <KeptDataNotice />
 
           {branding.supportUrl !== "" && (
             <p className={styles.help}>

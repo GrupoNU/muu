@@ -55,6 +55,7 @@ type credentialCache struct {
 
 type cacheEntry struct {
 	mac     []byte
+	grant   grant
 	expires time.Time
 }
 
@@ -62,6 +63,9 @@ type cacheEntry struct {
 // few concurrently-valid credentials (typically one app password); the bound
 // exists so a client sending a rotating password can never grow memory.
 const maxCachedCredentialsPerUser = 4
+
+// refusedCacheTTL is how long a refused app password is remembered as refused.
+const refusedCacheTTL = time.Minute
 
 func newCredentialCache(ttl time.Duration, now func() time.Time) (*credentialCache, error) {
 	key := make([]byte, 32)
@@ -96,9 +100,9 @@ func (c *credentialCache) macHex(user, pass string) string {
 	return hex.EncodeToString(c.credentialMAC(user, pass))
 }
 
-// check reports whether the credential pair has a fresh positive entry,
-// pruning the user's expired entries on the way.
-func (c *credentialCache) check(user, pass string) bool {
+// check returns what a fresh entry for the credential pair grants, if there is
+// one, pruning the user's expired entries on the way.
+func (c *credentialCache) check(user, pass string) (grant, bool) {
 	mac := c.credentialMAC(user, pass)
 
 	c.mu.Lock()
@@ -106,18 +110,18 @@ func (c *credentialCache) check(user, pass string) bool {
 
 	bucket := c.entries[user]
 	if len(bucket) == 0 {
-		return false
+		return grantRefused, false
 	}
 	nowT := c.now()
 	kept := bucket[:0]
-	found := false
+	found, granted := false, grantRefused
 	for _, e := range bucket {
 		if nowT.After(e.expires) {
 			continue
 		}
 		kept = append(kept, e)
 		if hmac.Equal(e.mac, mac) {
-			found = true
+			found, granted = true, e.grant
 		}
 	}
 	if len(kept) == 0 {
@@ -125,21 +129,29 @@ func (c *credentialCache) check(user, pass string) bool {
 	} else {
 		c.entries[user] = kept
 	}
-	return found
+	return granted, found
 }
 
-// put records a positive validation.
-func (c *credentialCache) put(user, pass string) {
+// put records a positive validation and what it grants.
+//
+// A refused app password is recorded too — its LOGIN did succeed — so that a
+// client repeating it costs one LOGIN and one classification a minute instead
+// of one per request. Only a minute, because the person may be fixing it.
+func (c *credentialCache) put(user, pass string, g grant) {
+	ttl := c.ttl
+	if g == grantRefused {
+		ttl = min(ttl, refusedCacheTTL)
+	}
 	mac := c.credentialMAC(user, pass)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	bucket := c.entries[user]
-	expires := c.now().Add(c.ttl)
+	expires := c.now().Add(ttl)
 	for i, e := range bucket {
 		if hmac.Equal(e.mac, mac) {
-			bucket[i].expires = expires
+			bucket[i].grant, bucket[i].expires = g, expires
 			return
 		}
 	}
@@ -151,11 +163,11 @@ func (c *credentialCache) put(user, pass string) {
 				oldest = i
 			}
 		}
-		bucket[oldest] = cacheEntry{mac: mac, expires: expires}
+		bucket[oldest] = cacheEntry{mac: mac, grant: g, expires: expires}
 		c.entries[user] = bucket
 		return
 	}
-	c.entries[user] = append(bucket, cacheEntry{mac: mac, expires: expires})
+	c.entries[user] = append(bucket, cacheEntry{mac: mac, grant: g, expires: expires})
 }
 
 // invalidateUser drops every cached credential of one user — the hook J-A1

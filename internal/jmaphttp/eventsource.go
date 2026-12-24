@@ -209,6 +209,15 @@ func (s *Server) handleEventSource(w http.ResponseWriter, r *http.Request) {
 	events, cancel := s.notifier.StateEvents(id.Account.ID)
 	defer cancel()
 
+	// Registered BEFORE the credential is checked once more, and before a
+	// byte is written: a revocation racing this request either finds the
+	// stream or is found by the check (streams.go).
+	stream := s.streams.open(id)
+	defer s.streams.forget(stream)
+	if !s.streamStillAllowed(w, r, id) {
+		return
+	}
+
 	// §7.3 requires the text/event-stream media type. The rest of these
 	// headers are what keeps a stream alive across the real deployment's
 	// fronting Caddy and any intermediary: no caching of a stream that is
@@ -234,12 +243,12 @@ func (s *Server) handleEventSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.streamEvents(r, w, flusher, id, opts, events)
+	s.streamEvents(r, w, flusher, id, opts, events, stream)
 }
 
 // streamEvents is the endpoint's loop: an immediate state event, then one per
-// notification, with pings in between, until the client leaves or the server
-// shuts down.
+// notification, with pings in between, until the client leaves, the session or
+// account behind it ends, or the server shuts down.
 func (s *Server) streamEvents(
 	r *http.Request,
 	w http.ResponseWriter,
@@ -247,6 +256,7 @@ func (s *Server) streamEvents(
 	id *Identity,
 	opts eventSourceOptions,
 	events <-chan Notification,
+	stream *openStream,
 ) {
 	ctx := r.Context()
 
@@ -307,8 +317,24 @@ func (s *Server) streamEvents(
 		pingTimer.Reset(opts.pingInterval)
 	}
 
+	recheck := time.NewTicker(streamRecheckInterval)
+	defer recheck.Stop()
+
 	for {
 		select {
+		case <-stream.closed:
+			// The session was revoked or the account is no longer served.
+			// Ending the response is the whole message: the client
+			// reconnects, and the reconnect is what gets the refusal.
+			s.recordStreamClosed(stream.reason)
+			return
+
+		case <-recheck.C:
+			if reason := s.streamOver(ctx, stream); reason != "" {
+				s.recordStreamClosed(reason)
+				return
+			}
+
 		case <-ctx.Done():
 			// The client went away (or the server is shutting down and
 			// Shutdown canceled the request context). Nothing to write.
@@ -321,6 +347,11 @@ func (s *Server) streamEvents(
 				// so the client sees a finished stream and reconnects per the
 				// EventSource spec, rather than a truncated one.
 				return
+			}
+			if stream.isClosed() {
+				// Both were ready and select chose this one: a revoked session
+				// learns of no further change.
+				continue
 			}
 			sent, err := s.writeStateEvent(ctx, w, flusher, id, opts)
 			if err != nil {
@@ -355,6 +386,13 @@ func (s *Server) streamEvents(
 			}
 			resetPing()
 		}
+	}
+}
+
+// recordStreamClosed counts a stream the server ended.
+func (s *Server) recordStreamClosed(reason string) {
+	if rec, ok := s.metrics.(SSECloseRecorder); ok {
+		rec.IncEventSourceClosed(reason)
 	}
 }
 
