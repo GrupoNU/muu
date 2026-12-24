@@ -57,7 +57,8 @@ footer{padding:1rem 1.5rem 1.5rem;color:var(--muted);font-size:.8125rem;text-ali
  *
  * Nothing tells a page that the keyboard is open, so on a touch screen focus
  * inside the page stands for it. The header becomes one line and the greeting
- * goes, which leaves "Entrar" in view.
+ * goes, which leaves "Entrar" in view. What tells the person to leave if they
+ * did not start this stays: this is where they are about to type.
  *
  * Coming back waits, all of it: a tap takes the focus from the field before it
  * lands, and a page that grew at that instant would move what was tapped from
@@ -73,8 +74,10 @@ body:has(main :focus) .hero .logo:not(.wide){padding:.375rem}
 body:has(main :focus) .hero .logo.wide img{max-height:2.25rem}
 body:has(main :focus) .name{font-size:1.0625rem}
 body:has(main :focus) .greeting{max-height:0;margin:0}
-body:has(main :focus) .not-you{font-size:0}
-body:has(main :focus) main{padding-top:1rem}
+body:has(main :focus) main{padding-top:.75rem}
+body:has(main :focus) .where{margin-bottom:.75rem;font-size:.9375rem;line-height:1.4}
+body:has(main :focus) .field{margin-bottom:.5rem;padding-block:.375rem}
+body:has(main :focus) .problem{margin-bottom:.75rem}
 body:has(main :focus) button{margin-top:.75rem}
 }
 

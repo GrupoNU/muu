@@ -22,7 +22,7 @@
 <main{{if .Code}} data-code="{{.Code}}"{{end}}>
 {{- if .Form}}
 <h1 class="greeting">{{.Text.Greeting}}</h1>
-<p class="where">{{.Text.Before}}<strong><bdi>{{.Device}}</bdi></strong>{{.Text.Middle}}<bdi>{{.App}}</bdi>{{.Text.After}} <span class="not-you">{{.Text.NotYou}}</span></p>
+<p class="where">{{.Text.Before}}<strong><bdi>{{.Device}}</bdi></strong>{{.Text.Middle}}<bdi>{{.App}}</bdi>{{.Text.After}} {{.Text.NotYou}}</p>
 <form method="post" action="/oauth/authorize">
 <input type="hidden" name="txn" value="{{.Txn}}">
 <div class="field">
