@@ -1548,13 +1548,17 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. If
-  0018 is the newest migration applied (the query below answers `18`), it can
-  be undone in place, keeping everything written since. No `muuctl` command is
-  involved. With the **new** release's files still checked out:
+  the query below answers `19`, 0019 goes before it: it only adds the tables of
+  phone notifications, which nothing older knows. Both can be undone in place,
+  keeping everything written since, except the notification subscriptions of
+  phones. No `muuctl` command is involved. With the **new** release's files still
+  checked out (if the query answers `18`, leave the first two lines out):
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0019_push.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 19;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 18;'
   } | docker compose exec -T postgres sh -c \
       'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 -f -'

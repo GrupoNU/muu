@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.5. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.6. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -746,10 +746,10 @@ Una migración, **`0019_push.sql`** (`0017` y `0018` son de M1: la memoria de in
 | Tabla | Columnas principales |
 |---|---|
 | `push_vapid_keys` | `id`, `public_key`, `private_key_sealed`, `active`, `created_at`. Como máximo una activa (índice único parcial). |
-| `push_subscriptions` | `id`, `session_id` (FK a `sessions.id`, `ON DELETE CASCADE`), `device_client_id`, `service` (nombre de la entrada de la allow-list), `secret_sealed` (url + `p256dh` + `auth` + secreto del `Topic`, sellados con AAD = id), `vapid_key_id`, `state` (`pending`, `active`, `suspended`, `closing`), `closing_at`, `verification_hash`, `verify_attempts`, `expires_at` (el del cliente, o NULL), `email_push` y `email_count` y `notices` (jsonb), `seq`, `last_count` (jsonb), `count_dirty_at`, `last_silent_at`, `rejected_streak`, `failing_since`, `next_visible_at`, `next_silent_at`, `lease_until`, `last_success_at`, `created_at`. |
+| `push_subscriptions` | `id`, `session_id` (FK a `sessions.id`, `ON DELETE CASCADE`), `device_client_id`, `address` (la casilla copiada, C-12), `service` (nombre de la entrada de la allow-list), `secret_sealed` (url + `p256dh` + `auth` + secreto del `Topic`, sellados con AAD = id), `vapid_key_id`, `state` (`pending`, `active`, `suspended`, `closing`), `closing_at`, `verification_hash`, `verify_attempts`, `expires_at` (el del cliente, o NULL), `email_push` y `email_count` y `notices` (jsonb), `seq`, `last_count` (jsonb), `count_dirty_at`, `last_silent_at`, `rejected_streak`, `failing_since`, `next_visible_at`, `next_silent_at`, `lease_until`, `visible_budget_at` (el cubo de fichas de §9.3 en un solo instante), `failure_streak`, `not_found_at`, `last_success_at`, `created_at`. |
 | `push_subscription_accounts` | `subscription_id`, `account_id` (FK a `accounts`, `ON DELETE CASCADE`). Índice por cuenta. |
 | `push_candidates` | `id`, `account_id`, `kind` (`delivery`, `notice`), `notice_kind`, `notice_data` (jsonb), `message_id`, `mailbox_id`, `batch_size`, `except_session_id`, `state` (`held`, `ready`), `created_at`. **Sin claves foráneas** (P-21). |
-| `push_pending` | `id`, `subscription_id` (FK, cascade), `account_id`, `kind`, `notice_kind`, `notice_data`, `message_id`, `raw_sha256`, `internal_date`, `created_at`. Único por (suscripción, `raw_sha256`) para entregas. |
+| `push_pending` | `id`, `subscription_id` (FK, cascade), `account_id` (NULL solo en el aviso final de C-6), `kind`, `notice_kind`, `notice_data`, `message_id`, `raw_sha256`, `internal_date`, `batch_size`, `attempts`, `seq` (el `muu:seq` con el que salió, mientras no se sabe si llegó), `created_at`. Único por (suscripción, `raw_sha256`) para entregas. |
 | `push_alerted` | `subscription_id` (FK, cascade), `account_id`, `message_id`, `raw_sha256`, `alerted_at`. Se borra al dejar de estar vigente o a los 7 días. |
 
 - Tablas nuevas, vacías: la migración es inmediata también sobre un store poblado.
@@ -762,7 +762,7 @@ Una migración, **`0019_push.sql`** (`0017` y `0018` son de M1: la memoria de in
 
 | Variable | Por defecto | Significado |
 |---|---|---|
-| `MUU_PUSH_ENABLED` | ver D-P1 | Activa las capabilities, los métodos y los trabajadores. |
+| `MUU_PUSH_ENABLED` | ver D-P1; **`0` hasta que exista el ingreso de dispositivos y el release nombre el relay** | Activa las capabilities, los métodos y los trabajadores. |
 | `MUU_PUSH_ALLOW` | `@relay` | Allow-list (§9.1). |
 | `MUU_PUSH_CONTENT` | `summary` | `summary` (remitente y asunto) o `none` (§6.8). |
 | `MUU_PUSH_FRESH_WINDOW` | `10m` | S-10. |
@@ -1189,3 +1189,18 @@ Vale el código. Ninguna se corrige aquí.
 | No había límite de entregas por dirección | 10 por segundo, con un código que no frena la instalación; un tope global si las direcciones no se ven | §10.6 |
 | Inventario de todo lo que el relay recuerda y qué hace lleno | Nuevo; las revocaciones ganan un tope | §10.6 |
 | Correcciones | El techo de relleno es 765 por hora; los 16 lugares se ocupan con solo registrarse | §4, §10.3 |
+
+### De la v2.5 a la v2.6 (lo que mostró construir los slices 4, 5a y 6a)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| Columnas que faltaban para no volver a tocar el esquema | `address`, `visible_budget_at`, `failure_streak`, `not_found_at`; `batch_size`, `attempts` y `seq` en la cola | §13 |
+| Un reintento sin respuesta previa | El número del aviso se escribe antes de mandar, y se repite **con los mismos correos**: si se le sumara uno nuevo, el teléfono que ya recibió ese número lo descartaría y el correo se perdería. Una respuesta 4xx libera el número | §6.4, §8.4 |
+| 404 en el slice 6a | El criterio "404 destruye" choca con §8.3, y destruir no se deshace: vale §8.3 desde ya (dos veces, con una hora en el medio, y nunca si les pasa a muchas del mismo servicio) | §8.3, §18 |
+| `deviceClientId` "único por sesión" | Quiere decir que solo significa algo dentro de su sesión. Exigirlo único impediría renovar (§6.9, punto 6): la suscripción nueva y la vieja son del mismo dispositivo | §5.2 |
+| El candidato no puede esperar | Además del savepoint, tope de 100 ms por un bloqueo y de 1 s por sentencia: una tabla de push trabada tampoco demora el correo | §8.1 |
+| Presupuesto de avisos (S-15) y tope de antigüedad (S-11) | Adelantados del slice 5b: sin ellos, una importación o una caída larga serían una tormenta | §7.2, §9.3 |
+| Lo que se anuncia es lo que se manda | `noticeKinds` se anuncia vacío hasta el slice 9 y `emailCount` va en `null` hasta el slice 8. Se aceptan y se guardan los dos | §5.1, §6.4 |
+| `verificationCode` en `/get` | Siempre `null`: solo se guarda su hash. `muu:state` dice si fue correcto | §5.2 |
+| El lado de `muud` del consumidor del broker (P-17) | En estos slices no hace falta ninguno: el registro de candidatos despierta al emisor. Entra con el contador, en el slice 8 | §3 |
+| La clave maestra | `muuctl key rotate` ya reescribe lo sellado por push | §5.4, C-11 |
