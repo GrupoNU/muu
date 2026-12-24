@@ -90,7 +90,7 @@ func buildPush(ctx context.Context, cfg config.Config, allow push.Allowlist, key
 		Store: st, Keyring: keyring, Sessions: store.SessionDirectory{Store: st}, EmailState: states.EmailState,
 		Allow: allow, Content: cfg.Push.Content, AlertTTL: cfg.Push.AlertTTL, CatchUpMaxAge: cfg.Push.CatchUpMaxAge,
 		FreshWindow: cfg.Push.FreshWindow, BulkThreshold: cfg.Push.BulkThreshold,
-		SendTimeout: cfg.Push.SendTimeout, Workers: cfg.Push.Workers, MaxPerAccount: 2 * deviceSessionsPerAccount,
+		SendTimeout: cfg.Push.SendTimeout, DeadAfter: cfg.Push.DeadAfter, Workers: cfg.Push.Workers, MaxPerAccount: 2 * deviceSessionsPerAccount,
 		Logger: logger,
 	}
 	if m != nil {

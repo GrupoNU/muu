@@ -341,7 +341,7 @@ func TestPushQueue(t *testing.T) {
 	if _, err := f.s.ClaimPush(ctx, f.now.Add(lease-time.Second), lease); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("claimed twice: %v", err)
 	}
-	queued, err := f.s.QueuedPushes(ctx, sub.ID, 10)
+	queued, err := f.s.QueuedPushes(ctx, sub.ID, 10, f.now)
 	if err != nil || len(queued) != 2 || queued[0].Message.Subject != "b" || queued[0].Message.MailboxRole != store.RoleInbox ||
 		queued[0].Message.Gone || !queued[0].Message.AccountLive || queued[0].Message.ThreadID != queued[0].Message.ID {
 		t.Fatalf("queued = %+v, %v", queued, err)
@@ -358,7 +358,7 @@ func TestPushQueue(t *testing.T) {
 		t.Errorf("an old claim reserved a notification: %v", err)
 	}
 	later := f.now.Add(5 * time.Second)
-	if err := f.s.FailPush(ctx, &claim, seq, store.PushFailure{Until: later}, f.now); err != nil {
+	if err := f.s.FailPush(ctx, &claim, seq, store.PushFailure{VisibleUntil: later}, f.now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.ClaimPush(ctx, later.Add(-time.Millisecond), lease); !errors.Is(err, store.ErrNotFound) {
@@ -368,14 +368,14 @@ func TestPushQueue(t *testing.T) {
 	if err != nil || claim.FailureStreak != 1 {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}
-	queued, _ = f.s.QueuedPushes(ctx, sub.ID, 10)
+	queued, _ = f.s.QueuedPushes(ctx, sub.ID, 10, f.now)
 	if queued[0].Seq != 1 || queued[1].Seq != 1 {
 		t.Fatalf("the unanswered notification lost its number: %+v", queued)
 	}
 	if seq, err = f.s.ReservePush(ctx, &claim, ids, 1, later, lease); err != nil || seq != 1 {
 		t.Fatalf("repeated as %d, %v", seq, err)
 	}
-	if err := f.s.FailPush(ctx, &claim, 1, store.PushFailure{Refused: true, Until: later}, later); err != nil {
+	if err := f.s.FailPush(ctx, &claim, 1, store.PushFailure{FreeNumber: true, VisibleUntil: later}, later); err != nil {
 		t.Fatal(err)
 	}
 	claim, err = f.s.ClaimPush(ctx, later, lease)
@@ -410,7 +410,7 @@ func TestPushQueue(t *testing.T) {
 		if errors.Is(err, store.ErrNotFound) {
 			break
 		}
-		queued, _ = f.s.QueuedPushes(ctx, sub.ID, 10)
+		queued, _ = f.s.QueuedPushes(ctx, sub.ID, 10, f.now)
 		if _, err := f.s.ReservePush(ctx, &claim, []int64{queued[0].ID}, 0, at, lease); err != nil {
 			t.Fatal(err)
 		}
@@ -512,7 +512,7 @@ func TestAcceptPushDoesNotDeadlockWithADeletion(t *testing.T) {
 	sub := f.active(f.session())
 	f.ready(f.deliver(f.inbox, "a"))
 	f.evaluate()
-	queued, err := f.s.QueuedPushes(ctx, sub.ID, 1)
+	queued, err := f.s.QueuedPushes(ctx, sub.ID, 1, f.now)
 	if err != nil || len(queued) != 1 {
 		t.Fatalf("queued = %v, %v", queued, err)
 	}

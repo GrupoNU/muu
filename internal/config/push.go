@@ -33,6 +33,9 @@ type PushConfig struct {
 	BulkThreshold int
 	// SendTimeout bounds one request (MUU_PUSH_SEND_TIMEOUT).
 	SendTimeout time.Duration
+	// DeadAfter is how long a subscription may fail without a pause before it is
+	// destroyed (MUU_PUSH_DEAD_AFTER).
+	DeadAfter time.Duration
 	// Workers is how many requests may be on their way at once
 	// (MUU_PUSH_WORKERS).
 	Workers int
@@ -66,6 +69,7 @@ func loadPush() (PushConfig, error) {
 		{"MUU_PUSH_CATCHUP_MAX_AGE", &p.CatchUpMaxAge, 24 * time.Hour, time.Minute, 7 * 24 * time.Hour},
 		{"MUU_PUSH_FRESH_WINDOW", &p.FreshWindow, 10 * time.Minute, time.Minute, 24 * time.Hour},
 		{"MUU_PUSH_SEND_TIMEOUT", &p.SendTimeout, 10 * time.Second, time.Second, time.Minute},
+		{"MUU_PUSH_DEAD_AFTER", &p.DeadAfter, 30 * 24 * time.Hour, 24 * time.Hour, 365 * 24 * time.Hour},
 	} {
 		v, err := envDuration(f.key)
 		if err != nil {
@@ -102,6 +106,6 @@ func (p PushConfig) String() string {
 	if !p.Enabled {
 		return ""
 	}
-	return fmt.Sprintf(" push_enabled=true push_allow=%s push_content=%s push_alert_ttl=%s push_catchup_max_age=%s push_fresh_window=%s push_bulk_threshold=%d push_send_timeout=%s push_workers=%d",
-		p.Allow, p.Content, p.AlertTTL, p.CatchUpMaxAge, p.FreshWindow, p.BulkThreshold, p.SendTimeout, p.Workers)
+	return fmt.Sprintf(" push_enabled=true push_allow=%s push_content=%s push_alert_ttl=%s push_catchup_max_age=%s push_fresh_window=%s push_bulk_threshold=%d push_send_timeout=%s push_dead_after=%s push_workers=%d",
+		p.Allow, p.Content, p.AlertTTL, p.CatchUpMaxAge, p.FreshWindow, p.BulkThreshold, p.SendTimeout, p.DeadAfter, p.Workers)
 }

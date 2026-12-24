@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/netguard"
@@ -74,16 +76,70 @@ type answer struct {
 	// failure is a fixed word for the log. Errors of net and net/http name the
 	// host and, in net/http's case, quote the whole URL.
 	failure string
+	// sent is whether the request reached the service, all or in part. If not,
+	// it was certainly not taken.
+	sent bool
 }
+
+// The codes of our relay that change what is done (L2-push §10.2), and the
+// failures that say nothing about the service.
+const (
+	codeKeyMismatch    = "relay.key_mismatch"
+	codeRateLimitedKey = "relay.rate_limited_key"
+
+	failureEncrypt    = "encrypt"
+	failureRequest    = "request"
+	failureNotAllowed = "not_allowed"
+)
 
 func (a answer) accepted() bool { return a.status >= 200 && a.status < 300 }
 
-// gone says the endpoint will never work again.
-func (a answer) gone() bool { return a.status == http.StatusGone }
+// refusesUs says that the service does not accept this installation's
+// signature. A key that is only wrong for one endpoint is not that.
+func (a answer) refusesUs() bool {
+	return a.status == http.StatusUnauthorized || a.status == http.StatusForbidden && a.code != codeKeyMismatch
+}
 
-// refused says the service looked at the notification and did not take it. With
-// no answer, or an error of the service's own, that is not known.
-func (a answer) refused() bool { return a.status >= 300 && a.status < 500 }
+// rejects says the fault is in the notification: any refusal without a meaning
+// of its own, and what could not even be sent.
+func (a answer) rejects() bool {
+	switch a.status {
+	case 0:
+		return a.failure == failureEncrypt || a.failure == failureRequest
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusTooManyRequests:
+		return false
+	}
+	return !a.accepted() && a.status < 500
+}
+
+// verdict is what the answer says about the origin (§8.3).
+func (a answer) verdict() verdict {
+	switch {
+	case a.accepted():
+		return originWorks
+	case a.status == http.StatusTooManyRequests && a.code == codeRateLimitedKey:
+		return originFull
+	case a.refusesUs():
+		return originFails
+	case a.status == http.StatusServiceUnavailable && a.retryAfter > 0:
+		// The phone's platform is down, not the service: an outage of Apple's
+		// must not pause the Androids.
+		return aboutOthers
+	case a.status >= 500:
+		return originFails
+	case a.status == 0 && a.failure != "" && a.failure != failureNotAllowed && !a.rejects():
+		return originFails
+	}
+	return aboutOthers
+}
+
+// waitOr is the wait the service asked for, or else.
+func (a answer) waitOr(otherwise time.Duration) time.Duration {
+	if a.retryAfter > 0 {
+		return a.retryAfter
+	}
+	return otherwise
+}
 
 // word describes the answer for a log.
 func (a answer) word() string {
@@ -94,13 +150,18 @@ func (a answer) word() string {
 }
 
 func (s *Service) post(req *http.Request) answer {
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		WroteHeaderField: func(string, []string) { sent.Store(true) },
+		WroteHeaders:     func() { sent.Store(true) },
+	}))
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return answer{failure: failureWord(err)}
+		return answer{failure: failureWord(err), sent: sent.Load()}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
-	a := answer{status: resp.StatusCode, retryAfter: retryAfter(resp.Header, s.opts.Now())}
+	a := answer{status: resp.StatusCode, sent: true, retryAfter: retryAfter(resp.Header, s.opts.Now())}
 	if !a.accepted() {
 		var problem struct {
 			Code string `json:"code"`
@@ -120,7 +181,7 @@ func failureWord(err error) string {
 	)
 	switch {
 	case errors.Is(err, errNotAllowed):
-		return "not_allowed"
+		return failureNotAllowed
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
 		return "timeout"
 	case errors.As(err, &dns):

@@ -271,8 +271,9 @@ func TestAnswers(t *testing.T) {
 		{429, map[string]string{"Retry-After": "120"}, 120 * time.Second},
 		{429, map[string]string{"Retry-After": "999999"}, time.Hour},
 		{403, nil, 72 * time.Second},
-		{302, map[string]string{"Location": r.endpoint("elsewhere")}, 6 * time.Minute},
-		{400, nil, 18 * time.Minute},
+		{302, map[string]string{"Location": r.endpoint("elsewhere")}, 6 * time.Second},
+		{500, nil, 6 * time.Minute},
+		{400, nil, 6 * time.Second},
 	} {
 		what := fmt.Sprint(c.status, c.header)
 		r.clock.advance(24 * time.Hour) // the creations of an hour are limited
@@ -281,10 +282,14 @@ func TestAnswers(t *testing.T) {
 		p.subscribed(r.endpoint(fmt.Sprint(c.status)))
 		r.push.answer(func(received) (int, map[string]string, string) { return c.status, c.header, `{"code":"relay.x"}` })
 		r.exec(`UPDATE push_subscriptions SET failure_streak = $1`,
-			map[time.Duration]int{72 * time.Second: 2, 6 * time.Minute: 3, 18 * time.Minute: 4}[c.wait])
+			map[time.Duration]int{72 * time.Second: 2, 6 * time.Minute: 3}[c.wait])
 		r.deliver(r.inbox, what)
-		if got := r.round(); len(got) != 1 {
-			t.Errorf("%s: %d requests, want 1 and no redirect followed", what, len(got))
+		want := 1
+		if c.status == 403 {
+			want = 2 // once more with a new token
+		}
+		if got := r.round(); len(got) != want {
+			t.Errorf("%s: %d requests, want %d and no redirect followed", what, len(got), want)
 		}
 		if got := r.round(); len(got) != 0 {
 			t.Errorf("%s: tried again at once", what)

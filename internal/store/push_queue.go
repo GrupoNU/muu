@@ -235,12 +235,12 @@ func (s *Store) ClaimPush(ctx context.Context, now time.Time, lease time.Duratio
 		UPDATE push_subscriptions s SET lease_until = $2
 		 WHERE s.id = (
 		       SELECT id FROM push_subscriptions c
-		        WHERE state = 'active'
+		        WHERE state IN ('active', 'suspended')
 		          AND (expires_at IS NULL OR expires_at > $1)
 		          AND (lease_until IS NULL OR lease_until <= $1)
 		          AND (next_visible_at IS NULL OR next_visible_at <= $1)
 		          AND `+budgetLeft+`
-		          AND EXISTS (SELECT 1 FROM push_pending WHERE subscription_id = c.id)
+		          AND EXISTS (SELECT 1 FROM push_pending WHERE subscription_id = c.id AND (not_before IS NULL OR not_before <= $1))
 		        ORDER BY next_visible_at NULLS FIRST, id
 		        LIMIT 1 FOR UPDATE SKIP LOCKED)
 		RETURNING `+pushSubscriptionColumns, now, now.Add(lease)))
@@ -269,24 +269,28 @@ type QueuedPush struct {
 	ID int64
 	// Seq is the number it was last sent under, or 0.
 	Seq int64
+	// Attempts is how many times it was refused, and NotBefore until when it
+	// waited for that: what was refused together has the same.
+	Attempts  int
+	NotBefore time.Time
 	// BatchSize is how many messages came in the same pass to the same folder.
 	BatchSize int
 	CreatedAt time.Time
 	Message   PushMessage
 }
 
-// QueuedPushes lists what a subscription has yet to be told, newest mail first.
-func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit int) ([]QueuedPush, error) {
+// QueuedPushes lists what a subscription can be told now, newest mail first.
+func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit int, now time.Time) ([]QueuedPush, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT q.id, COALESCE(q.seq, 0), q.batch_size, q.created_at, `+pushMessageColumns+`
+		SELECT q.id, COALESCE(q.seq, 0), q.attempts, COALESCE(q.not_before, to_timestamp(0)), q.batch_size, q.created_at, `+pushMessageColumns+`
 		  FROM push_pending q `+pushMessageJoins+`
-		 WHERE q.subscription_id = $1 AND q.kind = 'delivery'
-		 ORDER BY q.seq NULLS LAST, q.internal_date DESC, q.id DESC LIMIT $2`, subscriptionID, limit)
+		 WHERE q.subscription_id = $1 AND q.kind = 'delivery' AND (q.not_before IS NULL OR q.not_before <= $3)
+		 ORDER BY q.seq NULLS LAST, q.internal_date DESC, q.id DESC LIMIT $2`, subscriptionID, limit, now)
 	if err != nil {
 		return nil, fmt.Errorf("listing queued notifications: %w", err)
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (q QueuedPush, err error) {
-		err = row.Scan(append([]any{&q.ID, &q.Seq, &q.BatchSize, &q.CreatedAt}, q.Message.targets()...)...)
+		err = row.Scan(append([]any{&q.ID, &q.Seq, &q.Attempts, &q.NotBefore, &q.BatchSize, &q.CreatedAt}, q.Message.targets()...)...)
 		return q, err
 	})
 	if err != nil {
@@ -317,7 +321,7 @@ func (s *Store) ReservePush(ctx context.Context, p *PushSubscription, ids []int6
 		if err := tx.QueryRow(ctx, `
 			UPDATE push_subscriptions SET seq = CASE WHEN $5::bigint = 0 THEN seq + 1 ELSE seq END, lease_until = $4,
 			       visible_budget_at = GREATEST(visible_budget_at, $1) + make_interval(secs => $6)
-			 WHERE id = $2 AND lease_until = $3 AND state = 'active' AND `+budgetLeft+`
+			 WHERE id = $2 AND lease_until = $3 AND state IN ('active', 'suspended') AND `+budgetLeft+`
 			RETURNING seq`, now, p.ID, p.LeaseUntil, until, repeat, pushInterval.Seconds()).Scan(&seq); err != nil {
 			return notFound(err, "push claim")
 		}
@@ -348,7 +352,7 @@ func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int6
 		var id int64
 		err := tx.QueryRow(ctx, `
 			UPDATE push_subscriptions SET last_success_at = $2, failure_streak = 0, failing_since = NULL,
-			       rejected_streak = 0, not_found_at = NULL, next_visible_at = NULL
+			       state = CASE WHEN state = 'suspended' THEN 'active' ELSE state END, rejected_streak = 0, not_found_at = NULL, next_visible_at = NULL
 			 WHERE id = $1 RETURNING id`, subscriptionID, now).Scan(&id)
 		if isNoRows(err) {
 			return nil
@@ -372,14 +376,30 @@ func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int6
 
 // PushFailure is what a delivery that did not succeed changes.
 type PushFailure struct {
-	// Refused means the service answered, so the notification is known not to
-	// have been taken and its number is free again.
-	Refused bool
+	// FreeNumber means the notification is known not to have been taken, so its
+	// number can be given to another.
+	FreeNumber bool
+	// Blameless means it says nothing about the subscription.
+	Blameless bool
 	// NotFound means the answer was that the endpoint does not exist.
 	NotFound bool
-	// Until is when to try again.
-	Until time.Time
+	// Rejected means the service refuses the notifications of a subscription
+	// that is already suspended for that.
+	Rejected bool
+	// VisibleUntil and SilentUntil hold each class back; zero leaves its clock
+	// alone.
+	VisibleUntil, SilentUntil time.Time
 }
+
+func orNull(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// freeNumber gives the number $2 back if it was the last one of subscription $1.
+const freeNumber = `UPDATE push_subscriptions SET seq = seq - 1 WHERE id = $1 AND seq = $2`
 
 // FailPush keeps the notification numbered seq queued and holds the
 // subscription back. It ends the claim.
@@ -387,23 +407,74 @@ func (s *Store) FailPush(ctx context.Context, p *PushSubscription, seq int64, f 
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			UPDATE push_subscriptions
-			   SET lease_until = NULL, next_visible_at = $3, failure_streak = failure_streak + 1,
-			       failing_since = COALESCE(failing_since, $4),
-			       not_found_at = CASE WHEN $5 THEN $4 ELSE not_found_at END,
-			       seq = CASE WHEN $6 AND seq = $7 THEN seq - 1 ELSE seq END
+			   SET lease_until = NULL, next_visible_at = COALESCE($3, next_visible_at), next_silent_at = COALESCE($4, next_silent_at),
+			       failure_streak = failure_streak + CASE WHEN $6 THEN 0 ELSE 1 END,
+			       failing_since = CASE WHEN $6 THEN failing_since ELSE COALESCE(failing_since, $5) END,
+			       not_found_at = CASE WHEN $7 THEN $5 ELSE not_found_at END,
+			       rejected_streak = rejected_streak + CASE WHEN $8 THEN 1 ELSE 0 END
 			 WHERE id = $1 AND lease_until = $2`,
-			p.ID, p.LeaseUntil, f.Until, now, f.NotFound, f.Refused, seq); err != nil {
+			p.ID, p.LeaseUntil, orNull(f.VisibleUntil), orNull(f.SilentUntil), now, f.Blameless, f.NotFound, f.Rejected); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
-			UPDATE push_pending SET attempts = attempts + 1, seq = CASE WHEN $3 THEN NULL ELSE seq END
-			 WHERE subscription_id = $1 AND seq = $2`, p.ID, seq, f.Refused)
+		if !f.FreeNumber {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, freeNumber, p.ID, seq); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE push_pending SET seq = NULL WHERE subscription_id = $1 AND seq = $2`, p.ID, seq)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("recording a failed notification: %w", err)
 	}
 	return nil
+}
+
+// RejectPush records that the service refused this one notification. Its rows
+// wait alone until retryAt, and the claim goes on with the others.
+func (s *Store) RejectPush(ctx context.Context, p *PushSubscription, ids []int64, seq int64, retryAt, now time.Time) error {
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE push_subscriptions SET failing_since = COALESCE(failing_since, $2) WHERE id = $1`, p.ID, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, freeNumber, p.ID, seq); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE push_pending SET attempts = attempts + 1, not_before = $2, seq = NULL WHERE id = ANY($1)`, ids, retryAt)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("recording a refused notification: %w", err)
+	}
+	return nil
+}
+
+// DiscardPush gives a refused notification up. With the limit-th in a row the
+// subscription is suspended until suspendedUntil, which it reports; the claim
+// ends with that and only with that.
+func (s *Store) DiscardPush(ctx context.Context, p *PushSubscription, ids []int64, seq int64, limit int, suspendedUntil time.Time) (suspended bool, err error) {
+	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			UPDATE push_subscriptions
+			   SET rejected_streak = rejected_streak + 1, seq = CASE WHEN seq = $3 THEN seq - 1 ELSE seq END,
+			       state = CASE WHEN rejected_streak + 1 >= $4 THEN 'suspended' ELSE state END,
+			       next_visible_at = CASE WHEN rejected_streak + 1 >= $4 THEN $5 ELSE next_visible_at END,
+			       lease_until = CASE WHEN rejected_streak + 1 >= $4 THEN NULL ELSE lease_until END
+			 WHERE id = $1 AND lease_until = $2 RETURNING state = 'suspended'`,
+			p.ID, p.LeaseUntil, seq, limit, suspendedUntil).Scan(&suspended)
+		if err != nil {
+			return notFound(err, "push claim")
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM push_pending WHERE id = ANY($1)`, ids)
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("discarding a notification: %w", err)
+	}
+	return suspended, nil
 }
 
 // PushServiceMissing reports whether so many of a service's endpoints are "not

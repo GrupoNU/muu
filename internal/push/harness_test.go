@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -137,8 +138,17 @@ type received struct {
 
 func newPushService(t *testing.T) *pushService {
 	t.Helper()
+	return newPushServiceAt(t, "127.0.0.1:0")
+}
+
+func newPushServiceAt(t *testing.T, address string) *pushService {
+	t.Helper()
 	p := &pushService{}
-	p.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		got := received{r.URL.Path, r.Header.Clone(), body}
 		p.mu.Lock()
@@ -155,6 +165,9 @@ func newPushService(t *testing.T) *pushService {
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, text)
 	}))
+	_ = p.Listener.Close()
+	p.Listener = ln
+	p.StartTLS()
 	t.Cleanup(p.Close)
 	return p
 }
@@ -234,7 +247,7 @@ func (r *rig) service(change ...func(*Options)) *Service {
 	opts := Options{
 		Store: r.st, Keyring: r.keyring, Sessions: r.directory, EmailState: adapter.EmailState,
 		Allow: allow, Content: ContentSummary, AlertTTL: 48 * time.Hour, CatchUpMaxAge: 24 * time.Hour, FreshWindow: 10 * time.Minute, BulkThreshold: 20,
-		SendTimeout: 5 * time.Second, Workers: 4, MaxPerAccount: 40,
+		SendTimeout: 5 * time.Second, DeadAfter: 720 * time.Hour, Workers: 4, MaxPerAccount: 40,
 		Logger:         slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		CandidateError: func() { r.errors++ },
 		Now:            r.clock.now,

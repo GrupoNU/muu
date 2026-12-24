@@ -74,6 +74,9 @@ type Options struct {
 	// BulkThreshold is how many messages at once are joined in one.
 	BulkThreshold int
 	SendTimeout   time.Duration
+	// DeadAfter is how long a subscription may fail without a pause before it is
+	// destroyed.
+	DeadAfter time.Duration
 	// Workers is how many notifications may be on their way at once.
 	Workers int
 	// MaxPerAccount bounds the subscriptions of an account.
@@ -94,6 +97,8 @@ type Service struct {
 	opts   Options
 	log    *slog.Logger
 	client *http.Client
+
+	origins *origins
 
 	creationsPerSession *window
 	creationsPerAccount *window
@@ -136,7 +141,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	if opts.Content != ContentSummary && opts.Content != ContentNone {
 		return nil, fmt.Errorf("push: unknown content policy %q", opts.Content)
 	}
-	if opts.AlertTTL <= 0 || opts.CatchUpMaxAge <= 0 || opts.FreshWindow <= 0 || opts.BulkThreshold <= 0 || opts.SendTimeout <= 0 || opts.Workers <= 0 || opts.MaxPerAccount <= 0 {
+	if opts.AlertTTL <= 0 || opts.CatchUpMaxAge <= 0 || opts.FreshWindow <= 0 || opts.BulkThreshold <= 0 || opts.DeadAfter <= 0 || opts.SendTimeout <= 0 || opts.Workers <= 0 || opts.MaxPerAccount <= 0 {
 		return nil, errors.New("push: every limit must be positive")
 	}
 	if opts.Now == nil {
@@ -146,6 +151,8 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		opts:   opts,
 		log:    opts.Logger,
 		client: newHTTPClient(opts.Allow, opts.SendTimeout, opts.lookup),
+
+		origins: newOrigins(opts.Workers),
 
 		// L2-push §9.3.
 		creationsPerSession: newWindow(5, time.Hour),
@@ -257,6 +264,7 @@ func (s *Service) sweep(ctx context.Context) {
 	for _, w := range []*window{s.creationsPerSession, s.creationsPerAccount, s.verificationsPer, s.failedVerifications} {
 		w.sweep(now)
 	}
+	s.origins.sweep(now)
 }
 
 // refresh reads again what another process may have changed: who is followed,

@@ -7,13 +7,14 @@ import (
 
 func TestLoadPush(t *testing.T) {
 	names := []string{"MUU_PUSH_ENABLED", "MUU_PUSH_ALLOW", "MUU_PUSH_CONTENT", "MUU_PUSH_ALERT_TTL",
-		"MUU_PUSH_CATCHUP_MAX_AGE", "MUU_PUSH_FRESH_WINDOW", "MUU_PUSH_BULK_THRESHOLD", "MUU_PUSH_SEND_TIMEOUT", "MUU_PUSH_WORKERS"}
+		"MUU_PUSH_CATCHUP_MAX_AGE", "MUU_PUSH_FRESH_WINDOW", "MUU_PUSH_BULK_THRESHOLD", "MUU_PUSH_SEND_TIMEOUT", "MUU_PUSH_DEAD_AFTER", "MUU_PUSH_WORKERS"}
 	for _, name := range names {
 		t.Setenv(name, "")
 	}
 	got, err := loadPush()
 	want := PushConfig{Allow: "@relay", Content: "summary", AlertTTL: 48 * time.Hour, CatchUpMaxAge: 24 * time.Hour,
-		FreshWindow: 10 * time.Minute, BulkThreshold: 20, SendTimeout: 10 * time.Second, Workers: 8}
+		FreshWindow: 10 * time.Minute, BulkThreshold: 20, SendTimeout: 10 * time.Second,
+		DeadAfter: 720 * time.Hour, Workers: 8}
 	if err != nil || got != want {
 		t.Errorf("defaults = %+v, %v; want %+v", got, err, want)
 	}
@@ -28,6 +29,7 @@ func TestLoadPush(t *testing.T) {
 		"MUU_PUSH_FRESH_WINDOW":    {"1s", "48h"},
 		"MUU_PUSH_BULK_THRESHOLD":  {"-1", "x"},
 		"MUU_PUSH_SEND_TIMEOUT":    {"1ms", "1h"},
+		"MUU_PUSH_DEAD_AFTER":      {"1h"},
 		"MUU_PUSH_WORKERS":         {"-1", "65"},
 	} {
 		for _, v := range bad {

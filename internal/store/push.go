@@ -42,11 +42,17 @@ type PushSubscription struct {
 	VerificationHash []byte
 	ExpiresAt        *time.Time
 	// EmailPush, EmailCount and Notices are objects keyed by account id.
-	EmailPush     map[int64]json.RawMessage
-	EmailCount    map[int64]json.RawMessage
-	Notices       map[int64]json.RawMessage
+	EmailPush  map[int64]json.RawMessage
+	EmailCount map[int64]json.RawMessage
+	Notices    map[int64]json.RawMessage
+	// FailureStreak is how many attempts in a row have not gone through, since
+	// FailingSince.
 	FailureStreak int
-	NotFoundAt    *time.Time
+	FailingSince  *time.Time
+	// RejectedStreak is how many notifications in a row the service refused for
+	// good.
+	RejectedStreak int
+	NotFoundAt     *time.Time
 	// LeaseUntil identifies one claim (ClaimPush).
 	LeaseUntil *time.Time
 	CreatedAt  time.Time
@@ -69,13 +75,13 @@ func (p *PushSubscription) Accounts() []int64 {
 
 const pushSubscriptionColumns = `s.id, s.session_id, s.device_client_id, s.address, s.service, s.secret_sealed,
 	s.vapid_key_id, s.state, s.verification_hash, s.expires_at, s.email_push, s.email_count, s.notices,
-	s.failure_streak, s.not_found_at, s.lease_until, s.created_at`
+	s.failure_streak, s.failing_since, s.rejected_streak, s.not_found_at, s.lease_until, s.created_at`
 
 func scanPushSubscription(row scanner) (PushSubscription, error) {
 	var p PushSubscription
 	err := row.Scan(&p.ID, &p.SessionID, &p.DeviceClientID, &p.Address, &p.Service, &p.SecretSealed,
 		&p.VAPIDKeyID, &p.State, &p.VerificationHash, &p.ExpiresAt, &p.EmailPush, &p.EmailCount, &p.Notices,
-		&p.FailureStreak, &p.NotFoundAt, &p.LeaseUntil, &p.CreatedAt)
+		&p.FailureStreak, &p.FailingSince, &p.RejectedStreak, &p.NotFoundAt, &p.LeaseUntil, &p.CreatedAt)
 	return p, err
 }
 

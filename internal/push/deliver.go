@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,8 +21,8 @@ import (
 // From a stored mail to a request (L2-push §7, §8).
 
 const (
-	// leaseMargin is what a claim lasts beyond the slowest request there can be
-	// (Options.SendTimeout): time to write down what came of it.
+	// leaseMargin is what a claim lasts beyond its requests: time to write down
+	// what came of them.
 	leaseMargin = 5 * time.Second
 	// maxPerRound is how many notifications one account may cause at once.
 	maxPerRound = 3
@@ -36,6 +38,10 @@ const (
 
 	// goneRetry is when an endpoint reported missing is tried once more.
 	goneRetry = time.Hour
+	// maxRejections is how many times a refused notification is tried again.
+	maxRejections = 3
+	// suspendAfter notifications in a row given up suspend the subscription.
+	suspendAfter = 5
 	// endedRetry is when a subscription whose session is over is looked at
 	// again. Its session's hook destroys it well before.
 	endedRetry = time.Minute
@@ -95,7 +101,8 @@ func (s *Service) round(ctx context.Context) {
 	}
 }
 
-func (s *Service) lease() time.Duration { return s.opts.SendTimeout + leaseMargin }
+// lease covers a request and its repetition with a new token.
+func (s *Service) lease() time.Duration { return 2*s.opts.SendTimeout + leaseMargin }
 
 // isNews decides whether a candidate is queued for a subscription.
 func (s *Service) isNews(p store.PushSubscription, c store.PushCandidate) bool {
@@ -161,11 +168,17 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 		}
 	}
 	later := func(what string, err error) {
-		log.Warn("push: "+what+" failed; the notification waits", "error", err)
-		release(s.opts.Now().Add(backoffAfter(p.FailureStreak)))
+		// It counts as a failure of the subscription: what is broken here may
+		// stay broken, and must not be tried every few seconds for ever.
+		now := s.opts.Now()
+		until := now.Add(backoffAfter(p.FailureStreak))
+		log.Warn("push: "+what+" failed; the notification waits", "error", err, "retry_in", until.Sub(now).Round(time.Second))
+		if err := s.opts.Store.FailPush(ctx, &p, 0, store.PushFailure{VisibleUntil: until}, now); err != nil {
+			log.Warn("push: recording a failure failed", "error", err)
+		}
 	}
 
-	rows, err := s.opts.Store.QueuedPushes(ctx, p.ID, queueRead)
+	rows, err := s.opts.Store.QueuedPushes(ctx, p.ID, queueRead, s.opts.Now())
 	if err != nil {
 		later("reading the queue", err)
 		return
@@ -214,6 +227,11 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 		later("loading the VAPID key", err)
 		return
 	}
+	where, err := url.Parse(sec.URL)
+	if err != nil { // it was parsed when it was accepted; the error would quote it
+		later("reading the endpoint", errEndpoint)
+		return
+	}
 
 	var wait time.Time // until when something is better held back
 	for accountID, due := range accounts {
@@ -243,7 +261,7 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 		if urgency == "" {
 			urgency = webpush.UrgencyNormal
 		}
-		notices, held := s.compose(due, accountID, state, cfg)
+		notices, held := s.compose(due, accountID, state, cfg, p.State == store.PushSuspended)
 		if held {
 			wait = s.opts.Now().Add(joinedQuiet)
 		}
@@ -254,7 +272,7 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 				return
 			default:
 			}
-			if !s.send(ctx, &p, n, accountID, state, to, signer, sec.URL, urgency) {
+			if !s.send(ctx, &p, n, accountID, state, target{sec.URL, where, to, signer, urgency}) {
 				return // the claim is over, one way or another
 			}
 		}
@@ -269,10 +287,20 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 //
 // Mail that is late (S-10) or came in bulk (S-12) makes one notification that
 // shows the newest and counts the others. held says that some is still coming
-// in and was left for later.
-func (s *Service) compose(due []store.QueuedPush, accountID int64, state string, cfg emailPushConfig) (out []notification, held bool) {
+// in and was left for later. A suspended subscription gets one notification
+// about everything.
+func (s *Service) compose(due []store.QueuedPush, accountID int64, state string, cfg emailPushConfig, suspended bool) (out []notification, held bool) {
 	render := func(m store.PushMessage, room int) json.RawMessage {
 		return renderEmail(m, cfg.Properties, s.opts.Content, room)
+	}
+	summary := func(rows []store.QueuedPush) notification {
+		slices.SortStableFunc(rows, func(a, b store.QueuedPush) int { return b.Message.ReceivedAt.Compare(a.Message.ReceivedAt) })
+		n := pack(rows[:1], accountID, state, 1, render)[0]
+		n.rows = rows
+		return n
+	}
+	if suspended {
+		return []notification{summary(due)}, false
 	}
 	now := s.opts.Now()
 	late := func(r store.QueuedPush) bool { return r.Message.ReceivedAt.Before(now.Add(-s.opts.FreshWindow)) }
@@ -286,9 +314,19 @@ func (s *Service) compose(due []store.QueuedPush, accountID int64, state string,
 		out, due = append(out, n), due[end:]
 	}
 
+	// What was refused is tried again on its own, together as it was.
+	refused := map[time.Time]int{}
 	var fresh, joined []store.QueuedPush
+	var again [][]store.QueuedPush
 	for _, r := range due {
-		if late(r) || r.BatchSize > s.opts.BulkThreshold {
+		if r.Attempts > 0 {
+			i, seen := refused[r.NotBefore]
+			if !seen {
+				i = len(again)
+				refused[r.NotBefore], again = i, append(again, nil)
+			}
+			again[i] = append(again[i], r)
+		} else if late(r) || r.BatchSize > s.opts.BulkThreshold {
 			joined = append(joined, r)
 		} else {
 			fresh = append(fresh, r)
@@ -315,21 +353,44 @@ func (s *Service) compose(due []store.QueuedPush, accountID int64, state string,
 			joined = append(joined, out[len(out)-1].rows...)
 			out = out[:len(out)-1]
 		}
-		slices.SortStableFunc(joined, func(a, b store.QueuedPush) int { return b.Message.ReceivedAt.Compare(a.Message.ReceivedAt) })
-		n := pack(joined[:1], accountID, state, 1, render)[0]
-		n.rows = joined
+		out = append(out, summary(joined))
+	}
+	out = append(out, pack(fresh, accountID, state, maxPerRound, render)...)
+	for _, rows := range again {
+		n := pack(rows, accountID, state, 1, render)[0]
+		n.attempts = rows[0].Attempts
 		out = append(out, n)
 	}
-	return append(out, pack(fresh, accountID, state, maxPerRound, render)...), held
+	return out, held
 }
 
-// send makes one request, and writes down what came of it. It reports whether
-// the claim still holds; if not, it has been given up.
-func (s *Service) send(
-	ctx context.Context, p *store.PushSubscription, n notification, accountID int64, state string,
-	to webpush.Recipient, signer *webpush.Signer, endpoint string, urgency webpush.Urgency,
-) bool {
+// class is the only thing a push service knows about a notification (P-7).
+type class int
+
+const (
+	visible class = iota
+	silent
+)
+
+// target is where and how a subscription is reached.
+type target struct {
+	endpoint string
+	url      *url.URL
+	to       webpush.Recipient
+	signer   *webpush.Signer
+	urgency  webpush.Urgency
+}
+
+// send makes one notification's request, and writes down what came of it. It
+// reports whether the claim still holds; if not, it has been given up.
+func (s *Service) send(ctx context.Context, p *store.PushSubscription, n notification, accountID int64, state string, t target) bool {
 	log := s.log.With("subscription_id", p.ID, "service", p.Service)
+	release := func(notBefore time.Time) bool {
+		if err := s.opts.Store.ReleasePush(ctx, p, notBefore); err != nil {
+			log.Warn("push: releasing a subscription failed", "error", err)
+		}
+		return false
+	}
 
 	// S-14, before every request and with the store's answer of this moment:
 	// the hook that destroys the subscription may be seconds behind.
@@ -338,63 +399,146 @@ func (s *Service) send(
 		if err != nil {
 			log.Warn("push: checking the session failed; the notification waits", "error", err)
 		}
-		if err := s.opts.Store.ReleasePush(ctx, p, s.opts.Now().Add(endedRetry)); err != nil {
-			log.Warn("push: releasing a subscription failed", "error", err)
-		}
-		return false
+		return release(s.opts.Now().Add(endedRetry))
 	}
-	seq, err := s.opts.Store.ReservePush(ctx, p, n.ids(), n.repeat, s.opts.Now(), s.lease())
-	if err != nil {
+
+	origin := webpush.Origin(t.url)
+	if ok, again := s.origins.admit(origin, s.opts.Now()); !ok {
+		return release(again)
+	}
+	var a answer
+	var seq int64
+	reserved := func() bool {
+		// Whatever happens in here, the origin gets its place back.
+		defer func() {
+			if s.origins.done(origin, a.verdict(), a.waitOr(backoff[0]), s.opts.Now()) {
+				log.Error("push: the push service is failing; requests to it are paused", "answer", a.word(), "code", knownCode(a.code))
+			}
+		}()
+		if seq, err = s.opts.Store.ReservePush(ctx, p, n.ids(), n.repeat, s.opts.Now(), s.lease()); err != nil {
+			return false
+		}
+		body := n.body(accountID, state, seq)
+		a = s.request(ctx, t, body, s.opts.AlertTTL)
+		if a.refusesUs() {
+			// Before it counts, once more with a new token: a clock that runs
+			// behind signs tokens that arrive expired (§5.4).
+			t.signer.Forget(t.url)
+			a = s.request(ctx, t, body, s.opts.AlertTTL)
+		}
+		return true
+	}()
+	if !reserved {
 		if !errors.Is(err, store.ErrNotFound) {
 			log.Warn("push: reserving a notification failed; it waits", "error", err)
 		}
 		// The budget is spent, or the subscription is not ours any more.
-		if err := s.opts.Store.ReleasePush(ctx, p, time.Time{}); err != nil {
-			log.Warn("push: releasing a subscription failed", "error", err)
-		}
-		return false
+		return release(time.Time{})
 	}
+	return s.settle(ctx, p, visible, n, seq, a)
+}
 
-	a := s.request(ctx, endpoint, signer, to, n.body(accountID, state, seq), s.opts.AlertTTL, urgency)
+// settle writes down what an answer means for the subscription and for the
+// notification (§8.3), and reports whether the claim still holds.
+func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class, n notification, seq int64, a answer) bool {
+	log := s.log.With("subscription_id", p.ID, "service", p.Service)
 	now := s.opts.Now()
-	switch {
-	case a.accepted():
+	if a.accepted() {
 		if err := s.opts.Store.AcceptPush(ctx, p.ID, n.ids(), now); err != nil {
 			// It will be sent again under the same number, which the phone
 			// discards.
 			log.Warn("push: recording an accepted notification failed", "error", err)
 			return false
 		}
-		p.FailureStreak, p.NotFoundAt = 0, nil
+		p.State, p.FailureStreak, p.RejectedStreak, p.FailingSince, p.NotFoundAt = store.PushActive, 0, 0, nil, nil
 		log.Debug("push: notification accepted", "seq", seq, "mails", len(n.rows), "latency", now.Sub(n.oldest()))
 		return true
-	case a.gone(), a.status == 404 && s.confirmedMissing(ctx, p, now):
+	}
+
+	full := a.verdict() == originFull
+	switch {
+	case a.status == http.StatusGone, a.code == codeKeyMismatch && a.status == http.StatusForbidden,
+		a.status == http.StatusNotFound && s.confirmedMissing(ctx, p, now),
+		!full && p.FailingSince != nil && now.Sub(*p.FailingSince) >= s.opts.DeadAfter:
 		if _, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0); err != nil {
 			log.Warn("push: destroying a subscription failed", "error", err)
 			return false
 		}
-		log.Info("push: the endpoint is gone; the subscription was destroyed", "answer", a.word())
+		log.Info("push: the endpoint is of no use any more; the subscription was destroyed", "answer", a.word(), "code", knownCode(a.code))
 		return false
+	case a.rejects():
+		return s.rejected(ctx, p, n, seq, a, now)
 	}
 
-	failure := store.PushFailure{Refused: a.refused(), NotFound: a.status == 404, Until: now.Add(backoffAfter(p.FailureStreak))}
+	wait := now.Add(a.waitOr(backoffAfter(p.FailureStreak)))
+	f := store.PushFailure{FreeNumber: !a.sent || a.status != 0 && a.status < 500, Blameless: full, VisibleUntil: wait, SilentUntil: wait}
 	switch {
-	case a.status == 404:
-		failure.Until = now.Add(goneRetry)
-	case a.retryAfter > 0:
-		failure.Until = now.Add(a.retryAfter)
-	case a.status == 401 || a.status == 403:
-		// A clock that runs behind signs tokens that arrive expired.
-		if u, err := url.Parse(endpoint); err == nil {
-			signer.Forget(u)
+	case a.status == http.StatusNotFound:
+		wait = now.Add(goneRetry)
+		f.NotFound, f.VisibleUntil, f.SilentUntil = true, wait, wait
+	case a.status == http.StatusTooManyRequests && !full:
+		// Holding one class back says nothing about the other: to an iPhone a
+		// refused counter is the ordinary thing, and must not delay the mail.
+		if c == silent {
+			f.VisibleUntil = time.Time{}
+		} else {
+			f.SilentUntil = time.Time{}
 		}
 	}
-	log.Warn("push: a notification was not accepted; it waits",
-		"answer", a.word(), "code", knownCode(a.code), "failures", p.FailureStreak+1, "retry_in", failure.Until.Sub(now).Round(time.Second))
-	if err := s.opts.Store.FailPush(ctx, p, seq, failure, now); err != nil {
+	level := slog.LevelWarn
+	if a.refusesUs() {
+		level = slog.LevelError // nobody of this installation is being told anything
+	}
+	log.Log(ctx, level, "push: a notification was not accepted; it waits", "answer", a.word(), "code", knownCode(a.code),
+		"failures", p.FailureStreak+1, "retry_in", wait.Sub(now).Round(time.Second))
+	if err := s.opts.Store.FailPush(ctx, p, seq, f, now); err != nil {
 		log.Warn("push: recording a failed notification failed", "error", err)
 	}
 	return false
+}
+
+// rejected handles an answer that finds fault with the notification: 400, 413,
+// or a redirect. It is tried again by itself, so that the others do not wait for
+// it, and then given up. A subscription all of whose notifications end like that
+// is suspended, which only means that it goes on one at a time and slowly.
+func (s *Service) rejected(ctx context.Context, p *store.PushSubscription, n notification, seq int64, a answer, now time.Time) bool {
+	log := s.log.With("subscription_id", p.ID, "service", p.Service, "answer", a.word(), "code", knownCode(a.code))
+	if p.State == store.PushSuspended {
+		wait := suspendedWait(p.RejectedStreak + 1)
+		log.Warn("push: a suspended subscription is refused again; its notifications wait", "retry_in", wait)
+		if err := s.opts.Store.FailPush(ctx, p, seq, store.PushFailure{FreeNumber: true, Rejected: true, VisibleUntil: now.Add(wait)}, now); err != nil {
+			log.Warn("push: recording a failed notification failed", "error", err)
+		}
+		return false
+	}
+	if n.attempts < maxRejections {
+		log.Warn("push: a notification was refused; it will be tried again", "attempt", n.attempts+1)
+		if err := s.opts.Store.RejectPush(ctx, p, n.ids(), seq, now.Add(backoffAfter(n.attempts)), now); err != nil {
+			log.Warn("push: recording a refused notification failed", "error", err)
+			return false
+		}
+		return true
+	}
+	suspended, err := s.opts.Store.DiscardPush(ctx, p, n.ids(), seq, suspendAfter, now.Add(suspendedWait(suspendAfter)))
+	if err != nil {
+		log.Warn("push: discarding a notification failed", "error", err)
+		return false
+	}
+	log.Error("push: a notification was refused for good and discarded", "mails", len(n.rows), "suspended", suspended)
+	p.RejectedStreak++
+	return !suspended
+}
+
+// suspendedWait is an hour for a subscription just suspended, and twice as long
+// each time it is refused after that, up to a day.
+func suspendedWait(streak int) time.Duration {
+	wait := time.Hour
+	for range streak - suspendAfter {
+		if wait *= 2; wait >= 24*time.Hour {
+			return 24 * time.Hour
+		}
+	}
+	return wait
 }
 
 // oldest is when the first of the mails reached the store.
@@ -431,8 +575,8 @@ func (s *Service) confirmedMissing(ctx context.Context, p *store.PushSubscriptio
 // knownCode keeps text a remote server chose out of the log.
 func knownCode(code string) string {
 	switch code {
-	case "", "relay.bad_request", "relay.vapid_missing", "relay.vapid_invalid", "relay.key_mismatch", "relay.key_blocked",
-		"relay.endpoint_unknown", "relay.device_gone", "relay.too_large", "relay.rate_limited", "relay.rate_limited_key",
+	case "", "relay.bad_request", "relay.vapid_missing", "relay.vapid_invalid", codeKeyMismatch, "relay.key_blocked",
+		"relay.endpoint_unknown", "relay.device_gone", "relay.too_large", "relay.rate_limited", codeRateLimitedKey,
 		"relay.provider_error", "relay.unavailable":
 		return code
 	}
@@ -440,22 +584,22 @@ func knownCode(code string) string {
 }
 
 // request encrypts body and posts it.
-func (s *Service) request(
-	ctx context.Context, endpoint string, signer *webpush.Signer, to webpush.Recipient, body []byte, ttl time.Duration, urgency webpush.Urgency,
-) answer {
-	sealed, err := webpush.Encrypt(body, to)
+func (s *Service) request(ctx context.Context, t target, body []byte, ttl time.Duration) answer {
+	sealed, err := webpush.Encrypt(body, t.to)
 	if err != nil {
-		return answer{failure: "encrypt"}
+		return answer{failure: failureEncrypt}
 	}
-	req, err := webpush.NewRequest(ctx, endpoint, signer, webpush.Message{Body: sealed, TTL: ttl, Urgency: urgency})
+	req, err := webpush.NewRequest(ctx, t.endpoint, t.signer, webpush.Message{Body: sealed, TTL: ttl, Urgency: t.urgency})
 	if err != nil {
-		return answer{failure: "request"}
+		return answer{failure: failureRequest}
 	}
 	return s.post(req)
 }
 
 // verify sends the endpoint its code (§5.3), the only request a subscription
-// can cause before it has proved it wants any. It is tried again only when there
+// can cause before it has proved it wants any. Its outcome says nothing to the
+// origin's breaker: whoever makes subscriptions could pause everybody else's. It
+// is tried again only when there
 // was no answer or the service failed; any other answer is final.
 func (s *Service) verify(p store.PushSubscription, endpoint string, to webpush.Recipient, code string) {
 	ctx, cancel := context.WithTimeout(context.Background(), (verificationRetries+1)*s.opts.SendTimeout+30*time.Second)
@@ -477,7 +621,7 @@ func (s *Service) verify(p store.PushSubscription, endpoint string, to webpush.R
 		if live, err := s.opts.Sessions.ActiveDevice(ctx, p.SessionID); err != nil || !live {
 			return
 		}
-		a = s.request(ctx, endpoint, signer, to, body, verificationTTL, webpush.UrgencyHigh)
+		a = s.request(ctx, target{endpoint: endpoint, to: to, signer: signer, urgency: webpush.UrgencyHigh}, body, verificationTTL)
 		if a.accepted() {
 			return
 		}
@@ -492,7 +636,7 @@ func (s *Service) verify(p store.PushSubscription, endpoint string, to webpush.R
 	}
 	s.failedVerifications.take("", s.opts.Now())
 	log.Info("push: an endpoint could not be verified", "answer", a.word(), "code", knownCode(a.code))
-	if a.refused() {
+	if a.status >= 300 && a.status < 500 {
 		// It never will be. Without an answer the code may still have arrived,
 		// and the row waits its quarter of an hour.
 		if _, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0); err != nil {

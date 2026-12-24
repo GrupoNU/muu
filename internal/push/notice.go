@@ -62,6 +62,8 @@ type notification struct {
 	emails []json.RawMessage
 	// repeat is the number it already had, or 0.
 	repeat int64
+	// attempts is how many times it has been refused.
+	attempts int
 }
 
 func (n notification) body(accountID int64, state string, seq int64) []byte {

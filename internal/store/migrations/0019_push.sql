@@ -14,8 +14,8 @@
 --
 -- The columns the spec's §13 does not list are here so that the rest of the
 -- feature needs no change of shape: address, failure_streak, not_found_at and
--- visible_budget_at in push_subscriptions; batch_size, attempts and seq in
--- push_pending.
+-- visible_budget_at in push_subscriptions; batch_size, attempts, not_before and
+-- seq in push_pending.
 
 -- +goose Up
 -- +goose StatementBegin
@@ -136,7 +136,10 @@ CREATE TABLE push_pending (
     raw_sha256      bytea,
     internal_date   timestamptz,
     batch_size      integer     NOT NULL DEFAULT 1,
+    -- How many times the service refused it, and until when it waits because of
+    -- that, alone: the others do not wait for it.
     attempts        integer     NOT NULL DEFAULT 0,
+    not_before      timestamptz,
     -- The notification this row was last put in, when it is not known whether
     -- that one arrived. It is sent again under the same number, which is how
     -- the phone recognizes a repetition.
