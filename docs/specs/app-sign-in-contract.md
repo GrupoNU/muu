@@ -188,7 +188,7 @@ for a log.
 | 401 | `clockSkew` | "Check the date and time" |
 | 401 | `tokenExpired` | Refresh |
 | 401 | `tokenInvalid` | Not a token of this server, this host or this key. Refresh once. If that answers `invalid_grant`, sign in again; if it has no answer, a 429 or a 5xx, repeat it as in section 4 |
-| 401 | `sessionRevoked` | The session is over: section 7 |
+| 401 | `sessionRevoked` | The session is over: section 8 |
 | 403 | `suspended`, `disabled`, `notProvisioned`, `wrongHost` | Show the reason. Erase nothing |
 | 403 | none | The account is being deleted, or something newer than the app. Show a general message |
 | 403 | `insufficientScope` | Hide what asked for it |
@@ -198,7 +198,38 @@ for a log.
 Codes never change their meaning and new ones appear without notice: treat one you do not know
 as its status says.
 
-## 7. When a session ends
+## 7. The person's devices
+
+Like any other request of the session, with its token and a proof.
+
+| Request | Answer |
+|---|---|
+| `GET /oauth/sessions` | `{"sessions":[…],"canManage":true,"canWipe":false}` |
+| `POST /oauth/sessions/{id}/revoke` | 204. Also if it was closed already. 404 if it is not a device of this mailbox |
+| `POST /oauth/sessions/revoke-others` | `{"revoked":3,"wipe":false}` |
+
+```json
+{"id":"dv_k3J9s0QxT1u2V3w4X5y6Zg","kind":"device","current":true,"state":"active",
+ "clientName":"Muu","deviceName":"Pixel","platform":"android",
+ "authn":"mailbox_password","limited":false,
+ "createdAt":"2026-12-23T14:02:11Z","lastSeenAt":"2026-12-23T18:40:00Z"}
+```
+
+- `state` is `active`, `revoked`, `expired`, or something newer. The last two come with a
+  `reason` (section 8), and a revoked one with `revokedAt` and, if it was told to erase its mail,
+  `"wipe":true` and, once it connected and was told, `wipeSignaledAt`. `lastSeenAt` is `null` until
+  the first use.
+- **`canManage: false`**: only this device is listed, and the others answer 403
+  `insufficientScope`. It is so with an app password, and for the first ten minutes or so of a new
+  sign-in: the scope comes with the first refresh after that. Say that the others can be seen later,
+  or from the webmail.
+- **An app cannot have another device erase its mail.** Do not offer it. A body `{"wipe":true}`
+  closes the session and answers `200 {"wipe":false}`: closed, and nothing is erased.
+- Names are what each app said about itself. Show them as text, and never as a proof of anything.
+- To sign out of this device use `/oauth/revoke` (section 4), which works without a valid access
+  token.
+
+## 8. When a session ends
 
 ```json
 {"type":"about:blank","status":401,"code":"sessionRevoked","reason":"user_revoked","wipe":true}

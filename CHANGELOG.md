@@ -201,7 +201,7 @@ it. Your Mailcow is never modified.
 
 #### Sign-in for native apps (in development)
 
-- **Off by default; for test mailboxes.** `MUU_OAUTH=1` serves the documents an
+- **Off by default.** `MUU_OAUTH=1` serves the documents an
   app finds this server by, its registration, a page of the host's brand where a
   person signs in with their mailbox password, and the exchange that gives the
   app its session. The session is bound to a key in the phone (DPoP, RFC 9449)
@@ -209,14 +209,17 @@ it. Your Mailcow is never modified.
   90 days pass without the app refreshing it; every refresh changes its tokens,
   and a copy of an old one ends it. It ends too
   when the mailbox password changes in Mailcow, or the app password it was opened
-  with is gone. **The person has no list of their devices yet**; until then it is
-  not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+  with is gone. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
   `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
   `MUU_OAUTH_ACCESS_TTL`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both
   for development), `muu_oauth_authorize_total{result}`,
   `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
   `muu_oauth_refresh_reuse_total{rule}`, the audit actions `session.create` and
   `session.reuse_detected`.
+- **"Your devices", in Settings → Account**: the phones that have the mailbox open,
+  signing out of one or all of them, and asking a phone to erase the mail it keeps.
+  A message in the Inbox tells of each new device (`MUU_NEW_DEVICE_NOTICE`,
+  `muu_new_device_notice_total{result}`).
 - **`muuctl session list` and `session revoke [-wipe]`**: who is signed in from a
   phone or a portal, and ending one phone or all of a mailbox's. `-wipe` asks
   first, unless `-yes`.

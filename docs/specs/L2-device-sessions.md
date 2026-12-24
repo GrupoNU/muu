@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.8, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4 y S5 (registro de cambios al final).
+> **Estado:** v2.9, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5 y S6 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -539,19 +539,20 @@ GET /oauth/sessions
 ```json
 {"sessions":[
   {"id":"dv_k3J9s0QxT1u2V3w4X5y6Zg","kind":"device","current":false,"state":"active",
-   "clientName":"Muu","deviceName":"Pixel","platform":"android","hardwareBound":true,
+   "clientName":"Muu","deviceName":"Pixel","platform":"android",
    "authn":"mailbox_password","limited":false,
    "createdAt":"2026-12-23T14:02:11.000Z","lastSeenAt":"2026-12-23T18:40:00.000Z"},
   {"id":"dv_8Hq2…","kind":"device","current":false,"state":"revoked","reason":"user_revoked",
    "wipe":true,"wipeSignaledAt":null,"clientName":"Muu","deviceName":"iPhone","platform":"ios",
-   "hardwareBound":true,"authn":"pairing","limited":false,
+   "authn":"pairing","limited":false,
    "createdAt":"2026-11-02T09:00:00.000Z","revokedAt":"2026-12-20T10:00:00.000Z"}
-]}
+],"canManage":true,"canWipe":true}
 ```
 - `state`: `active` | `revoked` | `expired` (pasó su inactividad o su techo, calculado al leer; no depende del barrido) | desconocido ⇒ `unknown`.
 - Sin ubicación. La IP se guarda solo si el operador enciende `MUU_SESSIONS_RECORD_IP`, y no se muestra.
-- `POST /oauth/sessions/{id}/revoke` con `{"wipe": true}` → 204, idempotente; id ajeno o inexistente → 404 genérico. `POST /oauth/sessions/revoke-others` → `{"revoked": 3}`.
-- **`wipe: true` sobre otro dispositivo solo se honra si quien lo pide es la web con la contraseña de la casilla probada** (Basic clasificado, §5.21). Pedido desde un teléfono, o desde la web con una app password, la sesión se cierra con `wipe: false` y la respuesta lo dice (`{"wipe": false}`). Lo local se re-sincroniza; una bandeja de salida sin enviar, no.
+- `POST /oauth/sessions/{id}/revoke` con `{"wipe": true}` → 204, idempotente; id ajeno o inexistente → 404 genérico. `POST /oauth/sessions/revoke-others`, con el mismo cuerpo → `{"revoked": 3, "wipe": true}`.
+- `canManage`: quien pide tiene el alcance `devices`; sin él ve y cierra solo la suya, y las demás dan `403 insufficientScope`. `canWipe`: además probó la contraseña de la casilla en la web.
+- **`wipe: true` sobre otro dispositivo solo se honra si quien lo pide es la web con la contraseña de la casilla probada** (Basic clasificado, §5.21). Pedido desde un teléfono, o desde la web con un secreto que no se pudo distinguir de una app password, la sesión se cierra con `wipe: false` y la respuesta lo dice (`{"wipe": false}`). Lo local se re-sincroniza; una bandeja de salida sin enviar, no.
 - **Pantalla web** (Ajustes → Cuenta → "Tus dispositivos"): una fila por dispositivo; "Cerrar sesión" abre un diálogo con la casilla "**Borrar el correo guardado en ese dispositivo**", **marcada por defecto**, y la aclaración "Se borra cuando ese dispositivo se conecte"; "Cerrar todas las demás"; y, con la rebanada del QR, "Agregar a tu teléfono". Los nombres se muestran como texto.
 - **En la app** (M5): la misma API, sin la casilla de borrado para otros dispositivos.
 
@@ -968,8 +969,9 @@ Sin dependencias nuevas. Etiquetas de conjunto cerrado; constantes pinneadas por
 | `muu_sessions_revoked_total` | `kind`, `reason` |
 | `muu_session_hook_pending` | — |
 | `muu_session_credential_check_total` | `what` = password, app_password · `result` = unchanged, changed, unknown |
+| `muu_new_device_notice_total` | `result` = sent, failed, skipped |
 | `muu_eventsource_closed_total` | `reason` = revoked, suspended, token_voided, expired |
-| `muu_pairing_total`, `muu_discovery_total`, `muu_new_device_notice_total` | `result` / `status` |
+| `muu_pairing_total`, `muu_discovery_total` | `result` / `status` |
 
 **Auditoría** (`account_audit`): `session.create` (kind, authn, id público, app), `session.revoke` (razón, wipe, actor), `session.reuse_detected`, `signin.app_password_refused`, `pairing.approve`, `pairing.deny`. Nunca tokens, códigos, contraseñas, hashes ni pruebas. Logs: nunca la query (`middleware.go:97-99`), nunca el cuerpo de `/oauth/*`.
 
@@ -1357,6 +1359,25 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | b-3 · Cuánto tarda en notarse | Escrito | §5.13 |
 | b-4 · `session revoke -wipe` | Pide escribir `erase`; `-yes` para guiones | §5.13 |
 | Columna `app_password_checked_at` | Ahora `credentials_checked_at`, y vale para las dos clases de sesión. **La 0018 cambió: una base de desarrollo que ya la tenía se crea de nuevo** | §5.10 |
+
+### De la v2.8 a la v2.9 (construir S6)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| Web con una app password | §5.11 y §5.15 no coincidían. Manda §5.11: no tiene `devices`, así que ni ve ni cierra los otros (`403`); la pantalla le dice con qué entrar. El caso "se cierra sin borrar" queda para el teléfono y para el secreto que no se pudo clasificar | §5.15 |
+| Secreto sin clasificar en la web | Conserva los alcances de siempre, pero no puede ordenar borrar: para eso hay que haber probado la contraseña. Sin clave de la API nadie puede borrar a distancia desde la web; queda `muuctl` | §5.15, §5.21 |
+| `hardwareBound` | No se informa. El servidor sabe que la sesión está atada a una clave, no que la clave vive en un chip | §5.15 |
+| Cerrar una que ya estaba cerrada | 204; si se pidió borrar y se había cerrado sin esa orden, `{"wipe": false}`: la orden no se agrega después | §5.15 |
+| Cerrar todas las demás | Acepta `wipe` con la misma regla | §5.15 |
+| Cerrar la propia por esta ruta | `user_signed_out`, nunca con orden de borrar | §5.13 |
+| Host sin ingreso de apps | 404 antes de autenticar: donde no hay dispositivos la ruta no pide contraseña. La web no muestra la fila, y tampoco en una sesión delegada | §5.1, §5.15 |
+| Sesiones ya terminadas y el aviso por correo | **También se avisa.** No avisar le servía a quien entra, se lleva el correo y cierra. Se intenta durante tres días; después, `failed` y un error en el registro | §5.16 |
+| Nombres en el aviso | Solo letras, números, espacios y `-_'()+`, hasta 40: un nombre con una dirección adentro se volvía un enlace dentro de un mensaje en el que la persona confía | §5.16 |
+| Idioma del aviso | El de la cuenta. Si la cuenta sigue al del navegador, que el servidor no conoce, en castellano y en inglés | §5.16 |
+| Repetidos | El `Message-ID` sale de la sesión: si el mensaje llegó y `muud` murió antes de anotarlo, no se escribe otro | §5.16 |
+| Remitente | `no-reply@` el host, con el nombre de la marca. No se envía nada: es un APPEND | §5.16 |
+| `device.added` | `{"deviceId":"dv_…"}`, después del commit, con 2 s como mucho. Nulo hasta que se una M2 | §5.16, §7-6 |
+| Sin probar | El APPEND contra un Dovecot real, y la pantalla en un navegador real | S8 |
 
 ### Construir S7
 
