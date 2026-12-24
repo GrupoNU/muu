@@ -39,7 +39,10 @@ export async function openPage(address: string, redirectUri: string): Promise<st
           else if (away) timer = setTimeout(() => { resolve(undefined); }, GRACE_MS);
         }),
       );
-      WebBrowser.openBrowserAsync(url, { showTitle: true }).catch((error: unknown) => {
+      // In the app's own task. In one of its own, which is the default, a page
+      // that outlived the app came up again in place of the next one: seen on a
+      // phone where Android had closed the app, with another company's page.
+      WebBrowser.openBrowserAsync(url, { showTitle: true, createTask: false }).catch((error: unknown) => {
         const { code = "" } = error as { readonly code?: string };
         const none = /MATCHING_ACTIVITY|PREFERRED_PACKAGE/.test(code);
         reject(Object.assign(new Error(`the page could not be opened: ${code}`), { code: none ? NO_BROWSER : NOT_OPENED }));
