@@ -13,7 +13,7 @@ func TestOAuthDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := cfg.JMAP.OAuth
-	if o.Enabled || o.LimitUnverified || o.AllowHTTP || o.AllowLoopback || len(o.Hosts) != 0 ||
+	if o.Enabled || !o.Discovery || o.LimitUnverified || o.AllowHTTP || o.AllowLoopback || len(o.Hosts) != 0 ||
 		o.DevicesPerAccount != 20 || o.FailureFloor != 4*time.Second {
 		t.Errorf("%+v", o)
 	}
@@ -26,12 +26,13 @@ func TestOAuthConfiguration(t *testing.T) {
 	t.Setenv("MUU_OAUTH_UNVERIFIED_SIGNIN", "limited")
 	t.Setenv("MUU_DEVICE_SESSIONS_PER_ACCOUNT", "3")
 	t.Setenv("MUU_SIGNIN_FAILURE_FLOOR", "5s")
+	t.Setenv("MUU_DISCOVERY", "0")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	o := cfg.JMAP.OAuth
-	if !o.Enabled || !o.LimitUnverified || o.DevicesPerAccount != 3 || o.FailureFloor != 5*time.Second ||
+	if !o.Enabled || o.Discovery || !o.LimitUnverified || o.DevicesPerAccount != 3 || o.FailureFloor != 5*time.Second ||
 		strings.Join(o.Hosts, "|") != "mail.example.test|webmail.example.test" {
 		t.Errorf("%+v", o)
 	}
@@ -43,6 +44,7 @@ func TestOAuthRefusesBadValues(t *testing.T) {
 		"MUU_OAUTH":                       "maybe",
 		"MUU_OAUTH_ALLOW_HTTP":            "maybe",
 		"MUU_OAUTH_LOOPBACK":              "maybe",
+		"MUU_DISCOVERY":                   "maybe",
 		"MUU_OAUTH_UNVERIFIED_SIGNIN":     "full",
 		"MUU_DEVICE_SESSIONS_PER_ACCOUNT": "0",
 		"MUU_SIGNIN_FAILURE_FLOOR":        "100ms",

@@ -30,8 +30,9 @@ import (
 // The order is what keeps the mapping private: Basic validates the password
 // first (a wrong password on the wrong host is today's 401, never this 403),
 // a bearer session or token must resolve first, and only then is the host
-// consulted. An unauthenticated prober learns nothing about which domain
-// lives where.
+// consulted. An unauthenticated prober learns nothing HERE about which
+// domain lives where. /oauth/discovery answers that question for a domain the
+// prober can name, when the operator serves apps and allows it (discovery.go).
 
 // wrongHostCode is the machine-readable `code` of the 403, in the vocabulary
 // the account problems already use (writeAccountProblem: `suspended`,
