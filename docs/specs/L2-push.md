@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.8. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.9. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -58,7 +58,7 @@ Cada una con su razón y la opción descartada. Las que necesitan a los mantened
 | **P-5** | **Solo una sesión de dispositivo con el alcance de push puede suscribirse** (más adelante, también una de navegador). Basic y las sesiones delegadas reciben `forbidden`, en `/get` y en `/set`. | RFC 8620 §7.2 exige destruir la suscripción cuando la credencial se revoca. Con Basic no hay nada que revocar salvo la contraseña. | Aceptar Basic con vencimiento a 7 días. |
 | **P-6** | **`keys` es obligatorio.** | P4 del plan. RFC 8620 lo deja opcional, pero §8.7 lo exige cuando hay un tercero en el medio, que es siempre nuestro caso. | Avisos en claro "sin contenido". |
 | **P-7** | **Lo único que el relay sabe del aviso es su clase**: visible (`Urgency: high` o `normal`) o silencioso (`low` o `very-low`). El tipo va cifrado (A-M9). | Apple y Google exigen declarar si el aviso se muestra. Esa distinción ya la ve el sistema operativo. | Todo visible y filtrar en el teléfono (requiere un permiso especial de Apple); el tipo en claro. |
-| **P-8** | **El aviso de correo no lleva `Topic`.** Solo lo lleva la clase silenciosa, con un valor constante por suscripción. | Un `Topic` por conversación permitiría agrupar mensajes del mismo hilo; y FCM admite solo 4 claves de colapso por dispositivo. | `Topic` por hilo. |
+| **P-8** | **El aviso de correo no lleva `Topic`.** Solo lo lleva la clase silenciosa, con un valor constante por suscripción y cuenta. | Un `Topic` por conversación permitiría agrupar mensajes del mismo hilo; y FCM admite solo 4 claves de colapso por dispositivo. | `Topic` por hilo. |
 | **P-9** | **El descarte en el teléfono viaja como una foto, no como un evento**: la lista de avisos que siguen vigentes y el contador. | Una foto se puede pisar con otra más nueva y sobrevive a pérdidas. | Un mensaje de descarte por correo leído. |
 | **P-10** | **El contador de la insignia viaja cifrado.** El relay nunca ve un número. | P4. Costo asumido: en iOS la insignia puede atrasarse (§7.4). Es D-P2. | `aps.badge` en claro. |
 | **P-11** | **El relay no encola.** Responde cuando APNs o FCM respondieron. La cola durable es la de `muud`. | Un solo dueño de los reintentos; el relay puede reiniciarse sin perder nada. | Cola en el relay. |
@@ -388,7 +388,7 @@ emisor: por suscripción, arma y cifra → POST → 2xx: borra push_pending, ano
 | Contenido | `EmailPush`, `MuuNotice`, `PushVerification` | `EmailCount` |
 | `Urgency` | `high` (`normal` si la suscripción lo pidió) | `low` |
 | `TTL` | `MUU_PUSH_ALERT_TTL` (48 h); verificación: 300 s | `MUU_PUSH_SILENT_TTL` (24 h) |
-| `Topic` | ninguno (P-8) | constante por suscripción: 22 caracteres base64url derivados de un secreto de la fila |
+| `Topic` | ninguno (P-8) | constante por suscripción **y cuenta**: 22 caracteres base64url derivados de un secreto de la fila |
 | Juntado | por ciclo, dentro de un `EmailPush` | por nivel: siempre la última foto |
 | `Content-Type` / `Content-Encoding` | `application/json` / `aes128gcm` | igual |
 
@@ -752,7 +752,7 @@ Una migración, **`0019_push.sql`** (`0017` y `0018` son de M1: la memoria de in
 | `push_subscription_accounts` | `subscription_id`, `account_id` (FK a `accounts`, `ON DELETE CASCADE`). Índice por cuenta. |
 | `push_candidates` | `id`, `account_id`, `kind` (`delivery`, `notice`), `notice_kind`, `notice_data` (jsonb), `message_id`, `mailbox_id`, `batch_size`, `except_session_id`, `state` (`held`, `ready`), `created_at`. **Sin claves foráneas** (P-21). |
 | `push_pending` | `id`, `subscription_id` (FK, cascade), `account_id` (NULL solo en el aviso final de C-6), `kind`, `notice_kind`, `notice_data`, `message_id`, `raw_sha256`, `internal_date`, `batch_size`, `attempts`, `not_before`, `seq` (el `muu:seq` con el que salió, mientras no se sabe si llegó), `created_at`. Único por (suscripción, `raw_sha256`) para entregas. |
-| `push_alerted` | `subscription_id` (FK, cascade), `account_id`, `message_id`, `raw_sha256`, `alerted_at`. Se borra al dejar de estar vigente o a los 7 días. |
+| `push_alerted` | `subscription_id` (FK, cascade), `account_id`, `message_id`, `raw_sha256`, `alerted_at`. Se borra a los 7 días; lo que dejó de estar vigente se filtra al armar la foto. |
 
 - Tablas nuevas, vacías: la migración es inmediata también sobre un store poblado.
 - **Borrado seguro** (RFC 8620 §7.2): destruir es `DELETE`, y lo secreto estaba sellado; lo que quede en WAL o en un backup es ilegible sin la clave maestra.
@@ -811,16 +811,16 @@ Ninguna clave va en una variable: todas se leen de archivo.
 | `muu_push_suppressed_total` | `reason` (una por fila de §7.2) |
 | `muu_push_dropped_total` | `reason` (`bad_request`, `too_large`) |
 | `muu_push_candidate_errors_total` | — (el savepoint de P-21 se deshizo) |
-| `muu_push_latency_seconds` (histograma: candidato → aceptado) | `class` |
-| `muu_push_pending` y `muu_push_oldest_pending_seconds` | — |
+| `muu_push_latency_seconds` (histograma: candidato → aceptado) | `class` (hoy solo `visible`: el contador espera a propósito) |
+| `muu_push_pending` y `muu_push_oldest_pending_seconds` | — (la segunda no cuenta lo que espera por un problema de un solo teléfono: suspendida, desconocida por su servicio, o un aviso rechazado) |
 | `muu_push_origin_breaker_open` | `service` |
-| `muu_push_verifications_total` | `result` |
-| `muu_push_subscriptions_destroyed_total` | `reason` (`client`, `gone`, `dead`, `vapid_rotated`, `verify_failed`, `expired`, y `session:<razón de M1>`) |
+| `muu_push_verifications_total` | `result` (`ok`, `wrong_code`, `refused`, `error`) |
+| `muu_push_subscriptions_destroyed_total` | `reason` (`client`, `gone`, `key_mismatch`, `dead`, `verify_failed`, `expired`, y `session:<razón de M1>`). `vapid_rotated` está solo en la auditoría: lo hace `muuctl`, que no exporta métricas |
 | `muu_push_relay_sunset_timestamp_seconds` | `service` |
 
 Alertas sugeridas: `result="auth"` o `result="rejected"` distinto de cero (la instalación entera puede estar sin avisos); `muu_push_candidate_errors_total` creciendo; `muu_push_oldest_pending_seconds > 600`; interruptor abierto más de 15 min; fecha de retiro presente.
 
-**Auditoría:** `account_audit` recibe `push.subscribe`, `push.verify`, `push.destroy` (con motivo) y `push.vapid.rotate`, con la dirección copiada (C-12), la sesión y el nombre del servicio. Nunca la URL ni las claves.
+**Auditoría:** `account_audit` recibe `push.subscribe`, `push.verify`, `push.destroy` (con motivo) y `push.vapid.rotate`, con la dirección copiada (C-12), la sesión y el nombre del servicio. Nunca la URL ni las claves. La línea se escribe **en la misma sentencia** que crea, activa o borra la suscripción: ningún camino puede olvidarla.
 
 **`muu-relay`:** `relay_requests_total{result}`, `relay_provider_requests_total{provider,result,reason}`, `relay_provider_latency_seconds{provider}`, `relay_rate_limited_total{scope}`, `relay_registrations_total{platform,result}`, `relay_unknown_seal_key_total`, `relay_revocations`, `relay_provider_token_age_seconds{provider}`, `relay_build_info`. Ninguna etiqueta deriva de un pedido.
 
@@ -1235,3 +1235,20 @@ Vale el código. Ninguna se corrige aquí.
 | S-12, dicho | Quien manda más de 20 correos de golpe logra que el aviso muestre el suyo y cuente el resto. Es inherente a resumir; nada se pierde | §7.2 |
 | S-7, dicho | Un correo con el remitente falsificado a nombre de la víctima **y** el Message-ID de algo que ella mandó en los últimos 10 minutos no avisa. Hay que haber recibido ese envío y pasar el filtro de correo no deseado. Se acepta | §7.2, P-14 |
 | Preguntar si es copia propia costaba recorrer todo lo enviado por cada aviso en cola | Índice sobre `intents` en la `0019` | §13 |
+
+### De la v2.8 a la v2.9 (lo que mostró construir los slices 8, 9 y 10)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| `Topic` del contador | Uno por suscripción **y cuenta**. Con uno por suscripción, la foto de una cuenta reemplazaría en el servicio a la de otra que todavía no se entregó | P-8, §8.2 |
+| Lo ya avisado | Se guarda 7 días aunque deje de estar vigente: es también lo que impide avisar dos veces el mismo contenido | §13 |
+| Un contador que no sale | Un 429 a un silencioso no es una falla de la suscripción. Un contador rechazado espera; nunca descarta nada ni suspende. Una suscripción suspendida no recibe contadores | §7.4, §8.3 |
+| `emailCount` dentro de un `EmailPush` | Lleva solo el número. No saca nada de la pantalla, así que un cambio en lo vigente sigue debiendo su `EmailCount` | §6.4 |
+| `mail.returned` | Lo origina el despertador, no quien trae el correo a mano: esa persona lo está mirando. Si el correo ya no está al salir, no avisa. Después cuenta como vigente, igual que una entrega | §6.5, §7.3 |
+| Un `MuuNotice` | No lleva `emailCount`, sale siempre con `Urgency: high`, y antes que los correos. Es uno por hecho: no se resumen. Pasa por el presupuesto, los reintentos y el tope de 24 h como los demás | §6.5, §8.2 |
+| `NoticeSink.Enqueue` | Acepta solo `device.added`, con un `deviceId` bien formado, y no guarda ningún otro dato de los que reciba. Espera 2 s como mucho | §12 C-10 |
+| El aviso final | No depende de los `kinds` que pidió la suscripción: es la única manera de saberlo. Solo para las que habían verificado su dirección. No pasa por el interruptor ni ocupa el lugar de los envíos comunes; ante una falla del servicio se repite cada segundo hasta los 5. Un rechazo definitivo también borra la suscripción | §12 C-6 |
+| Una suscripción que termina | Se borra siempre con la misma sentencia, que escribe el motivo. Lo que sale en las métricas es lo que quedó en la auditoría | §15 |
+| `muu_push_origin_breaker_open` | Queda en 1 entre pausa y pausa, hasta el primer éxito. Si no, un servicio caído lo haría titilar y la alerta de 15 minutos no saltaría nunca | §15 |
+| `muuctl push test` | Respeta la sesión y sus alcances; no pasa por la cola, el presupuesto ni el interruptor, y su resultado no cuenta en contra de la suscripción. Usa un número de aviso, así que el teléfono lo muestra | §18 |
+| Direcciones en la auditoría | `push.vapid.rotate` es de toda la instalación: su línea no tiene dirección. Cada suscripción que destruye tiene la suya | §15 |

@@ -341,4 +341,25 @@ A domain's own administrator can edit their host's brand from the webmail.
 - Writes are atomic, validated by the same code as the CLI, budgeted at 10 per
   minute per user, and audited. `MUU_BRANDING_ADMIN=0` switches the API off.
 
+### Phone notifications (in development, off by default)
+
+Nothing of this runs unless `MUU_PUSH_ENABLED` is set, and no released app uses
+it yet.
+
+- **muud connects only to hosts the operator lists** (`MUU_PUSH_ALLOW`), over
+  HTTPS, to public addresses unless the entry says `;private`, and never follows
+  a redirect. The address is judged again at the moment of connecting.
+- **A push service cannot read a notification.** It is encrypted for the phone
+  (RFC 8291) and padded to one size. It holds a sender and a subject, or neither
+  if the operator says so, and never text of the message.
+- **An endpoint is treated as a secret**: it and its keys are sealed with the
+  master key and appear in no log, metric, audit line or command. An endpoint has
+  to prove that it receives what is sent to it before anything else is.
+- **A session that ends takes its subscriptions with it**, and the session is
+  checked again before every request. The one exception is a single notice that
+  the session was closed, which names no account. It is a hint: no notification
+  can order an app to erase anything.
+- **A failing push service destroys nothing.** Its word that a phone is gone is
+  believed the second time, and not while it says so of many at once.
+
 Thank you for helping keep Muu and its users safe.

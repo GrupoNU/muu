@@ -235,7 +235,9 @@ it. Your Mailcow is never modified.
   ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` can encrypt and
   deliver them, but this is off (`MUU_PUSH_ENABLED`) and of no use yet: no app
   can sign in, and no relay is published. `muuctl key rotate` covers what it
-  stores. `muuctl push probe` encrypts a test notification and sends it to a push
+  stores, and `muuctl push status`, `test` and `vapid` operate it. With it on
+  there are metrics for it, alerts in `deploy/prometheus/alerts.yml` and an audit
+  line for each subscription. `muuctl push probe` encrypts a test notification and sends it to a push
   endpoint, and `muu-relay`, a separate program, carries encrypted notifications
   to Apple without being able to read them. The relay is not part of the
   released images.

@@ -73,3 +73,51 @@ groups:
         annotations:
           summary: "Mailbox exports have been pending for over an hour"
           description: "{{ $value }} export job(s) pending or running. Each one is a copy of a mailbox on disk."
+
+      # Phone notifications (section 4.9). None of these series exists while
+      # they are off.
+      #
+      # A push service that refuses the signature or the shape of what muud
+      # sends refuses it for everybody.
+      - alert: MuuPushRefused
+        expr: sum by (service, result) (increase(muu_push_sent_total{result=~"auth|rejected"}[15m])) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Push service {{ $labels.service }} refuses notifications ({{ $labels.result }})"
+          description: "Phones may not be getting any. The log lines starting with 'push:' have the service's code; check this machine's clock first."
+
+      - alert: MuuPushServiceDown
+        expr: max by (service) (muu_push_origin_breaker_open) == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Push service {{ $labels.service }} is failing"
+          description: "Requests to it are paused and tried one at a time. Notifications wait, up to MUU_PUSH_CATCHUP_MAX_AGE."
+
+      - alert: MuuPushStuck
+        expr: muu_push_oldest_pending_seconds > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Notifications have been waiting for {{ $value | humanizeDuration }}"
+          description: "'muuctl push status' shows what waits and which service fails."
+
+      - alert: MuuPushNotRecorded
+        expr: increase(muu_push_candidate_errors_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "New mail is stored without being noted for notification"
+          description: "The mail is safe; its notification is lost. The log line 'could not be recorded for notification' has the cause."
+
+      - alert: MuuPushServiceRetiring
+        expr: muu_push_relay_sunset_timestamp_seconds > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Push service {{ $labels.service }} announces its retirement"
+          description: "Upgrade Muu, or change MUU_PUSH_ALLOW, before {{ $value | humanizeTimestamp }}."

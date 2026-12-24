@@ -200,3 +200,17 @@ func TestCountersAreOnlyForWhoAskedAndMaySee(t *testing.T) {
 		t.Errorf("requests to %v, want only the mail of the one signed in", got)
 	}
 }
+
+// The phone ignores a picture that is not later than the last it has.
+func TestUpdatedOnlyGrows(t *testing.T) {
+	t.Parallel()
+	last := time.Date(2030, 1, 2, 3, 4, 5, 678_000_000, time.UTC)
+	for name, now := range map[string]time.Time{"the same instant": last, "within its millisecond": last.Add(time.Microsecond), "a clock set back": last.Add(-time.Hour)} {
+		if got := after(last, now); got.Sub(last) != time.Millisecond {
+			t.Errorf("%s: %s after %s", name, got, last)
+		}
+	}
+	if got := after(last, last.Add(time.Minute)); got.Sub(last) != time.Minute {
+		t.Errorf("a minute later: %s", got)
+	}
+}

@@ -1,9 +1,12 @@
 package push
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,5 +317,54 @@ func TestClosingDoesNotLast(t *testing.T) {
 	}
 	if n := r.count(`SELECT count(*) FROM push_subscriptions`); n != 0 {
 		t.Error("nobody swept it")
+	}
+}
+
+// The session ends between two notifications of one delivery: the second does
+// not leave, though the claim was made before.
+func TestClosingStopsWhatIsUnderWay(t *testing.T) {
+	r := newRig(t)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"), r.noticed())
+	r.svc.SendFailed(t.Context(), r.account.ID, 1)
+	r.svc.SendFailed(t.Context(), r.account.ID, 2)
+	var once sync.Once
+	r.push.answer(func(received) (int, map[string]string, string) {
+		once.Do(func() {
+			if err := r.svc.DeviceRevoked(context.Background(), session.DeviceRevoked{SessionID: p.sessionID, Reason: session.ReasonUserRevoked}); err != nil {
+				t.Error(err)
+			}
+		})
+		return 201, nil, ""
+	})
+	var kinds []string
+	for _, got := range r.round() {
+		kinds = append(kinds, fmt.Sprint(p.read(got)["kind"]))
+	}
+	if !slices.Equal(kinds, []string{"send.failed", "session.revoked"}) {
+		t.Errorf("sent %v", kinds)
+	}
+}
+
+// Snoozed before the phone was there, and still unread: nothing but its bytes
+// says that it is not a new mail. Told as returned, it is live like any other.
+func TestReturnedMailNobodyWasToldAbout(t *testing.T) {
+	r := newRig(t)
+	raw := r.blob("bytes from before the phone")
+	same := func(m *store.NewMessage) { m.Message.RawSHA256 = raw }
+	first := r.deliver(r.inbox, "Quote", same)
+	r.exec(`UPDATE messages SET created_at = created_at - interval '1 hour' WHERE id = $1`, first)
+	r.exec(`UPDATE message_state SET deleted_at = now() WHERE message_id = $1`, first)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"), r.noticed(), r.counted)
+	back := r.deliver(r.inbox, "Quote", same)
+	r.svc.MailReturned(t.Context(), r.account.ID, back)
+	got := r.round()
+	if len(got) != 1 || p.read(got[0])["kind"] != "mail.returned" {
+		t.Fatalf("%d notifications, want only that it returned", len(got))
+	}
+	pictures := r.changed()
+	if len(pictures) != 1 || fmt.Sprint(p.read(pictures[0])["muu:live"]) != wireIDs(back) {
+		t.Errorf("%d pictures, want one with the mail that returned", len(pictures))
 	}
 }
