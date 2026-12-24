@@ -28,10 +28,11 @@ func TestMetrics(t *testing.T) {
 	r.provider.result = Result{Outcome: InvalidToken, Reason: "BadDeviceToken"}
 	expect(t, "bad token", r.push(r.sealed()), http.StatusGone, codeDeviceGone)
 	r.provider.result = Result{Outcome: Unavailable, Reason: "ServiceUnavailable", RetryAfter: apnsServerErrorRetry}
-	expect(t, "Apple down", r.push(r.sealed()), http.StatusServiceUnavailable, codeUnavailable)
+	another := func(g *registration) { g.token = strings.Repeat("bb", 32) } // the first is now known to be dead
+	expect(t, "Apple down", r.push(r.sealed(another)), http.StatusServiceUnavailable, codeUnavailable)
 	r.provider.result = Result{}
 	expect(t, "unknown", r.push(testOrigin+"/p/v1/x"), http.StatusNotFound, codeEndpointUnknown)
-	pushUntilRefused(r, 5, func(int) string { return r.sealed() }, setHeader("Urgency", "low"))
+	pushUntilRefused(r, 5, func(int) string { return r.sealed(another) }, setHeader("Urgency", "low"))
 	r.registerAs(testPeer, PlatformAPNs, "zz", r.signer.PublicKey())
 	r.registerAs(testPeer, "a platform the client made up", testDevice, r.signer.PublicKey())
 	expect(t, "revoke", r.unregister(reg.Endpoint, reg.RevokeToken), http.StatusNoContent, "")

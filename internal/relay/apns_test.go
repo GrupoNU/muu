@@ -184,8 +184,9 @@ func newAPNsRig(t *testing.T, keyIDs ...string) *apnsRig {
 				t.Fatal("unexpected transport")
 			}
 			transport.TLSClientConfig.ServerName = "example.com"
+			dial := transport.DialContext
 			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return new(net.Dialer).DialContext(ctx, network, address.Host)
+				return dial(ctx, network, address.Host)
 			}
 		}
 	}
@@ -386,7 +387,7 @@ func TestAPNsReasonTranslation(t *testing.T) {
 // What a Muu server is told when Apple refuses the RELAY's key: 503. A 403 would
 // make every one of them blame its own.
 func TestRefusedRelayCredentialIs503Never403(t *testing.T) {
-	for _, reason := range []string{"ExpiredProviderToken", "InvalidProviderToken", "MissingProviderToken", "BadEnvironmentKeyIdInToken", "Forbidden"} {
+	for reason := range apnsCredentialReasons {
 		apns := newAPNsRig(t, testKeyOne)
 		apns.apple.answerWith(func(appleRequest) (int, string) { return 403, reason })
 		r := newRig(t, func(o *Options) { o.Providers = map[Platform]Provider{PlatformAPNs: apns} })
@@ -394,16 +395,71 @@ func TestRefusedRelayCredentialIs503Never403(t *testing.T) {
 		if !strings.Contains(apns.log.String(), `"level":"ERROR"`) || !strings.Contains(apns.log.String(), reason) {
 			t.Errorf("%s: no error in the log: %s", reason, apns.log)
 		}
-
-		// Refused once, Apple is left alone for a moment.
-		before := len(apns.apple.seen())
-		expect(t, reason+" again", r.push(r.sealed()), http.StatusServiceUnavailable, codeUnavailable)
-		if len(apns.apple.seen()) != before {
-			t.Errorf("%s: a refused key was tried again at once", reason)
-		}
-		apns.now = apns.now.Add(credentialPause)
 		apns.apple.answerWith(nil)
+		apns.now = apns.now.Add(credentialPause)
 		expect(t, reason+" fixed", r.push(r.sealed()), http.StatusCreated, "")
+	}
+	// "The specified action is not allowed" is about one notification. It must
+	// not be blamed on the key, nor reach a server as a 403.
+	apns := newAPNsRig(t, testKeyOne, testKeyTwo)
+	apns.apple.answerWith(func(appleRequest) (int, string) { return 403, "Forbidden" })
+	r := newRig(t, func(o *Options) { o.Providers = map[Platform]Provider{PlatformAPNs: apns} })
+	expect(t, "Forbidden", r.push(r.sealed()), http.StatusBadGateway, codeProviderError)
+	if n := len(apns.apple.seen()); n != 1 {
+		t.Errorf("Forbidden: %d keys tried", n)
+	}
+}
+
+// Pausing a platform silences everybody, so it takes the relay's own token
+// failing, or several servers refused with nothing accepted in between.
+func TestAPNsPauseNeedsMoreThanOneServer(t *testing.T) {
+	r := newAPNsRig(t, testKeyOne)
+	refuse := func(appleRequest) (int, string) { return 403, "InvalidProviderToken" }
+	push := func(sender string) Result {
+		n := testNotification(ClassVisible)
+		n.Sender = sender
+		return r.Push(t.Context(), n)
+	}
+	r.apple.answerWith(refuse)
+	for range 20 {
+		if got := push("one"); got.Outcome != Unavailable {
+			t.Fatalf("%+v", got)
+		}
+	}
+	push("two")
+	r.apple.answerWith(nil)
+	if got := push("three"); got.Outcome != Accepted {
+		t.Fatalf("one insistent server paused the platform: %+v", got)
+	}
+	// Something accepted starts the count over: these are the first two of a new one.
+	r.apple.answerWith(refuse)
+	push("four")
+	push("five")
+	before := len(r.apple.seen())
+	push("six")
+	push("seven")
+	if n := len(r.apple.seen()); n != before+1 {
+		t.Errorf("%d requests after three servers were refused, want the third one's alone", n-before)
+	}
+	if n := strings.Count(r.log.String(), "Apple refused an APNs key"); n != 1 {
+		t.Errorf("%d log lines in one minute, want 1", n)
+	}
+	if n := strings.Count(r.log.String(), "the platform is paused"); n != 1 {
+		t.Errorf("%d lines say it is paused, want 1", n)
+	}
+}
+
+// A token signed this second that Apple already calls expired is our clock, not
+// anybody's message.
+func TestAPNsPausesAtOnceWhenItsOwnFreshTokenIsExpired(t *testing.T) {
+	r := newAPNsRig(t, testKeyOne)
+	r.push(t, ClassVisible)
+	r.now = r.now.Add(21 * time.Minute)
+	r.apple.answerWith(func(appleRequest) (int, string) { return 403, "ExpiredProviderToken" })
+	r.push(t, ClassVisible)
+	before := len(r.apple.seen())
+	if got := r.push(t, ClassVisible); got.Outcome != Unavailable || len(r.apple.seen()) != before {
+		t.Errorf("%+v, and Apple was asked again", got)
 	}
 }
 

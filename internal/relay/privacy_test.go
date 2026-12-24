@@ -70,7 +70,7 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 	output := captureOutput(t, func(logs io.Writer) {
 		apple := newAPNsRig(t, testKeyOne)
 		logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-		apple.opts.Logger = logger
+		apple.opts.Logger, apple.quiet = logger, newQuietLog(logger, apple.opts.Now)
 		panics := false
 		provider := providerFunc(func(ctx context.Context, n Notification) Result {
 			if panics {
@@ -127,7 +127,7 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 			}
 		}
 
-		body, _ := json.Marshal(registerRequest{PlatformAPNs, testApp, testDevice, r.signer.PublicKey()})
+		body, _ := json.Marshal(registerRequest{PlatformAPNs, testApp, testDevice, r.signer.PublicKey(), new(int)})
 		status, answer := send(http.MethodPost, pathRegistrations, body, nil)
 		want("register", status, 200)
 		var reg registerResponse
@@ -144,6 +144,16 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 		}
 		fingerprintSeen = fingerprint(key)
 
+		// Another phone each time: the relay does not ask twice about a token that
+		// was disowned.
+		phones := 0
+		phone := func() string {
+			phones++
+			token := strings.Repeat(fmt.Sprintf("%02x", phones), 32)
+			forbidden[fmt.Sprint("the token of phone ", phones)] = token
+			return r.sealed(func(g *registration) { g.token = token })
+		}
+
 		want("accepted", push(reg.Endpoint), 201)
 		want("bad capsule", push(reg.Endpoint+"A"), 404)
 		status, _ = send(http.MethodPost, pathRegistrations, []byte(`{"token":"`+testDevice), nil)
@@ -159,14 +169,14 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 			{403, "InvalidProviderToken", 503},
 		} {
 			apple.apple.answerWith(func(appleRequest) (int, string) { return tc.appleStatus, tc.reason })
-			want(tc.reason, push(r.sealed()), tc.status)
+			want(tc.reason, push(phone()), tc.status)
 		}
 		panics = true
-		want("panic", push(r.sealed()), 503)
+		want("panic", push(phone()), 503)
 		panics = false
 		apple.now = apple.now.Add(time.Hour)
 		apple.apple.Close()
-		want("Apple unreachable", push(r.sealed()), 503)
+		want("Apple unreachable", push(phone()), 503)
 
 		// Garbage that net/http itself complains about.
 		if conn, err := net.Dial("tcp", ln.Addr().String()); err == nil { //nolint:noctx // a test connection
@@ -181,7 +191,7 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 				break
 			}
 		}
-		want("over the key quota", push(r.sealed()), 429)
+		want("over the key quota", push(phone()), 429)
 
 		body, _ = json.Marshal(map[string]string{"endpoint": reg.Endpoint, "revokeToken": reg.RevokeToken})
 		status, _ = send(http.MethodDelete, pathRegistrations, body, nil)

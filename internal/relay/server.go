@@ -42,7 +42,8 @@ const (
 )
 
 const (
-	pathDelivery      = "/p/" + capsuleVersion + "/"
+	pathCapsules      = "/p/"
+	pathDelivery      = pathCapsules + capsuleVersion + "/"
 	pathRegistrations = "/v1/registrations"
 	pathStatus        = "/v1/status"
 
@@ -54,8 +55,11 @@ const (
 	maxFCMTTL = 28 * 24 * time.Hour
 	// saturatedDelivery is the Retry-After when too many are in flight.
 	saturatedDelivery = 5 * time.Second
-	sweepInterval     = time.Minute
-	maxCachedTokens   = 10_000
+	// keyMissingRetry is the Retry-After for a capsule the relay lacks the key
+	// for: long enough not to hammer it, short enough that a repair is noticed.
+	keyMissingRetry = 15 * time.Minute
+	sweepInterval   = time.Minute
+	maxCachedTokens = 10_000
 
 	// DefaultEndpointLifetime is how long an endpoint works.
 	DefaultEndpointLifetime = 90 * 24 * time.Hour
@@ -94,18 +98,23 @@ type Server struct {
 	events *events
 	sunset string
 
+	quiet *quietLog
+
 	perKey          *bucketLimiter
 	visibleEndpoint *bucketLimiter
-	visibleDevice   *windowLimiter
-	silentEndpoint  *windowLimiter
-	silentAPNs      *windowLimiter
-	silentFCM       *windowLimiter
+	visibleDevice   *fairLimiter
+	silentAPNs      *fairLimiter
+	silentFCM       *fairLimiter
+	registerNetwork *windowLimiter
 	registerAddress *windowLimiter
-	registerDevice  *windowLimiter
-	invalidTokens   *windowLimiter
+	registerDevice  *fairLimiter
+	invalidTokens   *windowLimiter // per address
+	invalidTotal    *windowLimiter // per platform
 	keyReports      *windowLimiter
-	paused          *pauses
-	inFlight        chan struct{}
+	paused          *pauses // addresses
+	dead            *pauses // devices a platform has disowned
+	cautious        *pauses // platforms
+	inFlight        map[Platform]chan struct{}
 
 	verifiedMu sync.Mutex
 	verified   map[[sha256.Size]byte]time.Time
@@ -145,17 +154,24 @@ func NewServer(opts Options) (*Server, error) {
 		events:          newEvents(),
 		perKey:          newBucketLimiter(l.RequestsPerKeyBurst, time.Second/time.Duration(l.RequestsPerKeyPerSecond)),
 		visibleEndpoint: newBucketLimiter(l.VisiblePerEndpointBurst, time.Hour/time.Duration(l.VisiblePerEndpointPerHour)),
-		visibleDevice:   newWindowLimiter(l.VisiblePerDevicePerHour, time.Hour),
-		silentEndpoint:  newWindowLimiter(l.SilentPerEndpointPerHour, time.Hour),
-		silentAPNs:      newWindowLimiter(l.SilentPerAPNsDevicePerHour, time.Hour),
-		silentFCM:       newWindowLimiter(l.SilentPerFCMDevicePerHour, time.Hour),
+		quiet:           newQuietLog(opts.Logger, opts.Now),
+		visibleDevice:   newFairLimiter(l.VisiblePerDevicePerHour, l.VisiblePerServerPerHour, false, time.Hour),
+		silentAPNs:      newFairLimiter(l.SilentPerAPNsDevicePerHour, l.SilentPerAPNsDevicePerHour, true, 24*time.Hour),
+		silentFCM:       newFairLimiter(l.SilentPerFCMDevicePerHour, l.SilentPerFCMDevicePerHour, true, 24*time.Hour),
+		registerNetwork: newWindowLimiter(l.RegistrationsPerNetworkPerHour, time.Hour),
 		registerAddress: newWindowLimiter(l.RegistrationsPerAddressPerHour, time.Hour),
-		registerDevice:  newWindowLimiter(l.RegistrationsPerDevicePerHour, time.Hour),
+		registerDevice:  newFairLimiter(l.RegistrationsPerDevicePerHour, l.RegistrationsPerServerPerHour, false, time.Hour),
 		invalidTokens:   newWindowLimiter(l.InvalidTokensPerAddressPerHour, time.Hour),
+		invalidTotal:    newWindowLimiter(l.InvalidTokensPerMinute, time.Minute),
 		keyReports:      newWindowLimiter(1, time.Hour),
 		paused:          newPauses(),
-		inFlight:        make(chan struct{}, l.Concurrent),
+		dead:            newPauses(),
+		cautious:        newPauses(),
+		inFlight:        make(map[Platform]chan struct{}),
 		verified:        make(map[[sha256.Size]byte]time.Time),
+	}
+	for platform := range opts.Providers {
+		s.inFlight[platform] = make(chan struct{}, l.Concurrent)
 	}
 	if !opts.Sunset.IsZero() {
 		s.sunset = opts.Sunset.UTC().Format(http.TimeFormat)
@@ -195,8 +211,10 @@ func (s *Server) Run(ctx context.Context) {
 func (s *Server) sweep() {
 	now := s.opts.Now()
 	for _, l := range []interface{ sweep(time.Time) }{
-		s.perKey, s.visibleEndpoint, s.visibleDevice, s.silentEndpoint, s.silentAPNs, s.silentFCM,
-		s.registerAddress, s.registerDevice, s.invalidTokens, s.keyReports, s.paused, s.opts.Revocations,
+		s.perKey, s.visibleEndpoint, s.visibleDevice, s.silentAPNs, s.silentFCM,
+		s.registerNetwork, s.registerAddress, s.registerDevice,
+		s.invalidTokens, s.invalidTotal, s.keyReports, s.quiet.recent,
+		s.paused, s.dead, s.cautious, s.opts.Revocations,
 	} {
 		l.sweep(now)
 	}
@@ -232,10 +250,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Sunset", s.sunset)
 	}
 
-	capsule, isDelivery := strings.CutPrefix(r.URL.Path, pathDelivery)
+	version, capsule, isDelivery := splitEndpoint(r.URL.Path)
 	switch {
 	case isDelivery && r.Method == http.MethodPost:
-		s.events.answered(s.deliver(w, r, capsule))
+		s.events.answered(s.deliver(w, r, version, capsule))
 	case isDelivery:
 		methodNotAllowed(w, http.MethodPost)
 	case r.URL.Path == pathRegistrations && r.Method == http.MethodPost:
@@ -251,6 +269,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		problem(w, http.StatusNotFound, codeEndpointUnknown, "")
 	}
+}
+
+// splitEndpoint takes the path of an endpoint of any version apart.
+func splitEndpoint(path string) (version, capsule string, ok bool) {
+	rest, ok := strings.CutPrefix(path, pathCapsules)
+	if !ok {
+		return "", "", false
+	}
+	version, capsule, ok = strings.Cut(rest, "/")
+	return version, capsule, ok && capsuleVersionPattern.MatchString(version)
 }
 
 // delivery is what the headers of a push request say.
@@ -307,11 +335,11 @@ func parseDelivery(h http.Header) (delivery, error) {
 	return d, nil
 }
 
-// deliver is POST /p/v1/<capsule>: standard Web Push. The order of the checks is
+// deliver is POST /p/<version>/<capsule>: standard Web Push. The order of the checks is
 // L2-push §10.2's, and its point is that nothing reaches a platform until the
 // request has proved it may use this endpoint. It returns the problem code it
 // answered with, or "".
-func (s *Server) deliver(w http.ResponseWriter, r *http.Request, capsule string) string {
+func (s *Server) deliver(w http.ResponseWriter, r *http.Request, version, capsule string) string {
 	now := s.opts.Now()
 
 	if r.ContentLength > int64(s.opts.MaxBody) {
@@ -334,8 +362,11 @@ func (s *Server) deliver(w http.ResponseWriter, r *http.Request, capsule string)
 		return problem(w, http.StatusUnauthorized, codeVAPIDMissing, "")
 	}
 
-	reg, ok := s.lookup(capsule, now)
-	if !ok {
+	reg, err := s.lookup(version, capsule, now)
+	if errors.Is(err, errKeyMissing) {
+		return s.keyMissing(w)
+	}
+	if err != nil {
 		return problem(w, http.StatusNotFound, codeEndpointUnknown, "")
 	}
 	provider := s.opts.Providers[reg.platform]
@@ -355,6 +386,12 @@ func (s *Server) deliver(w http.ResponseWriter, r *http.Request, capsule string)
 		return problem(w, http.StatusForbidden, codeVAPIDInvalid, "")
 	}
 
+	target := deadKey(reg)
+	if s.dead.remaining(target, now) > 0 {
+		s.events.count("answered_for_the_platform")
+		return problem(w, http.StatusGone, codeDeviceGone, "")
+	}
+
 	address := s.addressKey(r)
 	if scope, code, wait := s.overLimit(reg, d.class, address, now); code != "" {
 		s.events.rateLimited(scope)
@@ -364,27 +401,67 @@ func (s *Server) deliver(w http.ResponseWriter, r *http.Request, capsule string)
 		d.ttl = min(d.ttl, maxFCMTTL)
 	}
 
+	places := s.inFlight[reg.platform]
 	select {
-	case s.inFlight <- struct{}{}:
-		defer func() { <-s.inFlight }()
+	case places <- struct{}{}:
+		defer func() { <-places }()
 	default:
 		s.events.rateLimited("relay")
 		return unavailable(w, saturatedDelivery)
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), providerTimeout)
+	// Not the request's own context: a sender that hangs up would otherwise look
+	// like a platform that does not answer, and could have its connections closed
+	// under everybody else.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), providerTimeout)
 	defer cancel()
 	started := time.Now()
 	result := provider.Push(ctx, Notification{
-		Platform: reg.platform, App: reg.app, Token: reg.token,
-		Class: d.class, TTL: d.ttl, Topic: d.topic, Body: body,
+		Platform: reg.platform, App: reg.app, Token: reg.token, Slot: reg.slot,
+		Sender: string(reg.vapidKey), Class: d.class, TTL: d.ttl, Topic: d.topic, Body: body,
 	})
 	s.events.pushed(reg.platform, d.class, result, time.Since(started))
-	return s.answer(w, d, address, result, now)
+	if result.Outcome == InvalidToken {
+		s.invalidToken(reg.platform, target, address, now)
+	}
+	return answer(w, d, result)
+}
+
+// keyMissing answers for a capsule that is not the sender's fault.
+func (s *Server) keyMissing(w http.ResponseWriter) string {
+	s.quiet.say(slog.LevelError, "seal key", "an endpoint needs a seal key or a format this relay does not have. "+
+		"If this began after a change, restore RELAY_SEAL_KEYS_FILE. A key given up on purpose is listed as retired:<kid>")
+	return unavailable(w, keyMissingRetry)
+}
+
+// invalidToken remembers a token the platform has disowned, and guards the
+// relay's standing with the platform: Apple disconnects a provider with too many
+// of these. The address that sends them is paused, and if they come from
+// everywhere the relay stops trying endpoints made since yesterday for a while.
+// Older ones are not affected.
+func (s *Server) invalidToken(p Platform, target, address string, now time.Time) {
+	s.dead.set(target, now.Add(deadTokenMemory))
+	if address != "" {
+		if ok, _ := s.invalidTokens.take(address, now); !ok {
+			s.paused.set(address, now.Add(invalidTokenPause))
+		}
+	}
+	if ok, _ := s.invalidTotal.take(string(p), now); !ok {
+		s.cautious.set(string(p), now.Add(caution))
+		s.quiet.say(slog.LevelWarn, "flood "+string(p), "too many invalid device tokens: endpoints under a day old are held off",
+			slog.String("platform", string(p)))
+	}
+}
+
+// deadKey names a device token as registered. The app is part of it: a token
+// presented for the wrong app is invalid there and perfectly good in its own.
+func deadKey(reg registration) string {
+	sum := sha256.Sum256([]byte(string(reg.platform) + "\x00" + reg.app + "\x00" + reg.token))
+	return string(sum[:])
 }
 
 // answer turns a platform's outcome into the relay's response.
-func (s *Server) answer(w http.ResponseWriter, d delivery, address string, result Result, now time.Time) string {
+func answer(w http.ResponseWriter, d delivery, result Result) string {
 	switch result.Outcome {
 	case Accepted:
 		// RFC 8030 §5.2: say how long the message will really be kept. There is
@@ -392,12 +469,7 @@ func (s *Server) answer(w http.ResponseWriter, d delivery, address string, resul
 		w.Header().Set("TTL", strconv.FormatInt(int64(d.ttl/time.Second), 10))
 		w.WriteHeader(http.StatusCreated)
 		return ""
-	case InvalidToken:
-		if ok, _ := s.invalidTokens.take(address, now); !ok {
-			s.paused.set(address, now.Add(invalidTokenPause))
-		}
-		return problem(w, http.StatusGone, codeDeviceGone, "")
-	case DeviceGone:
+	case InvalidToken, DeviceGone:
 		return problem(w, http.StatusGone, codeDeviceGone, "")
 	case RateLimited:
 		return retryLater(w, http.StatusTooManyRequests, codeRateLimited, result.RetryAfter)
@@ -408,20 +480,20 @@ func (s *Server) answer(w http.ResponseWriter, d delivery, address string, resul
 	}
 }
 
-// lookup opens a capsule and checks that it is still in force. Every failure is
-// the same failure, so that the answer is not an oracle.
-func (s *Server) lookup(capsule string, now time.Time) (registration, bool) {
-	reg, err := s.opts.Sealer.open(capsuleVersion, capsule)
+// lookup opens a capsule and checks that it is still in force. Every way of not
+// being is errCapsule, so that the answer is not an oracle.
+func (s *Server) lookup(version, capsule string, now time.Time) (registration, error) {
+	reg, err := s.opts.Sealer.open(version, capsule)
 	if err != nil {
-		return registration{}, false
+		return registration{}, err
 	}
 	if !reg.expires.After(now) {
-		return registration{}, false
+		return registration{}, errCapsule
 	}
 	if s.opts.Revocations.revoked(reg.id) {
-		return registration{}, false
+		return registration{}, errCapsule
 	}
-	return reg, true
+	return reg, nil
 }
 
 // verify checks a VAPID token, remembering the good ones: a server reuses its
@@ -452,8 +524,11 @@ func (s *Server) verify(c webpush.Credentials, now time.Time) bool {
 // overLimit spends one unit of every quota that applies, and returns the name,
 // the code and the wait of the first one that is exhausted.
 func (s *Server) overLimit(reg registration, class Class, address string, now time.Time) (scope, code string, wait time.Duration) {
-	if wait := s.paused.remaining(address, now); wait > 0 {
+	if wait := s.paused.remaining(address, now); address != "" && wait > 0 {
 		return "address", codeRateLimitedKey, wait
+	}
+	if wait := s.cautious.remaining(string(reg.platform), now); wait > 0 && now.Sub(reg.issued) < youngEndpoint {
+		return "young_endpoint", codeRateLimited, wait
 	}
 	if ok, wait := s.perKey.take(string(reg.vapidKey), now); !ok {
 		if first, _ := s.keyReports.take(string(reg.vapidKey), now); first {
@@ -462,26 +537,24 @@ func (s *Server) overLimit(reg registration, class Class, address string, now ti
 		return "key", codeRateLimitedKey, wait
 	}
 
-	type quota struct {
-		scope   string
-		limiter interface {
-			take(string, time.Time) (bool, time.Duration)
-		}
-		key string
-	}
-	endpoint, device := string(reg.id[:]), deviceKey(reg.platform, reg.token)
-	quotas := []quota{{"endpoint", s.visibleEndpoint, endpoint}, {"device", s.visibleDevice, device}}
+	device := deviceKey(reg.platform, reg.token)
 	if class == ClassSilent {
-		perDevice := s.silentAPNs
+		budget := s.silentAPNs
 		if reg.platform == PlatformFCM {
-			perDevice = s.silentFCM
+			budget = s.silentFCM
 		}
-		quotas = []quota{{"endpoint_silent", s.silentEndpoint, endpoint}, {"device_silent", perDevice, device}}
+		// An account is a server and a slot: two accounts on one server differ in
+		// the slot, and a fifth account that has to share one, in the server.
+		if ok, wait := budget.take(device, string(reg.vapidKey)+string(rune(reg.slot)), now); !ok {
+			return "device_silent", codeRateLimited, wait
+		}
+		return "", "", 0
 	}
-	for _, q := range quotas {
-		if ok, wait := q.limiter.take(q.key, now); !ok {
-			return q.scope, codeRateLimited, wait
-		}
+	if ok, wait := s.visibleEndpoint.take(string(reg.id[:]), now); !ok {
+		return "endpoint", codeRateLimited, wait
+	}
+	if ok, wait := s.visibleDevice.take(device, string(reg.vapidKey), now); !ok {
+		return "device", codeRateLimited, wait
 	}
 	return "", "", 0
 }

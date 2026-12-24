@@ -33,8 +33,13 @@ type Notification struct {
 	Platform Platform
 	App      string
 	Token    string
-	Class    Class
-	TTL      time.Duration
+	// Slot is the account's place on the device, 0 to 3.
+	Slot  byte
+	Class Class
+	// Sender identifies the server, for telling one from another and nothing
+	// else. It is that server's public key: it must not be written anywhere.
+	Sender string
+	TTL    time.Duration
 	// Topic, when set, lets this notification replace an undelivered one.
 	Topic string
 	// Body is the encrypted message. The provider carries it; nothing can read it.

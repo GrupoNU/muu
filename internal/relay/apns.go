@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -80,6 +79,17 @@ var apnsReasons = map[string]bool{
 	"TooManyRequests": true, "InternalServerError": true, "ServiceUnavailable": true, "Shutdown": true,
 }
 
+// apnsCredentialReasons are the answers about the relay's own token or key. Apple
+// decides them before it looks at the message, so no message can cause one.
+//
+// The other 403, Forbidden ("The specified action is not allowed"), is not here:
+// Apple lists it with the answers that are about one notification.
+var apnsCredentialReasons = map[string]bool{
+	"BadCertificate": true, "BadCertificateEnvironment": true, "ExpiredProviderToken": true,
+	"InvalidProviderToken": true, "MissingProviderToken": true, "UnrelatedKeyIdInToken": true,
+	"BadEnvironmentKeyIdInToken": true,
+}
+
 // APNsKey is one of the team's APNs signing keys.
 type APNsKey struct {
 	ID  string
@@ -122,6 +132,7 @@ type APNs struct {
 	opts         APNsOptions
 	keys         []*apnsCredential
 	environments map[Platform]*apnsEnvironment // one connection pool per key in each
+	quiet        *quietLog
 }
 
 // apnsCredential is a signing key, its current token and its own connections.
@@ -131,7 +142,7 @@ type apnsCredential struct {
 	id      string
 	team    string
 	key     *ecdsa.PrivateKey
-	clients map[Platform]*http.Client
+	clients map[Platform]*platformClient
 
 	mu     sync.Mutex
 	bearer string
@@ -154,7 +165,7 @@ func NewAPNs(opts APNsOptions) (*APNs, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	a := &APNs{opts: opts, environments: map[Platform]*apnsEnvironment{
+	a := &APNs{opts: opts, quiet: newQuietLog(opts.Logger, opts.Now), environments: map[Platform]*apnsEnvironment{
 		PlatformAPNs:        {host: apnsProduction},
 		PlatformAPNsSandbox: {host: apnsSandbox},
 	}}
@@ -162,7 +173,7 @@ func NewAPNs(opts APNsOptions) (*APNs, error) {
 		if len(k.ID) != 10 || k.Key == nil {
 			return nil, errors.New("relay: an APNs key needs its ten-character id")
 		}
-		c := &apnsCredential{id: k.ID, team: opts.TeamID, key: k.Key, clients: make(map[Platform]*http.Client)}
+		c := &apnsCredential{id: k.ID, team: opts.TeamID, key: k.Key, clients: make(map[Platform]*platformClient)}
 		for platform := range a.environments {
 			c.clients[platform] = newAPNsClient(opts.roots)
 		}
@@ -173,20 +184,16 @@ func NewAPNs(opts APNsOptions) (*APNs, error) {
 
 // newAPNsClient speaks HTTP/2 or nothing; net/http's own implementation is
 // enough.
-func newAPNsClient(roots *x509.CertPool) *http.Client {
+func newAPNsClient(roots *x509.CertPool) *platformClient {
 	var protocols http.Protocols
 	protocols.SetHTTP2(true)
-	return &http.Client{
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
-			TLSHandshakeTimeout: 5 * time.Second,
-			Protocols:           &protocols,
-			HTTP2:               &http.HTTP2Config{SendPingTimeout: apnsPingAfter},
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return newPlatformClient(&http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		TLSHandshakeTimeout: 5 * time.Second,
+		Protocols:           &protocols,
+		HTTP2:               &http.HTTP2Config{SendPingTimeout: apnsPingAfter},
+	})
 }
 
 // token returns the provider token to use, signing a new one when it is time.
@@ -295,11 +302,15 @@ type apnsAnswer struct {
 	reason     string
 	retryAfter time.Duration
 	bearer     string // the provider token the request carried
+	// stale means a token signed a moment ago is already expired for Apple, or
+	// could not be signed: the fault is here, whatever the message was.
+	stale bool
 }
 
 // refusesCredential reports whether the answer is about the relay's own key.
-// All of Apple's 403 reasons are.
-func (r apnsAnswer) refusesCredential() bool { return r.status == http.StatusForbidden }
+func (r apnsAnswer) refusesCredential() bool {
+	return r.stale || apnsCredentialReasons[r.reason]
+}
 
 // Push implements Provider.
 func (a *APNs) Push(ctx context.Context, n Notification) Result {
@@ -313,22 +324,26 @@ func (a *APNs) Push(ctx context.Context, n Notification) Result {
 		return Result{Outcome: Unavailable, Reason: "credential_refused", RetryAfter: wait}
 	}
 
+	proven := true
 	for i := range a.keys {
 		index := (start + i) % len(a.keys)
 		answer := a.tryKey(ctx, a.keys[index], env, n, body)
 		if !answer.refusesCredential() {
-			if i > 0 && answer.status != 0 {
-				env.use(index)
+			if answer.status != 0 && env.accepted(index) {
 				a.opts.Logger.Warn("switched to another APNs key", "platform", string(n.Platform), "key", index+1)
 			}
 			return a.translate(answer, n)
 		}
-		// The relay's problem, not the sender's, and it stops every
-		// notification: the log says it at once instead of in the next summary.
-		a.opts.Logger.Error("Apple refused an APNs key", "platform", string(n.Platform),
-			"key", index+1, "reason", answer.reason)
+		proven = proven && answer.stale
+		// The relay's problem, not the sender's: the log says it at once instead
+		// of in the next summary.
+		a.quiet.say(slog.LevelError, fmt.Sprint(n.Platform, index), "Apple refused an APNs key",
+			slog.String("platform", string(n.Platform)), slog.Int("key", index+1), slog.String("reason", answer.reason))
 	}
-	env.pause(a.opts.Now().Add(credentialPause))
+	if env.refusedFor(n.Sender, a.opts.Now(), proven) {
+		a.quiet.say(slog.LevelError, "paused "+string(n.Platform), "no APNs key is accepted: the platform is paused",
+			slog.String("platform", string(n.Platform)))
+	}
 	return Result{Outcome: Unavailable, Reason: "credential_refused", RetryAfter: credentialPause}
 }
 
@@ -352,6 +367,7 @@ func (a *APNs) tryKey(ctx context.Context, c *apnsCredential, env *apnsEnvironme
 	answer := a.post(ctx, c, env, n, body, "")
 	if answer.reason == "ExpiredProviderToken" {
 		answer = a.post(ctx, c, env, n, body, answer.bearer)
+		answer.stale = answer.stale || answer.reason == "ExpiredProviderToken"
 	}
 	if answer.refusesCredential() {
 		// "Close all connections to APNs, fix the problem, and then open new
@@ -365,7 +381,7 @@ func (a *APNs) post(ctx context.Context, c *apnsCredential, env *apnsEnvironment
 	now := a.opts.Now()
 	bearer, usable, err := c.token(now, expired)
 	if err != nil {
-		return apnsAnswer{status: http.StatusForbidden, reason: "signing"}
+		return apnsAnswer{status: http.StatusForbidden, reason: "signing", stale: true}
 	}
 	if !usable {
 		return apnsAnswer{status: http.StatusForbidden, reason: "ExpiredProviderToken"}
@@ -377,7 +393,9 @@ func (a *APNs) post(ctx context.Context, c *apnsCredential, env *apnsEnvironment
 	req.Header = apnsHeaders(n, now)
 	req.Header.Set("Authorization", "bearer "+bearer)
 
-	resp, err := c.clients[n.Platform].Do(req)
+	client := c.clients[n.Platform]
+	resp, err := client.Do(req)
+	client.observe(err == nil)
 	if err != nil {
 		// The error names the URL, and the URL is the device.
 		return apnsAnswer{reason: networkFailure(err)}
@@ -418,7 +436,8 @@ func (a *APNs) translate(r apnsAnswer, n Notification) Result {
 	case r.reason == "TopicDisallowed" || r.reason == "BadTopic" || r.reason == "TooManyProviderTokenUpdates":
 		// The key does not cover this app, or was renewed too often: both are
 		// the relay's configuration, and not something a sender can act on.
-		a.opts.Logger.Error("Apple refused the relay's APNs configuration", "platform", string(n.Platform), "reason", r.reason)
+		a.quiet.say(slog.LevelError, "configuration "+string(n.Platform)+r.reason, "Apple refused the relay's APNs configuration",
+			slog.String("platform", string(n.Platform)), slog.String("reason", r.reason))
 		return Result{Outcome: Unavailable, Reason: r.reason, RetryAfter: wait(credentialPause)}
 	case r.status == http.StatusTooManyRequests:
 		return Result{Outcome: RateLimited, Reason: r.reason, RetryAfter: wait(apnsDeviceRetry)}

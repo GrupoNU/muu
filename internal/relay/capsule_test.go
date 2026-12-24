@@ -8,7 +8,7 @@ import (
 
 func testRegistration() registration {
 	return registration{
-		platform: PlatformAPNs, app: testApp, expires: testStart.Add(DefaultEndpointLifetime),
+		platform: PlatformAPNs, app: testApp, slot: 2, issued: testStart, expires: testStart.Add(DefaultEndpointLifetime),
 		id: registrationID{1, 2, 3}, vapidKey: bytes.Repeat([]byte{4}, vapidKeySize), token: testDevice,
 	}
 }
@@ -25,6 +25,7 @@ func TestCapsuleRoundTripAndSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.platform != want.platform || got.app != want.app || got.token != want.token || got.id != want.id ||
+		got.slot != want.slot || !got.issued.Equal(want.issued) ||
 		!got.expires.Equal(want.expires) || !bytes.Equal(got.vapidKey, want.vapidKey) {
 		t.Errorf("round trip = %+v, want %+v", got, want)
 	}

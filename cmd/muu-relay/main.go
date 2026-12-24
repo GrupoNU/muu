@@ -12,7 +12,8 @@
 // # Configuration
 //
 //	RELAY_PUBLIC_URL                https origin devices and servers use (required)
-//	RELAY_SEAL_KEYS_FILE            "kid:key" per line; the first seals, all open (required)
+//	RELAY_SEAL_KEYS_FILE            "kid:key" per line; the first seals, all open;
+//	                                "retired:kid" for a key given up (required)
 //	RELAY_MAC_KEY_FILE              key for revocation tokens (required)
 //	RELAY_REVOCATIONS_FILE          the revocation list; created if missing (required)
 //	RELAY_ADDR                      listening address (default ":8080")

@@ -115,7 +115,7 @@ func TestInvalidTokensPauseTheAddressNotTheKey(t *testing.T) {
 	r := newRig(t)
 	r.provider.result = Result{Outcome: InvalidToken, Reason: "BadDeviceToken"}
 	for i := range 101 {
-		w := r.push(r.sealed(func(g *registration) { g.token = fmt.Sprintf("%064x", i) }))
+		w := r.push(r.sealed(func(g *registration) { g.token = fmt.Sprintf("%064x", i+1) }))
 		expect(t, fmt.Sprintf("invalid token %d", i), w, http.StatusGone, codeDeviceGone)
 	}
 	w := r.push(r.sealed())
@@ -159,7 +159,10 @@ func TestAddressKey(t *testing.T) {
 		{"through the proxy", "10.0.0.2:1", "203.0.113.5", "203.0.113.5"},
 		{"client-written hops", "10.0.0.2:1", "198.51.100.1, 203.0.113.5", "203.0.113.5"},
 		{"two proxies", "10.0.0.2:1", "203.0.113.5, 10.0.0.3", "203.0.113.5"},
-		{"unreadable", "10.0.0.2:1", "junk", "10.0.0.2"},
+		{"unreadable", "10.0.0.2:1", "junk", ""},
+		{"nobody behind the proxy", "10.0.0.2:1", "", ""},
+		// Docker without IPv6: Caddy sees the bridge, which is in its own network.
+		{"IPv6 through Docker's bridge", "10.0.0.2:1", "10.0.0.1", ""},
 		{"one IPv6 subscriber", "[2001:db8:1:2:3::4]:1", "", "2001:db8:1:2::/64"},
 		{"mapped IPv4", "[::ffff:192.0.2.10]:1", "", "192.0.2.10"},
 	} {

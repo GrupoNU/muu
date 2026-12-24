@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -42,11 +43,29 @@ func canonicalToken(p Platform, token string) (string, bool) {
 	return token, apnsTokenPattern.MatchString(token)
 }
 
+// admitRegistration charges the client's address. Of IPv6 it charges the /48
+// first, since whoever has one has 65,536 of the /64 that count as an address.
+func (s *Server) admitRegistration(r *http.Request, now time.Time) (bool, time.Duration) {
+	address := s.addressKey(r)
+	if address == "" {
+		return true, 0
+	}
+	if client, _ := s.client(r); client.Is6() {
+		if ok, wait := s.registerNetwork.take(networkKey(client, 48), now); !ok {
+			return false, wait
+		}
+	}
+	return s.registerAddress.take(address, now)
+}
+
 type registerRequest struct {
 	Platform Platform `json:"platform"`
 	App      string   `json:"app"`
 	Token    string   `json:"token"`
 	VAPIDKey string   `json:"vapidKey"`
+	// Slot is a pointer because leaving it out has to be an error. An app that
+	// forgot it would work with one account and lose updates with two.
+	Slot *int `json:"slot"`
 }
 
 type registerResponse struct {
@@ -62,7 +81,7 @@ type registerResponse struct {
 // token is not public and the quotas bound what someone who has it could do.
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	now := s.opts.Now()
-	if ok, wait := s.registerAddress.take(s.addressKey(r), now); !ok {
+	if ok, wait := s.admitRegistration(r, now); !ok {
 		s.events.rateLimited("address_registration")
 		retryLater(w, http.StatusTooManyRequests, codeRateLimited, wait)
 		return
@@ -86,6 +105,10 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.badRegistration(w, req.Platform, "token does not have the form of a device token")
 		return
 	}
+	if req.Slot == nil || *req.Slot < 0 || *req.Slot >= slots {
+		s.badRegistration(w, req.Platform, "slot must be a number from 0 to 3, different for each account on the device")
+		return
+	}
 	key, err := webpush.ParsePublicKey(req.VAPIDKey)
 	if err != nil {
 		s.badRegistration(w, req.Platform, "vapidKey is not a P-256 public key")
@@ -96,7 +119,9 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusForbidden, codeKeyBlocked, "")
 		return
 	}
-	if ok, wait := s.registerDevice.take(deviceKey(req.Platform, token), now); !ok {
+	// Shared fairly between servers: whoever knows somebody's token must not be
+	// able to use up the registrations its own server needs.
+	if ok, wait := s.registerDevice.take(deviceKey(req.Platform, token), string(key), now); !ok {
 		s.events.rateLimited("device_registration")
 		s.events.registered(req.Platform, "rate_limited")
 		retryLater(w, http.StatusTooManyRequests, codeRateLimited, wait)
@@ -106,6 +131,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	reg := registration{
 		platform: req.Platform,
 		app:      req.App,
+		slot:     byte(*req.Slot), //nolint:gosec // G115: checked above
+		issued:   now,
 		expires:  now.Add(s.opts.EndpointLifetime).Truncate(time.Second),
 		vapidKey: key,
 		token:    token,
@@ -145,8 +172,13 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, codeBadRequest, "the body must be a JSON object")
 		return
 	}
-	capsule, ours := strings.CutPrefix(req.Endpoint, s.origin+pathDelivery)
-	reg, err := s.opts.Sealer.open(capsuleVersion, capsule)
+	path, ours := strings.CutPrefix(req.Endpoint, s.origin)
+	version, capsule, _ := splitEndpoint(path)
+	reg, err := s.opts.Sealer.open(version, capsule)
+	if ours && errors.Is(err, errKeyMissing) {
+		s.keyMissing(w)
+		return
+	}
 	if !ours || err != nil || !reg.expires.After(s.opts.Now()) ||
 		!hmac.Equal([]byte(req.RevokeToken), []byte(s.revokeToken(reg.id))) {
 		problem(w, http.StatusNotFound, codeEndpointUnknown, "")

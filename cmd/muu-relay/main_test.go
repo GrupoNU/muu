@@ -110,9 +110,9 @@ func TestRunServesAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, _ := json.Marshal(map[string]string{
+	request, _ := json.Marshal(map[string]any{
 		"platform": "apns-sandbox", "app": "com.example.muu.dev",
-		"token": strings.Repeat("ab", 32), "vapidKey": signer.PublicKey(),
+		"token": strings.Repeat("ab", 32), "vapidKey": signer.PublicKey(), "slot": 0,
 	})
 	resp, err = http.Post(base+"/v1/registrations", "application/json", bytes.NewReader(request))
 	if err != nil {

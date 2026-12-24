@@ -2,6 +2,7 @@ package relay
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -31,14 +32,22 @@ func (s *Server) trusted(a netip.Addr) bool {
 	return false
 }
 
-// addressKey is the limiter key of the request's client: its IPv4 address or
-// its IPv6 /64, which is what one subscriber is given.
-func (s *Server) addressKey(r *http.Request) string {
+// client returns the address the request came from, and whether it is anybody's
+// in particular.
+//
+// It is not when it turns out to be a proxy: one that was not declared, one that
+// did not say who was behind it, or Docker's own bridge, which is what every IPv6
+// client looks like when a port is published for IPv6 on a network without it. A
+// quota or a pause on that address would fall on everyone behind it.
+func (s *Server) client(r *http.Request) (netip.Addr, bool) {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
-		return "unknown"
+		return netip.Addr{}, false
 	}
 	client := peer.Addr().Unmap().WithZone("")
+	if len(s.opts.TrustedProxies) == 0 {
+		return client, !client.IsPrivate() && !client.IsLoopback() && !client.IsLinkLocalUnicast()
+	}
 	if s.trusted(client) {
 		hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 		for i := len(hops) - 1; i >= 0; i-- {
@@ -52,12 +61,30 @@ func (s *Server) addressKey(r *http.Request) string {
 			}
 		}
 	}
-	if client.Is6() {
-		if p, err := client.Prefix(64); err == nil {
+	return client, !s.trusted(client)
+}
+
+// addressKey is the limiter key of the request's client: its IPv4 address or its
+// IPv6 /64, which is what one subscriber is given. It is "" when the address is
+// nobody's in particular, and then no quota applies to it.
+func (s *Server) addressKey(r *http.Request) string {
+	client, known := s.client(r)
+	if !known {
+		s.quiet.say(slog.LevelWarn, "address", "client addresses are not visible: the limits per address are off. "+
+			"Check RELAY_TRUSTED_PROXIES, and that no port is published for IPv6 on a network without it")
+		return ""
+	}
+	return networkKey(client, 64)
+}
+
+// networkKey is the network of an IPv6 address, or the whole IPv4 address.
+func networkKey(a netip.Addr, bits int) string {
+	if a.Is6() {
+		if p, err := a.Prefix(bits); err == nil {
 			return p.String()
 		}
 	}
-	return client.String()
+	return a.String()
 }
 
 func parseForwarded(s string) (netip.Addr, bool) {

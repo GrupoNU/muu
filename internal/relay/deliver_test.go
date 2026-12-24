@@ -92,10 +92,10 @@ func TestRefusalsNeverReachThePlatform(t *testing.T) {
 		{"other scheme", good, auth("Bearer abc"), 401, codeVAPIDMissing},
 
 		{"garbled capsule", good[:len(good)-4] + "AAAA", nil, 404, codeEndpointUnknown},
-		{"unknown kid", strings.Replace(good, "/k1.", "/k7.", 1), nil, 404, codeEndpointUnknown},
+		{"not a kid", strings.Replace(good, "/k1.", "/k~1.", 1), nil, 404, codeEndpointUnknown},
 		{"expired", r.sealed(func(g *registration) { g.expires = r.now }), nil, 404, codeEndpointUnknown},
 		{"app no longer served", r.sealed(func(g *registration) { g.app = "com.example.other" }), nil, 404, codeEndpointUnknown},
-		{"other version", strings.Replace(good, "/v1/", "/v2/", 1), nil, 404, codeEndpointUnknown},
+		{"no such version", strings.Replace(good, "/v1/", "/v0/", 1), nil, 404, codeEndpointUnknown},
 
 		{"another server's key", good, auth(stranger.sign(r.claims(time.Hour))), 403, codeKeyMismatch},
 		{"malformed credentials", good, auth("vapid t=x"), 403, codeVAPIDInvalid},

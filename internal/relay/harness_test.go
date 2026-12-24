@@ -30,6 +30,8 @@ var (
 	testStart = time.Unix(1_800_000_000, 0)
 	// testDevice has the form of an APNs device token and belongs to nobody.
 	testDevice = strings.Repeat("00fc13ad", 8)
+	// testDroid has the form of an FCM registration and belongs to nobody.
+	testDroid = strings.Repeat("dR0iD_-:", 18)
 )
 
 // fakeProvider answers what it is told and remembers what it was given.
@@ -151,7 +153,7 @@ func (r *rig) do(req *http.Request) *httptest.ResponseRecorder {
 }
 
 func (r *rig) registerAs(from string, platform Platform, token, vapidKey string) *httptest.ResponseRecorder {
-	body, err := json.Marshal(registerRequest{Platform: platform, App: testApp, Token: token, VAPIDKey: vapidKey})
+	body, err := json.Marshal(registerRequest{Platform: platform, App: testApp, Token: token, VAPIDKey: vapidKey, Slot: new(int)})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -181,7 +183,7 @@ func (r *rig) sealed(change ...func(*registration)) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	reg := registration{platform: PlatformAPNs, app: testApp, expires: r.now.Add(24 * time.Hour), vapidKey: key, token: testDevice}
+	reg := registration{platform: PlatformAPNs, app: testApp, issued: r.now, expires: r.now.Add(24 * time.Hour), vapidKey: key, token: testDevice}
 	if _, err := rand.Read(reg.id[:]); err != nil {
 		r.t.Fatal(err)
 	}

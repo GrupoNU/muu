@@ -30,15 +30,18 @@ func TestRegistrationRefusals(t *testing.T) {
 		req      registerRequest
 		mentions string
 	}{
-		{"unserved platform", registerRequest{PlatformFCM, testApp, strings.Repeat("a", 40), key}, "platform"},
-		{"unknown platform", registerRequest{"pager", testApp, testDevice, key}, "platform"},
-		{"another app", registerRequest{PlatformAPNs, "com.example.other", testDevice, key}, "app"},
-		{"token not hex", registerRequest{PlatformAPNs, testApp, strings.Repeat("z", 64), key}, "token"},
-		{"no token", registerRequest{PlatformAPNs, testApp, "", key}, "token"},
-		{"token of odd length", registerRequest{PlatformAPNs, testApp, testDevice + "a", key}, "token"},
-		{"endpoint over 2048", registerRequest{PlatformAPNs, testApp, strings.Repeat("ab", 800), key}, "token is too long"},
-		{"token with a path", registerRequest{PlatformAPNs, testApp, testDevice + "/../x", key}, "token"},
-		{"no key", registerRequest{PlatformAPNs, testApp, testDevice, ""}, "vapidKey"},
+		{"unserved platform", registerRequest{PlatformFCM, testApp, strings.Repeat("a", 40), key, new(int)}, "platform"},
+		{"unknown platform", registerRequest{"pager", testApp, testDevice, key, new(int)}, "platform"},
+		{"another app", registerRequest{PlatformAPNs, "com.example.other", testDevice, key, new(int)}, "app"},
+		{"token not hex", registerRequest{PlatformAPNs, testApp, strings.Repeat("z", 64), key, new(int)}, "token"},
+		{"no token", registerRequest{PlatformAPNs, testApp, "", key, new(int)}, "token"},
+		{"token of odd length", registerRequest{PlatformAPNs, testApp, testDevice + "a", key, new(int)}, "token"},
+		{"endpoint over 2048", registerRequest{PlatformAPNs, testApp, strings.Repeat("ab", 800), key, new(int)}, "token is too long"},
+		{"token with a path", registerRequest{PlatformAPNs, testApp, testDevice + "/../x", key, new(int)}, "token"},
+		{"no slot", registerRequest{PlatformAPNs, testApp, testDevice, key, nil}, "slot"},
+		{"slot 4", registerRequest{PlatformAPNs, testApp, testDevice, key, new(4)}, "slot"},
+		{"slot -1", registerRequest{PlatformAPNs, testApp, testDevice, key, new(-1)}, "slot"},
+		{"no key", registerRequest{PlatformAPNs, testApp, testDevice, "", new(int)}, "vapidKey"},
 	}
 	for i, tc := range cases {
 		body, err := json.Marshal(tc.req)
