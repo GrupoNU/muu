@@ -34,6 +34,7 @@ const RECEIVED = [
   { name: "Received", value: "from mail.example.com by 5ff0c2a4e45b with LMTP; Thu" },
   { name: "Received", value: "from out.example.net by mail.example.com (Postcow) with ESMTPS; Thu" },
 ];
+const DOMAIN = [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=pass; spf=pass; dmarc=pass" }];
 const NOBODY = [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=none; spf=fail; dmarc=none" }];
 
 let store: MailStore;
@@ -158,7 +159,7 @@ describe("a link", () => {
   };
 
   it("opens outside, if it is a page, an address or a telephone", async () => {
-    await read({ html: "<p>Hola</p>" });
+    await read({ html: `<a href="https://example.com/a">a</a><a href="mailto:ana@example.com">b</a><a href="tel:0342">c</a>` });
     for (const url of ["https://example.com/a", "mailto:ana@example.com", "tel:0342"]) await tap(url);
     expect(openURL.mock.calls).toEqual([["https://example.com/a"], ["mailto:ana@example.com"], ["tel:0342"]]);
   });
@@ -171,6 +172,29 @@ describe("a link", () => {
     expect(openURL).not.toHaveBeenCalled();
   });
 
+  it("that shows one place and goes to another asks first, and says which", async () => {
+    await read({ html: `<a href="https://EVIL.example\\entrar">https://correo.example.com</a>` });
+    await tap("https://evil.example/entrar");
+    expect(openURL).not.toHaveBeenCalled();
+    expect(screen.getByText("El texto dice correo.example.com, y abre evil.example.")).toBeTruthy();
+    await press("Cancelar");
+    expect(screen.queryByText(/El texto dice/)).toBeNull();
+    expect(openURL).not.toHaveBeenCalled();
+    await tap("https://evil.example/entrar");
+    await press("Abrir evil.example");
+    expect(openURL.mock.calls).toEqual([["https://evil.example/entrar"]]);
+  });
+
+  it("asks too when a name hides its host, or the message did not have it", async () => {
+    await read({ html: `<a href="https://banco.example@evil.example/">Ver</a>` });
+    await tap("https://banco.example@evil.example/");
+    expect(screen.getByText("Abre evil.example.")).toBeTruthy();
+    await press("Cancelar");
+    await tap("https://other.example/");
+    expect(screen.getByText("Abre other.example.")).toBeTruthy();
+    expect(openURL).not.toHaveBeenCalled();
+  });
+
   it("does not open from Spam, and says why", async () => {
     await read({ html: "<p>Hola</p>", mailboxIds: { junk: true } });
     await tap("https://example.com");
@@ -179,9 +203,31 @@ describe("a link", () => {
   });
 });
 
+describe("a WebView too old to draw images safely", () => {
+  it("leaves the text, and says what to do", async () => {
+    await read({ html: "<p>Con patio</p>" });
+    const { onFail } = await web();
+    await act(() => { onFail({ nativeEvent: { reason: "old" } }); });
+    noWeb();
+    expect(screen.getByText(/actualizá «Android System WebView»/)).toBeTruthy();
+    expect(screen.getByText("Con patio")).toBeTruthy();
+  });
+});
+
+describe("a message the server had to cut", () => {
+  it("is drawn up to there, and says so", async () => {
+    await read({
+      html: "x",
+      bodyValues: { "1": { value: `<p>Hola</p><p>Un corte en <a href="https://exam`, isEncodingProblem: false, isTruncated: true } },
+    });
+    expect((await web()).document).toContain("<p>Hola</p><p>Un corte en </p>");
+    expect(screen.getByText(/se acortó/)).toBeTruthy();
+  });
+});
+
 describe("images from outside", () => {
   it("come from the proxy of the account's own server", async () => {
-    await read({ html: PICTURES });
+    await read({ html: PICTURES, headers: DOMAIN });
     await waitFor(async () => {
       expect((await web()).images).toEqual({
         "0": "https://correo.aurora.example.com/jmap/imgproxy?u=0&s=x",
@@ -196,7 +242,7 @@ describe("images from outside", () => {
   });
 
   it("wait to be asked for, if the person prefers it", async () => {
-    await read({ html: PICTURES }, { imagesPolicy: "ask" });
+    await read({ html: PICTURES, headers: DOMAIN }, { imagesPolicy: "ask" });
     await web();
     expect(screen.getByText("2 imágenes en espera")).toBeTruthy();
     expect(asked).not.toContain(SIGN);
@@ -229,9 +275,15 @@ describe("a sender nobody could check", () => {
     await waitFor(() => { expect(asked).toContain(SIGN); });
   });
 
-  it("is not said of one that was, nor of mail from inside", async () => {
-    await read({ html: "<p>x</p>", headers: [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=pass; spf=pass; dmarc=pass" }] });
+  it.each([
+    ["that its own domain confirms", DOMAIN, true],
+    ["that some other domain signed", [...RECEIVED, { name: "Authentication-Results", value: "mail.example.com; dkim=pass; spf=pass; dmarc=none" }], false],
+    ["from inside", [], false],
+  ])("is not said of one %s", async (_which, headers, shown) => {
+    await read({ html: PICTURES, headers });
     await web();
+    await waitFor(() => { expect(asked.includes(SIGN)).toBe(shown); });
+    expect(screen.queryByText("2 imágenes en espera") !== null).toBe(!shown);
     expect(screen.queryByText("No pudimos comprobar quién lo manda")).toBeNull();
     expect(screen.queryByText("?")).toBeNull();
   });
@@ -261,6 +313,20 @@ describe("an attachment", () => {
     expect(screen.getByText("Por seguridad, acá no se abren archivos .apk")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Compartir/ })).toBeNull();
     expect(downloads()).toEqual([]);
+  });
+
+  it.each([
+    ["factura.html", "text/html"],
+    ["logo.svg", "image/svg+xml"],
+    ["factura", "application/xhtml+xml"],
+  ])("%s is shared and never opened", async (name, type) => {
+    await read({ html: "<p>x</p>", attachments: [file(name, type)] });
+    await press(new RegExp(`^${name}, `));
+    expect(screen.getByText(/puede traer un programa o una página falsa/)).toBeTruthy();
+    expect(downloads()).toEqual([]);
+    await press(`Compartir ${name}`);
+    await waitFor(() => { expect(files.shared).toHaveLength(1); });
+    expect(files.opened).toEqual([]);
   });
 
   it("that no app opens is still said, by its name", async () => {

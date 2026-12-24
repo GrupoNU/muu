@@ -1,6 +1,8 @@
 import { darkAttribute, darkDeclaration } from "@muu/core/mail/html/darkColors";
-import { ImageLedger, keepsCite, linkKind } from "@muu/core/mail/html/elementRules";
+import { ImageLedger, keepsCite } from "@muu/core/mail/html/elementRules";
+import { approveLink, misleadingHost } from "@muu/core/mail/html/linkText";
 import {
+  classifyUrl,
   EMAIL_ALLOWED_ATTRIBUTES,
   EMAIL_ALLOWED_TAGS,
   sanitizeStyleValue,
@@ -38,7 +40,11 @@ export interface SanitizeOptions {
 }
 
 /** What image number N of the document is, for whoever fetches it. */
-export type ImageSource = { readonly remote: string } | { readonly cid: string };
+export type ImageSource =
+  | { readonly remote: string }
+  | { readonly cid: string }
+  /** Written inside the message, as a data: address. */
+  | { readonly data: string };
 
 export interface PhoneHtml {
   readonly html: string;
@@ -49,6 +55,8 @@ export interface PhoneHtml {
   readonly blockedImages: number;
   readonly missingInline: number;
   readonly remoteUrls: readonly string[];
+  /** Where its links go, and for each the other host its text shows, if it does. */
+  readonly links: ReadonlyMap<string, string | undefined>;
 }
 
 /** Deeper than any real message; from here on, only the text is kept. */
@@ -140,6 +148,12 @@ function write(body: Element | undefined, options: SanitizeOptions): PhoneHtml {
     accepts: { proxied: isImageAddress, inline: isImageAddress },
   });
 
+  // One written inside the message is a number like any other: its size is
+  // looked at before it is drawn.
+  const imageOf = (src: string): string | undefined =>
+    classifyUrl(src) === "data-image" ? addressOf(src, { data: src.trim() }) : ledger.resolve(src);
+  const links = new Map<string, string | undefined>();
+
   const out: string[] = [];
   const text: string[] = [];
   // A stack and not recursion: the message decides how deep it goes.
@@ -161,17 +175,24 @@ function write(body: Element | undefined, options: SanitizeOptions): PhoneHtml {
     const { tagName } = node;
     if (BLOCKS.has(tagName)) text.push("\n");
     if (!TAGS.has(tagName) || depth > MAX_DEPTH) {
-      pending.push(...visits(node, depth, item.ground, hidden));
+      stack(pending, visits(node, depth, item.ground, hidden));
       continue;
     }
     const attributes = new Map(node.attrs.map(({ name, value }) => [name, value]));
     if (tagName === "img" && isBeacon(attributes, hidden)) continue;
+    const link = tagName === "a" ? approveLink(attributes.get("href") ?? "") : undefined;
+    attributes.delete("href");
+    if (link !== undefined) {
+      attributes.set("href", link.address);
+      links.set(link.address, links.get(link.address) ?? misleadingHost(textOf(node), link));
+    }
     const style = readStyle(attributes.get("style") ?? "");
-    out.push(openingTag(tagName, attributes, style, item, ledger, options.dark));
+    out.push(openingTag(tagName, attributes, style, item, imageOf, options.dark));
     if (VOID.has(tagName)) continue;
-    pending.push(
-      `</${tagName}>`,
-      ...visits(
+    pending.push(`</${tagName}>`);
+    stack(
+      pending,
+      visits(
         node,
         depth + 1,
         style.get("background-color") ?? style.get("background") ?? attributes.get("bgcolor") ?? item.ground,
@@ -190,7 +211,13 @@ function write(body: Element | undefined, options: SanitizeOptions): PhoneHtml {
     blockedImages: ledger.blocked,
     missingInline: ledger.droppedInline,
     remoteUrls: ledger.remoteUrls,
+    links,
   };
+}
+
+/** One by one: a function takes only so many arguments, and a message can have more. */
+function stack<T>(pending: T[], more: readonly T[]): void {
+  for (const one of more) pending.push(one);
 }
 
 /** Last first, for the stack. */
@@ -256,7 +283,7 @@ function openingTag(
   attributes: ReadonlyMap<string, string>,
   style: Style,
   { ground }: Visit,
-  ledger: ImageLedger,
+  imageOf: (src: string) => string | undefined,
   dark: boolean,
 ): string {
   let out = `<${tag}`;
@@ -272,10 +299,12 @@ function openingTag(
       case "style":
         break;
       case "href":
-        if (tag === "a") write(name, destination(value));
+        // Already the address of approveLink: the WebView gets no chance to read
+        // another host in what the sender wrote.
+        write(name, value);
         break;
       case "src":
-        if (tag === "img") write(name, ledger.resolve(value));
+        if (tag === "img") write(name, imageOf(value));
         break;
       case "cite":
         if (keepsCite(value)) write(name, value);
@@ -301,12 +330,19 @@ function openingTag(
   return `${out}>`;
 }
 
-/**
- * The address as this parser understood it, and not as it was written: the
- * WebView gets no chance to read another host in it.
- */
-const destination = (href: string): string | undefined =>
-  linkKind(href) === "none" ? undefined : new URL(href).href;
+/** What a link says, up to a length: only an address is looked for in it. */
+function textOf(link: Element): string {
+  let said = "";
+  const pending: Node[] = [...link.childNodes].reverse();
+  for (let node = pending.pop(); node !== undefined && said.length < 2000; node = pending.pop()) {
+    if (node.nodeName === "#text") said += (node as DefaultTreeAdapterTypes.TextNode).value.slice(0, 2000);
+    else if ("childNodes" in node) {
+      if (BLOCKS.has(node.nodeName)) said += " ";
+      stack(pending, [...node.childNodes].reverse());
+    }
+  }
+  return said;
+}
 
 /**
  * From here on, a width is the one of the page the message was written for: a

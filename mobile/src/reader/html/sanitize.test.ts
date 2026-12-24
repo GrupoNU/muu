@@ -64,7 +64,7 @@ function expectInert(html: string): void {
       expect(EMAIL_ALLOWED_ATTRIBUTES).toContain(name);
       if (name === "src") {
         expect(tagName).toBe("img");
-        expect(isImageAddress(value) || /^data:image\/(png|jpe?g|gif|webp);/i.test(value)).toBe(true);
+        expect(isImageAddress(value)).toBe(true);
       }
       if (name === "href") expect(value).toMatch(/^(https?|mailto|tel):/);
       if (name === "style") expect(value).not.toMatch(/url|expression|@|\\|position|important|\d[sld]?v(h|b|min|max)\b/i);
@@ -163,6 +163,11 @@ describe("a message made to be expensive", () => {
     });
   });
 
+  it("with everything at one level is read whole", () => {
+    const { html } = sanitizeForPhone("x<br>".repeat(55_000), ASK);
+    expect(html.match(/<br>/g)).toHaveLength(55_000);
+  });
+
   it("is given up when a few tags ask for millions of elements", () => {
     const fonts = Array.from({ length: 4000 }, (_, i) => `<font size=${i}>`).join("");
     under(4000, () => {
@@ -211,6 +216,29 @@ describe("links", () => {
   });
 });
 
+describe("where the links go", () => {
+  const linksOf = (html: string) => [...sanitizeForPhone(html, ASK).links];
+
+  it("is listed as it is in the document, with the other host its text shows", () => {
+    expect(
+      linksOf(
+        `<a href="https://EVIL.example\\a">Entrá a <b>https://correo</b>.example.com</a><a href="https://example.com/x">example.com</a><a href="mailto:a@example.com">x</a><a href="javascript:x">https://example.com</a>`,
+      ),
+    ).toEqual([
+      ["https://evil.example/a", "correo.example.com"],
+      ["https://example.com/x", undefined],
+      ["mailto:a@example.com", undefined],
+    ]);
+  });
+
+  it("does not forget the text that lied when another one did not", () => {
+    const honest = `<a href="https://evil.example/">Ver</a>`;
+    const liar = `<a href="https://evil.example/">banco.com</a>`;
+    expect(linksOf(honest + liar)).toEqual([["https://evil.example/", "banco.com"]]);
+    expect(linksOf(liar + honest)).toEqual([["https://evil.example/", "banco.com"]]);
+  });
+});
+
 describe("images", () => {
   const html = `<img src="https://example.com/a.png?u=1" alt="Casa"><img src="cid:logo@x"><img src="https://example.com/a.png?u=1">`;
 
@@ -220,6 +248,13 @@ describe("images", () => {
       `<img src="https://image.invalid/0" alt="Casa"><img src="https://image.invalid/1"><img src="https://image.invalid/0">`,
     );
     expect(result.images).toEqual([{ remote: "https://example.com/a.png?u=1" }, { cid: "logo@x" }]);
+  });
+
+  it("written inside the message are numbers too", () => {
+    const { html, images, blockedImages } = sanitizeForPhone(`<img src="data:image/png;base64,AAAA"><img src="data:image/svg+xml;base64,AA">`, ASK);
+    expect(html).toBe(`<img src="https://image.invalid/0"><img>`);
+    expect(images).toEqual([{ data: "data:image/png;base64,AAAA" }]);
+    expect(blockedImages).toBe(1);
   });
 
   it("wait when nobody asked for them, and are counted", () => {

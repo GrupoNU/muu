@@ -5,7 +5,7 @@ import type { EmailBodyPart } from "@muu/core/mail/types";
 import { useEffect, useState } from "react";
 
 import { pageAddress } from "../net/wire";
-import { download, type PartSource } from "./files";
+import { download, safe, type PartSource } from "./files";
 import { sanitizeInPieces, type ImageSource, type PhoneHtml } from "./html/sanitize";
 
 /** Pictures the message brought. They go to files, so only the screen limits them. */
@@ -43,6 +43,7 @@ export type MailDocument =
       readonly imagesFailed: boolean;
       /** Parts already drawn in the message, by content-id. */
       readonly drawn: ReadonlySet<string>;
+      readonly links: PhoneHtml["links"];
     };
 
 interface Prepared extends PhoneHtml {
@@ -122,6 +123,7 @@ export function useMailDocument(input: MailDocumentInput): MailDocument {
     blockedImages: prepared.blockedImages,
     places,
     imagesFailed,
+    links: prepared.links,
     drawn: new Set(prepared.images.flatMap((image) => ("cid" in image ? [image.cid] : []))),
   };
 }
@@ -155,6 +157,18 @@ async function findRemote(
   );
 }
 
+let kept = 0;
+
+/** A picture written in the message, as a file: there its size is looked at like any other's. */
+async function keep(data: string, source: PartSource | undefined): Promise<string> {
+  const base64 = /;base64,(.*)$/is.exec(data)?.[1];
+  if (base64 === undefined || source === undefined) return "";
+  const bytes = Uint8Array.from(atob(base64.replace(/\s+/g, "")), (char) => char.charCodeAt(0));
+  const path = `${safe(source.signInId)}/data/${Date.now().toString(36)}-${(kept += 1)}`;
+  await source.files.write(path, bytes, false);
+  return path;
+}
+
 async function findInline(
   images: readonly ImageSource[],
   parts: readonly EmailBodyPart[],
@@ -162,6 +176,9 @@ async function findInline(
   put: (found: Readonly<Record<string, string>>) => void,
   signal: AbortSignal,
 ): Promise<void> {
+  for (const [index, image] of images.entries()) {
+    if ("data" in image) put({ [String(index)]: await keep(image.data, source).catch(() => "") });
+  }
   const wanted = images.flatMap((image, index) => ("cid" in image ? [{ cid: image.cid, index }] : []));
   const chosen = new Map(
     partsToInline(wanted.map(({ cid }) => cid), parts, INLINE_LIMITS).map(({ cid, part }) => [cid, part]),

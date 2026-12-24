@@ -1,8 +1,11 @@
 import { JmapClient } from "@muu/core/api/jmap";
+import { NEVER_OPENED, OPENED_FAMILIES, OPENED_TYPES } from "@muu/core/mail/openingFiles";
 import type { EmailBodyPart } from "@muu/core/mail/types";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { MemoryFiles } from "../test/files";
-import { download, fileName, isBlocked, safe } from "./files";
+import { download, fileName, isBlocked, isOnlyShared, safe } from "./files";
 
 const part = (change: Partial<EmailBodyPart> = {}): EmailBodyPart => ({
   partId: "1", blobId: "b1", size: 6, name: "planta.pdf", type: "application/pdf", charset: null,
@@ -108,5 +111,24 @@ describe("the name the sender gave it", () => {
       expect(isBlocked(part({ name }))).toBe(true);
     }
     expect(isBlocked(part({ name: "nota.exe.txt" }))).toBe(false);
+  });
+});
+
+describe("what is shared and not opened", () => {
+  it("is known by its name, or by what the sender calls it", () => {
+    expect(isOnlyShared(part({ name: "factura.HTML", type: "application/pdf" }))).toBe(true);
+    expect(isOnlyShared(part({ name: "logo\u200b.svg. ", type: "image/png" }))).toBe(true);
+    expect(isOnlyShared(part({ name: "factura", type: "text/html" }))).toBe(true);
+    expect(isOnlyShared(part({ name: "planta.pdf" }))).toBe(false);
+    expect(isOnlyShared(part({ name: "a.docx", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }))).toBe(false);
+  });
+
+  it("is the same in the half that hands the file over", () => {
+    const kotlin = readFileSync(join(__dirname, "../../modules/muu-mail/android/src/main/java/expo/modules/muumail/webview/OpenableFiles.kt"), "utf8");
+    const listed = (name: string): string[] =>
+      [...(new RegExp(`${name} = (?:setOf|listOf)\\(([^)]*)\\)`).exec(kotlin)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "");
+    expect(listed("NEVER_OPENED")).toEqual(NEVER_OPENED);
+    expect(listed("OPENED_TYPES")).toEqual(OPENED_TYPES);
+    expect(listed("OPENED_FAMILIES")).toEqual(OPENED_FAMILIES);
   });
 });

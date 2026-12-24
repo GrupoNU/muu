@@ -1,4 +1,4 @@
-import { linkKind } from "@muu/core/mail/html/elementRules";
+import { approveLink } from "@muu/core/mail/html/linkText";
 import type { EmailBodyPart } from "@muu/core/mail/types";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { ActivityIndicator, Linking, StyleSheet, View } from "react-native";
@@ -10,6 +10,7 @@ import { MARGIN } from "../theme/tokens";
 import { Text } from "../ui/Text";
 import { ImagesBar } from "./cautions";
 import type { PartSource } from "./files";
+import { LinkDoubt, type Doubt } from "./LinkDoubt";
 import { mailDocument } from "./html/document";
 import { useNear, useNearnessChanged } from "./nearness";
 import { QuotedToggle } from "./QuotedToggle";
@@ -47,7 +48,8 @@ export function MailHtml(props: MailHtmlProps) {
   const [asked, setAsked] = useState(false);
   const [quoted, setQuoted] = useState(false);
   const [height, setHeight] = useState<number>();
-  const [failed, setFailed] = useState(MailWebView === undefined);
+  const [failed, setFailed] = useState<"old" | "other" | undefined>(MailWebView === undefined ? "other" : undefined);
+  const [doubt, setDoubt] = useState<Doubt>();
   const place = useRef<ComponentRef<typeof View>>(null);
   const near = useNear(place);
   const changed = useNearnessChanged();
@@ -79,9 +81,18 @@ export function MailHtml(props: MailHtmlProps) {
 
   const drawn = ready === undefined ? "" : [...ready.drawn].join("\n");
   useEffect(() => {
-    onDrawn(new Set(failed || drawn === "" ? [] : drawn.split("\n")));
+    onDrawn(new Set(failed !== undefined || drawn === "" ? [] : drawn.split("\n")));
   }, [drawn, failed, onDrawn]);
 
+  const known = ready?.links;
+  const open = useCallback(
+    (address: string): void => {
+      Linking.openURL(address).catch(() => {
+        onNotice(t("phone.noAppForLink"));
+      });
+    },
+    [onNotice, t],
+  );
   const follow = useCallback(
     (url: string): void => {
       if (!links) {
@@ -89,19 +100,22 @@ export function MailHtml(props: MailHtmlProps) {
         return;
       }
       // Looked at again: this came out of a WebView with a stranger in it.
-      if (linkKind(url) === "none") return;
-      Linking.openURL(url).catch(() => {
-        onNotice(t("phone.noAppForLink"));
-      });
+      const link = approveLink(url);
+      if (link === undefined) return;
+      const { address, host } = link;
+      const shown = known?.get(address);
+      // One the message did not have, or with a name before its host, is not what it seems either.
+      if (shown === undefined && known?.has(address) === true && !link.hasUser) open(address);
+      else setDoubt({ address, shown, real: host || address });
     },
-    [links, onNotice, t],
+    [links, known, open, onNotice, t],
   );
 
-  if (failed || mail.status === "failed") {
+  if (failed !== undefined || mail.status === "failed") {
     return (
       <View style={styles.text}>
         <Text size="note" color="muted">
-          {t("phone.asText")}
+          {t(failed === "old" ? "phone.oldWebView" : "phone.asText")}
         </Text>
         {fallback(ready?.text ?? "")}
       </View>
@@ -142,13 +156,20 @@ export function MailHtml(props: MailHtmlProps) {
             onLink={({ nativeEvent }) => {
               follow(nativeEvent.url);
             }}
-            onFail={() => {
-              setFailed(true);
+            onFail={({ nativeEvent }) => {
+              setFailed(nativeEvent.reason === "old" ? "old" : "other");
             }}
             style={StyleSheet.absoluteFill}
           />
         )}
       </View>
+      <LinkDoubt
+        doubt={doubt}
+        onClose={() => {
+          setDoubt(undefined);
+        }}
+        onOpen={open}
+      />
       {ready !== undefined && ready.quoted !== "" && (
         <View style={styles.quoted}>
           <QuotedToggle

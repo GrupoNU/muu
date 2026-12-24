@@ -1,7 +1,7 @@
 import { formatFullDate } from "@muu/core/mail/format";
 import { formatAddress, recipientSummary } from "@muu/core/mail/recipientSummary";
 import { isFromSelf, senderLabel } from "@muu/core/mail/threading";
-import { isUnverified } from "@muu/core/mail/senderCheck";
+import { checkSender } from "@muu/core/mail/senderCheck";
 import { isSuspicious, type Email, type EmailAddress, type EmailBodyPart } from "@muu/core/mail/types";
 import { normalizeCid } from "@muu/core/mail/html/cid";
 import { useMemo, useState, type ReactNode } from "react";
@@ -114,7 +114,8 @@ function OpenMessage({
   const { t, region } = useStrings();
   const [details, setDetails] = useState(false);
   const [quoted, setQuoted] = useState(false);
-  const unverified = useMemo(() => isUnverified(email), [email]);
+  const check = useMemo(() => checkSender(email), [email]);
+  const unverified = check === "unverified";
   const date = rowDate(email.receivedAt, region, new Date(), t("phone.yesterday"));
   const to = recipientSummary(email, account.ownAddresses, t("reader.me")) ?? t("list.noRecipients");
   // Whoever it says it is, this is the address it came with.
@@ -213,7 +214,7 @@ function OpenMessage({
           attachments={attachments}
           source={source}
           server={account.ref.server}
-          images={inSpam || suspicious ? "never" : askImages || unverified ? "ask" : "show"}
+          images={inSpam || suspicious ? "never" : askImages || check !== "confirmed" ? "ask" : "show"}
           links={!inSpam}
           onNotice={onNotice}
           onDrawn={setDrawn}

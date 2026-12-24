@@ -1,5 +1,6 @@
 import type { JmapClient } from "@muu/core/api/jmap";
 import { finalExtension, isBlockedAttachment } from "@muu/core/mail/blockedExtensions";
+import { NEVER_OPENED } from "@muu/core/mail/openingFiles";
 import type { EmailBodyPart } from "@muu/core/mail/types";
 
 import type { MuuMailModule } from "../../modules/muu-mail";
@@ -100,3 +101,11 @@ export function fileName({ name, type }: Pick<EmailBodyPart, "name" | "type">): 
 /** Kinds that run or install something. The app does not download them. */
 export const isBlocked = (part: EmailBodyPart): boolean =>
   isBlockedAttachment(part.name ?? "") || isBlockedAttachment(fileName(part));
+
+/**
+ * Pages and the like: they can be shared, and are not opened. Told before
+ * downloading, by the name or by what the sender says it is. Whatever gets past
+ * this is looked at again, by the type Android gives it, when it is opened.
+ */
+export const isOnlyShared = (part: EmailBodyPart): boolean =>
+  NEVER_OPENED.includes(finalExtension(fileName(part)) ?? "") || /html|xml$|svg|multipart|rfc822|certificate|x-pkcs/i.test(part.type);

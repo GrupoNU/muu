@@ -10,7 +10,7 @@ import { IMAGE_ORIGIN } from "./addresses";
  */
 export const DOCUMENT_POLICY = [
   "default-src 'none'",
-  `img-src data: ${IMAGE_ORIGIN}`,
+  `img-src ${IMAGE_ORIGIN}`,
   "style-src 'unsafe-inline'",
   "form-action 'none'",
   "base-uri 'none'",

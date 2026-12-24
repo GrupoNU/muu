@@ -18,7 +18,7 @@ describe("the document of a message", () => {
     expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf("<style"));
     expect(html.indexOf("<style")).toBeLessThan(html.indexOf("Hola"));
     expect(DOCUMENT_POLICY).toBe(
-      "default-src 'none'; img-src data: https://image.invalid/; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'",
+      "default-src 'none'; img-src https://image.invalid/; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'",
     );
   });
 

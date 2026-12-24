@@ -11,7 +11,7 @@ import { MARGIN } from "../theme/tokens";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { Text } from "../ui/Text";
-import { download, fileName, isBlocked, type PartSource } from "./files";
+import { download, fileName, isBlocked, isOnlyShared, type PartSource } from "./files";
 
 export interface AttachmentsProps {
   readonly files: readonly EmailBodyPart[];
@@ -40,6 +40,7 @@ function AttachmentCard({ file, source, onNotice }: Omit<AttachmentsProps, "file
   const name = fileName(file);
   const size = formatBytes(file.size, region);
   const blocked = isBlocked(file);
+  const onlyShared = isOnlyShared(file);
   const busy = done !== undefined;
 
   // Leaving the conversation is not waiting for it any more.
@@ -57,6 +58,10 @@ function AttachmentCard({ file, source, onNotice }: Omit<AttachmentsProps, "file
     }
     if (source === undefined) {
       onNotice(t("phone.fileNotHere"));
+      return;
+    }
+    if (onlyShared && then === "open") {
+      onNotice(format("phone.fileOnlyShared", name));
       return;
     }
     const cancel = new AbortController();
@@ -79,7 +84,12 @@ function AttachmentCard({ file, source, onNotice }: Omit<AttachmentsProps, "file
     } catch (error) {
       if (cancel.signal.aborted) return;
       const { code } = error as { readonly code?: unknown };
-      onNotice(format(code === "ERR_NO_APP" ? "phone.fileNoApp" : "phone.fileFailed", name));
+      onNotice(
+        format(
+          code === "ERR_ONLY_SHARED" ? "phone.fileOnlyShared" : code === "ERR_NO_APP" ? "phone.fileNoApp" : "phone.fileFailed",
+          name,
+        ),
+      );
     } finally {
       if (running.current === cancel) setDone(undefined);
     }
@@ -91,7 +101,7 @@ function AttachmentCard({ file, source, onNotice }: Omit<AttachmentsProps, "file
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${name}, ${progress}`}
-        accessibilityHint={blocked ? undefined : t(busy ? "phone.cancelDownload" : "phone.openFileHint")}
+        accessibilityHint={blocked ? undefined : t(busy ? "phone.cancelDownload" : onlyShared ? "phone.shareFileHint" : "phone.openFileHint")}
         accessibilityState={{ busy, disabled: blocked }}
         android_ripple={{ color: colors.line }}
         onPress={() => {
@@ -106,7 +116,7 @@ function AttachmentCard({ file, source, onNotice }: Omit<AttachmentsProps, "file
         style={styles.fill}
       >
         <View style={[styles.picture, { backgroundColor: colors.field }]}>
-          {blocked ? <Icon name="gpp_maybe" size={40} color="star" /> : <FileIcon type={file.type} size={40} />}
+          {blocked || onlyShared ? <Icon name="gpp_maybe" size={40} color="star" /> : <FileIcon type={file.type} size={40} />}
         </View>
         {busy && (
           <View
