@@ -26,6 +26,9 @@ const (
 // Request is a validated authorization request: what the sign-in page shows
 // and what the code will be bound to.
 type Request struct {
+	// Official says it is Muu's own app; ClientName is what any other one calls
+	// itself.
+	Official       bool     `json:"o,omitempty"`
 	ClientName     string   `json:"n"`
 	ClientHash     []byte   `json:"h"`
 	RedirectURI    string   `json:"r"`
@@ -72,7 +75,7 @@ func ParseRequest(rawQuery, resource string, clients *Clients) (Request, error) 
 		return Request{}, nowhere
 	}
 	redirect := only(q, "redirect_uri")
-	if !redirectAllowed(client.RedirectURIs, redirect) {
+	if !redirectAllowed(client.RedirectURIs, redirect) || isLoopback(redirect) && !clients.policy.Loopback {
 		return Request{}, nowhere
 	}
 	hash, err := client.Hash()
@@ -81,13 +84,14 @@ func ParseRequest(rawQuery, resource string, clients *Clients) (Request, error) 
 	}
 
 	r := Request{
+		Official:       clients.Official(client),
 		ClientName:     client.Name,
 		ClientHash:     hash,
 		RedirectURI:    redirect,
 		Scopes:         keepScopes(strings.Fields(q.Get("scope"))),
 		CodeChallenge:  q.Get("code_challenge"),
 		DPoPThumbprint: q.Get("dpop_jkt"),
-		DeviceName:     CleanText(q.Get("device_name"), MaxNameRunes),
+		DeviceName:     CleanName(q.Get("device_name")),
 		DevicePlatform: platform(q.Get("device_platform")),
 		LoginHint:      CleanText(q.Get("login_hint"), MaxAddressLen),
 	}

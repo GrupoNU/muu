@@ -30,7 +30,7 @@ bdi{unicode-bidi:isolate}
 
 /* --- Form --- */
 .where,.then{color:var(--muted)}
-.where strong{color:var(--text)}
+.where :is(strong,bdi){color:var(--text)}
 .field{margin:0 0 .75rem;padding:.5rem 1rem;border:1px solid var(--border);border-radius:.875rem;background:var(--surface)}
 .field label{display:block;font-size:.8125rem;line-height:1.4;color:var(--muted)}
 /* 1rem or more: iOS zooms the page into any field with smaller text. */
@@ -41,6 +41,8 @@ bdi{unicode-bidi:isolate}
 .field.wrong:focus-within{box-shadow:0 0 0 2px var(--error)}
 /* Browsers paint autofilled fields in a color of their own. */
 .field input:-webkit-autofill{-webkit-text-fill-color:var(--text);box-shadow:0 0 0 100vmax var(--surface) inset;caret-color:var(--text)}
+.caution{display:flex;gap:.625rem;margin:0 0 1rem;padding:.625rem .75rem;border:1px solid var(--error);border-radius:.75rem}
+.caution svg{width:1.5rem;height:1.5rem;flex:none;color:var(--error)}
 .problem{display:flex;gap:.625rem;margin:.25rem 0 1rem}
 .problem svg{width:1.5rem;height:1.5rem;flex:none;color:var(--error)}
 button,.button{display:block;width:100%;min-height:3.25rem;margin:1.25rem 0 0;padding:.75rem 1.5rem;border:0;border-radius:1rem;background:var(--button);color:var(--on-button);font:inherit;font-weight:700;text-align:center;text-decoration:none;cursor:pointer}
@@ -76,6 +78,7 @@ body:has(main :focus) .name{font-size:1.0625rem}
 body:has(main :focus) .greeting{max-height:0;margin:0}
 body:has(main :focus) main{padding-top:.75rem}
 body:has(main :focus) .where{margin-bottom:.75rem;font-size:.9375rem;line-height:1.4}
+body:has(main :focus) .caution{margin-bottom:.625rem;padding:.375rem .625rem;font-size:.875rem;line-height:1.35}
 body:has(main :focus) .field{margin-bottom:.5rem;padding-block:.375rem}
 body:has(main :focus) .problem{margin-bottom:.75rem}
 body:has(main :focus) button{margin-top:.75rem}

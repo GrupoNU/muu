@@ -96,7 +96,6 @@ type appSignin struct {
 	limited    bool
 	maxDevices int
 	floor      time.Duration
-	recorder   OAuthRecorder
 
 	perAccount *ipRateLimiter
 	// perIP is nil when clients cannot be told apart (AuthConfig
@@ -104,8 +103,7 @@ type appSignin struct {
 	perIP *ipRateLimiter
 	queue attemptQueue
 
-	now   func() time.Time
-	sleep func(time.Duration)
+	now func() time.Time
 }
 
 func newAppSignin(c *OAuthConfig, auth *Authenticator, now func() time.Time) *appSignin {
@@ -116,23 +114,18 @@ func newAppSignin(c *OAuthConfig, auth *Authenticator, now func() time.Time) *ap
 		limited:    c.LimitUnverified,
 		maxDevices: c.DevicesPerAccount,
 		floor:      c.FailureFloor,
-		recorder:   c.Recorder,
 		perAccount: newIPRateLimiter(signinsPerAccount, signinsWindow, now),
 		now:        now,
-		sleep:      c.sleep,
 	}
 	auth.chargeUnprovisioned = true
 	if a.maxDevices <= 0 {
 		a.maxDevices = DefaultDevicesPerAccount
 	}
 	if a.floor <= 0 {
-		a.floor = DefaultOAuthFailureFloor
+		a.floor = auth.floor
 	}
 	if auth.failureShare != nil {
 		a.perIP = newIPRateLimiter(signinsPerIP, signinsWindow, now)
-	}
-	if a.sleep == nil {
-		a.sleep = time.Sleep
 	}
 	return a
 }
@@ -194,7 +187,8 @@ func (a *appSignin) try(ctx context.Context, at signinAttempt) signinOutcome {
 			return signinOutcome{code: signinRateLimited, wait: wait}
 		}
 	}
-	if !a.auth.lockout.reserveBudget() {
+	reserved := a.auth.lockout.reserveBudget()
+	if !reserved && !a.auth.knownAddress(ctx, at.ip, userKey) {
 		if share != nil {
 			share.refund(at.ip)
 		}
@@ -204,7 +198,9 @@ func (a *appSignin) try(ctx context.Context, at signinAttempt) signinOutcome {
 	started := a.now()
 	out := a.judge(ctx, at, userKey, lockKey)
 	if !out.charged {
-		a.auth.lockout.refundBudget()
+		if reserved {
+			a.auth.lockout.refundBudget()
+		}
 		if share != nil {
 			share.refund(at.ip)
 		}
@@ -212,11 +208,7 @@ func (a *appSignin) try(ctx context.Context, at signinAttempt) signinOutcome {
 	if out.code == signinOK {
 		return out
 	}
-	if left := a.floor - a.now().Sub(started); left > 0 {
-		a.sleep(left)
-	} else if a.recorder != nil {
-		a.recorder.IncOAuthFloorExceeded()
-	}
+	a.auth.waitFloor(started, a.floor, signinWhereAuthorize)
 	if out.strike {
 		a.auth.lockout.recordFailure(lockKey)
 	}
@@ -232,9 +224,9 @@ func (a *appSignin) judge(ctx context.Context, at signinAttempt, userKey, lockKe
 	acct, err := a.auth.directory.GetAccountByEmail(ctx, userKey)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		if !a.reachable(ctx) {
-			// With Dovecot down a mailbox that exists gets "try later". So
-			// must this one.
+		if a.auth.failing.Load() || !a.reachable(ctx) {
+			// While passwords cannot be checked a mailbox that exists gets
+			// "try later". So must this one (Authenticator.login).
 			return backend
 		}
 		return wrong
@@ -243,7 +235,7 @@ func (a *appSignin) judge(ctx context.Context, at signinAttempt, userKey, lockKe
 		return backend
 	}
 
-	valid, err := a.login(ctx, acct, at.password)
+	valid, err := a.auth.login(ctx, acct.Email, at.password)
 	if err != nil {
 		a.auth.log.Error("oauth: credential validation unavailable", "account_id", acct.ID, "error", err)
 		return backend
@@ -276,7 +268,7 @@ func (a *appSignin) judge(ctx context.Context, at signinAttempt, userKey, lockKe
 	// The second LOGIN, after the API answered: an expired entry of Dovecot's
 	// cache gets here only if Mailcow failed to check passwords both times and
 	// answered the API in between (§5.19).
-	valid, err = a.login(ctx, acct, at.password)
+	valid, err = a.auth.login(ctx, acct.Email, at.password)
 	if err != nil || !valid {
 		a.auth.log.Warn("oauth: a password accepted a moment ago was not accepted again; no session",
 			"account_id", acct.ID, "refused", err == nil, "error", err)
@@ -294,18 +286,13 @@ func (a *appSignin) judge(ctx context.Context, at signinAttempt, userKey, lockKe
 		// What could not be told apart from an app password that gives nothing
 		// must not forgive guesses at the mailbox password.
 		a.auth.lockout.recordSuccess(lockKey)
+		a.auth.rememberAddress(ctx, acct.ID, at.ip)
 	}
 	return out
 }
 
-// login is one LOGIN. Its failures are the caller's to charge.
-func (a *appSignin) login(ctx context.Context, acct store.Account, password string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, validateTimeout)
-	defer cancel()
-	return a.auth.validator.Validate(ctx, acct.Email, password)
-}
-
-// reachable reports whether a LOGIN would have got an answer.
+// reachable reports whether Dovecot is there at all. It cannot tell whether
+// passwords are being checked; Authenticator.login knows that.
 func (a *appSignin) reachable(ctx context.Context) bool {
 	probe, ok := a.auth.validator.(ReachabilityChecker)
 	if !ok {
@@ -345,7 +332,7 @@ func (a *appSignin) examine(ctx context.Context, acct store.Account, lockKey, pa
 	var ev authn.Evidence
 	if a.examiner != nil {
 		var err error
-		if ev, err = a.examiner.Examine(ctx, authn.Subject{AccountID: acct.ID, Mailbox: acct.Email}, password); err != nil {
+		if ev, err = a.examiner.Examine(ctx, authn.Subject{AccountID: acct.ID, Mailbox: acct.Email, Since: acct.CreatedAt}, password); err != nil {
 			a.auth.log.Warn("oauth: the secret could not be classified now", "account_id", acct.ID, "error", err)
 			return signinOutcome{code: signinBackend}
 		}

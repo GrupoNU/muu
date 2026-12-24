@@ -46,14 +46,15 @@ const PathOAuthStylesheet = "/oauth/signin.css"
 // maxRegistrationBody bounds a registration; what is accepted of it is 2 KiB.
 const maxRegistrationBody = 8 * 1024
 
-// registrationsPerMinute per client IP. Registering writes nothing.
-const registrationsPerMinute = 30
-
-// Defaults and limits of OAuthConfig.
+// Per client IP. Neither registering nor opening the page writes anything; what
+// each uses up is randomness for the sealed value it returns.
 const (
-	DefaultOAuthFailureFloor = 3 * time.Second
-	DefaultDevicesPerAccount = 20
+	registrationsPerMinute = 30
+	pagesPerMinute         = 30
 )
+
+// DefaultDevicesPerAccount is how many devices one mailbox may have signed in.
+const DefaultDevicesPerAccount = 20
 
 // OAuthStore is the persistence the sign-in needs. *store.Store satisfies it.
 type OAuthStore interface {
@@ -67,9 +68,6 @@ type OAuthRecorder interface {
 	// IncOAuthAuthorize counts one submitted or refused page; result is one of
 	// the OAuthResult constants.
 	IncOAuthAuthorize(result string)
-	// IncOAuthFloorExceeded counts a failure that took longer than the floor
-	// meant to hide how long failures take.
-	IncOAuthFloorExceeded()
 }
 
 // The closed label set of muu_oauth_authorize_total, pinned against
@@ -107,9 +105,14 @@ type OAuthConfig struct {
 	// none (MUU_OAUTH_UNVERIFIED_SIGNIN=limited).
 	LimitUnverified bool
 
-	// DevicesPerAccount and FailureFloor: zero means the default.
+	// DevicesPerAccount and FailureFloor: zero means the default, and for the
+	// floor that is the Authenticator's.
 	DevicesPerAccount int
 	FailureFloor      time.Duration
+
+	// AllowLoopback accepts apps that receive their answer on the person's own
+	// machine (oauth.ClientPolicy).
+	AllowLoopback bool
 
 	// AllowHTTP makes the issuer http, on whatever port the request names.
 	// Development only.
@@ -118,8 +121,8 @@ type OAuthConfig struct {
 	// Recorder is optional.
 	Recorder OAuthRecorder
 
-	now   func() time.Time
-	sleep func(time.Duration)
+	now      func() time.Time
+	official []string
 }
 
 // oauthAPI is the assembled feature; a nil one is the feature off.
@@ -130,6 +133,7 @@ type oauthAPI struct {
 	hosts        map[string]bool
 	allowHTTP    bool
 	registration *ipRateLimiter
+	pages        *ipRateLimiter
 	signin       *appSignin
 	brands       signinBrands
 	recorder     OAuthRecorder
@@ -146,7 +150,18 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 	if c.Store == nil {
 		return nil, errors.New("jmaphttp: OAuthConfig requires a Store")
 	}
-	clients, err := oauth.NewClients(c.ClientKey)
+	if len(cfg.TrustedProxies) == 0 || auth.failureShare == nil {
+		return nil, errors.New("MUU_OAUTH=1 needs MUU_TRUSTED_PROXIES, the network of the reverse proxy in front " +
+			"of muud (deploy/README.md section 6.4). Without it every visitor looks like the same address, and " +
+			"twenty wrong passwords from anyone would keep everybody from signing in")
+	}
+	official := c.official
+	if official == nil {
+		official = oauth.OfficialSchemes()
+	}
+	clients, err := oauth.NewClients(c.ClientKey, oauth.ClientPolicy{
+		Official: official, Loopback: c.AllowLoopback, Brands: brands.names,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +180,7 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 		hosts:        make(map[string]bool),
 		allowHTTP:    c.AllowHTTP,
 		registration: newIPRateLimiter(registrationsPerMinute, time.Minute, now),
+		pages:        newIPRateLimiter(pagesPerMinute, time.Minute, now),
 		signin:       newAppSignin(c, auth, now),
 		recorder:     c.Recorder,
 		branding:     brands,

@@ -95,14 +95,19 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// Never a typed nil inside the interface: nil must keep meaning "none".
 		authCfg.Classifier = classifier
 		authCfg.Auditor = signinAudit{st: st, logger: logger}
-		if m != nil {
-			authCfg.Recorder = m
-		}
+	}
+	if m != nil {
+		authCfg.Recorder = m
 	}
 	if len(cfg.JMAP.TrustedProxies) > 0 {
 		// Without a trusted proxy every client is the proxy's address, and one
 		// address's share would be everybody's.
 		authCfg.PerIPFailureBudget = jmaphttp.DefaultPerIPFailureBudget
+		if authCfg.AddressKey, err = keyring.Derive(jmaphttp.AddressKeyLabel); err != nil {
+			st.Close()
+			return nil, fmt.Errorf("deriving the key of the sign-in addresses: %w", err)
+		}
+		authCfg.History = st
 	}
 	auth, err := jmaphttp.NewAuthenticator(authCfg)
 	if err != nil {

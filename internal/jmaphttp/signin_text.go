@@ -12,13 +12,17 @@ const signinDone = "done"
 
 type signinText struct {
 	Title, Greeting string
-	// The sentence that names the device and the app: Before device Middle app
-	// After, and then NotYou.
-	Before, Middle, After, NotYou string
-	Address, Password, Submit     string
-	Help, HelpText, Support       string
-	GoTo                          string
-	Return, PoweredBy             string
+	// The sentence that says what is about to be opened, where and by whom:
+	// Before device, then WithApp and Muu, or With Unknown Claims and the name
+	// the app gives itself; last, NotYou. Names go between Open and Close.
+	Before, WithApp, With, Unknown, Claims, NotYou string
+	Open, Close                                    string
+	// Caution goes with an app this server does not know.
+	Caution                   string
+	Address, Password, Submit string
+	Help, HelpText, Support   string
+	GoTo                      string
+	Return, PoweredBy         string
 
 	phone, device string
 }
@@ -36,8 +40,13 @@ var signinTexts = map[string]signinText{
 		Title:     "Entrar",
 		Greeting:  "Hola, qué bueno verte",
 		Before:    "Vas a abrir tu correo en ",
-		Middle:    ", con la app ",
-		After:     ".",
+		WithApp:   ", con la app ",
+		With:      ", con ",
+		Unknown:   "una app que este correo no conoce",
+		Claims:    ", que dice llamarse ",
+		Open:      "«",
+		Close:     "»",
+		Caution:   "Entrá solo si la instalaste vos y confiás en ella: va a poder leer y enviar tu correo.",
 		NotYou:    "Si no fuiste vos, cerrá esta página.",
 		Address:   "Tu dirección",
 		Password:  "Contraseña", // secret-guard:allow
@@ -55,8 +64,13 @@ var signinTexts = map[string]signinText{
 		Title:     "Sign in",
 		Greeting:  "Hello, good to see you",
 		Before:    "You are about to open your mail on ",
-		Middle:    ", with the app ",
-		After:     ".",
+		WithApp:   ", with the app ",
+		With:      ", with ",
+		Unknown:   "an app this mail service does not know",
+		Claims:    ", which calls itself ",
+		Open:      "“",
+		Close:     "”",
+		Caution:   "Sign in only if you installed it yourself and trust it: it will be able to read and send your mail.",
 		NotYou:    "If this wasn't you, close this page.",
 		Address:   "Your address",
 		Password:  "Password",

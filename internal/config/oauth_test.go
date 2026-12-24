@@ -13,7 +13,7 @@ func TestOAuthDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := cfg.JMAP.OAuth
-	if o.Enabled || o.LimitUnverified || o.AllowHTTP || len(o.Hosts) != 0 ||
+	if o.Enabled || o.LimitUnverified || o.AllowHTTP || o.AllowLoopback || len(o.Hosts) != 0 ||
 		o.DevicesPerAccount != 20 || o.FailureFloor != 3*time.Second {
 		t.Errorf("%+v", o)
 	}
@@ -42,6 +42,7 @@ func TestOAuthRefusesBadValues(t *testing.T) {
 	for name, value := range map[string]string{
 		"MUU_OAUTH":                       "maybe",
 		"MUU_OAUTH_ALLOW_HTTP":            "maybe",
+		"MUU_OAUTH_LOOPBACK":              "maybe",
 		"MUU_OAUTH_UNVERIFIED_SIGNIN":     "full",
 		"MUU_DEVICE_SESSIONS_PER_ACCOUNT": "0",
 		"MUU_OAUTH_FAILURE_FLOOR":         "100ms",

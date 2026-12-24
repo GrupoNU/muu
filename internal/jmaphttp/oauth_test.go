@@ -148,9 +148,9 @@ func (f *fakeOAuthStore) CountLiveDevices(context.Context, int64, time.Time) (in
 }
 
 type oauthCounter struct {
-	mu       sync.Mutex
+	signinCounter
 	results  []string
-	exceeded int
+	exceeded []string
 }
 
 func (c *oauthCounter) IncOAuthAuthorize(r string) {
@@ -159,10 +159,34 @@ func (c *oauthCounter) IncOAuthAuthorize(r string) {
 	c.results = append(c.results, r)
 }
 
-func (c *oauthCounter) IncOAuthFloorExceeded() {
+func (c *oauthCounter) IncSigninFloorExceeded(where string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.exceeded++
+	c.exceeded = append(c.exceeded, where)
+}
+
+// fakeHistory is the history of sign-in addresses.
+type fakeHistory struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+	ids  map[string]int64
+}
+
+func (h *fakeHistory) RememberSigninAddress(_ context.Context, id int64, address []byte, now, _ time.Time) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.seen == nil {
+		h.seen = map[string]time.Time{}
+	}
+	h.seen[string(address)+accountKey(id)] = now
+	return nil
+}
+
+func (h *fakeHistory) KnownSigninAddress(_ context.Context, email string, address []byte, since time.Time) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at, ok := h.seen[string(address)+accountKey(h.ids[email])]
+	return ok && !at.Before(since), nil
 }
 
 type oauthFixture struct {
@@ -220,8 +244,9 @@ func newOAuthFixture(t *testing.T, mutate func(*Config, *AuthConfig)) *oauthFixt
 	})
 	logger := slog.New(slog.NewTextHandler(fx.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	authCfg := AuthConfig{
-		Validator: fx.dovecot, Directory: fx.dir, Logger: logger, now: fx.clock.Now,
-		PerIPFailureBudget: DefaultPerIPFailureBudget,
+		Validator: fx.dovecot, Directory: fx.dir, Logger: logger, now: fx.clock.Now, sleep: fx.clock.Advance,
+		PerIPFailureBudget: DefaultPerIPFailureBudget, Recorder: fx.counter,
+		History: &fakeHistory{ids: map[string]int64{oaAna: 7}}, AddressKey: bytes.Repeat([]byte{3}, 32),
 	}
 	cfg := Config{
 		Logger: logger, BrandingDir: fx.brand,
@@ -229,7 +254,7 @@ func newOAuthFixture(t *testing.T, mutate func(*Config, *AuthConfig)) *oauthFixt
 		OAuth: &OAuthConfig{
 			Store: fx.store, ClientKey: bytes.Repeat([]byte{1}, 32), TransactionKey: bytes.Repeat([]byte{2}, 32),
 			Hosts: []string{"webmail.example.test"}, Classifier: fx.api, Recorder: fx.counter,
-			now: fx.clock.Now, sleep: fx.clock.Advance,
+			now: fx.clock.Now, official: []string{"com.example.muu"},
 		},
 	}
 	if mutate != nil {
@@ -261,7 +286,11 @@ func (fx *oauthFixture) get(host, target string) *httptest.ResponseRecorder {
 // clientID registers an app over HTTP.
 func (fx *oauthFixture) clientID(t *testing.T, redirect string) string {
 	t.Helper()
-	w := fx.register(map[string]any{"redirect_uris": []string{redirect}})
+	name := "Muu"
+	if redirect != oaRedirect {
+		name = "Cliente"
+	}
+	w := fx.register(map[string]any{"client_name": name, "redirect_uris": []string{redirect}})
 	if w.Code != http.StatusCreated {
 		t.Fatalf("registration: %d %s", w.Code, w.Body)
 	}
@@ -468,8 +497,8 @@ func TestExternalURLThatCannotBeAnIssuer(t *testing.T) {
 			t.Errorf("%s: the log does not say so", base)
 		}
 	}
-	auth, _, _, _ := setupAuth(t, nil)
-	if _, err := New(Config{OAuth: &OAuthConfig{
+	auth, _, _, _ := setupAuth(t, func(a *AuthConfig) { a.PerIPFailureBudget = 1 })
+	if _, err := New(Config{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, OAuth: &OAuthConfig{
 		Store: &fakeOAuthStore{}, ClientKey: make([]byte, 32), TransactionKey: make([]byte, 32),
 		Hosts: []string{"https://mail.example.test"},
 	}}, auth); err == nil || !strings.Contains(err.Error(), "MUU_OAUTH_HOSTS") {
@@ -671,7 +700,7 @@ func TestSigninPage(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		"Aurora Arquitectura", "Hola, qué bueno verte",
-		"Vas a abrir tu correo en <strong><bdi>Pixel de Ana</bdi></strong>, con la app <bdi>Muu</bdi>.",
+		"Vas a abrir tu correo en «<bdi>Pixel de Ana</bdi>», con la app Muu.",
 		"Si no fuiste vos, cerrá esta página.", `value="ana@example.test"`, "Tu dirección", "Contraseña", ">Entrar<",
 		"¿Necesitás ayuda?", "usá una contraseña de aplicación con acceso a correo, envío y filtros",
 		`href="mailto:help@example.test"`, "Con tecnología de Muu", `<html lang="es">`,
@@ -695,7 +724,7 @@ func TestSigninPage(t *testing.T) {
 	r.Host = oaHost
 	r.Header.Set("Accept-Language", "fr, en-GB;q=0.8, es;q=0.5")
 	english := fx.do(r).Body.String()
-	for _, want := range []string{`<html lang="en">`, "<bdi>this phone</bdi>", "Password", "Need help?"} {
+	for _, want := range []string{`<html lang="en">`, "your mail on this phone, with the app Muu.", "Password", "Need help?"} {
 		if !strings.Contains(english, want) {
 			t.Errorf("in English the page does not say %q", want)
 		}
@@ -764,7 +793,7 @@ func checkMarkup(t *testing.T, body string) {
 func TestHostileNamesAreText(t *testing.T) {
 	t.Parallel()
 	fx := newOAuthFixture(t, nil)
-	w := fx.register(map[string]any{"client_name": `</p><script>x</script>`})
+	w := fx.register(map[string]any{"client_name": `</p><script>x</script>`, "redirect_uris": []string{"org.example.other:/cb"}})
 	var got struct {
 		ID string `json:"client_id"`
 	}
@@ -772,7 +801,8 @@ func TestHostileNamesAreText(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = fx.get(oaHost, authorizeURL(got.ID, oaIssuer, url.Values{
-		"device_name": {`"><img src=x onerror=y>`}, "login_hint": {`"><script>z</script>`},
+		"redirect_uri": {"org.example.other:/cb"},
+		"device_name":  {`"><img src=x onerror=y>`}, "login_hint": {`"><script>z</script>`},
 	}))
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code)
@@ -1062,10 +1092,10 @@ func TestSignInFailuresShareTheFloor(t *testing.T) {
 		if w.Code == http.StatusSeeOther {
 			t.Fatalf("%s: signed in", name)
 		}
-		if took := fx.clock.Now().Sub(before); took != DefaultOAuthFailureFloor {
-			t.Errorf("%s took %s, want %s", name, took, DefaultOAuthFailureFloor)
+		if took := fx.clock.Now().Sub(before); took != DefaultFailureFloor {
+			t.Errorf("%s took %s, want %s", name, took, DefaultFailureFloor)
 		}
-		if fx.counter.exceeded != 0 {
+		if len(fx.counter.exceeded) != 0 {
 			t.Errorf("%s counted as over the floor", name)
 		}
 	}
@@ -1073,8 +1103,8 @@ func TestSignInFailuresShareTheFloor(t *testing.T) {
 	fx := newOAuthFixture(t, nil)
 	fx.dovecot.takes = func() { fx.clock.Advance(4 * time.Second) }
 	fx.submit(t, oaAna, rand.Text())
-	if fx.counter.exceeded != 1 {
-		t.Errorf("%d counted over the floor", fx.counter.exceeded)
+	if !slices.Equal(fx.counter.exceeded, []string{"authorize"}) {
+		t.Errorf("%v counted over the floor", fx.counter.exceeded)
 	}
 }
 
@@ -1151,8 +1181,8 @@ func TestFailuresAreChargedUpFront(t *testing.T) {
 func TestAttemptsForOneMailboxTakeTurns(t *testing.T) {
 	t.Parallel()
 	for _, address := range []string{oaAna, oaNobody} {
-		fx := newOAuthFixture(t, func(c *Config, _ *AuthConfig) {
-			c.OAuth.sleep = func(time.Duration) { time.Sleep(20 * time.Millisecond) }
+		fx := newOAuthFixture(t, func(_ *Config, a *AuthConfig) {
+			a.sleep = func(time.Duration) { time.Sleep(20 * time.Millisecond) }
 		})
 		pages := []openedPage{fx.open(t), fx.open(t), fx.open(t)}
 		wrong := rand.Text()
@@ -1381,7 +1411,7 @@ func TestHangingUpDoesNotCutTheAttemptShort(t *testing.T) {
 	cancel()
 	before := fx.clock.Now()
 	fx.do(submission(p, oaAna, rand.Text()).WithContext(ctx))
-	if fx.clock.Now().Sub(before) != DefaultOAuthFailureFloor || fx.srv.auth.lockout.lockedFor("192.0.2.1|"+oaAna) == 0 {
+	if fx.clock.Now().Sub(before) != DefaultFailureFloor || fx.srv.auth.lockout.lockedFor("192.0.2.1|"+oaAna) == 0 {
 		t.Error("a canceled attempt left early or was not counted")
 	}
 }
@@ -1415,7 +1445,7 @@ func TestThePasswordIsNeverWritten(t *testing.T) {
 // would block it; the person follows a link instead.
 func TestIPv6LoopbackGoesBackByLink(t *testing.T) {
 	t.Parallel()
-	fx := newOAuthFixture(t, nil)
+	fx := newOAuthFixture(t, func(c *Config, _ *AuthConfig) { c.OAuth.AllowLoopback = true })
 	id := fx.clientID(t, "http://[::1]/cb")
 	w := fx.get(oaHost, authorizeURL(id, oaIssuer, url.Values{"redirect_uri": {"http://[::1]:49152/cb"}}))
 	if got := w.Header().Get("Content-Security-Policy"); !strings.Contains(got, "form-action 'self';") {
@@ -1528,5 +1558,303 @@ func TestSigninHeaderShowsTheBrand(t *testing.T) {
 		if got.Logo != tc.want.Logo || got.Plate != tc.want.Plate || got.Wide != tc.want.Wide || got.Default {
 			t.Errorf("%s: %+v, want %+v", name, got, tc.want)
 		}
+	}
+}
+
+// Mailcow failing to check passwords is not anybody's
+// wrong password, on either way in, and does not say which mailboxes exist.
+func TestTemporaryFailureIsNotAWrongPassword(t *testing.T) {
+	t.Parallel()
+	fx := newOAuthFixture(t, func(_ *Config, a *AuthConfig) { a.GlobalFailureBudget, a.PerIPFailureBudget = 1, 1 })
+	basic := func(address string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, PathWellKnown, nil)
+		r.Host = oaHost
+		r.SetBasicAuth(address, rand.Text())
+		return fx.do(r)
+	}
+	unavailable := func(bool) (bool, error) { return false, errors.New("no verdict") }
+	fx.dovecot.script = []func(bool) (bool, error){unavailable}
+	for range 3 {
+		if w := fx.submit(t, oaAna, oaRight); w.Code != http.StatusServiceUnavailable || codeOf(w) != signinBackend {
+			t.Fatalf("the page: %d %s", w.Code, codeOf(w))
+		}
+	}
+	logins := fx.dovecot.logins()
+	served, ghost := basic(oaAna), basic(oaNobody)
+	if served.Code != http.StatusServiceUnavailable || ghost.Code != served.Code || ghost.Body.String() != served.Body.String() || !sameHeaders(ghost, served) {
+		t.Errorf("Basic: %d %s for a mailbox, %d %s for none", served.Code, served.Body, ghost.Code, ghost.Body)
+	}
+	if w := fx.submit(t, oaNobody, oaRight); codeOf(w) != signinBackend {
+		t.Errorf("the page, for no mailbox: %s", codeOf(w))
+	}
+	if n := fx.dovecot.logins() - logins; n != 1 {
+		t.Errorf("%d LOGINs, want only the mailbox's", n)
+	}
+	// Nothing was held against anyone, with one failure to spend in all.
+	fx.dovecot.script = nil
+	if w := fx.submit(t, oaAna, oaRight); w.Code != http.StatusSeeOther {
+		t.Fatalf("afterwards: %d %s", w.Code, codeOf(w))
+	}
+	if w := basic(oaNobody); w.Code != http.StatusUnauthorized {
+		t.Errorf("once passwords are checked again: %d", w.Code)
+	}
+}
+
+// Basic, on the same host, must not say what the page hides.
+func TestBasicRefusalsShareTheFloor(t *testing.T) {
+	t.Parallel()
+	for _, off := range []bool{false, true} {
+		fx := newOAuthFixture(t, func(c *Config, _ *AuthConfig) {
+			if off {
+				c.OAuth = nil
+			}
+		})
+		fx.dovecot.takes = func() { fx.clock.Advance(2 * time.Second) }
+		ask := func(address string) (time.Duration, int) {
+			r := httptest.NewRequest(http.MethodGet, PathWellKnown, nil)
+			r.Host = oaHost
+			if address != "" {
+				r.SetBasicAuth(address, rand.Text())
+			}
+			before := fx.clock.Now()
+			w := fx.do(r)
+			return fx.clock.Now().Sub(before), w.Code
+		}
+		for _, address := range []string{oaAna, oaNobody, "x"} {
+			if took, code := ask(address); took != DefaultFailureFloor || code != http.StatusUnauthorized {
+				t.Errorf("%s: %d after %s", address, code, took)
+			}
+		}
+		// Asking without a password is not an attempt: it is how an app finds
+		// the metadata.
+		if took, code := ask(""); took != 0 || code != http.StatusUnauthorized {
+			t.Errorf("no credentials: %d after %s", code, took)
+		}
+		fx.dovecot.takes = func() { fx.clock.Advance(4 * time.Second) }
+		fx.clock.Advance(time.Hour)
+		ask(oaAna)
+		if !slices.Equal(fx.counter.exceeded, []string{"basic"}) {
+			t.Errorf("counted over the floor: %v", fx.counter.exceeded)
+		}
+	}
+}
+
+// Twenty failures of strangers must not keep people out of their mail.
+func TestUsualAddressIsNotHeldByTheGlobalBudget(t *testing.T) {
+	t.Parallel()
+	fx := newOAuthFixture(t, func(_ *Config, a *AuthConfig) { a.GlobalFailureBudget = 1 })
+	const home, elsewhere = "198.51.100.9", "198.51.100.10"
+	basic := func(address, password, ip string) int {
+		r := httptest.NewRequest(http.MethodGet, PathWellKnown, nil)
+		r.Host = oaHost
+		r.SetBasicAuth(address, password)
+		return fx.do(fromIP(r, ip)).Code
+	}
+	page := func(password, ip string) string {
+		w := fx.do(fromIP(submission(fx.open(t), oaAna, password), ip))
+		if w.Code == http.StatusSeeOther {
+			return "ok"
+		}
+		return codeOf(w)
+	}
+	if got := page(oaRight, home); got != "ok" {
+		t.Fatal(got)
+	}
+	drain := func() {
+		t.Helper()
+		if code := basic(oaNobody, "x", "203.0.113.5"); code != http.StatusUnauthorized {
+			t.Fatalf("the stranger got %d", code)
+		}
+	}
+	drain()
+	if got := page(oaRight, elsewhere); got != signinRateLimited {
+		t.Errorf("the page, from a new address: %s", got)
+	}
+	if got := page(oaRight, home); got != "ok" {
+		t.Errorf("the page, from the usual address: %s", got)
+	}
+	if code := basic(oaNobody, "x", home); code != http.StatusTooManyRequests {
+		t.Errorf("another mailbox from there: %d", code)
+	}
+	fx.srv.auth.InvalidateAll()
+	if code := basic(oaAna, oaRight, elsewhere); code != http.StatusTooManyRequests {
+		t.Errorf("Basic, from a new address: %d", code)
+	}
+	if code := basic(oaAna, oaRight, home); code != http.StatusOK {
+		t.Errorf("Basic, from the usual address: %d", code)
+	}
+	// It is no way around the rest: five guesses, and the address waits.
+	guesses := 0
+	for range 8 {
+		fx.clock.Advance(time.Second)
+		fx.srv.auth.lockout.recordSuccess(home + "|" + oaAna)
+		if page(rand.Text(), home) == signinInvalid {
+			guesses++
+		}
+	}
+	if guesses > DefaultPerIPFailureBudget {
+		t.Errorf("%d guesses from the usual address", guesses)
+	}
+	// After thirty days without a sign-in it is an address like any other.
+	fx.clock.Advance(addressMemory + time.Hour)
+	drain()
+	if got := page(oaRight, home); got != signinRateLimited {
+		t.Errorf("a month later: %s", got)
+	}
+}
+
+func TestOAuthNeedsTrustedProxies(t *testing.T) {
+	t.Parallel()
+	oauthCfg := func() *OAuthConfig {
+		return &OAuthConfig{Store: &fakeOAuthStore{}, ClientKey: make([]byte, 32), TransactionKey: make([]byte, 32)}
+	}
+	auth, _, _, _ := setupAuth(t, nil)
+	if _, err := New(Config{OAuth: oauthCfg()}, auth); err == nil || !strings.Contains(err.Error(), "MUU_TRUSTED_PROXIES") {
+		t.Errorf("started without knowing who is asking: %v", err)
+	}
+	// And the share those addresses are for.
+	if _, err := New(Config{OAuth: oauthCfg(), TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}, auth); err == nil {
+		t.Error("started without a share of the budget per address")
+	}
+}
+
+// An app this server does not know is never called by its own word.
+func TestUnknownAppIsShownAsOne(t *testing.T) {
+	t.Parallel()
+	fx := newOAuthFixture(t, nil)
+	const redirect = "org.example.other:/cb"
+	w := fx.register(map[string]any{"client_name": "Correo Veloz", "redirect_uris": []string{redirect}})
+	var got struct {
+		ID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for lang, want := range map[string][]string{
+		"es": {
+			"Vas a abrir tu correo en «<bdi>Pixel de Ana</bdi>», con <strong>una app que este correo no conoce</strong>, " +
+				"que dice llamarse «<bdi>Correo Veloz</bdi>». Si no fuiste vos, cerrá esta página.",
+			"Entrá solo si la instalaste vos y confiás en ella",
+		},
+		"en": {
+			"You are about to open your mail on “<bdi>Pixel de Ana</bdi>”, with <strong>an app this mail service does not know</strong>, " +
+				"which calls itself “<bdi>Correo Veloz</bdi>”. If this wasn&#39;t you, close this page.",
+			"Sign in only if you installed it yourself and trust it",
+		},
+	} {
+		r := httptest.NewRequest(http.MethodGet, authorizeURL(got.ID, oaIssuer, url.Values{"redirect_uri": {redirect}}), nil)
+		r.Host = oaHost
+		r.Header.Set("Accept-Language", lang)
+		body := fx.do(r).Body.String()
+		for _, s := range want {
+			if !strings.Contains(body, s) {
+				t.Errorf("%s: the page does not say %q:\n%s", lang, s, body)
+			}
+		}
+		checkMarkup(t, body)
+	}
+
+	// Our own app is not warned about, and is called what it is whatever it
+	// registered as.
+	w = fx.register(map[string]any{"client_name": "Something else"})
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	body := fx.get(oaHost, authorizeURL(got.ID, oaIssuer, nil)).Body.String()
+	if !strings.Contains(body, "con la app Muu.") || strings.Contains(body, "Something else") || strings.Contains(body, `class="caution"`) {
+		t.Errorf("our app:\n%s", body)
+	}
+}
+
+func TestNamesOfOthersAreRefused(t *testing.T) {
+	t.Parallel()
+	fx := newOAuthFixture(t, nil)
+	writeBrandFile(t, fx.brand, "webmail.example.test", branding.File{Name: "Panadería Ñandú", ShortName: "Ñandú"})
+	try := func(name string) *httptest.ResponseRecorder {
+		return fx.register(map[string]any{"client_name": name, "redirect_uris": []string{"org.example.other:/cb"}})
+	}
+	for _, name := range []string{"Muu", "MUU", "Мuu", "Aurora Arquitectura", "aurora arquitectura app", "Nandu", "Panaderia  Nandu"} {
+		if w := try(name); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"muu_code":"name_taken"`) {
+			t.Errorf("%q: %d %s", name, w.Code, w.Body)
+		}
+	}
+	w := try("Taller Sur")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var got struct {
+		ID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	// The id outlives the check: the brand took the name later.
+	writeBrandFile(t, fx.brand, oaHost, branding.File{Name: "Taller Sur", Domains: []string{"example.test"}})
+	fx.srv.branding.invalidate(oaHost)
+	if w := fx.get(oaHost, authorizeURL(got.ID, oaIssuer, url.Values{"redirect_uri": {"org.example.other:/cb"}})); codeOf(w) != signinClientInvalid {
+		t.Errorf("shown under the name of the brand: %d %s", w.Code, codeOf(w))
+	}
+}
+
+// Each page opened costs a sealed value here and a cookie there.
+func TestOpeningPagesIsLimited(t *testing.T) {
+	t.Parallel()
+	fx := newOAuthFixture(t, nil)
+	target := authorizeURL(fx.clientID(t, oaRedirect), oaIssuer, nil)
+	open := func(cookies ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.Host = oaHost
+		for _, name := range cookies {
+			r.AddCookie(&http.Cookie{Name: name, Value: "x"})
+		}
+		return fx.do(r)
+	}
+	names := []string{"theme"}
+	for _, id := range []string{"01", "02", "03", "04", "05", "06"} {
+		names = append(names, oauth.CookiePrefix+id)
+	}
+	var gone []string
+	for _, c := range open(names...).Result().Cookies() {
+		if c.MaxAge < 0 {
+			gone = append(gone, c.Name)
+		}
+	}
+	if !slices.Equal(gone, names[1:3]) {
+		t.Errorf("with six pages open the browser forgets %v, want the two oldest", gone)
+	}
+	if n := len(open(names[:5]...).Result().Cookies()); n != 1 {
+		t.Errorf("with four pages open: %d cookies", n)
+	}
+	var w *httptest.ResponseRecorder
+	for range pagesPerMinute {
+		w = open()
+	}
+	if w.Code != http.StatusTooManyRequests || codeOf(w) != signinRateLimited || w.Header().Get("Retry-After") == "" || len(w.Result().Cookies()) != 0 {
+		t.Errorf("%d %s", w.Code, codeOf(w))
+	}
+}
+
+// Any website can register a client; none should reach a local service through it.
+func TestLoopbackIsOffUnlessAskedFor(t *testing.T) {
+	t.Parallel()
+	on := newOAuthFixture(t, func(c *Config, _ *AuthConfig) { c.OAuth.AllowLoopback = true })
+	id := on.clientID(t, "http://127.0.0.1/cb")
+	off := newOAuthFixture(t, nil)
+	if w := off.register(map[string]any{"client_name": "Cliente", "redirect_uris": []string{"http://127.0.0.1/cb"}}); w.Code != http.StatusBadRequest {
+		t.Errorf("registered: %d", w.Code)
+	}
+	// Registered while it was on.
+	if w := off.get(oaHost, authorizeURL(id, oaIssuer, url.Values{"redirect_uri": {"http://127.0.0.1:4000/cb"}})); codeOf(w) != signinClientInvalid || strings.Contains(w.Body.String(), "127.0.0.1") {
+		t.Errorf("%d %s", w.Code, codeOf(w))
+	}
+}
+
+// Whatever got past the brand's own checks, a stylesheet is no place for it.
+func TestStylesheetOnlyHasColors(t *testing.T) {
+	t.Parallel()
+	bad := "red;}body{background:url(//evil.test)"
+	light, dark := signinPalettes(Branding{Colors: BrandingColors{Primary: bad, OnPrimary: bad, SplashFrom: bad, SplashTo: bad}})
+	if css := signinStylesheet(light, dark); bytes.Contains(css, []byte("evil")) {
+		t.Errorf("%.400s", css)
 	}
 }

@@ -33,7 +33,8 @@ type signinBrand struct {
 	// CSS is the stylesheet's version.
 	CSS string
 
-	css []byte
+	css   []byte
+	short string
 }
 
 // signinBrands keeps the last one built for each host. Only issuers get here,
@@ -67,7 +68,7 @@ func (b *signinBrands) of(host string, src *brandingStore) signinBrand {
 }
 
 func buildSigninBrand(host string, doc Branding, src *brandingStore) signinBrand {
-	b := signinBrand{Name: doc.Name, Default: doc.Default, Support: normalizeSupport(doc.SupportURL)}
+	b := signinBrand{Name: doc.Name, short: doc.ShortName, Default: doc.Default, Support: normalizeSupport(doc.SupportURL)}
 	light, dark := signinPalettes(doc)
 	b.css = signinStylesheet(light, dark)
 	b.CSS = signinCSSVersion(b.css)
@@ -143,6 +144,20 @@ type signinPalette struct {
 }
 
 func signinPalettes(doc Branding) (light, dark signinPalette) {
+	// Colors are made sure of here too, although they were when the brand was
+	// read: they go into a stylesheet, where anything else would be CSS.
+	own := DefaultBranding().Colors
+	for _, c := range []struct {
+		color    *string
+		fallback string
+	}{
+		{&doc.Colors.Primary, own.Primary}, {&doc.Colors.OnPrimary, own.OnPrimary},
+		{&doc.Colors.SplashFrom, own.SplashFrom}, {&doc.Colors.SplashTo, own.SplashTo},
+	} {
+		if *c.color = normalizeHexColor(*c.color); *c.color == "" {
+			*c.color = c.fallback
+		}
+	}
 	light = signinPalette{
 		surface: surfaceLight, canvas: canvasLight, scheme: "light",
 		text: "#12141d", muted: "#5c6273", border: "#7d8498", error: "#b3203a",

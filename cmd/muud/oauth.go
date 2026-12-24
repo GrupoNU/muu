@@ -34,6 +34,7 @@ func buildOAuthConfig(cfg config.OAuthConfig, st jmaphttp.OAuthStore, keyring *c
 		LimitUnverified:   cfg.LimitUnverified,
 		DevicesPerAccount: cfg.DevicesPerAccount,
 		FailureFloor:      cfg.FailureFloor,
+		AllowLoopback:     cfg.AllowLoopback,
 		AllowHTTP:         cfg.AllowHTTP,
 	}
 	// Never a typed nil inside an interface: nil must keep meaning "none".

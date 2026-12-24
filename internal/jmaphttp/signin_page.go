@@ -80,8 +80,12 @@ type signinPage struct {
 	Form    bool
 	Txn     string
 	Address string
-	App     string
-	Device  string
+	// Known is Muu's own app; any other is shown as what App says it is.
+	Known  bool
+	App    string
+	Device string
+	// Named says Device is a name the app gave, and not our words for it.
+	Named bool
 
 	// Return is where the button back to the app leads.
 	Return template.URL
@@ -94,6 +98,12 @@ type signinPage struct {
 // handleAuthorizePage serves GET /oauth/authorize.
 func (s *Server) handleAuthorizePage(w http.ResponseWriter, r *http.Request, issuer string) {
 	page := s.newSigninPage(r)
+	if ok, wait := s.oauth.pages.take(clientIP(r)); !ok {
+		s.oauth.count(OAuthResultRateLimited)
+		page.RetryAfter = wait
+		s.writeSigninPage(w, page.tell(signinRateLimited))
+		return
+	}
 	req, err := oauth.ParseRequest(r.URL.RawQuery, oauth.Resource(issuer), s.oauth.clients)
 	if err != nil {
 		s.oauth.count(OAuthResultClientInvalid)
@@ -105,15 +115,45 @@ func (s *Server) handleAuthorizePage(w http.ResponseWriter, r *http.Request, iss
 		return
 	}
 
+	if !req.Official && (oauth.Confusable(req.ClientName, page.Brand.Name) || oauth.Confusable(req.ClientName, page.Brand.short)) {
+		// Registered before this brand had its name, or at another host.
+		s.oauth.count(OAuthResultClientInvalid)
+		s.writeSigninPage(w, page.tell(signinClientInvalid))
+		return
+	}
+
 	txn, sealed, cookie, err := s.oauth.transactions.Begin(req, issuer, s.oauth.now())
 	if err != nil {
 		s.log.Error("oauth: a sign-in could not be started", "error", err)
 		s.writeSigninPage(w, page.tell(signinBackend))
 		return
 	}
+	forgetOldPages(w, r)
 	http.SetCookie(w, transactionCookie(txn, cookie, int(oauth.TransactionTTL.Seconds())))
 	page.showForm(txn, sealed, req.LoginHint)
 	s.writeSigninPage(w, page)
+}
+
+// maxOpenPages is how many sign-in pages one browser may have open.
+const maxOpenPages = 5
+
+// forgetOldPages takes back the cookies of the oldest open pages, so that links
+// to this page cannot fill a browser with them. Browsers send the oldest first
+// (RFC 6265 §5.4).
+func forgetOldPages(w http.ResponseWriter, r *http.Request) {
+	var open []string
+	for _, c := range r.Cookies() {
+		if strings.HasPrefix(c.Name, oauth.CookiePrefix) {
+			open = append(open, c.Name)
+		}
+	}
+	for i := 0; i <= len(open)-maxOpenPages; i++ {
+		http.SetCookie(w, expiredCookie(open[i]))
+	}
+}
+
+func expiredCookie(name string) *http.Cookie {
+	return &http.Cookie{Name: name, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 }
 
 // transactionCookie ties the page to this browser. Strict: nothing but the page
@@ -182,7 +222,7 @@ func (s *Server) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request, i
 	}
 
 	// The page is spent: a copy of it cannot be submitted again.
-	http.SetCookie(w, transactionCookie(txn, "", -1))
+	http.SetCookie(w, expiredCookie(txn.CookieName()))
 	if oauth.FormActionSource(txn.Request.RedirectURI) == "" {
 		// The browser would block this redirect (oauth.FormActionSource).
 		page.returnTo(target)
@@ -318,8 +358,11 @@ func (s *Server) newSigninPage(r *http.Request) *signinPage {
 func (p *signinPage) showForm(txn oauth.Transaction, sealed, address string) {
 	p.Form, p.Txn, p.formAction = true, sealed, txn.Request.RedirectURI
 	p.Address = oauth.CleanText(address, oauth.MaxAddressLen)
-	p.App, p.Device = txn.Request.ClientName, txn.Request.DeviceName
-	if p.Device == "" {
+	p.Known, p.App, p.Device = txn.Request.Official, txn.Request.ClientName, txn.Request.DeviceName
+	if p.Known {
+		p.App = oauth.OfficialName
+	}
+	if p.Named = p.Device != ""; !p.Named {
 		p.Device = p.Text.thisDevice(txn.Request.DevicePlatform)
 	}
 }

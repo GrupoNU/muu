@@ -23,7 +23,9 @@ const (
 
 func newClients(t *testing.T, key byte) *Clients {
 	t.Helper()
-	cs, err := NewClients(bytes.Repeat([]byte{key}, 32))
+	cs, err := NewClients(bytes.Repeat([]byte{key}, 32), ClientPolicy{
+		Official: []string{"com.example.muu"}, Loopback: true, Brands: func() []string { return []string{"Aurora Arquitectura"} },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +145,7 @@ func TestRegistrationIsWhatTheProfileAsks(t *testing.T) {
 		"DPoP refused":            {map[string]any{"dpop_bound_access_tokens": false}, CodeDPoPRequired},
 		"a policy over http":      {map[string]any{"policy_uri": "http://example.test/"}, CodeMetadataInvalid},
 		"a script for a homepage": {map[string]any{"client_uri": "javascript:alert(1)"}, CodeMetadataInvalid},
-		"too long": {map[string]any{"redirect_uris": []string{
+		"too long": {map[string]any{"client_name": "Cliente", "redirect_uris": []string{
 			"com.example.a:/" + strings.Repeat("a", 490), "com.example.b:/" + strings.Repeat("b", 490),
 			"com.example.c:/" + strings.Repeat("c", 490), "com.example.d:/" + strings.Repeat("d", 490),
 			"com.example.e:/" + strings.Repeat("e", 490),
@@ -166,14 +168,14 @@ func TestRegistrationKeepsWhatItKnows(t *testing.T) {
 	t.Parallel()
 	c, _ := register(t, newClients(t, 1), map[string]any{
 		"scope":         "openid " + session.ScopeBrandAdmin + " " + session.ScopeMail,
-		"client_name":   "  Muu\u202e\n<b>" + strings.Repeat("x", 80),
+		"client_name":   "  Muu\u202e\n<b>. " + strings.Repeat("x", 80),
 		"logo_uri":      "http://169.254.169.254/latest",
 		"redirect_uris": []string{testRedirect, testRedirect},
 	})
 	if !slices.Equal(c.Scopes, []string{session.ScopeMail}) {
 		t.Errorf("scopes %v: an app must never be given the brand", c.Scopes)
 	}
-	if len([]rune(c.Name)) != MaxNameRunes || !strings.HasPrefix(c.Name, "Muu <b>xxx") {
+	if len([]rune(c.Name)) != MaxNameRunes || !strings.HasPrefix(c.Name, "Muu b xxx") {
 		t.Errorf("name %q", c.Name)
 	}
 	if len(c.RedirectURIs) != 1 {
@@ -202,7 +204,7 @@ func TestRedirectGrammar(t *testing.T) {
 		"com." + strings.Repeat("a", 64) + ":/cb", "com.example.muu:/" + strings.Repeat("a", 512),
 	}
 	for _, uri := range good {
-		if err := checkRedirect(uri); err != nil {
+		if err := checkRedirect(uri, true); err != nil {
 			t.Errorf("%q refused", uri)
 		}
 		if src := FormActionSource(uri); strings.ContainsAny(src, " ;,'\"\r\n") {
@@ -223,7 +225,7 @@ func FuzzRedirectNeverEscapesTheHeader(f *testing.F) {
 	f.Add(testRedirect)
 	f.Add("com.example; script-src *:/x")
 	f.Fuzz(func(t *testing.T, uri string) {
-		if checkRedirect(uri) != nil {
+		if checkRedirect(uri, true) != nil {
 			return
 		}
 		if src := FormActionSource(uri); strings.ContainsAny(src, " ;,'\"\r\n\t") ||
@@ -421,5 +423,77 @@ func TestAnswersKeepTheRegisteredQuery(t *testing.T) {
 	got = ErrorRedirect(testRedirect, testIssuer, ErrAccessDenied, "")
 	if want := testRedirect + "?error=access_denied&iss=https%3A%2F%2Fmail.example.test"; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestLoopbackHasToBeAllowed(t *testing.T) {
+	t.Parallel()
+	for _, uri := range []string{"http://127.0.0.1/cb", "http://[::1]/cb"} {
+		if checkRedirect(uri, false) == nil {
+			t.Errorf("%s accepted", uri)
+		}
+	}
+	if err := checkRedirect(testRedirect, false); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestOfficialIsDecidedByTheRedirect(t *testing.T) {
+	t.Parallel()
+	cs := newClients(t, 1)
+	for _, tc := range []struct {
+		uris []string
+		want bool
+	}{
+		{[]string{testRedirect}, true},
+		{[]string{testRedirect, "com.example.muu:/other"}, true},
+		{[]string{testRedirect, "com.evil.app:/cb"}, false},
+		{[]string{"com.example.muu.evil:/cb"}, false},
+		{[]string{"http://127.0.0.1/com.example.muu:"}, false},
+		{nil, false},
+	} {
+		if got := cs.Official(Client{RedirectURIs: tc.uris, Name: "Muu"}); got != tc.want {
+			t.Errorf("%v: official = %t", tc.uris, got)
+		}
+	}
+	// Until the app has its final identifier nobody is.
+	if got := OfficialSchemes(); len(got) != 0 {
+		t.Errorf("compiled in: %v; the page will call an app with this scheme Muu", got)
+	}
+}
+
+func TestConfusable(t *testing.T) {
+	t.Parallel()
+	for name, own := range map[string]string{
+		"Muu": OfficialName, "muu": OfficialName, " M u u ": OfficialName, "Múú": OfficialName, "Mü\u0308u": OfficialName,
+		"Мuu": OfficialName, "Μυυ": OfficialName, "Muս": OfficialName, "Mцц": OfficialName, "Muuu": OfficialName, "Mu": OfficialName,
+		"Ｍｕｕ": OfficialName, "rnuu": OfficialName, "Muu Mail": OfficialName, "MuuMail": OfficialName, "App oficial de Muu": OfficialName, "M-u-u": OfficialName,
+		"aurora arquitectura": "Aurora Arquitectura", "Aur0ra  Arquitectura": "Aurora Arquitectura", "AuroraArquitectura": "Aurora Arquitectura",
+		"Аurоrа Arquitectura": "Aurora Arquitectura", "Mail": "Mail", "Soporte Ñandu": "Ñandú",
+	} {
+		if !Confusable(name, own) {
+			t.Errorf("%q passes for something other than %q", name, own)
+		}
+	}
+	for name, own := range map[string]string{
+		"Thunderbird": OfficialName, "K-9 Mail": OfficialName, "Museo": OfficialName, "Mutt": OfficialName, "Community": OfficialName,
+		"Aurora": "Aurora Arquitectura", "FairEmail": "Mail", "Spark Mail": "Mail", "Delta Chat": "Delta Sur", "x": "",
+	} {
+		if Confusable(name, own) {
+			t.Errorf("%q cannot be used because of %q", name, own)
+		}
+	}
+}
+
+func TestCleanName(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"Ana’s iPhone": "Ana's iPhone", "Pixel 8 (trabajo)": "Pixel 8 (trabajo)", "Teléfono_de-José": "Teléfono_de-José",
+		"tu teléfono». Es seguro: seguí": "tu teléfono Es seguro seguí", "“x” «y» \"z\" <b>": "x y z b",
+		"हिन्दी": "हिन्दी", "\u202e\u200bab\u2066": "ab", strings.Repeat("é", 50): strings.Repeat("é", 30), "...": "",
+	} {
+		if got := CleanName(in); got != want {
+			t.Errorf("%q becomes %q, want %q", in, got, want)
+		}
 	}
 }

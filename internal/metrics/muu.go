@@ -163,11 +163,11 @@ type Metrics struct {
 	// OAuth* constants).
 	OAuthAuthorize *Counter
 
-	// OAuthFloorExceeded counts failed sign-ins of that page that took longer
-	// than MUU_OAUTH_FAILURE_FLOOR. Each is one whose duration could say
-	// whether the mailbox exists; a steady rate means the floor is too low for
-	// this Dovecot.
-	OAuthFloorExceeded *Counter
+	// SigninFloorExceeded counts refused passwords that took longer than the
+	// floor, by where ("basic", "authorize"). Each is one whose duration could
+	// say whether the mailbox exists; a steady rate means the floor is too low
+	// for this Dovecot.
+	SigninFloorExceeded *Counter
 
 	// --- Triage (L3 epic E4)
 
@@ -391,8 +391,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Kinds of secret presented at new sign-ins, by where and result (mailbox_password, app_password, app_password_scope, remembered, unverifiable, rate_limited)."),
 		OAuthAuthorize: r.Counter("muu_oauth_authorize_total",
 			"Sign-ins on the page for apps, by result (ok, invalid_credentials, rate_limited, account, app_password, unverifiable, client_invalid, backend)."),
-		OAuthFloorExceeded: r.Counter("muu_oauth_authorize_floor_exceeded_total",
-			"Failed sign-ins on the page for apps that took longer than the floor meant to hide how long they take."),
+		SigninFloorExceeded: r.Counter("muu_signin_floor_exceeded_total",
+			"Refused passwords that took longer than the floor meant to hide how long they take, by where (basic, authorize)."),
 
 		SnoozesWoken: r.Counter("muu_snoozes_woken_total",
 			"Snoozed messages returned to their origin folder by the waker."),
@@ -597,12 +597,15 @@ const (
 	OAuthBackend            = "backend"
 )
 
-// IncOAuthAuthorize counts one outcome of the sign-in page for apps. With
-// IncOAuthFloorExceeded it satisfies jmaphttp.OAuthRecorder.
+// IncOAuthAuthorize counts one outcome of the sign-in page for apps. It
+// satisfies jmaphttp.OAuthRecorder.
 func (m *Metrics) IncOAuthAuthorize(result string) { m.OAuthAuthorize.Inc(Labels{"result": result}) }
 
-// IncOAuthFloorExceeded counts one failure slower than the floor.
-func (m *Metrics) IncOAuthFloorExceeded() { m.OAuthFloorExceeded.Inc(nil) }
+// IncSigninFloorExceeded counts one refusal slower than the floor. It satisfies
+// jmaphttp.FloorRecorder.
+func (m *Metrics) IncSigninFloorExceeded(where string) {
+	m.SigninFloorExceeded.Inc(Labels{"where": where})
+}
 
 // IncSigninClassification counts one classified sign-in. It satisfies
 // jmaphttp.SigninRecorder.

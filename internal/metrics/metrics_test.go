@@ -460,12 +460,12 @@ func TestSigninClassificationMetric(t *testing.T) {
 func TestOAuthAuthorizeMetrics(t *testing.T) {
 	m := metrics.New()
 	m.IncOAuthAuthorize(metrics.OAuthInvalidCredentials)
-	m.IncOAuthFloorExceeded()
+	m.IncSigninFloorExceeded("basic")
 
 	got := render(t, m.Registry())
 	for _, want := range []string{
 		`muu_oauth_authorize_total{result="invalid_credentials"} 1`,
-		"muu_oauth_authorize_floor_exceeded_total 1",
+		`muu_signin_floor_exceeded_total{where="basic"} 1`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("exposition is missing %q; got:\n%s", want, got)

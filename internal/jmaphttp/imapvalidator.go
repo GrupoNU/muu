@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
-	"strings"
 
 	"github.com/GrupoNU/muu/internal/imap"
 )
@@ -108,23 +107,13 @@ func (v *IMAPLoginValidator) Reachable(ctx context.Context) error {
 	return nil
 }
 
-// isLoginRejection reports whether err is Dovecot refusing the credentials,
-// as opposed to the connection failing around the LOGIN.
+// isLoginRejection reports whether err is a verdict on what was typed, as
+// opposed to Dovecot having none to give (imap.ErrAuthUnavailable: Mailcow's
+// password check is failing) or not being there.
 //
-// HONEST LIMITATION: internal/imap does not (yet) export a typed
-// authentication error — its redaction step (conn.go redactErr) deliberately
-// flattens the server response to "<TYPE> <CODE>" text to keep credentials
-// out of logs. So this classification reads the error STRING produced by
-// code we own: Connect wraps a LOGIN failure as "login failed for …: <err>",
-// and a server rejection's redacted form carries the IMAP status "NO" or
-// "BAD". An I/O error during LOGIN produces the same "login failed" prefix
-// but no status token, and correctly classifies as unavailable. The right
-// fix is a typed imap.ErrAuthRejected in internal/imap — out of this epic's
-// scope (J1 may not touch other packages); flagged in the epic report.
+// A LOGIN the server calls malformed counts as a rejection: whoever typed the
+// password chose it to be so, and must not get another answer for a mailbox
+// that exists than for one that does not.
 func isLoginRejection(err error) bool {
-	msg := err.Error()
-	if !strings.Contains(msg, "login failed") {
-		return false
-	}
-	return strings.Contains(msg, ": NO") || strings.Contains(msg, ": BAD")
+	return errors.Is(err, imap.ErrAuthRejected) || errors.Is(err, imap.ErrAuthMalformed)
 }

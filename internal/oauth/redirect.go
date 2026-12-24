@@ -23,16 +23,21 @@ const (
 
 var errRedirect = errors.New("oauth: the redirect URI is not one this profile allows")
 
+// isLoopback reports whether uri goes to a server on the person's own machine.
+func isLoopback(uri string) bool {
+	return strings.HasPrefix(uri, loopback4) || strings.HasPrefix(uri, loopback6)
+}
+
 // checkRedirect applies profile §4.2 to a URI being registered.
 //
 // The grammar is checked by hand, on the characters, and not with net/url:
 // the scheme ends up inside a Content-Security-Policy header, where a space or
 // a semicolon would start a directive of the client's own.
-func checkRedirect(uri string) error {
+func checkRedirect(uri string, loopback bool) error {
 	if uri == "" || len(uri) > maxRedirectLen || !uriCharacters(uri) || strings.Contains(uri, "..") {
 		return errRedirect
 	}
-	if strings.HasPrefix(uri, loopback4+"/") || strings.HasPrefix(uri, loopback6+"/") {
+	if loopback && (strings.HasPrefix(uri, loopback4+"/") || strings.HasPrefix(uri, loopback6+"/")) {
 		return nil
 	}
 	scheme, rest, ok := strings.Cut(uri, ":")

@@ -23,11 +23,10 @@ const (
 	// maxClientPlain bounds the accepted metadata, and so the client_id that
 	// travels in a URL.
 	maxClientPlain = 2048
-	// MaxNameRunes is how much of an app's or a device's name is kept.
-	MaxNameRunes = 40
 
 	maxRedirectURIs = 5
 	maxIDRunes      = 128
+	maxVersionRunes = 40
 	maxURILen       = 256
 )
 
@@ -70,6 +69,7 @@ const (
 	CodeRedirectNotAllowed = "redirect_not_allowed"
 	CodeMetadataInvalid    = "metadata_invalid"
 	CodeDPoPRequired       = "dpop_required"
+	CodeNameTaken          = "name_taken"
 )
 
 // RegistrationError is a refused registration.
@@ -88,16 +88,54 @@ func badMetadata(description string) error {
 	return &RegistrationError{Code: ErrInvalidClientMetadata, MuuCode: CodeMetadataInvalid, Description: description}
 }
 
+// ClientPolicy is what an installation decides about apps.
+type ClientPolicy struct {
+	// Official are the redirect schemes of Muu's own app: OfficialSchemes().
+	Official []string
+	// Loopback also accepts redirects to the person's own machine, which is how
+	// a program under development or on a computer gets its answer. The profile
+	// asks every server to (§4.2); here it is a choice, because any website can
+	// register, and with this it could have a browser request a path of its
+	// choosing from whatever else listens there.
+	Loopback bool
+	// Brands are the names no other app may go by, besides Muu's.
+	Brands func() []string
+}
+
 // Clients issues and opens client ids.
-type Clients struct{ s sealer }
+type Clients struct {
+	s      sealer
+	policy ClientPolicy
+}
 
 // NewClients builds one from the key derived under ClientKeyLabel.
-func NewClients(key []byte) (*Clients, error) {
+func NewClients(key []byte, policy ClientPolicy) (*Clients, error) {
 	s, err := newSealer(key, clientIDPrefix)
 	if err != nil {
 		return nil, err
 	}
-	return &Clients{s: s}, nil
+	return &Clients{s: s, policy: policy}, nil
+}
+
+// Official reports whether c is Muu's own app: every place it can receive an
+// answer is that app's.
+func (cs *Clients) Official(c Client) bool {
+	return len(c.RedirectURIs) > 0 && !slices.ContainsFunc(c.RedirectURIs, func(uri string) bool {
+		scheme, _, _ := strings.Cut(uri, ":")
+		return !slices.Contains(cs.policy.Official, scheme)
+	})
+}
+
+// nameTaken reports whether c goes by a name that is not its own.
+func (cs *Clients) nameTaken(c Client) bool {
+	if cs.Official(c) {
+		return false
+	}
+	names := []string{OfficialName}
+	if cs.policy.Brands != nil {
+		names = append(names, cs.policy.Brands()...)
+	}
+	return slices.ContainsFunc(names, func(own string) bool { return Confusable(c.Name, own) })
 }
 
 // registration is the request body (RFC 7591 §2). Unknown members are ignored
@@ -124,9 +162,15 @@ func (cs *Clients) Register(body []byte) (Client, string, error) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return Client{}, "", badMetadata("the body must be one JSON object with the types RFC 7591 gives")
 	}
-	c, err := req.accept()
+	c, err := req.accept(cs.policy.Loopback)
 	if err != nil {
 		return Client{}, "", err
+	}
+	if cs.nameTaken(c) {
+		return Client{}, "", &RegistrationError{
+			Code: ErrInvalidClientMetadata, MuuCode: CodeNameTaken,
+			Description: "client_name could be taken for Muu or for the brand of a mail service here; use another",
+		}
 	}
 	plain, err := json.Marshal(c)
 	if err != nil {
@@ -142,17 +186,17 @@ func (cs *Clients) Register(body []byte) (Client, string, error) {
 	return c, id, nil
 }
 
-func (r registration) accept() (Client, error) {
+func (r registration) accept(loopback bool) (Client, error) {
 	var c Client
 	if len(r.RedirectURIs) == 0 || len(r.RedirectURIs) > maxRedirectURIs {
 		return Client{}, badMetadata("redirect_uris must have between one and five entries")
 	}
 	for _, uri := range r.RedirectURIs {
-		if checkRedirect(uri) != nil {
+		if checkRedirect(uri, loopback) != nil {
 			return Client{}, &RegistrationError{
 				Code: ErrInvalidRedirectURI, MuuCode: CodeRedirectNotAllowed,
-				Description: "a redirect URI must use a private-use scheme in reverse domain notation, or " +
-					"http://127.0.0.1/ or http://[::1]/ without a port",
+				Description: "a redirect URI must use a private-use scheme in reverse domain notation; " +
+					"http://127.0.0.1/ and http://[::1]/, without a port, only if the operator allows them",
 			}
 		}
 		if !slices.Contains(c.RedirectURIs, uri) {
@@ -180,11 +224,11 @@ func (r registration) accept() (Client, error) {
 		// Every other scope adds to this one; without it a token opens nothing.
 		return Client{}, badMetadata("scope must include " + session.ScopeMail)
 	}
-	if c.Name = CleanText(r.ClientName, MaxNameRunes); c.Name == "" {
+	if c.Name = CleanName(r.ClientName); c.Name == "" {
 		return Client{}, badMetadata("client_name is required")
 	}
 	c.SoftwareID = CleanText(r.SoftwareID, maxIDRunes)
-	c.SoftwareVersion = CleanText(r.SoftwareVersion, MaxNameRunes)
+	c.SoftwareVersion = CleanText(r.SoftwareVersion, maxVersionRunes)
 	for _, u := range []string{r.ClientURI, r.TOSURI, r.PolicyURI} {
 		if u != "" && !httpsURL(u) {
 			return Client{}, badMetadata("client_uri, tos_uri and policy_uri must be https URLs")
