@@ -114,7 +114,7 @@ function AttachmentCard({ file, source, onNotice }: Omit<AttachmentsProps, "file
           />
         )}
         <View style={styles.caption}>
-          <Text size="note" color="strong" lines={1}>
+          <Text size="note" color="strong" lines={1} ellipsizeMode="middle">
             {name}
           </Text>
           <Text size="time" color="muted" lines={1} style={styles.bytes}>

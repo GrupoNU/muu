@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 
 import { pageAddress } from "../net/wire";
 import { download, type PartSource } from "./files";
-import { sanitizeForPhone, type ImageSource, type PhoneHtml } from "./html/sanitize";
+import { sanitizeInPieces, type ImageSource, type PhoneHtml } from "./html/sanitize";
 
 /** Pictures the message brought. They go to files, so only the screen limits them. */
 const INLINE_LIMITS = { image: 15 * 1024 * 1024, total: 60 * 1024 * 1024 };
@@ -64,21 +64,29 @@ export function useMailDocument(input: MailDocumentInput): MailDocument {
   const [imagesFailed, setImagesFailed] = useState(false);
 
   useEffect(() => {
-    // After the frame that shows the message's head: a long one takes a while.
-    const timer = setTimeout(() => {
-      const hasInline = (cid: string): boolean =>
-        source !== undefined && partsToInline([cid], attachments, INLINE_LIMITS).length > 0;
+    let left = false;
+    // The first pause is also the frame that shows the message's head.
+    const pause = (): Promise<void> =>
+      new Promise((resolve, reject) => {
+        setTimeout(() => {
+          if (left) reject(new Error("Nobody is looking any more."));
+          else resolve();
+        }, 0);
+      });
+    const work = async (): Promise<void> => {
+      await pause();
       setPlaces({});
       setImagesFailed(false);
-      try {
-        const result = sanitizeForPhone(html, { remoteImages, dark, hasInline });
-        setPrepared(result.html.trim() === "" ? "failed" : { ...result, ...splitQuotedTail(result.html) });
-      } catch {
-        setPrepared("failed");
-      }
-    }, 0);
+      const hasInline = (cid: string): boolean =>
+        source !== undefined && partsToInline([cid], attachments, INLINE_LIMITS).length > 0;
+      const result = await sanitizeInPieces(html, { remoteImages, dark, hasInline }, pause);
+      setPrepared(result.html.trim() === "" ? "failed" : { ...result, ...splitQuotedTail(result.html) });
+    };
+    work().catch(() => {
+      if (!left) setPrepared("failed");
+    });
     return () => {
-      clearTimeout(timer);
+      left = true;
     };
   }, [html, attachments, remoteImages, dark, source]);
 

@@ -5,7 +5,7 @@ import {
   EMAIL_ALLOWED_TAGS,
   sanitizeStyleValue,
 } from "@muu/core/mail/html/policy";
-import { defaultTreeAdapter, html as spec, parse, type DefaultTreeAdapterTypes } from "parse5";
+import { defaultTreeAdapter, html as spec, Parser, type DefaultTreeAdapterTypes } from "parse5";
 
 import { imageAddress, isImageAddress } from "./addresses";
 
@@ -98,6 +98,34 @@ interface Visit {
 
 /** Throws for a document no parser should have to finish. The caller shows text then. */
 export function sanitizeForPhone(source: string, options: SanitizeOptions): PhoneHtml {
+  const reader = new Reader();
+  reader.read(source, true);
+  return write(reader.body, options);
+}
+
+/** How much of a message is read between two looks at the screen. */
+const PIECE = 4096;
+
+/**
+ * The same, letting go of the thread every few milliseconds: on a small phone a
+ * long message takes over a second, and the buttons have to answer meanwhile.
+ * `pause` rejects to give it up.
+ */
+export async function sanitizeInPieces(
+  source: string,
+  options: SanitizeOptions,
+  pause: () => Promise<void>,
+): Promise<PhoneHtml> {
+  const reader = new Reader();
+  for (let at = 0; at < source.length; at += PIECE) {
+    reader.read(source.slice(at, at + PIECE), false);
+    await pause();
+  }
+  reader.read("", true);
+  return write(reader.body, options);
+}
+
+function write(body: Element | undefined, options: SanitizeOptions): PhoneHtml {
   const images: ImageSource[] = [];
   const addresses = new Map<string, string>();
   const addressOf = (key: string, image: ImageSource): string => {
@@ -115,7 +143,7 @@ export function sanitizeForPhone(source: string, options: SanitizeOptions): Phon
   const out: string[] = [];
   const text: string[] = [];
   // A stack and not recursion: the message decides how deep it goes.
-  const pending: (Visit | string)[] = visits(bodyOf(source), 0, "#ffffff", false);
+  const pending: (Visit | string)[] = visits(body, 0, "#ffffff", false);
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
     if (typeof item === "string") {
       out.push(item);
@@ -169,22 +197,30 @@ export function sanitizeForPhone(source: string, options: SanitizeOptions): Phon
 const visits = (parent: { readonly childNodes: readonly Node[] } | undefined, depth: number, ground: string, hidden: boolean): Visit[] =>
   (parent?.childNodes ?? []).map((node) => ({ node, depth, ground, hidden })).reverse();
 
-function bodyOf(source: string): Element | undefined {
-  let elements = 0;
-  const document = parse(source, {
+/** An HTML5 parser that can be fed piece by piece, and stops at {@link MAX_ELEMENTS}. */
+class Reader {
+  private elements = 0;
+  private readonly parser = new Parser<DefaultTreeAdapterTypes.DefaultTreeAdapterMap>({
     // As the WebView, which runs none: `noscript` is markup for both.
     scriptingEnabled: false,
     treeAdapter: {
       ...defaultTreeAdapter,
       createElement: (...args) => {
-        elements += 1;
-        if (elements > MAX_ELEMENTS) throw new Error("The message asks for too many elements.");
+        this.elements += 1;
+        if (this.elements > MAX_ELEMENTS) throw new Error("The message asks for too many elements.");
         return defaultTreeAdapter.createElement(...args);
       },
     },
   });
-  const root = document.childNodes.find((node): node is Element => node.nodeName === "html");
-  return root?.childNodes.find((node): node is Element => node.nodeName === "body");
+
+  read(piece: string, last: boolean): void {
+    this.parser.tokenizer.write(piece, last);
+  }
+
+  get body(): Element | undefined {
+    const root = this.parser.document.childNodes.find((node): node is Element => node.nodeName === "html");
+    return root?.childNodes.find((node): node is Element => node.nodeName === "body");
+  }
 }
 
 type Style = ReadonlyMap<string, string>;
@@ -227,7 +263,10 @@ function openingTag(
   const write = (name: string, value: string | undefined): void => {
     if (value !== undefined) out += ` ${name}="${escapeAttribute(value)}"`;
   };
+  const cell = tag === "td" || tag === "th" || tag === "col";
+  const wide = (pixels(style.get("width") ?? attributes.get("width")) ?? 0) >= (cell ? WIDE_CELL : WIDE);
   for (const [name, value] of attributes) {
+    if (wide && name === "width") continue;
     if (!ATTRIBUTES.has(name) || ENDS_RAW_TEXT.test(value)) continue;
     switch (name) {
       case "style":
@@ -252,9 +291,11 @@ function openingTag(
     }
   }
   const css = [...style].flatMap(([property, value]) => {
+    if (wide && property === "width") return [];
     const kept = dark ? darkDeclaration(property, value) : value;
     return kept === undefined ? [] : [`${property}: ${kept}`];
   });
+  if (wide && !cell) css.push("width: 100%");
   if (tag === "img") css.push(...imageStyle(attributes, style, ground, dark));
   if (css.length > 0) write("style", css.join("; "));
   return `${out}>`;
@@ -266,6 +307,17 @@ function openingTag(
  */
 const destination = (href: string): string | undefined =>
   linkKind(href) === "none" ? undefined : new URL(href).href;
+
+/**
+ * From here on, a width is the one of the page the message was written for: a
+ * table of 600 pixels inside another one, which a stylesheet cannot make
+ * narrower. It becomes the width there is, and its cells share it. The same for
+ * an image: until it arrives nothing can make it narrower, and the page that did
+ * not fit then stays small for good.
+ */
+const WIDE = 300;
+/** Two columns of 260 do not fit either. */
+const WIDE_CELL = 120;
 
 /** Pixels, from an attribute or a declaration. */
 const pixels = (value: string | undefined): number | undefined => {

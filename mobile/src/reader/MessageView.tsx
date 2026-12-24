@@ -57,6 +57,7 @@ export function MessageView(props: MessageViewProps) {
   return expanded ? <OpenMessage {...props} names={names} /> : <FoldedMessage {...props} names={names} />;
 }
 
+const LOGO_BYTES = 100_000;
 const NOTHING_DRAWN: ReadonlySet<string> = new Set();
 
 interface Names {
@@ -123,9 +124,11 @@ function OpenMessage({
   const body = content.plain;
   const attachments = email.attachments ?? NO_PARTS;
   const [drawn, setDrawn] = useState<ReadonlySet<string>>(NOTHING_DRAWN);
-  // A picture already in the message is not a file apart, unless it came as one.
+  // A picture already in the message is not a file apart, unless it came as one
+  // and is more than the logo of a signature.
   const files = attachments.filter(
-    ({ cid, disposition }) => disposition === "attachment" || cid === null || !drawn.has(normalizeCid(cid)),
+    ({ cid, disposition, size }) =>
+      cid === null || (disposition === "attachment" && size > LOGO_BYTES) || !drawn.has(normalizeCid(cid)),
   );
   const suspicious = isSuspicious(email);
 

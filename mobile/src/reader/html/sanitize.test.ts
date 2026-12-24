@@ -5,7 +5,7 @@ import { ATTACK_CORPUS, type AttackCase } from "@muu/core/testing/htmlCorpus";
 import { defaultTreeAdapter, parse, Tokenizer, type DefaultTreeAdapterTypes, type Token } from "parse5";
 
 import { isImageAddress } from "./addresses";
-import { sanitizeForPhone, type SanitizeOptions } from "./sanitize";
+import { sanitizeForPhone, sanitizeInPieces, type SanitizeOptions } from "./sanitize";
 
 const ASK: SanitizeOptions = { remoteImages: false, hasInline: () => false, dark: false };
 const SHOW: SanitizeOptions = { ...ASK, remoteImages: true, hasInline: () => true };
@@ -172,6 +172,27 @@ describe("a message made to be expensive", () => {
   });
 });
 
+describe("a long message, in pieces", () => {
+  it("comes out as it does in one", async () => {
+    const all = [...ATTACK_CORPUS, ...PARSER_ATTACKS].map(({ html }) => html).join("<p>\ud83d\udc2e &amp; más</p>\r\n");
+    // A different cut each time, through tags, entities and pairs of characters.
+    for (const before of ["", "x", "xxxxxxx", "x".repeat(4093)]) {
+      const source = `${before}${all}`.repeat(3);
+      let pauses = 0;
+      const result = await sanitizeInPieces(source, SHOW, () => {
+        pauses += 1;
+        return Promise.resolve();
+      });
+      expect(result).toEqual(sanitizeForPhone(source, SHOW));
+      expect(pauses).toBeGreaterThan(3);
+    }
+  });
+
+  it("is given up in the middle when nobody waits for it", async () => {
+    await expect(sanitizeInPieces("x".repeat(9000), SHOW, () => Promise.reject(new Error("gone")))).rejects.toThrow("gone");
+  });
+});
+
 describe("links", () => {
   it("say the address the way this parser read it", () => {
     expect(clean(`<a href=" HTTPS://EXAMPLE.com:443/a b?c&d ">x</a>`)).toBe(`<a href="https://example.com/a%20b?c&amp;d">x</a>`);
@@ -218,14 +239,22 @@ describe("images", () => {
   });
 
   it("keep the shape the message gave them when they shrink", () => {
-    expect(clean(`<img src="https://example.com/line.gif" width="600" height="1">`)).toContain("aspect-ratio: 600 / 1");
+    expect(clean(`<img src="https://example.com/line.gif" width="600" height="1">`)).toContain(
+      `style="width: 100%; height: auto; aspect-ratio: 600 / 1"`,
+    );
   });
 });
 
 describe("styles", () => {
   it("cannot outrank the document's own, nor measure the window", () => {
     expect(clean(`<p style="width: 900px !important; height: 100vh; min-height:50dvh; color: red">x</p>`)).toBe(
-      `<p style="width: 900px; color: red">x</p>`,
+      `<p style="color: red; width: 100%">x</p>`,
+    );
+  });
+
+  it("written for a page 600 wide give way to the screen", () => {
+    expect(clean(`<table width="600" style="width:600px"><tr><td width="400">x</td><td width=80>y</td></tr></table>`)).toBe(
+      `<table style="width: 100%"><tbody><tr><td>x</td><td width="80">y</td></tr></tbody></table>`,
     );
   });
 
