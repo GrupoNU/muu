@@ -1137,6 +1137,24 @@ func (f *fakeOAuthStore) MarkWipeSignaled(_ context.Context, id int64, now time.
 	return nil
 }
 
+func (f *fakeOAuthStore) ListDevices(_ context.Context, accountID int64, now time.Time) ([]store.SessionLine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.SessionLine
+	for _, s := range f.sessions {
+		if s.AccountID != accountID {
+			continue
+		}
+		l := store.SessionLine{PublicID: s.PublicID, Kind: s.Kind, Authn: s.Authn, ClientName: "Cliente", DeviceName: "Pixel", Platform: s.Platform,
+			CreatedAt: s.CreatedAt, LastSeenAt: s.LastSeenAt, RevokedAt: s.RevokedAt, Reason: s.RevokedReason, Wipe: s.Wipe}
+		if l.RevokedAt == nil {
+			l.Over = s.Over(now)
+		}
+		out = append(out, l)
+	}
+	return out, f.err
+}
+
 func (f *fakeOAuthStore) DevicePasswordMarkers(_ context.Context, accountID int64) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1159,6 +1177,7 @@ func (f *fakeOAuthStore) EndDevices(_ context.Context, filter store.DeviceFilter
 	for i := range f.sessions {
 		s, tok := &f.sessions[i], f.tokens[f.sessions[i].ID]
 		if s.RevokedAt == nil && s.AccountID == filter.AccountID &&
+			(filter.ID == "" || s.PublicID == string(filter.ID)) && s.PublicID != string(filter.ExceptID) &&
 			(filter.PasswordMarker == "" || tok.marker == filter.PasswordMarker) &&
 			(filter.AppPasswordID == 0 || tok.appPasswordID == filter.AppPasswordID) {
 			s.RevokedAt, s.RevokedReason, s.Wipe = &now, reason, wipe

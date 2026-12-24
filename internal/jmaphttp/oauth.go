@@ -82,6 +82,8 @@ type OAuthStore interface {
 	ConfirmDevice(ctx context.Context, tokenHash []byte, now, previousUntil, idleUntil time.Time) (bool, error)
 	// EndDevices ends the live device sessions a filter names and returns them.
 	EndDevices(ctx context.Context, f store.DeviceFilter, reason string, wipe bool, actor string, now time.Time) ([]int64, error)
+	// ListDevices lists the device sessions of one account, live ones first.
+	ListDevices(ctx context.Context, accountID int64, now time.Time) ([]store.SessionLine, error)
 	// DevicePasswordMarkers lists the markers its live sessions were born under.
 	DevicePasswordMarkers(ctx context.Context, accountID int64) ([]string, error)
 	// MarkWipeSignaled records the first time a device was told to erase.
@@ -186,6 +188,13 @@ type OAuthConfig struct {
 	// means it does not (MUU_DISCOVERY=0).
 	Discovery *DiscoveryConfig
 
+	// Notices tells the other devices of a mailbox about a new one. Nil — no
+	// server push — tells nobody.
+	Notices session.NoticeSink
+	// NewDevice is called after a device session began, for whoever has to write
+	// to its owner. Optional; it must not block.
+	NewDevice func()
+
 	// Recorder is optional.
 	Recorder OAuthRecorder
 
@@ -221,6 +230,8 @@ type oauthAPI struct {
 	keepOnChange   bool
 	grace          time.Duration
 	unanswered     unanswered
+	notices        session.NoticeSink
+	newDevice      func()
 	tokenRequests  *ipRateLimiter
 	unknownTokens  *ipRateLimiter
 	refreshes      *ipRateLimiter
@@ -282,7 +293,13 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 	if doubtful == nil {
 		doubtful = func() bool { return false }
 	}
+	notices := c.Notices
+	if notices == nil {
+		notices = session.NopNoticeSink{}
+	}
 	o := &oauthAPI{
+		notices:        notices,
+		newDevice:      c.NewDevice,
 		sealer:         c.Sealer,
 		accessTTL:      orDefault(c.AccessTTL, DefaultAccessTTL),
 		idle:           orDefault(c.DeviceIdle, store.DefaultDeviceIdle),

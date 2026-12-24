@@ -19,6 +19,8 @@ import (
 type DeviceFilter struct {
 	ID        session.DeviceID
 	AccountID int64
+	// ExceptID leaves one out.
+	ExceptID session.DeviceID
 	// PasswordMarker is for the sessions born under the mailbox password of this
 	// marker, letter by letter (DevicePasswordMarkers).
 	PasswordMarker string
@@ -55,11 +57,11 @@ func (s *Store) EndDevices(ctx context.Context, f DeviceFilter, reason string, w
 	rows, err := s.pool.Query(ctx, `
 		WITH ended AS (
 			UPDATE sessions SET revoked_at = $7, revoked_reason = $8, wipe = $9
-			 WHERE kind = 'device' AND revoked_at IS NULL AND ($1::text = '' OR public_id = $1) AND `+narrow+`
+			 WHERE kind = 'device' AND revoked_at IS NULL AND ($1::text = '' OR public_id = $1) AND public_id <> $11 AND `+narrow+`
 			RETURNING id, public_id, account_id),
 		`+auditEnded+`
 		SELECT id FROM ended`,
-		string(f.ID), f.AccountID, f.PasswordMarker, f.AppPasswordID, f.Disabled, f.Suspended, now, reason, wipe, actor)
+		string(f.ID), f.AccountID, f.PasswordMarker, f.AppPasswordID, f.Disabled, f.Suspended, now, reason, wipe, actor, string(f.ExceptID))
 	if err != nil {
 		return nil, fmt.Errorf("ending device sessions (%s): %w", reason, err)
 	}
@@ -151,6 +153,25 @@ type SessionLine struct {
 // ListSessions lists sessions, those of one account or, with 0, everybody's:
 // live ones first, then what is left of the others.
 func (s *Store) ListSessions(ctx context.Context, accountID int64, now time.Time) ([]SessionLine, error) {
+	return s.listSessions(ctx, `$1::bigint = 0 OR s.account_id = $1
+		 ORDER BY revoked_at IS NOT NULL, s.id`, accountID, now)
+}
+
+// maxDevicesListed bounds what a person is shown: every live session (there are
+// at most maxDevicesPerAccount in the configuration) and the latest of the others.
+const maxDevicesListed = 1100
+
+// ListDevices lists the device sessions of one account: live ones first, then what
+// is left of the others, the newest of each first.
+func (s *Store) ListDevices(ctx context.Context, accountID int64, now time.Time) ([]SessionLine, error) {
+	if accountID == 0 {
+		return nil, errDeviceFilter // it means everybody to ListSessions
+	}
+	return s.listSessions(ctx, fmt.Sprintf(`s.account_id = $1 AND s.kind = 'device'
+		 ORDER BY revoked_at IS NOT NULL, COALESCE(revoked_at, s.created_at) DESC, s.id DESC LIMIT %d`, maxDevicesListed), accountID, now)
+}
+
+func (s *Store) listSessions(ctx context.Context, which string, accountID int64, now time.Time) ([]SessionLine, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT public_id, s.kind, COALESCE(a.email, ''), COALESCE(host, ''), authn, COALESCE(client_name, ''),
 		       COALESCE(device_name, ''), COALESCE(device_platform, ''), s.created_at, last_seen_at, revoked_at,
@@ -160,8 +181,7 @@ func (s *Store) ListSessions(ctx context.Context, accountID int64, now time.Time
 		            WHEN idle_expires_at <= $2 OR (s.kind = 'delegated' AND expires_at <= $2) THEN $4
 		            ELSE '' END
 		  FROM sessions s LEFT JOIN accounts a ON a.id = s.account_id
-		 WHERE $1::bigint = 0 OR s.account_id = $1
-		 ORDER BY revoked_at IS NOT NULL, s.id`, accountID, now, session.ReasonMaxLifetime, session.ReasonIdleExpired)
+		 WHERE `+which, accountID, now, session.ReasonMaxLifetime, session.ReasonIdleExpired)
 	if err != nil {
 		return nil, fmt.Errorf("listing sessions: %w", err)
 	}

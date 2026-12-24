@@ -112,6 +112,41 @@ func TestEndDevicesOfAccountsNotServed(t *testing.T) {
 	}
 }
 
+// AC 1, mutation: filtering by id and not by mailbox.
+func TestDevicesOfOneMailbox(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	acct, other := newAccount(t, s), newAccount(t, s)
+	first, _ := newDevice(t, s, acct.ID, now)
+	second, _ := newDevice(t, s, acct.ID, now.Add(time.Second))
+	third, _ := newDevice(t, s, acct.ID, now.Add(2*time.Second))
+	foreign, _ := newDevice(t, s, other.ID, now)
+	insertDelegated(t, s, acct.ID, now)
+	f := store.DeviceFilter{AccountID: acct.ID, ID: session.DeviceID(foreign.PublicID)}
+	if ids, err := s.EndDevices(ctx, f, session.ReasonUserRevoked, true, "web", now); err != nil || len(ids) != 0 {
+		t.Errorf("ended %v of another mailbox (%v)", ids, err)
+	}
+	f = store.DeviceFilter{AccountID: acct.ID, ExceptID: session.DeviceID(second.PublicID)}
+	ids, err := s.EndDevices(ctx, f, session.ReasonUserRevoked, false, "device", now)
+	slices.Sort(ids)
+	if err != nil || !slices.Equal(ids, []int64{first.ID, third.ID}) {
+		t.Errorf("all but one: %v %v", ids, err)
+	}
+	var got []string
+	lines, err := s.ListDevices(ctx, acct.ID, now)
+	for _, l := range lines {
+		got = append(got, l.PublicID)
+	}
+	// The live one first, then the others, and no portal.
+	if want := []string{second.PublicID, third.PublicID, first.PublicID}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("listed %v, want %v (%v)", got, want, err)
+	}
+	if _, err := s.ListDevices(ctx, 0, now); err == nil {
+		t.Error("no mailbox meant everybody's")
+	}
+}
+
 func TestWipeIsDatedOnce(t *testing.T) {
 	s := testStore(t)
 	acct := newAccount(t, s)
