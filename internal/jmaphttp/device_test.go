@@ -754,6 +754,41 @@ func TestLimitsReachNobodyElse(t *testing.T) {
 	}
 }
 
+// Over IPv6 a client is its /64: one address after another is one client.
+func TestAppLimitsCountIPv6ByNetwork(t *testing.T) {
+	t.Parallel()
+	junk, _, _ := oauth.NewAccessToken()
+	for name, tc := range map[string]struct {
+		path string
+		auth string
+		most int
+	}{
+		"token requests": {oauth.PathToken, "", tokenRequestsPerMinute},
+		"unknown tokens": {PathAPI, "DPoP " + junk, unknownTokensPerMinute}, // secret-guard:allow
+	} {
+		fx := newOAuthFixture(t, nil)
+		ask := func(ip string) int {
+			r := httptest.NewRequest(http.MethodPost, tc.path, nil)
+			r.Host = oaHost
+			if tc.auth != "" {
+				r.Header.Set("Authorization", tc.auth)
+			}
+			return fx.do(fromIP(r, ip)).Code
+		}
+		for i := range tc.most {
+			if got := ask(fmt.Sprintf("2001:db8:1:1::%x", i+1)); got == http.StatusTooManyRequests {
+				t.Fatalf("%s: limited after %d", name, i)
+			}
+		}
+		if got := ask("2001:db8:1:1:ffff::1"); got != http.StatusTooManyRequests {
+			t.Errorf("%s: a new address of the same network: %d", name, got)
+		}
+		if got := ask("2001:db8:1:2::1"); got == http.StatusTooManyRequests {
+			t.Errorf("%s: another network is limited too", name)
+		}
+	}
+}
+
 // A store or a keyring that fails is a 503, and the code is still good.
 func TestExchangeWhenSomethingIsDown(t *testing.T) {
 	t.Parallel()

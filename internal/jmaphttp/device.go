@@ -38,7 +38,7 @@ const (
 	deviceRateLimited    = "rateLimited"
 )
 
-// unknownTokensPerMinute per client IP. Only tokens that mean nothing here
+// unknownTokensPerMinute per client network. Only tokens that mean nothing here
 // count, so that nobody's junk can hold up an app, whatever address they share.
 const unknownTokensPerMinute = 60
 
@@ -168,7 +168,7 @@ func (s *Server) deviceOfToken(w http.ResponseWriter, r *http.Request, token str
 			return store.Session{}, false
 		}
 	}
-	if ok, wait := o.unknownTokens.take(clientIP(r)); !ok {
+	if ok, wait := o.unknownTokens.take(clientNetwork(r)); !ok {
 		writeDeviceThrottled(w, wait)
 		return store.Session{}, false
 	}

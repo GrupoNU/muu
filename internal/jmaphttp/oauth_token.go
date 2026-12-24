@@ -42,7 +42,7 @@ import (
 const (
 	maxTokenBody = 16 * 1024
 
-	// tokenRequestsPerMinute per client IP. Each may cost a signature check, a
+	// tokenRequestsPerMinute per client network. Each may cost a signature check, a
 	// few reads and a question to Mailcow.
 	tokenRequestsPerMinute = 60
 
@@ -182,7 +182,7 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request, issuer string)
 	o := s.oauth
 	none := tokenResponse{}
 	grant = OAuthGrantOther
-	if ok, wait := o.tokenRequests.take(clientIP(r)); !ok {
+	if ok, wait := o.tokenRequests.take(clientNetwork(r)); !ok {
 		return grant, none, throttled(wait)
 	}
 	form, ok := readTokenForm(w, r)
