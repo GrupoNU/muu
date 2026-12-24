@@ -320,6 +320,53 @@ export function eachCursor(
   });
 }
 
+/**
+ * Deletes every row of `stores`, or every row that is not `exceptAccountId`'s.
+ *
+ * Resolves to whether the deletion COMMITTED. Unlike {@link deleteDatabase} it
+ * does not wait for other tabs, so its answer can be relied on. A browser with
+ * no IndexedDB holds nothing, which counts as deleted.
+ */
+export async function eraseRows(
+  factory: IdbFactory | undefined,
+  stores: readonly string[],
+  exceptAccountId?: string,
+): Promise<boolean> {
+  if (factory === undefined) return true;
+  const db = await openDatabase(factory);
+  if (db === undefined) return false;
+  const done = await withTransaction(db, stores, "readwrite", async (tx) => {
+    for (const name of stores) {
+      const store = tx.objectStore(name);
+      const rows = (await request(store.getAll())) as readonly Record<string, unknown>[];
+      for (const row of rows) {
+        if (exceptAccountId !== undefined && row.accountId === exceptAccountId) continue;
+        // `upgradeDatabase`: every store is keyed by `id` but this one.
+        const key = name === STORE_ADDRESSES ? row.key : row.id;
+        await request(store.delete(key as IDBValidKey));
+      }
+    }
+    return true;
+  });
+  db.close();
+  return done === true;
+}
+
+/** How many rows a store holds; undefined when it cannot be read. */
+export async function countRows(
+  factory: IdbFactory | undefined,
+  store: string,
+): Promise<number | undefined> {
+  if (factory === undefined) return 0;
+  const db = await openDatabase(factory);
+  if (db === undefined) return undefined;
+  const rows = await withTransaction(db, [store], "readonly", (tx) =>
+    request(tx.objectStore(store).getAll()),
+  );
+  db.close();
+  return rows?.length;
+}
+
 /** Deletes the whole database — the sign-out path. Never throws. */
 export function deleteDatabase(
   factory: (IdbFactory & Partial<Pick<IDBFactory, "deleteDatabase">>) | undefined =

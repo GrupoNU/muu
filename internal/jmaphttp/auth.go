@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/authn"
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -63,7 +65,71 @@ type Identity struct {
 	// the two routes that act on the session itself (renew, logout) read it,
 	// nothing else does.
 	Delegated *store.DelegatedSession
+
+	// session and tokenID say which sign-in the credential belongs to, so an
+	// open stream can be ended with it (streams.go). session is zero for
+	// Basic; tokenID is set only when a query-string token authenticated.
+	session sessionKey
+	tokenID string
+
+	// MailOnly marks a caller who signed in with an app password: it may use
+	// the mailbox, not administer anything (L2-device-sessions §5.21).
+	MailOnly bool
 }
+
+// SecretClassifier tells an app password from the mailbox password.
+// *authn.Classifier satisfies it.
+type SecretClassifier interface {
+	// Answered returns an answer already known, at no cost.
+	Answered(who authn.Subject, secret string) (authn.Classification, bool)
+	Classify(ctx context.Context, who authn.Subject, secret string) (authn.Classification, error)
+}
+
+// SigninRecorder counts classifications (muu_signin_classification_total).
+type SigninRecorder interface {
+	IncSigninClassification(where, result string)
+}
+
+// SigninAuditor records the refusal of an app password where an operator looks
+// for what happened to a mailbox (account_audit).
+type SigninAuditor interface {
+	AppPasswordRefused(ctx context.Context, address string, appPasswordID int64)
+}
+
+// signinWhereBasic is this path's `where` label.
+const signinWhereBasic = "basic"
+
+// grant is what a validated Basic credential may do.
+type grant int
+
+const (
+	// grantRefused: an app password without everything Muu would do on its
+	// behalf. The zero value, so that forgetting to decide refuses.
+	grantRefused grant = iota
+	// grantMail: an app password with IMAP, SMTP and Sieve.
+	grantMail
+	// grantFull: the mailbox password, or a secret that could not be told
+	// apart from it.
+	grantFull
+)
+
+// grantOf is the §5.21 rule. Unverifiable is worth as much as the mailbox
+// password HERE, as before the classifier existed: Muu cannot lock people out
+// of the webmail because Mailcow's API is down or was never configured.
+func grantOf(c authn.Classification) grant {
+	switch {
+	case c.Kind != authn.AppPassword:
+		return grantFull
+	case c.Sufficient:
+		return grantMail
+	default:
+		return grantRefused
+	}
+}
+
+// appPasswordScopeCode is the machine-readable `code` of the refusal. The PWA
+// branches on it.
+const appPasswordScopeCode = "appPasswordScope"
 
 // AuthConfig configures NewAuthenticator. Validator and Directory are
 // required; every other field has a production default.
@@ -89,6 +155,24 @@ type AuthConfig struct {
 	GlobalFailureBudget int
 	GlobalFailureWindow time.Duration
 
+	// Classifier tells app passwords from the mailbox password. Nil — no
+	// Mailcow API key — means nothing is told apart and every accepted secret
+	// gets what the mailbox password gets.
+	Classifier SecretClassifier
+
+	// Recorder counts classifications. Optional.
+	Recorder SigninRecorder
+
+	// Auditor records refused app passwords. Optional.
+	Auditor SigninAuditor
+
+	// PerIPFailureBudget is how many of the GlobalFailureBudget one client IP
+	// may spend per window, so that one address cannot leave everyone else
+	// without sign-in. Zero means no share: right when the server cannot see
+	// client addresses (no trusted proxy configured), where one share would be
+	// everybody's.
+	PerIPFailureBudget int
+
 	// Realm is the Basic realm announced in WWW-Authenticate.
 	Realm string
 
@@ -108,6 +192,21 @@ type Authenticator struct {
 	realm     string
 	log       *slog.Logger
 
+	classifier SecretClassifier
+	recorder   SigninRecorder
+	auditor    SigninAuditor
+	// auditLimiter keeps a client that repeats a refused app password from
+	// filling the audit table: one row an hour per address and app password.
+	auditLimiter *ipRateLimiter
+	// failureShare is each client IP's part of the global failure budget; nil
+	// when there is none.
+	failureShare *ipRateLimiter
+	// classifyLimiter bounds classifications per client IP and account. Wrong
+	// passwords never get this far; it bounds a client that holds a valid
+	// secret and keeps varying it past what the caches recognize (bcrypt reads
+	// 72 bytes, so everything after them is free).
+	classifyLimiter *ipRateLimiter
+
 	// inflight coalesces concurrent validations of the SAME credential pair
 	// into one upstream LOGIN: a burst of parallel requests from one client
 	// (a webmail opening ten fetches at once) must cost Dovecot one LOGIN,
@@ -119,6 +218,7 @@ type Authenticator struct {
 type inflightAuth struct {
 	done  chan struct{}
 	valid bool
+	grant grant
 	err   error
 }
 
@@ -130,6 +230,13 @@ const (
 	DefaultGlobalFailureBudget = 20
 	DefaultGlobalFailureWindow = 10 * time.Minute
 	DefaultRealm               = "Muu JMAP"
+
+	// DefaultPerIPFailureBudget is one address's part of the global budget.
+	DefaultPerIPFailureBudget = 5
+
+	// classificationsPerMinute per client IP and account. A person signs in
+	// with one secret, and its answer is cached.
+	classificationsPerMinute = 10
 )
 
 // validateTimeout bounds one upstream LOGIN validation, independently of the
@@ -139,6 +246,9 @@ const validateTimeout = 15 * time.Second
 // errBudgetExhausted is the internal signal that the global failure budget
 // refused an attempt before it reached Dovecot.
 var errBudgetExhausted = errors.New("jmaphttp: global auth failure budget exhausted")
+
+// errClassifyLimited is classifyLimiter refusing.
+var errClassifyLimited = errors.New("jmaphttp: too many sign-ins with different secrets")
 
 // NewAuthenticator builds an Authenticator.
 func NewAuthenticator(cfg AuthConfig) (*Authenticator, error) {
@@ -174,15 +284,25 @@ func NewAuthenticator(cfg AuthConfig) (*Authenticator, error) {
 	if err != nil {
 		return nil, err
 	}
+	var failureShare *ipRateLimiter
+	if cfg.PerIPFailureBudget > 0 {
+		failureShare = newIPRateLimiter(cfg.PerIPFailureBudget, cfg.GlobalFailureWindow, cfg.now)
+	}
 	return &Authenticator{
 		validator: cfg.Validator,
 		directory: cfg.Directory,
 		cache:     cache,
 		lockout: newLockoutTable(cfg.LockoutBase, cfg.LockoutMax,
 			cfg.GlobalFailureBudget, cfg.GlobalFailureWindow, cfg.now),
-		realm:    cfg.Realm,
-		log:      cfg.Logger,
-		inflight: make(map[string]*inflightAuth),
+		realm:           cfg.Realm,
+		log:             cfg.Logger,
+		classifier:      cfg.Classifier,
+		recorder:        cfg.Recorder,
+		auditor:         cfg.Auditor,
+		auditLimiter:    newIPRateLimiter(1, time.Hour, cfg.now),
+		failureShare:    failureShare,
+		classifyLimiter: newIPRateLimiter(classificationsPerMinute, time.Minute, cfg.now),
+		inflight:        make(map[string]*inflightAuth),
 	}, nil
 }
 
@@ -212,14 +332,23 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 	// principal, while the LOGIN itself forwards the bytes as received.
 	userKey := strings.ToLower(user)
 
-	if a.cache.check(userKey, pass) {
-		return a.requireProvisioned(r.Context(), w, userKey)
+	if g, ok := a.cache.check(userKey, pass); ok {
+		return a.admit(r.Context(), w, userKey, g)
 	}
 
 	lockKey := clientIP(r) + "|" + userKey
 	if wait := a.lockout.lockedFor(lockKey); wait > 0 {
 		a.tooMany(w, wait, "too many failed attempts for this account; retry later")
 		return nil, false
+	}
+
+	// Before the store is asked, and spent below by every kind of failure, so
+	// that running out says nothing about which mailboxes exist.
+	if a.failureShare != nil {
+		if ok, wait := a.failureShare.peek(clientIP(r)); !ok {
+			a.tooMany(w, wait, "too many failed attempts from this address; retry later")
+			return nil, false
+		}
 	}
 
 	// AUTH-4: ask the store BEFORE Dovecot. A mailbox Muu does not serve
@@ -230,9 +359,10 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 	// still struck, so its Retry-After cannot tell the two cases apart.
 	// Existing-but-disabled accounts still go to Dovecot: their 403 is only
 	// ever shown after a correct password.
-	switch _, err := a.directory.GetAccountByEmail(r.Context(), userKey); {
+	acct, err := a.directory.GetAccountByEmail(r.Context(), userKey)
+	switch {
 	case errors.Is(err, store.ErrNotFound):
-		lock := a.lockout.recordFailure(lockKey)
+		lock := a.recordFailure(r, lockKey)
 		a.log.Info("jmaphttp: authentication failed", "user", userKey,
 			"reason", "not provisioned", "lockout", lock.String())
 		a.challenge(w, "invalid credentials")
@@ -243,11 +373,20 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 		return nil, false
 	}
 
-	valid, err := a.validateCoalesced(r.Context(), userKey, user, pass)
+	valid, granted, err := a.validateCoalesced(r.Context(), acct, lockKey, userKey, user, pass)
 	switch {
 	case errors.Is(err, errBudgetExhausted):
 		a.log.Warn("jmaphttp: auth refused by global failure budget", "user", userKey)
 		a.tooMany(w, 30*time.Second, "authentication is temporarily rate-limited; retry later")
+		return nil, false
+	case errors.Is(err, errClassifyLimited):
+		a.log.Warn("jmaphttp: sign-in refused: too many different secrets", "user", userKey)
+		a.tooMany(w, time.Minute, "too many sign-ins for this account; retry later")
+		return nil, false
+	case errors.Is(err, authn.ErrBusy):
+		a.log.Warn("jmaphttp: sign-in refused: the server is busy classifying others", "user", userKey)
+		w.Header().Set("Retry-After", "10")
+		writeGenericProblem(w, http.StatusServiceUnavailable, "the server is busy; retry in a moment")
 		return nil, false
 	case err != nil:
 		a.log.Error("jmaphttp: credential validation unavailable", "user", userKey, "error", err)
@@ -255,15 +394,46 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 			"the authentication backend is temporarily unavailable")
 		return nil, false
 	case !valid:
-		lock := a.lockout.recordFailure(lockKey)
+		lock := a.recordFailure(r, lockKey)
 		a.log.Info("jmaphttp: authentication failed", "user", userKey, "lockout", lock.String())
 		a.challenge(w, "invalid credentials")
 		return nil, false
 	}
 
-	a.lockout.recordSuccess(lockKey)
-	a.cache.put(userKey, pass)
-	return a.requireProvisioned(r.Context(), w, userKey)
+	if granted != grantRefused {
+		// A refused app password is not a sign-in: clearing the failures with
+		// it would let its holder alternate it with guesses at the mailbox
+		// password.
+		a.lockout.recordSuccess(lockKey)
+	}
+	a.cache.put(userKey, pass, granted)
+	return a.admit(r.Context(), w, userKey, granted)
+}
+
+// recordFailure strikes the lockout and spends the address's share.
+func (a *Authenticator) recordFailure(r *http.Request, lockKey string) time.Duration {
+	if a.failureShare != nil {
+		a.failureShare.take(clientIP(r))
+	}
+	return a.lockout.recordFailure(lockKey)
+}
+
+// admit turns a validated credential into an Identity with what it grants, or
+// writes the refusal. The account's own state is answered first: it is the
+// reason that applies whatever the person types.
+func (a *Authenticator) admit(ctx context.Context, w http.ResponseWriter, userKey string, g grant) (*Identity, bool) {
+	id, ok := a.requireProvisioned(ctx, w, userKey)
+	if !ok {
+		return nil, false
+	}
+	if g == grantRefused {
+		writeAccountProblem(w, appPasswordScopeCode,
+			"this secret matches an app password that does not carry mail, sending and filters; sign in with "+
+				"the mailbox password, or change it if it is the same text as an app password")
+		return nil, false
+	}
+	id.MailOnly = g == grantMail
+	return id, true
 }
 
 // requireProvisioned maps an authenticated user onto a provisioned, servable
@@ -327,9 +497,10 @@ func refuseAccountLifecycle(w http.ResponseWriter, acct store.Account) bool {
 	return false
 }
 
-// validateCoalesced validates one credential pair upstream, deduplicating
-// concurrent identical attempts.
-func (a *Authenticator) validateCoalesced(ctx context.Context, userKey, user, pass string) (bool, error) {
+// validateCoalesced validates one credential pair upstream and classifies it,
+// deduplicating concurrent identical attempts: a tab opening ten requests
+// costs one LOGIN and one classification.
+func (a *Authenticator) validateCoalesced(ctx context.Context, acct store.Account, lockKey, userKey, user, pass string) (bool, grant, error) {
 	key := a.cache.macHex(userKey, pass)
 
 	a.inflightMu.Lock()
@@ -337,9 +508,9 @@ func (a *Authenticator) validateCoalesced(ctx context.Context, userKey, user, pa
 		a.inflightMu.Unlock()
 		select {
 		case <-call.done:
-			return call.valid, call.err
+			return call.valid, call.grant, call.err
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return false, grantRefused, ctx.Err()
 		}
 	}
 	call := &inflightAuth{done: make(chan struct{})}
@@ -347,13 +518,51 @@ func (a *Authenticator) validateCoalesced(ctx context.Context, userKey, user, pa
 	a.inflightMu.Unlock()
 
 	call.valid, call.err = a.validateUpstream(ctx, user, pass)
+	if call.valid && call.err == nil {
+		call.grant, call.err = a.classify(ctx, acct, lockKey, pass)
+	}
 
 	a.inflightMu.Lock()
 	delete(a.inflight, key)
 	a.inflightMu.Unlock()
 	close(call.done)
 
-	return call.valid, call.err
+	return call.valid, call.grant, call.err
+}
+
+// classify decides what a secret Dovecot has just accepted grants.
+func (a *Authenticator) classify(ctx context.Context, acct store.Account, lockKey, pass string) (grant, error) {
+	if a.classifier == nil {
+		return grantFull, nil
+	}
+	who := authn.Subject{AccountID: acct.ID, Mailbox: acct.Email}
+	c, known := a.classifier.Answered(who, pass)
+	if !known {
+		if ok, _ := a.classifyLimiter.take(lockKey); !ok {
+			return grantRefused, errClassifyLimited
+		}
+		var err error
+		if c, err = a.classifier.Classify(ctx, who, pass); err != nil {
+			// Nothing was learned, so nothing is charged: the person will
+			// retry with the same secret.
+			a.classifyLimiter.refund(lockKey)
+			return grantRefused, err
+		}
+	}
+	if a.recorder != nil {
+		a.recorder.IncSigninClassification(signinWhereBasic, c.Result())
+	}
+	g := grantOf(c)
+	if g == grantRefused {
+		a.log.Warn("jmaphttp: sign-in refused: this app password lacks IMAP, SMTP or Sieve, no longer exists, or is Muu's own",
+			"account_id", acct.ID, "app_password_id", c.AppPasswordID, "remembered", c.Remembered, "own", c.Own)
+		if a.auditor != nil {
+			if ok, _ := a.auditLimiter.take(lockKey + "|" + strconv.FormatInt(c.AppPasswordID, 10)); ok {
+				a.auditor.AppPasswordRefused(context.WithoutCancel(ctx), acct.Email, c.AppPasswordID)
+			}
+		}
+	}
+	return g, nil
 }
 
 // validateUpstream is the single path to the validator, with the global

@@ -35,7 +35,9 @@ type jmapComponents struct {
 	// accounts is the M1 export runner's lifecycle; nil when the accounts
 	// API is off, and shutdown is nil-safe.
 	accounts *accountsComponents
-	log      *slog.Logger
+	// stopSignin ends the purge of remembered app passwords.
+	stopSignin context.CancelFunc
+	log        *slog.Logger
 }
 
 // startJMAP builds and starts the JMAP HTTP server, or returns nil when it is
@@ -61,7 +63,17 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, fmt.Errorf("opening store for jmap: %w", err)
 	}
 
-	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{
+	// The master keyring. Loaded before anything that derives a key from it,
+	// and required: a JMAP server that advertises writes it cannot perform
+	// would be lying to every client, so a missing keyring stops the daemon at
+	// startup with the real cause instead of failing every /set at runtime.
+	keyring, err := crypto.LoadKeyring()
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("loading the master keyring for jmap: %w", err)
+	}
+
+	authCfg := jmaphttp.AuthConfig{
 		Validator: &jmaphttp.IMAPLoginValidator{
 			Host:          cfg.JMAP.IMAPHost,
 			Port:          cfg.JMAP.IMAPPort,
@@ -71,7 +83,26 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		Directory: st,
 		CacheTTL:  cfg.JMAP.AuthCacheTTL,
 		Logger:    logger,
-	})
+	}
+	classifier, err := buildSigninClassifier(st, keyring, cfg.JMAP.SigninSeenTTL, logger)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	if classifier != nil {
+		// Never a typed nil inside the interface: nil must keep meaning "none".
+		authCfg.Classifier = classifier
+		authCfg.Auditor = signinAudit{st: st, logger: logger}
+		if m != nil {
+			authCfg.Recorder = m
+		}
+	}
+	if len(cfg.JMAP.TrustedProxies) > 0 {
+		// Without a trusted proxy every client is the proxy's address, and one
+		// address's share would be everybody's.
+		authCfg.PerIPFailureBudget = jmaphttp.DefaultPerIPFailureBudget
+	}
+	auth, err := jmaphttp.NewAuthenticator(authCfg)
 	if err != nil {
 		st.Close()
 		return nil, fmt.Errorf("building jmap authenticator: %w", err)
@@ -99,15 +130,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 
 	// The write path (W1). Email/set applies to Dovecot through the sync
 	// engine's write executor, which needs the credential keyring to open
-	// per-account IMAP connections — the same fail-fast rule as startSync:
-	// a JMAP server that advertises writes it cannot perform would be lying
-	// to every client, so a missing keyring stops the daemon at startup with
-	// the real cause instead of failing every /set at runtime.
-	keyring, err := crypto.LoadKeyring()
-	if err != nil {
-		st.Close()
-		return nil, fmt.Errorf("loading the master keyring for jmap writes: %w", err)
-	}
+	// per-account IMAP connections.
 	dialer := &accountDialer{keyring: keyring, serverName: cfg.JMAP.IMAPServerName, logger: logger, cred: hub}
 	writer, err := syncengine.NewWriteExecutor(st, syncengine.ConnectorFunc(dialer.connect),
 		// Blobs enables the append path (W3): Email/set create and the
@@ -392,6 +415,12 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, fmt.Errorf("starting the outbox: %w", err)
 	}
 
+	signinCtx, stopSignin := context.WithCancel(context.Background())
+	if classifier != nil {
+		go classifier.Run(signinCtx)
+		go watchSignin(signinCtx, classifier, st, signinCheckRetry, logger)
+	}
+
 	logger.Info("jmap server listening",
 		"addr", ln.Addr().String(),
 		"external_url", cfg.JMAP.ExternalURL,
@@ -400,7 +429,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	)
 	return &jmapComponents{
 		store: st, server: httpSrv, ln: ln, writer: writer,
-		outbox: outbox, accounts: accountsComp, log: logger,
+		outbox: outbox, accounts: accountsComp, stopSignin: stopSignin, log: logger,
 	}, nil
 }
 
@@ -459,6 +488,7 @@ func (c *jmapComponents) shutdown(ctx context.Context) {
 		c.log.Warn("jmap server did not drain in time, closing", "error", err)
 		_ = c.server.Close()
 	}
+	c.stopSignin()
 	c.outbox.shutdown(ctx)
 	// The export runner stops after the HTTP server drains, so a request that
 	// was starting a job finds a runner that is still alive to claim it.
@@ -473,3 +503,6 @@ func (c *jmapComponents) shutdown(ctx context.Context) {
 // the counter by type assertion on its RequestRecorder (hostbinding.go), so
 // nothing would fail if the method's name or signature drifted — except this.
 var _ jmaphttp.WrongHostRecorder = (*metrics.Metrics)(nil)
+
+// The same, for the streams a revocation ends.
+var _ jmaphttp.SSECloseRecorder = (*metrics.Metrics)(nil)

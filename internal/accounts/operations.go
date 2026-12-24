@@ -537,6 +537,13 @@ func (s *Service) Delete(ctx context.Context, c Call, address string) (acct Acco
 	if err := s.store.MarkAccountDeleting(ctx, a.ID, s.now()); err != nil {
 		return Account{}, fmt.Errorf("marking the account deleting: %w", err)
 	}
+	// Again, now that the row says so. Between the first revocation and this
+	// line the mailbox still existed, so a browser that reconnected on its own
+	// got back in; what it opened would outlive the account it names.
+	if err := s.revoker.RevokeAccount(ctx, a.ID); err != nil {
+		s.log.Error("accounts: revoking sessions after a deletion failed",
+			"address", address, "request_id", c.RequestID, "error", err)
+	}
 	return s.reread(ctx, address)
 }
 

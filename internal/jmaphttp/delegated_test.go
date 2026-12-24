@@ -257,6 +257,18 @@ func (f *fakeDelegatedStore) RevokeDelegatedSessionsForAccount(_ context.Context
 	return n, nil
 }
 
+func (f *fakeDelegatedStore) DelegatedSignInLive(_ context.Context, accountID int64, issuer string, absolute, now time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sessions {
+		if s.AccountID == accountID && s.Issuer == issuer && s.AbsoluteExpiresAt.Equal(absolute) &&
+			s.RevokedAt == nil && s.ExpiresAt.After(now) && s.AbsoluteExpiresAt.After(now) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (f *fakeDelegatedStore) ConsumeDelegatedJTI(_ context.Context, issuer, jti string, retainUntil, now time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

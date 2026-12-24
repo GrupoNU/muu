@@ -43,6 +43,7 @@ func TestJMAPFullConfiguration(t *testing.T) {
 	t.Setenv("MUU_JMAP_IMAP_PORT", "10143")
 	t.Setenv("MUU_JMAP_IMAP_SERVER_NAME", "mail.example.com")
 	t.Setenv("MUU_JMAP_AUTH_CACHE_TTL", "5m")
+	t.Setenv("MUU_SIGNIN_SEEN_TTL", "48h")
 
 	cfg, err := Load()
 	if err != nil {
@@ -60,6 +61,9 @@ func TestJMAPFullConfiguration(t *testing.T) {
 	}
 	if j.IMAPServerName != "mail.example.com" {
 		t.Fatalf("IMAPServerName = %q", j.IMAPServerName)
+	}
+	if j.SigninSeenTTL != 48*time.Hour {
+		t.Fatalf("SigninSeenTTL = %s", j.SigninSeenTTL)
 	}
 	if j.AuthCacheTTL != 5*time.Minute {
 		t.Fatalf("AuthCacheTTL = %s", j.AuthCacheTTL)
@@ -95,6 +99,7 @@ func TestJMAPRejectsBadValues(t *testing.T) {
 		"port range":   {"MUU_JMAP_IMAP_PORT", "70000"},
 		"bad ttl":      {"MUU_JMAP_AUTH_CACHE_TTL", "soon"},
 		"negative ttl": {"MUU_JMAP_AUTH_CACHE_TTL", "-1m"},
+		"bad seen ttl": {"MUU_SIGNIN_SEEN_TTL", "a month"},
 		"bad enabled":  {"MUU_JMAP_ENABLED", "yes please"},
 	} {
 		t.Run(name, func(t *testing.T) {

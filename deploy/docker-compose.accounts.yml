@@ -50,6 +50,7 @@ services:
       # Minimum time between two diagnoses of one account's refused
       # credential, and the period of the re-check sweep.
       MUU_CREDENTIAL_CHECK_INTERVAL: ${MUU_CREDENTIAL_CHECK_INTERVAL:-15m}
+      MUU_SIGNIN_SEEN_TTL: ${MUU_SIGNIN_SEEN_TTL:-720h}
 
 secrets:
   mailcow_write_key:

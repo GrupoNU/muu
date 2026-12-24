@@ -285,6 +285,14 @@ export interface JmapClientOptions {
    * make the next request work.
    */
   readonly onWrongHost?: (error: ApiError) => void;
+  /**
+   * Called for every response that refuses the app password the session was
+   * opened with (`appPasswordScope`). It ends the session like the two above:
+   * only another secret makes the next request work. Its own hook because the
+   * person is the same and is about to sign in again, so what this device
+   * holds for them must be kept.
+   */
+  readonly onAppPasswordRefused?: (error: ApiError) => void;
 }
 
 /**
@@ -299,6 +307,7 @@ export class JmapClient {
   private readonly fetchImpl: typeof fetch;
   private readonly onUnauthorized: (() => void) | undefined;
   private readonly onWrongHost: ((error: ApiError) => void) | undefined;
+  private readonly onAppPasswordRefused: ((error: ApiError) => void) | undefined;
   private session: JmapSession | undefined;
 
   constructor(credentials: AuthCredential, options: JmapClientOptions = {}) {
@@ -307,6 +316,7 @@ export class JmapClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.onUnauthorized = options.onUnauthorized;
     this.onWrongHost = options.onWrongHost;
+    this.onAppPasswordRefused = options.onAppPasswordRefused;
   }
 
   /**
@@ -550,6 +560,7 @@ export class JmapClient {
       if (response.status === 401) this.onUnauthorized?.();
       const error = await apiErrorFromResponse(response);
       if (error.kind === "wrong-host") this.onWrongHost?.(error);
+      if (error.kind === "app-password-scope") this.onAppPasswordRefused?.(error);
       throw error;
     }
     return response;
