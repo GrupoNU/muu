@@ -6,8 +6,9 @@ Architecture. It shares its mail logic with the PWA through
 server.
 
 **In development.** It adds real accounts and reads, archives, deletes and
-stars their mail, live while the app is open. It keeps no mail on the phone:
-storage, writing, HTML messages and notifications arrive epic by epic, following
+stars their mail, live while the app is open, with its design, images and
+attachments. It keeps no mail on the phone: storage, writing and notifications
+arrive epic by epic, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
 in Settings.
@@ -77,6 +78,7 @@ take in.
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation |
+| `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin only, so far |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
 | `src/demo/` | The invented mail, and the JMAP server in memory that serves it |
 | `src/net/` | The platform's `fetch`, adapted to what `@muu/core` expects |
@@ -103,6 +105,50 @@ the protocol is in `@muu/core` (`signin/`). In the app:
 `@muu/core` talks to it through its `fetchImpl` option, so the screens and the
 store do not know there is no network.
 
+### How a message is drawn
+
+The HTML of a message was written by a stranger who may have read this. Three
+layers, as in the PWA, and each one assumes that the others failed:
+
+1. **The server** sanitizes every HTML body it serves (`internal/mailhtml`).
+2. **`src/reader/html/sanitize.ts`** does it again with the same policy, over
+   [parse5](https://github.com/inikulin/parse5), and writes the result from the
+   tree. The rules for links and images are the PWA's own
+   (`@muu/core/mail/html/elementRules`), and it has to pass the PWA's corpus of
+   attacks.
+3. **`MailWebView.kt`** shows the document `src/reader/html/document.ts` wrote:
+
+| | |
+|---|---|
+| JavaScript | Off, and `sandbox` in the policy header |
+| Network | None. `blockNetworkLoads`, the policy, and every request answered by the app with the document, an image, or a 403 |
+| Images | The document has `https://image.invalid/3`. The app knows which one that is, and gets it from the image proxy of the account's server, or from a part of the message. Neither the sender's address nor the signed one is in the document |
+| Files, cookies, storage, cache | Off |
+| Links | The WebView never leaves its document. A tap reaches `MailHtml.tsx`, which opens web, mail and telephone addresses in another app, and nothing else. The other app is not told where the link was |
+| Anything that does not close | Nothing is drawn, and the message is shown as text |
+
+An image that would be one or two points, or hidden, is not asked for at all.
+Images wait when the account prefers it and whenever the server could not check
+the sender (`@muu/core/mail/senderCheck`), and never load in Spam.
+
+A WebView costs tens of megabytes. Only the three open messages nearest to the
+screen have one (`nearness.ts`), and messages without HTML never do.
+
+`modules/muu-mail/android-test/` attacks the real WebView of a phone or an
+emulator, with no sanitizer in the way:
+
+```sh
+node modules/muu-mail/android-test/run.mjs
+node modules/muu-mail/android-test/run.mjs --mutate   # opens each barrier, and expects to be caught
+```
+
+Run both after touching `modules/muu-mail/`, on Android 7 (its WebView is from
+2016) and on a recent one. It answers what no document does for sure: a `<meta>`
+policy does apply in a WebView, in both.
+
+**On iOS** none of the native half exists yet. Messages are shown as text and
+attachments are not opened.
+
 ### Against a real server
 
 `src/accounts/live.test.ts` signs in and handles mail on a server of yours, with
@@ -124,8 +170,8 @@ adb reverse tcp:8443 tcp:8443   # and an edge listening there, on plain HTTP
   "unknown" its own words: neither success nor failure.
 - **The app never asks for a password.** People sign in on their own server's
   page.
-- **No HTML and no WebView** until epic M8, which brings the three security
-  layers the PWA has.
+- **HTML only through `MailHtml`**, and no other WebView. See "How a message is
+  drawn" before touching any of it.
 - **Every gesture is also an accessible action**, everything that can be pressed
   is at least 48 points, and text follows the system's size.
 - **The company's colour goes through the palette** in `@muu/core`, which keeps
@@ -149,7 +195,10 @@ Expo's own modules and React Native's basics, all MIT. For the key there is no
 package: none that is maintained makes one P-256 key per sign-in in StrongBox or
 the Secure Enclave and signs with it without also asking for a fingerprint or
 bringing its own protocol, and what is needed is a hundred lines of each system's
-own calls. `react-dom` is only a peer of the router's web half, and is pinned to
+own calls. The WebView is ours too. `react-native-webview` is a way to bring a web
+page into an app, with its scripts, its files and its downloads, and when
+JavaScript is slow to say whether a link may be followed, it follows it. What a
+message needs is what is left after taking all that away. `react-dom` is only a peer of the router's web half, and is pinned to
 React's version so that `npm ci` accepts it.
 
 | Package | Why |
@@ -159,6 +208,7 @@ React's version so that `npm ci` accepts it.
 | `@shopify/flash-list` | Long lists that reuse their rows |
 | `react-native-svg` | Icons and logos, sharp at any size and in any colour |
 | `expo-localization` | The phone's languages and region |
+| `parse5` | The HTML parser of the sanitizer: the standard's algorithm, the same one a browser runs. MIT, with `entities` (BSD-2-Clause) |
 | `expo-network` | Whether there is a connection |
 | `expo-secure-store` | The tokens, in the Keychain or encrypted with the Android Keystore |
 | `expo-web-browser` | The sign-in page in the system's own browser sheet, which the app cannot read |

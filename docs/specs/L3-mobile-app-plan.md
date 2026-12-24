@@ -139,7 +139,7 @@ M1, M2 y M0 arrancan en paralelo; la app empieza apenas existe M0 y se conecta a
 
 ## 8. No verificado (no funda decisiones)
 
-Que el OAuth2 de Mailcow soporte PKCE o refresh tokens (se resuelve en la fase B); los límites exactos de la extensión de notificaciones de iOS (fuentes: foros); la postura actual de la FSF sobre las tiendas; la clasificación de exportación del cifrado de la app; cómo declarar el contenido del correo en las etiquetas de privacidad; el comportamiento de una CSP por `<meta>` en los WebView de cada plataforma (test obligatorio en M8); rendimiento de las bases SQLite (spike de M6); el registro UNSOURCED del canon 08.
+Que el OAuth2 de Mailcow soporte PKCE o refresh tokens (se resuelve en la fase B); los límites exactos de la extensión de notificaciones de iOS (fuentes: foros); la postura actual de la FSF sobre las tiendas; la clasificación de exportación del cifrado de la app; cómo declarar el contenido del correo en las etiquetas de privacidad; el comportamiento de una CSP por `<meta>` en el WebView de iOS (en Android se aplica: probado en M8 con el WebView 52 de Android 7 y con el 124 de Android 15, `mobile/modules/muu-mail/android-test`); rendimiento de las bases SQLite (spike de M6); el registro UNSOURCED del canon 08.
 
 ## 9. Aprobación
 
