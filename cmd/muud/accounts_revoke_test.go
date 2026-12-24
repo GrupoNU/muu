@@ -190,3 +190,37 @@ type constantStates struct{}
 func (constantStates) MailboxState(context.Context, int64) (string, error) { return "s", nil }
 func (constantStates) EmailState(context.Context, int64) (string, error)   { return "s", nil }
 func (constantStates) ThreadState(context.Context, int64) (string, error)  { return "s", nil }
+
+// M-4: suspending ends the phones' sessions too, on an installation that never
+// configured a portal, and deleting tells them to erase the mail.
+func TestSuspendRevokesDeviceSessions(t *testing.T) {
+	t.Parallel()
+	acct := store.Account{ID: 7, Email: revokeTestEmail, State: store.AccountActive}
+	dir := oneAccountDirectory{acct: acct}
+	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{Validator: &countingValidator{}, Directory: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &recordingSessions{}
+	srv, err := jmaphttp.New(jmaphttp.Config{Sessions: sessions}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &atomic.Pointer[jmaphttp.Server]{}
+	p.Store(srv)
+	r := serverRevoker{server: p, auth: auth, store: dir}
+	for reason, wipe := range map[string]bool{
+		session.ReasonAccountSuspended:  false,
+		session.ReasonCredentialRevoked: false,
+		session.ReasonAccountDeleted:    true,
+	} {
+		*sessions = recordingSessions{}
+		if err := r.RevokeAccount(context.Background(), acct.ID, reason); err != nil {
+			t.Fatal(err)
+		}
+		// The account and nothing narrower: no kind, no issuer.
+		if want := (recordingSessions{store.SessionFilter{AccountID: acct.ID}, reason, wipe}); *sessions != want {
+			t.Errorf("%s revoked %+v, want %+v", reason, *sessions, want)
+		}
+	}
+}

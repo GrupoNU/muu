@@ -276,7 +276,7 @@ func runPurge(ctx context.Context, svc *accounts.Service, logger *slog.Logger) {
 // It is the seam contract §2.4 needs for suspend and delete: "every session
 // and token revoked". The accounts service must be able to say "this mailbox
 // is done" without knowing what KINDS of session exist, which is what lets M2
-// add delegated sessions here — one line calling RevokeDelegatedSessions,
+// add delegated sessions here — one line calling RevokeAccountSessions,
 // with nothing in internal/accounts to change.
 //
 // Both halves are invalidated, and in this order for a reason: the token
@@ -344,7 +344,7 @@ func (r serverRevoker) RevokeAccount(ctx context.Context, accountID int64, reaso
 			// sign-in is off — it then only does the token half — so the call
 			// is unconditional and suspend cannot silently leave a portal
 			// session alive on an installation that configured an issuer.
-			if err := srv.RevokeDelegatedSessions(ctx, accountID, reason); err != nil {
+			if err := srv.RevokeAccountSessions(ctx, accountID, reason); err != nil {
 				errs = append(errs, fmt.Errorf("revoking delegated sessions: %w", err))
 			}
 		}

@@ -295,6 +295,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// called below — the two must move together (advertised ==
 		// registered, the J1 rule).
 		Submission: true,
+		// Every kind of session, also with delegated sign-in off.
+		Sessions: st,
 		// Muu's vendor preference capability (E0), advertised because
 		// RegisterPrefsMethods is called below — advertised == registered, the
 		// same J1 rule the submission flag follows.

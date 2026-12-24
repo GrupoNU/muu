@@ -1111,14 +1111,14 @@ func TestDelegatedIssuerRevoke(t *testing.T) {
 
 // The seam M1's accounts.SessionRevoker wires: suspend/delete end every
 // delegated session AND the account's push/blob tokens.
-func TestRevokeDelegatedSessionsSeam(t *testing.T) {
+func TestRevokeAccountSessionsSeam(t *testing.T) {
 	t.Parallel()
 	fx := newDelegatedFixture(t, nil)
 	a := fx.session(t, tokenSpec{})
 	b := fx.session(t, tokenSpec{claims: map[string]any{"iss": issuerB}})
 	push := mintTestTokens(t, fx.s, "push")["push"]
 
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
+	if err := fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	for _, tok := range []string{a.SessionToken, b.SessionToken} {
@@ -1131,7 +1131,7 @@ func TestRevokeDelegatedSessionsSeam(t *testing.T) {
 	}
 	// Harmless when the feature is off.
 	s, _, _, _ := newTestServer(t, nil)
-	if err := s.RevokeDelegatedSessions(context.Background(), 7, session.ReasonAccountSuspended); err != nil {
+	if err := s.RevokeAccountSessions(context.Background(), 7, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 }

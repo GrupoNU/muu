@@ -602,24 +602,29 @@ func writeTooMany(w http.ResponseWriter, wait time.Duration, reason string) {
 	})
 }
 
-// RevokeDelegatedSessions ends every delegated session of an account, the
-// push/blob tokens it minted, and every open event stream of the account —
-// Basic ones included (streams.go). It is the seam M1's accounts.SessionRevoker
-// wires for suspend and delete (contract §2.4). Safe to call when delegated
-// sign-in is not configured: there are then only tokens and streams to end.
+// RevokeAccountSessions ends every session of an account, a portal's and a
+// phone's alike, the push/blob tokens it minted, and every open event stream of
+// the account — Basic ones included (streams.go). It is the seam M1's
+// accounts.SessionRevoker wires for suspend and delete (contract §2.4), and the
+// credential diagnosis for a credential that is gone.
+//
+// reason is one of the session.Reason codes, and is what the rows keep. When it
+// is the account's deletion, devices are also told to erase their mail.
 //
 // The streams are closed last, so that one opened meanwhile meets the
 // revocation in its own check, and always, whatever the store answered.
-//
-// reason is one of the session.Reason codes, and is what the rows keep.
-func (s *Server) RevokeDelegatedSessions(ctx context.Context, accountID int64, reason string) error {
+func (s *Server) RevokeAccountSessions(ctx context.Context, accountID int64, reason string) error {
 	defer s.closeAccountStreams(ctx, accountID)
 	s.tokens.RevokeAccount(accountID)
-	if s.delegated == nil {
+	if s.sessions == nil {
 		return nil
 	}
-	_, err := s.delegated.sessions.RevokeSessions(ctx,
-		store.SessionFilter{AccountID: accountID, Kind: session.KindDelegated}, reason, false, s.delegated.now())
+	now := time.Now()
+	if s.delegated != nil {
+		now = s.delegated.now()
+	}
+	_, err := s.sessions.RevokeSessions(ctx, store.SessionFilter{AccountID: accountID},
+		reason, reason == session.ReasonAccountDeleted, now)
 	return err
 }
 

@@ -539,7 +539,7 @@ func TestDelegatedSessionsRecordHostAndReason(t *testing.T) {
 		t.Errorf("%d sessions signed out after the issuer's revocation, want 3", n)
 	}
 	fx.session(t, tokenSpec{})
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
+	if err := fx.s.RevokeAccountSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	if n := rows(session.ReasonAccountSuspended); n != 1 {

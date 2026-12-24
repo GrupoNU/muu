@@ -71,7 +71,7 @@ type Provisioner interface {
 // API must be able to say "this mailbox is done" without knowing what kinds
 // of session exist. cmd/muud implements it over the two artifacts that exist
 // today - the authenticator's credential cache and the scoped tokens - and M2
-// adds delegated sessions by calling RevokeDelegatedSessions inside that same
+// adds delegated sessions by calling RevokeAccountSessions inside that same
 // implementation, one line, with nothing here to change.
 type SessionRevoker interface {
 	// RevokeAccount invalidates every credential, token and session of the
