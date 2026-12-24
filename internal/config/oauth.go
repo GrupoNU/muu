@@ -28,8 +28,9 @@ type OAuthConfig struct {
 	// DevicesPerAccount is MUU_DEVICE_SESSIONS_PER_ACCOUNT.
 	DevicesPerAccount int
 
-	// FailureFloor is the least a failed sign-in takes
-	// (MUU_OAUTH_FAILURE_FLOOR), so that how long it took says nothing.
+	// FailureFloor is the least a failed sign-in takes, in the webmail too and
+	// whether or not Enabled (MUU_SIGNIN_FAILURE_FLOOR), so that how long it took
+	// says nothing.
 	FailureFloor time.Duration
 
 	// AllowLoopback accepts apps that receive their answer on the person's own
@@ -44,7 +45,7 @@ const (
 	defaultDevicesPerAccount = 20
 	maxDevicesPerAccount     = 1000
 
-	defaultOAuthFailureFloor = 3 * time.Second
+	defaultOAuthFailureFloor = 4 * time.Second
 	// Dovecot itself takes about two seconds to refuse a password: a floor
 	// under that would hide nothing.
 	minOAuthFailureFloor = 2 * time.Second
@@ -82,12 +83,12 @@ func loadOAuth() (OAuthConfig, error) {
 		}
 		o.DevicesPerAccount = n
 	}
-	if os.Getenv("MUU_OAUTH_FAILURE_FLOOR") != "" {
-		if o.FailureFloor, err = envDuration("MUU_OAUTH_FAILURE_FLOOR"); err != nil {
+	if os.Getenv("MUU_SIGNIN_FAILURE_FLOOR") != "" {
+		if o.FailureFloor, err = envDuration("MUU_SIGNIN_FAILURE_FLOOR"); err != nil {
 			return OAuthConfig{}, err
 		}
 		if o.FailureFloor < minOAuthFailureFloor || o.FailureFloor > maxOAuthFailureFloor {
-			return OAuthConfig{}, fmt.Errorf("MUU_OAUTH_FAILURE_FLOOR: %s must be from %s to %s",
+			return OAuthConfig{}, fmt.Errorf("MUU_SIGNIN_FAILURE_FLOOR: %s must be from %s to %s",
 				o.FailureFloor, minOAuthFailureFloor, maxOAuthFailureFloor)
 		}
 	}

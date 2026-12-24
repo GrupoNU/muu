@@ -936,6 +936,8 @@ type ipRateLimiter struct {
 type bucketEntry struct {
 	tokens float64
 	last   time.Time
+	// held are tokens taken by hold and not settled yet.
+	held int
 }
 
 func newIPRateLimiter(rate int, window time.Duration, now func() time.Time) *ipRateLimiter {
@@ -966,6 +968,31 @@ func (l *ipRateLimiter) refund(key string) {
 	defer l.mu.Unlock()
 	e := l.refill(key)
 	e.tokens = math.Min(l.capacity, e.tokens+1)
+}
+
+// hold takes a token whose fate is not decided yet; release settles it. Without
+// one it reports how long until the next, and whether one may come back sooner
+// because it is only held.
+func (l *ipRateLimiter) hold(key string) (wait time.Duration, ok, held bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.refill(key)
+	if e.tokens >= 1 {
+		e.tokens--
+		e.held++
+		return 0, true, true
+	}
+	return l.wait(e), false, e.held > 0
+}
+
+func (l *ipRateLimiter) release(key string, back bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.refill(key)
+	e.held = max(0, e.held-1)
+	if back {
+		e.tokens = math.Min(l.capacity, e.tokens+1)
+	}
 }
 
 // peek reports whether a token is available WITHOUT spending it: the

@@ -14,7 +14,7 @@ func TestOAuthDefaults(t *testing.T) {
 	}
 	o := cfg.JMAP.OAuth
 	if o.Enabled || o.LimitUnverified || o.AllowHTTP || o.AllowLoopback || len(o.Hosts) != 0 ||
-		o.DevicesPerAccount != 20 || o.FailureFloor != 3*time.Second {
+		o.DevicesPerAccount != 20 || o.FailureFloor != 4*time.Second {
 		t.Errorf("%+v", o)
 	}
 }
@@ -25,7 +25,7 @@ func TestOAuthConfiguration(t *testing.T) {
 	t.Setenv("MUU_OAUTH_HOSTS", "mail.example.test, webmail.example.test ,")
 	t.Setenv("MUU_OAUTH_UNVERIFIED_SIGNIN", "limited")
 	t.Setenv("MUU_DEVICE_SESSIONS_PER_ACCOUNT", "3")
-	t.Setenv("MUU_OAUTH_FAILURE_FLOOR", "5s")
+	t.Setenv("MUU_SIGNIN_FAILURE_FLOOR", "5s")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestOAuthRefusesBadValues(t *testing.T) {
 		"MUU_OAUTH_LOOPBACK":              "maybe",
 		"MUU_OAUTH_UNVERIFIED_SIGNIN":     "full",
 		"MUU_DEVICE_SESSIONS_PER_ACCOUNT": "0",
-		"MUU_OAUTH_FAILURE_FLOOR":         "100ms",
+		"MUU_SIGNIN_FAILURE_FLOOR":        "100ms",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("MUU_DATABASE_URL", "postgres://u:p@h/db")

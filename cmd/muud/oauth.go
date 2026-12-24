@@ -33,7 +33,6 @@ func buildOAuthConfig(cfg config.OAuthConfig, st jmaphttp.OAuthStore, keyring *c
 		Hosts:             cfg.Hosts,
 		LimitUnverified:   cfg.LimitUnverified,
 		DevicesPerAccount: cfg.DevicesPerAccount,
-		FailureFloor:      cfg.FailureFloor,
 		AllowLoopback:     cfg.AllowLoopback,
 		AllowHTTP:         cfg.AllowHTTP,
 	}

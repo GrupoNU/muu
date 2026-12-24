@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/authn"
 	"github.com/GrupoNU/muu/internal/branding"
+	"github.com/GrupoNU/muu/internal/imap"
 	"github.com/GrupoNU/muu/internal/oauth"
 	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
@@ -58,6 +60,8 @@ type scriptedDovecot struct {
 	script []func(ok bool) (bool, error)
 	users  []string
 	down   bool
+	// unreachable is a Dovecot that does not greet, whatever a LOGIN gets.
+	unreachable bool
 	// takes is how long a LOGIN lasts on the test's clock.
 	takes func()
 }
@@ -80,7 +84,7 @@ func (d *scriptedDovecot) next(user string) func(ok bool) (bool, error) {
 	}
 	switch {
 	case d.down:
-		return func(bool) (bool, error) { return false, errors.New("dovecot is down") }
+		return func(bool) (bool, error) { return false, errors.New("dial: connection refused") }
 	case len(d.script) == 0:
 		return func(ok bool) (bool, error) { return ok, nil }
 	}
@@ -94,7 +98,7 @@ func (d *scriptedDovecot) next(user string) func(ok bool) (bool, error) {
 func (d *scriptedDovecot) Reachable(context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.down {
+	if d.down || d.unreachable {
 		return errors.New("dovecot is down")
 	}
 	return nil
@@ -151,6 +155,13 @@ type oauthCounter struct {
 	signinCounter
 	results  []string
 	exceeded []string
+	refusals []time.Duration
+}
+
+func (c *oauthCounter) ObserveSigninRefusal(_ string, d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refusals = append(c.refusals, d)
 }
 
 func (c *oauthCounter) IncOAuthAuthorize(r string) {
@@ -245,7 +256,7 @@ func newOAuthFixture(t *testing.T, mutate func(*Config, *AuthConfig)) *oauthFixt
 	logger := slog.New(slog.NewTextHandler(fx.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	authCfg := AuthConfig{
 		Validator: fx.dovecot, Directory: fx.dir, Logger: logger, now: fx.clock.Now, sleep: fx.clock.Advance,
-		PerIPFailureBudget: DefaultPerIPFailureBudget, Recorder: fx.counter,
+		PerIPFailureBudget: DefaultPerIPFailureBudget, Recorder: fx.counter, patience: time.Millisecond,
 		History: &fakeHistory{ids: map[string]int64{oaAna: 7}}, AddressKey: bytes.Repeat([]byte{3}, 32),
 	}
 	cfg := Config{
@@ -254,7 +265,7 @@ func newOAuthFixture(t *testing.T, mutate func(*Config, *AuthConfig)) *oauthFixt
 		OAuth: &OAuthConfig{
 			Store: fx.store, ClientKey: bytes.Repeat([]byte{1}, 32), TransactionKey: bytes.Repeat([]byte{2}, 32),
 			Hosts: []string{"webmail.example.test"}, Classifier: fx.api, Recorder: fx.counter,
-			now: fx.clock.Now, official: []string{"com.example.muu"},
+			now: fx.clock.Now, ownSchemes: []string{"com.example.muu"},
 		},
 	}
 	if mutate != nil {
@@ -700,7 +711,7 @@ func TestSigninPage(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		"Aurora Arquitectura", "Hola, qué bueno verte",
-		"Vas a abrir tu correo en «<bdi>Pixel de Ana</bdi>», con la app Muu.",
+		"Vas a abrir tu correo en «<bdi>Pixel de Ana</bdi>», con una app que se presenta como Muu.",
 		"Si no fuiste vos, cerrá esta página.", `value="ana@example.test"`, "Tu dirección", "Contraseña", ">Entrar<",
 		"¿Necesitás ayuda?", "usá una contraseña de aplicación con acceso a correo, envío y filtros",
 		`href="mailto:help@example.test"`, "Con tecnología de Muu", `<html lang="es">`,
@@ -724,7 +735,7 @@ func TestSigninPage(t *testing.T) {
 	r.Host = oaHost
 	r.Header.Set("Accept-Language", "fr, en-GB;q=0.8, es;q=0.5")
 	english := fx.do(r).Body.String()
-	for _, want := range []string{`<html lang="en">`, "your mail on this phone, with the app Muu.", "Password", "Need help?"} {
+	for _, want := range []string{`<html lang="en">`, "your mail on this phone, with an app that introduces itself as Muu.", "Password", "Need help?"} {
 		if !strings.Contains(english, want) {
 			t.Errorf("in English the page does not say %q", want)
 		}
@@ -1101,7 +1112,7 @@ func TestSignInFailuresShareTheFloor(t *testing.T) {
 	}
 	// Slower than the floor cannot be hidden, only counted.
 	fx := newOAuthFixture(t, nil)
-	fx.dovecot.takes = func() { fx.clock.Advance(4 * time.Second) }
+	fx.dovecot.takes = func() { fx.clock.Advance(DefaultFailureFloor + time.Second) }
 	fx.submit(t, oaAna, rand.Text())
 	if !slices.Equal(fx.counter.exceeded, []string{"authorize"}) {
 		t.Errorf("%v counted over the floor", fx.counter.exceeded)
@@ -1572,7 +1583,9 @@ func TestTemporaryFailureIsNotAWrongPassword(t *testing.T) {
 		r.SetBasicAuth(address, rand.Text())
 		return fx.do(r)
 	}
-	unavailable := func(bool) (bool, error) { return false, errors.New("no verdict") }
+	unavailable := func(bool) (bool, error) {
+		return false, fmt.Errorf("%w: %w", imap.ErrAuthUnavailable, imap.ErrAuthTemporary)
+	}
 	fx.dovecot.script = []func(bool) (bool, error){unavailable}
 	for range 3 {
 		if w := fx.submit(t, oaAna, oaRight); w.Code != http.StatusServiceUnavailable || codeOf(w) != signinBackend {
@@ -1630,7 +1643,7 @@ func TestBasicRefusalsShareTheFloor(t *testing.T) {
 		if took, code := ask(""); took != 0 || code != http.StatusUnauthorized {
 			t.Errorf("no credentials: %d after %s", code, took)
 		}
-		fx.dovecot.takes = func() { fx.clock.Advance(4 * time.Second) }
+		fx.dovecot.takes = func() { fx.clock.Advance(DefaultFailureFloor + time.Second) }
 		fx.clock.Advance(time.Hour)
 		ask(oaAna)
 		if !slices.Equal(fx.counter.exceeded, []string{"basic"}) {
@@ -1754,15 +1767,19 @@ func TestUnknownAppIsShownAsOne(t *testing.T) {
 		checkMarkup(t, body)
 	}
 
-	// Our own app is not warned about, and is called what it is whatever it
-	// registered as.
+	// Our scheme spares an app the warning only if it says it is Muu, and even
+	// then it is what the app says.
 	w = fx.register(map[string]any{"client_name": "Something else"})
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	body := fx.get(oaHost, authorizeURL(got.ID, oaIssuer, nil)).Body.String()
-	if !strings.Contains(body, "con la app Muu.") || strings.Contains(body, "Something else") || strings.Contains(body, `class="caution"`) {
-		t.Errorf("our app:\n%s", body)
+	if !strings.Contains(body, "que dice llamarse «<bdi>Something else</bdi>»") || !strings.Contains(body, `class="caution"`) {
+		t.Errorf("our scheme with another name:\n%s", body)
+	}
+	body = fx.get(oaHost, authorizeURL(fx.clientID(t, oaRedirect), oaIssuer, nil)).Body.String()
+	if !strings.Contains(body, "con una app que se presenta como Muu. Si no fuiste vos, cerrá esta página.") || strings.Contains(body, `class="caution"`) {
+		t.Errorf("our scheme and our name:\n%s", body)
 	}
 }
 
@@ -1773,10 +1790,21 @@ func TestNamesOfOthersAreRefused(t *testing.T) {
 	try := func(name string) *httptest.ResponseRecorder {
 		return fx.register(map[string]any{"client_name": name, "redirect_uris": []string{"org.example.other:/cb"}})
 	}
-	for _, name := range []string{"Muu", "MUU", "Мuu", "Aurora Arquitectura", "aurora arquitectura app", "Nandu", "Panaderia  Nandu"} {
+	for _, name := range []string{"Muu", "MUU", "Μυυ", "Aurora Arquitectura", "aurora arquitectura app"} {
 		if w := try(name); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"muu_code":"name_taken"`) {
 			t.Errorf("%q: %d %s", name, w.Code, w.Body)
 		}
+	}
+	// With our scheme an app may say it is Muu, and nothing else that is not so.
+	if w := fx.register(map[string]any{"client_name": "Aurora Arquitectura"}); w.Code != http.StatusBadRequest {
+		t.Errorf("our scheme under the name of the brand: %d", w.Code)
+	}
+	// The brand of another host is not given away.
+	if w := try("Panadería Ñandú"); w.Code != http.StatusCreated {
+		t.Errorf("another host's brand: %d %s", w.Code, w.Body)
+	}
+	if w := try("Моя Mail"); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"muu_code":"metadata_invalid"`) {
+		t.Errorf("two alphabets: %d %s", w.Code, w.Body)
 	}
 	w := try("Taller Sur")
 	if w.Code != http.StatusCreated {

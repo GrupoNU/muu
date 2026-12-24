@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/authn"
@@ -22,16 +21,8 @@ import (
 // # It must not say which mailboxes exist
 //
 // A wrong password, a mailbox Muu does not serve and a string that is no
-// address at all are one answer. For that they also have to COST the same, and
-// to cost it at the same moment, or two requests sent together would tell what
-// one cannot:
-//
-//   - the failure is charged to the global and the per-address budgets before
-//     anything is looked up, and given back if it was not a failure;
-//   - attempts for one address and mailbox run one at a time, and the lockout
-//     is struck when the answer leaves, not when the cause is known;
-//   - no failure leaves before the floor, and the client hanging up shortens
-//     nothing.
+// address at all are one answer, and cost the same at the same moments. How is
+// in attempt.go, which the webmail's sign-in goes through as well.
 //
 // # It takes two LOGINs
 //
@@ -67,13 +58,6 @@ const (
 	signinsPerAccount = 10
 	signinsPerIP      = 30
 	signinsWindow     = 10 * time.Minute
-
-	// maxSigninQueue is how many attempts for one address and mailbox may wait
-	// for the one in progress.
-	maxSigninQueue = 3
-
-	// budgetWait is the Retry-After when the global budget is spent.
-	budgetWait = 30 * time.Second
 )
 
 // SecretExaminer says what a secret is, asking the API now. *authn.Classifier
@@ -95,13 +79,11 @@ type appSignin struct {
 	examiner   SecretExaminer
 	limited    bool
 	maxDevices int
-	floor      time.Duration
 
 	perAccount *ipRateLimiter
 	// perIP is nil when clients cannot be told apart (AuthConfig
 	// PerIPFailureBudget): one address's limit would be everybody's.
 	perIP *ipRateLimiter
-	queue attemptQueue
 
 	now func() time.Time
 }
@@ -113,16 +95,12 @@ func newAppSignin(c *OAuthConfig, auth *Authenticator, now func() time.Time) *ap
 		examiner:   c.Classifier,
 		limited:    c.LimitUnverified,
 		maxDevices: c.DevicesPerAccount,
-		floor:      c.FailureFloor,
 		perAccount: newIPRateLimiter(signinsPerAccount, signinsWindow, now),
 		now:        now,
 	}
 	auth.chargeUnprovisioned = true
 	if a.maxDevices <= 0 {
 		a.maxDevices = DefaultDevicesPerAccount
-	}
-	if a.floor <= 0 {
-		a.floor = auth.floor
 	}
 	if auth.failureShare != nil {
 		a.perIP = newIPRateLimiter(signinsPerIP, signinsWindow, now)
@@ -153,11 +131,8 @@ type signinOutcome struct {
 	appPasswordID int64
 	marker        string
 
-	// charged keeps the failure on the budgets: Dovecot was given, or would
-	// have been given, a wrong password.
-	charged bool
-	// strike counts it against this address and mailbox.
-	strike bool
+	// end is how the attempt is settled.
+	end settlement
 }
 
 // try decides one attempt. It is not cancelable: a client that could cut it
@@ -168,77 +143,56 @@ func (a *appSignin) try(ctx context.Context, at signinAttempt) signinOutcome {
 	if len(userKey) > oauth.MaxAddressLen {
 		userKey = userKey[:oauth.MaxAddressLen]
 	}
-	lockKey := at.ip + "|" + userKey
-
-	leave, ok := a.queue.enter(lockKey)
-	if !ok {
-		return signinOutcome{code: signinRateLimited, wait: a.floor}
-	}
-	defer leave()
-
-	// Refusals that depend only on what this client did before: they say
-	// nothing about the mailbox, so they need no floor.
-	if wait := a.auth.lockout.lockedFor(lockKey); wait > 0 {
-		return signinOutcome{code: signinRateLimited, wait: wait}
-	}
-	share := a.auth.failureShare
-	if share != nil {
-		if ok, wait := share.take(at.ip); !ok {
-			return signinOutcome{code: signinRateLimited, wait: wait}
+	t, err := a.auth.begin(ctx, at.ip, userKey, signinWhereAuthorize)
+	if err != nil {
+		out := signinOutcome{code: signinRateLimited, wait: crowdedWait}
+		if throttled := (*throttledError)(nil); errors.As(err, &throttled) {
+			out.wait = throttled.wait
 		}
-	}
-	reserved := a.auth.lockout.reserveBudget()
-	if !reserved && !a.auth.knownAddress(ctx, at.ip, userKey) {
-		if share != nil {
-			share.refund(at.ip)
-		}
-		return signinOutcome{code: signinRateLimited, wait: budgetWait}
-	}
-
-	started := a.now()
-	out := a.judge(ctx, at, userKey, lockKey)
-	if !out.charged {
-		if reserved {
-			a.auth.lockout.refundBudget()
-		}
-		if share != nil {
-			share.refund(at.ip)
-		}
-	}
-	if out.code == signinOK {
 		return out
 	}
-	a.auth.waitFloor(started, a.floor, signinWhereAuthorize)
-	if out.strike {
-		a.auth.lockout.recordFailure(lockKey)
+	// Should judge panic, the page says that something failed: so does this.
+	out := signinOutcome{end: settlement{hold: holdFloor}}
+	defer func() { t.settle(out.end) }()
+	out = a.judge(ctx, at, userKey, t.lockKey)
+	if out.code != signinOK && out.end.hold == holdNone {
+		out.end.hold = holdFloor
 	}
 	return out
 }
 
 func (a *appSignin) judge(ctx context.Context, at signinAttempt, userKey, lockKey string) signinOutcome {
-	wrong := signinOutcome{code: signinInvalid, charged: true, strike: true}
+	wrong := signinOutcome{code: signinInvalid, end: settlement{hold: holdRefusal, charged: true, strike: true}}
+	noVerdict := signinOutcome{code: signinBackend, end: settlement{hold: holdNoVerdict}}
 	backend := signinOutcome{code: signinBackend}
+	unserved := func() signinOutcome {
+		if a.auth.unchecked(ctx) {
+			// While passwords cannot be checked a mailbox that exists gets "try
+			// later". So must this one (Authenticator.login).
+			return noVerdict
+		}
+		return wrong
+	}
+	if !sendable(at.address, at.password) {
+		return unserved()
+	}
 
 	// The store before Dovecot, as Basic does (AUTH-4): a mailbox Muu does not
 	// serve never gets a LOGIN.
 	acct, err := a.auth.directory.GetAccountByEmail(ctx, userKey)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		if a.auth.failing.Load() || !a.reachable(ctx) {
-			// While passwords cannot be checked a mailbox that exists gets
-			// "try later". So must this one (Authenticator.login).
-			return backend
-		}
-		return wrong
+		return unserved()
 	case err != nil:
 		a.auth.log.Error("oauth: account lookup failed", "error", err)
 		return backend
 	}
 
 	valid, err := a.auth.login(ctx, acct.Email, at.password)
+	wrong.end.asked, noVerdict.end.asked = true, true
 	if err != nil {
 		a.auth.log.Error("oauth: credential validation unavailable", "account_id", acct.ID, "error", err)
-		return backend
+		return noVerdict
 	}
 	if !valid {
 		a.auth.log.Info("oauth: authentication failed", "account_id", acct.ID)
@@ -272,7 +226,7 @@ func (a *appSignin) judge(ctx context.Context, at signinAttempt, userKey, lockKe
 	if err != nil || !valid {
 		a.auth.log.Warn("oauth: a password accepted a moment ago was not accepted again; no session",
 			"account_id", acct.ID, "refused", err == nil, "error", err)
-		return signinOutcome{code: signinUnverifiable, charged: err == nil}
+		return signinOutcome{code: signinUnverifiable, end: settlement{charged: err == nil}}
 	}
 
 	switch n, err := a.store.CountLiveDevices(ctx, acct.ID, a.now()); {
@@ -289,18 +243,6 @@ func (a *appSignin) judge(ctx context.Context, at signinAttempt, userKey, lockKe
 		a.auth.rememberAddress(ctx, acct.ID, at.ip)
 	}
 	return out
-}
-
-// reachable reports whether Dovecot is there at all. It cannot tell whether
-// passwords are being checked; Authenticator.login knows that.
-func (a *appSignin) reachable(ctx context.Context) bool {
-	probe, ok := a.auth.validator.(ReachabilityChecker)
-	if !ok {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(ctx, validateTimeout)
-	defer cancel()
-	return probe.Reachable(ctx) == nil
 }
 
 func (a *appSignin) takeSuccess(ip string, accountID int64) (bool, time.Duration) {
@@ -364,45 +306,4 @@ func (a *appSignin) examine(ctx context.Context, acct store.Account, lockKey, pa
 func grantedScopes(asked []string, authnKind string) []string {
 	allowed := grantableScopes(session.KindDevice, authnKind)
 	return slices.DeleteFunc(slices.Clone(asked), func(s string) bool { return !slices.Contains(allowed, s) })
-}
-
-// attemptQueue lets one attempt per key run at a time.
-type attemptQueue struct {
-	mu   sync.Mutex
-	keys map[string]*queued
-}
-
-type queued struct {
-	turn chan struct{}
-	n    int
-}
-
-// enter waits for the key's turn and returns how to give it back; ok is false
-// when too many are waiting already.
-func (q *attemptQueue) enter(key string) (leave func(), ok bool) {
-	q.mu.Lock()
-	if q.keys == nil {
-		q.keys = make(map[string]*queued)
-	}
-	e := q.keys[key]
-	if e == nil {
-		e = &queued{turn: make(chan struct{}, 1)}
-		q.keys[key] = e
-	}
-	if e.n > maxSigninQueue {
-		q.mu.Unlock()
-		return nil, false
-	}
-	e.n++
-	q.mu.Unlock()
-
-	e.turn <- struct{}{}
-	return func() {
-		<-e.turn
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		if e.n--; e.n == 0 {
-			delete(q.keys, key)
-		}
-	}, true
 }

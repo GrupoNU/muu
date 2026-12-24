@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,9 +199,10 @@ type AuthConfig struct {
 	// Logger receives auth events. Never logs passwords; usernames at most.
 	Logger *slog.Logger
 
-	// now and sleep override the clock in tests.
-	now   func() time.Time
-	sleep func(time.Duration)
+	// now, sleep and patience override the clock and attemptPatience in tests.
+	now      func() time.Time
+	sleep    func(time.Duration)
+	patience time.Duration
 }
 
 // Authenticator implements the J-A1 flow. Safe for concurrent use.
@@ -241,8 +241,14 @@ type Authenticator struct {
 	floor      time.Duration
 	now        func() time.Time
 	sleep      func(time.Duration)
-	// failing is how the last LOGIN of anybody went (login).
+	// failing is whether passwords are not being checked (login).
 	failing atomic.Bool
+
+	// What an attempt goes through (attempt.go).
+	room                 waitingRoom
+	queue                attemptQueue
+	patience             time.Duration
+	refusals, noVerdicts recentTimes
 
 	// inflight coalesces concurrent validations of the SAME credential pair
 	// into one upstream LOGIN: a burst of parallel requests from one client
@@ -254,6 +260,7 @@ type Authenticator struct {
 
 type inflightAuth struct {
 	done  chan struct{}
+	acct  store.Account
 	valid bool
 	grant grant
 	err   error
@@ -271,8 +278,8 @@ const (
 	// DefaultFailureFloor is the least a refused password takes. It has to be
 	// more than Dovecot takes to refuse one, which starts at its own
 	// auth_failure_delay of two seconds; docs/specs/L2-device-sessions.md §5.5
-	// has the measurements.
-	DefaultFailureFloor = 3 * time.Second
+	// has what is known, and muu_signin_refusal_seconds measures it.
+	DefaultFailureFloor = 4 * time.Second
 
 	// DefaultPerIPFailureBudget is one address's part of the global budget.
 	DefaultPerIPFailureBudget = 5
@@ -286,9 +293,8 @@ const (
 // request's own deadline.
 const validateTimeout = 15 * time.Second
 
-// errBudgetExhausted is the internal signal that the global failure budget
-// refused an attempt before it reached Dovecot.
-var errBudgetExhausted = errors.New("jmaphttp: global auth failure budget exhausted")
+// errLookup is the store failing to say whether a mailbox is served.
+var errLookup = errors.New("jmaphttp: account lookup failed")
 
 // errClassifyLimited is classifyLimiter refusing.
 var errClassifyLimited = errors.New("jmaphttp: too many sign-ins with different secrets")
@@ -325,6 +331,9 @@ func NewAuthenticator(cfg AuthConfig) (*Authenticator, error) {
 	if cfg.sleep == nil {
 		cfg.sleep = time.Sleep
 	}
+	if cfg.patience <= 0 {
+		cfg.patience = attemptPatience
+	}
 	if cfg.FailureFloor <= 0 {
 		cfg.FailureFloor = DefaultFailureFloor
 	}
@@ -360,6 +369,7 @@ func NewAuthenticator(cfg AuthConfig) (*Authenticator, error) {
 		floor:           cfg.FailureFloor,
 		now:             cfg.now,
 		sleep:           cfg.sleep,
+		patience:        cfg.patience,
 	}, nil
 }
 
@@ -393,46 +403,18 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 		return a.admit(r.Context(), w, userKey, g)
 	}
 
-	lockKey := clientIP(r) + "|" + userKey
-	if wait := a.lockout.lockedFor(lockKey); wait > 0 {
-		a.tooMany(w, wait, "too many failed attempts for this account; retry later")
-		return nil, false
-	}
-
-	// Before the store is asked, and spent below by every kind of failure, so
-	// that running out says nothing about which mailboxes exist.
-	if a.failureShare != nil {
-		if ok, wait := a.failureShare.peek(clientIP(r)); !ok {
-			a.tooMany(w, wait, "too many failed attempts from this address; retry later")
-			return nil, false
-		}
-	}
-
-	// AUTH-4: ask the store BEFORE Dovecot. A mailbox Muu does not serve
-	// gets the wrong-password refusal without a LOGIN — otherwise Muu is a
-	// password oracle for every mailbox on the Mailcow server (401 wrong,
-	// 403 right), behind Mailcow's netfilter, and every guess spends the
-	// global failure budget real users' logins depend on. The lockout is
-	// still struck, so its Retry-After cannot tell the two cases apart.
-	// Existing-but-disabled accounts still go to Dovecot: their 403 is only
-	// ever shown after a correct password.
-	acct, err := a.directory.GetAccountByEmail(r.Context(), userKey)
+	acct, valid, granted, err := a.validateCoalesced(r.Context(), clientIP(r), userKey, user, pass)
+	var throttled *throttledError
 	switch {
-	case errors.Is(err, store.ErrNotFound):
-		// Not served, so there is no LOGIN; everything else is what a wrong
-		// password goes through.
-		acct = store.Account{}
-	case err != nil:
+	case errors.As(err, &throttled):
+		if throttled.global {
+			a.log.Warn("jmaphttp: auth refused by global failure budget", "user", userKey)
+		}
+		a.tooMany(w, throttled.wait, throttled.detail)
+		return nil, false
+	case errors.Is(err, errLookup):
 		a.log.Error("jmaphttp: account lookup failed", "user", userKey, "error", err)
 		writeGenericProblem(w, http.StatusServiceUnavailable, "account lookup failed")
-		return nil, false
-	}
-
-	valid, granted, err := a.validateCoalesced(r.Context(), acct, clientIP(r), userKey, user, pass)
-	switch {
-	case errors.Is(err, errBudgetExhausted):
-		a.log.Warn("jmaphttp: auth refused by global failure budget", "user", userKey)
-		a.budgetSpent(w)
 		return nil, false
 	case errors.Is(err, errClassifyLimited):
 		a.log.Warn("jmaphttp: sign-in refused: too many different secrets", "user", userKey)
@@ -449,30 +431,11 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 			"the authentication backend is temporarily unavailable")
 		return nil, false
 	case !valid:
-		lock := a.recordFailure(r, lockKey)
-		a.log.Info("jmaphttp: authentication failed", "user", userKey,
-			"provisioned", acct.ID != 0, "lockout", lock.String())
+		a.log.Info("jmaphttp: authentication failed", "user", userKey, "provisioned", acct.ID != 0)
 		a.challenge(w, "invalid credentials")
 		return nil, false
 	}
-
-	if granted != grantRefused {
-		// A refused app password is not a sign-in: clearing the failures with
-		// it would let its holder alternate it with guesses at the mailbox
-		// password.
-		a.lockout.recordSuccess(lockKey)
-		a.rememberAddress(r.Context(), acct.ID, clientIP(r))
-	}
-	a.cache.put(userKey, pass, granted)
 	return a.admit(r.Context(), w, userKey, granted)
-}
-
-// recordFailure strikes the lockout and spends the address's share.
-func (a *Authenticator) recordFailure(r *http.Request, lockKey string) time.Duration {
-	if a.failureShare != nil {
-		a.failureShare.take(clientIP(r))
-	}
-	return a.lockout.recordFailure(lockKey)
 }
 
 // admit turns a validated credential into an Identity with what it grants, or
@@ -556,26 +519,27 @@ func refuseAccountLifecycle(w http.ResponseWriter, acct store.Account) bool {
 
 // validateCoalesced validates one credential pair upstream and classifies it,
 // deduplicating concurrent identical attempts: a tab opening ten requests
-// costs one LOGIN and one classification.
+// costs one LOGIN and one classification, and counts as one attempt.
 //
-// acct is the zero Account for a mailbox Muu does not serve, which takes the
-// same path so that no difference between the two is left to keep in mind.
 // Whoever goes first does it to the end even if their client leaves: cut short,
-// one of the two would end sooner than the other.
-func (a *Authenticator) validateCoalesced(ctx context.Context, acct store.Account, ip, userKey, user, pass string) (bool, grant, error) {
-	key := a.cache.macHex(userKey, pass)
+// an attempt at a mailbox that is not there would end sooner than one at a
+// mailbox that is.
+func (a *Authenticator) validateCoalesced(ctx context.Context, ip, userKey, user, pass string) (store.Account, bool, grant, error) {
+	// The address is part of the key: what one is refused for is not the
+	// other's.
+	key := ip + "|" + a.cache.macHex(userKey, pass)
 
 	a.inflightMu.Lock()
 	if call, exists := a.inflight[key]; exists {
 		a.inflightMu.Unlock()
 		select {
 		case <-call.done:
-			return call.valid, call.grant, call.err
+			return call.acct, call.valid, call.grant, call.err
 		case <-ctx.Done():
-			return false, grantRefused, ctx.Err()
+			return store.Account{}, false, grantRefused, ctx.Err()
 		}
 	}
-	call := &inflightAuth{done: make(chan struct{})}
+	call := &inflightAuth{done: make(chan struct{}), err: errors.New("jmaphttp: the attempt did not finish")}
 	a.inflight[key] = call
 	a.inflightMu.Unlock()
 
@@ -586,12 +550,72 @@ func (a *Authenticator) validateCoalesced(ctx context.Context, acct store.Accoun
 		close(call.done)
 	}()
 
-	ctx = context.WithoutCancel(ctx)
-	call.valid, call.err = a.validateUpstream(ctx, acct, ip, userKey, user, pass)
-	if call.valid && call.err == nil {
-		call.grant, call.err = a.classify(ctx, acct, ip+"|"+userKey, pass)
+	call.acct, call.valid, call.grant, call.err = a.validateUpstream(context.WithoutCancel(ctx), ip, userKey, user, pass)
+	return call.acct, call.valid, call.grant, call.err
+}
+
+// validateUpstream is one attempt from beginning to end.
+func (a *Authenticator) validateUpstream(ctx context.Context, ip, userKey, user, pass string) (acct store.Account, valid bool, granted grant, err error) {
+	t, err := a.begin(ctx, ip, userKey, signinWhereBasic)
+	if err != nil {
+		return acct, false, grantRefused, err
 	}
-	return call.valid, call.grant, call.err
+	var end settlement
+	defer func() { t.settle(end) }()
+
+	// Whoever was ahead in the queue may have been the same person.
+	if g, ok := a.cache.check(userKey, pass); ok {
+		return acct, true, g, nil
+	}
+
+	served := false
+	if sendable(user, pass) {
+		// AUTH-4: ask the store BEFORE Dovecot. A mailbox Muu does not serve gets
+		// the wrong-password refusal without a LOGIN: otherwise Muu is a password
+		// oracle for every mailbox on the Mailcow server (401 wrong, 403 right),
+		// behind Mailcow's netfilter. Existing-but-disabled accounts still go to
+		// Dovecot: their 403 is only ever shown after a correct password.
+		acct, err = a.directory.GetAccountByEmail(ctx, userKey)
+		switch {
+		case err == nil:
+			served = true
+		case !errors.Is(err, store.ErrNotFound):
+			return store.Account{}, false, grantRefused, fmt.Errorf("%w: %w", errLookup, err)
+		}
+	}
+
+	switch {
+	case served:
+		valid, err = a.login(ctx, user, pass)
+	case a.unchecked(ctx):
+		err = errNoVerdict
+	default:
+		err = nil
+	}
+	if err != nil {
+		end = settlement{hold: holdNoVerdict, asked: served}
+		return acct, false, grantRefused, err
+	}
+	if !valid {
+		end = settlement{hold: holdRefusal, asked: served, charged: true, strike: true}
+		if !served && !a.chargeUnprovisioned {
+			t.freeBudget()
+		}
+		return acct, false, grantRefused, nil
+	}
+
+	if granted, err = a.classify(ctx, acct, t.lockKey, pass); err != nil {
+		return acct, true, grantRefused, err
+	}
+	if granted != grantRefused {
+		// A refused app password is not a sign-in: clearing the failures with
+		// it would let its holder alternate it with guesses at the mailbox
+		// password.
+		a.lockout.recordSuccess(t.lockKey)
+		a.rememberAddress(ctx, acct.ID, ip)
+	}
+	a.cache.put(userKey, pass, granted)
+	return acct, true, granted, nil
 }
 
 // classify decides what a secret Dovecot has just accepted grants.
@@ -636,69 +660,6 @@ func (a *Authenticator) reportRefusedAppPassword(ctx context.Context, acct store
 	}
 	if ok, _ := a.auditLimiter.take(lockKey + "|" + accountKey(c.AppPasswordID)); ok {
 		a.auditor.AppPasswordRefused(context.WithoutCancel(ctx), acct.Email, c.AppPasswordID)
-	}
-}
-
-// accountKey renders an id as a limiter key.
-func accountKey(id int64) string { return strconv.FormatInt(id, 10) }
-
-// validateUpstream asks whether a password is right, within what the budget
-// allows, and holds a refusal until the floor has passed. The budget is charged
-// then, for a genuine rejection.
-func (a *Authenticator) validateUpstream(ctx context.Context, acct store.Account, ip, userKey, user, pass string) (bool, error) {
-	if !a.lockout.budgetAvailable() && !a.knownAddress(ctx, ip, userKey) {
-		return false, errBudgetExhausted
-	}
-	served := acct.ID != 0
-	started := a.now()
-	if served {
-		if valid, err := a.login(ctx, user, pass); err != nil || valid {
-			return valid, err
-		}
-	} else if a.failing.Load() {
-		return false, errNoVerdict
-	}
-	a.waitFloor(started, a.floor, signinWhereBasic)
-	if served || a.chargeUnprovisioned {
-		a.lockout.consumeBudget()
-	}
-	return false, nil
-}
-
-// errNoVerdict is the answer for a mailbox Muu does not serve while passwords
-// cannot be checked: what one that it does serve gets.
-var errNoVerdict = errors.New("jmaphttp: the last LOGIN got no verdict")
-
-// login is the one way to the validator, and keeps note of how the last one
-// went, whoever's it was.
-//
-// That note is what a mailbox Muu does not serve is answered from. It never
-// gets a LOGIN, so it cannot find out by itself that Mailcow is not checking
-// passwords just now; and if it were called wrong while the others are told to
-// come back later, the difference would say which mailboxes exist. The note has
-// no expiry: with one, every time it ran out would be a chance to ask again.
-//
-// What is left: the attempt that finds out. One mailbox can be told apart each
-// time the check stops working and each time it comes back.
-func (a *Authenticator) login(ctx context.Context, user, pass string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, validateTimeout)
-	defer cancel()
-	valid, err := a.validator.Validate(ctx, user, pass)
-	a.failing.Store(err != nil)
-	return valid, err
-}
-
-// FloorRecorder counts refusals that took longer than the floor that should
-// have hidden how long they take: an optional extension of SigninRecorder.
-type FloorRecorder interface {
-	IncSigninFloorExceeded(where string)
-}
-
-func (a *Authenticator) waitFloor(started time.Time, floor time.Duration, where string) {
-	if left := floor - a.now().Sub(started); left > 0 {
-		a.sleep(left)
-	} else if rec, ok := a.recorder.(FloorRecorder); ok {
-		rec.IncSigninFloorExceeded(where)
 	}
 }
 
@@ -772,12 +733,6 @@ func (a *Authenticator) challenge(w http.ResponseWriter, detail string) {
 	w.Header().Set("WWW-Authenticate",
 		fmt.Sprintf("Basic realm=%q, charset=\"UTF-8\"", a.realm))
 	writeGenericProblem(w, http.StatusUnauthorized, detail)
-}
-
-// budgetSpent writes the refusal of an attempt the global failure budget has no
-// room for.
-func (a *Authenticator) budgetSpent(w http.ResponseWriter) {
-	a.tooMany(w, budgetWait, "authentication is temporarily rate-limited; retry later")
 }
 
 // tooMany writes the 429 with a Retry-After.
