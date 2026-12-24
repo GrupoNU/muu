@@ -229,18 +229,13 @@ type brandAdminCall struct {
 
 // brandAdminRoute wraps a handler in the authorization gate. It runs INSIDE
 // requireAuth (the route table's default), so an anonymous caller got the
-// ordinary 401 before reaching here, exactly as on every protected route.
+// ordinary 401 before reaching here, exactly as on every protected route. So
+// did a caller without the brand-admin scope, with the same 404 (scopes.go).
 func (s *Server) brandAdminRoute(next func(http.ResponseWriter, *http.Request, brandAdminCall)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := identityFromContext(r.Context())
 		if !ok {
 			writeGenericProblem(w, http.StatusInternalServerError, "authentication context missing")
-			return
-		}
-		if id.MailOnly {
-			// An app password reads and sends mail; it does not administer,
-			// whoever's it is (L2-device-sessions §5.21).
-			writeGenericProblem(w, http.StatusNotFound, "not found")
 			return
 		}
 		call, ok := s.brandAdmin.authorize(r.Context(), r.Host, id.Account.Email)

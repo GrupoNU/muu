@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.2, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1 y E2 (registro de cambios al final).
+> **Estado:** v2.3, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2 y S1 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -419,7 +419,7 @@ Migración 0018: `ALTER TABLE delegated_sessions RENAME TO sessions` y columnas 
 | `hook_done_at` | timestamptz NULL | §7 | §7 |
 | `notice_state` | text | — | `pending` \| `sent` \| `failed` \| `skipped` |
 
-Restricciones: `account_id IS NOT NULL OR revoked_at IS NOT NULL`; `kind = 'device'` exige `host`, `rt_key_sealed`, `dpop_jkt` y `client_hash`. Tablas nuevas: `oauth_codes` (hash, vínculos de §5.6, expires_at, used_at, session_id) y, con la rebanada del QR, `oauth_pairings`. `delegated_jti` no cambia.
+Restricciones: `account_id IS NOT NULL OR revoked_at IS NOT NULL`; `kind = 'device'` exige `host`, `rt_key_sealed`, `dpop_jkt` y `client_hash`; `kind = 'delegated'` exige `issuer` y `absolute_expires_at` (lo que la 0013 decía con `NOT NULL`), y solo a esa clase se le aplica `expires_at <= absolute_expires_at + 60 s`: el access token de un dispositivo puede vencer después del techo de su sesión. Dos índices parciales, `sessions_ended` y `sessions_hook_pending`, sirven a la purga y al barrido del hook. `kind`, `scopes`, `authn` y `public_id` no tienen valor por defecto: olvidarlos es un error. Tablas nuevas: `oauth_codes` (hash, vínculos de §5.6, expires_at, used_at, session_id) y, con la rebanada del QR, `oauth_pairings`. `delegated_jti` no cambia.
 
 **Borrar una cuenta.** Con `SET NULL` y esa restricción, borrar una cuenta que tiene una sesión **sin revocar** falla. Por eso el borrado **revoca todas las sesiones de la cuenta en la misma transacción que el `DELETE`** (razón `account_deleted`), tanto en la purga de `muud` como en `muuctl`. No depende de que la revocación previa de H9 haya funcionado (que junta errores y sigue). Vale también para las delegadas, que hoy se van por cascade.
 
@@ -435,7 +435,7 @@ El comportamiento de las sesiones delegadas en el cable no cambia.
 | `https://github.com/GrupoNU/muu/ns/scope/brand-admin` | Administración de marca. La app oficial no lo pide. |
 
 - La tabla de rutas gana el campo `scope` (`routes.go:39-77`). Una ruta autenticada sin alcance declarado se niega a toda sesión con alcances. Pin por test.
-- JMAP, dos tablas: **método → alcance**, que gana, y capability → alcance. La primera tiene hoy una entrada: `PushSubscription/get` y `/set` → `push` (son métodos de `core`, que por la segunda tabla caerían en `mail`). Sin el alcance, el método responde `forbidden` y el objeto de sesión no anuncia ni `…/ns/push` ni `urn:ietf:params:jmap:webpush-vapid`. Es la desviación de §2.2-11.
+- JMAP, dos tablas: **método → alcance**, que gana, y capability → alcance. La primera tiene hoy `PushSubscription/get` y `/set` → `push` y `Core/echo` → `mail`. **Un método de `core` no hereda el alcance de su capability**: si no está en la primera tabla se niega, porque heredarlo es justo el error que esa tabla evita. Sin el alcance, el método responde `forbidden` y el objeto de sesión no anuncia ni `…/ns/push` ni `urn:ietf:params:jmap:webpush-vapid`. Es la desviación de §2.2-11.
 - El objeto de sesión de una sesión con alcances anuncia solo las capabilities cubiertas; `using` con otra da `unknownCapability`. Una capability o un método nuevo sin entrada hace fallar un test.
 - Se concede la intersección de lo pedido, lo registrado, lo conocido **y lo que la clase de ingreso permite**:
 
@@ -447,7 +447,7 @@ El comportamiento de las sesiones delegadas en el cable no cambia.
 | Dispositivo, `authn = mailbox_password` o `pairing` | lo pedido entre `mail`, `devices`, `push`; `devices` no se ejerce mientras `trusted_at` sea NULL (§5.19-5) |
 | Dispositivo, `authn = app_password` o `unverified` | `mail`, `push` |
 
-- Falta de alcance en una ruta: `403` con `WWW-Authenticate: DPoP error="insufficient_scope"` y `code: insufficientScope`.
+- Falta de alcance en una ruta: `403` con `WWW-Authenticate: DPoP error="insufficient_scope"` (`Bearer …` para una sesión delegada; sin cabecera para Basic) y `code: insufficientScope`. **Excepción:** las rutas de marca contestan el 404 genérico, que es lo que ya contestan a quien no administra la marca y lo que la web lee como "sin pestaña Marca".
 
 ### 5.12 Un ingreso, varias cuentas (A-M7): el cable, no el interior
 
@@ -474,6 +474,7 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 | `muuctl session revoke [-wipe]` | `admin_revoked` | según `-wipe` |
 | Suspender la cuenta (`cmd/muud/accounts.go:338`) | `account_suspended` | no |
 | Borrar la cuenta (misma transacción, §5.10) | `account_deleted` | sí |
+| Pasar a solo lectura (`internal/accounts`, `ReadOnly`): cierra las sesiones delegadas, como antes de S1. **Los teléfonos no**: la persona sigue leyendo y solo se le niega enviar | `admin_revoked` (delegadas) | no |
 | Deshabilitar (`muuctl account disable`): el barrido, en ≤ 5 min; cada request ya se rechaza con `disabled` (`auth.go:294`) | `account_disabled` | no |
 | Diagnóstico `revoked` de la credencial de Muu (`diagnose.go:411`) | `credential_revoked` | no |
 | Cambió la contraseña de la casilla | `password_changed` | no |
@@ -481,6 +482,10 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 | Token superado o reintentos repetidos (R4, R6) | `refresh_reuse` | no |
 | Código canjeado dos veces con prueba correcta | `code_reuse` | no |
 | Inactividad / techo | `idle_expired` / `max_lifetime` | no |
+
+**Solo lectura con un teléfono adentro.** Su sesión, su stream y sus tokens cortos siguen. En el siguiente request la cuenta se lee de nuevo: cambia el `state` de la sesión y `isReadOnly` pasa a `true`. `EmailSubmission/set` da `forbidden`, y un envío ya encolado (programado, o en su ventana de deshacer) falla de forma permanente con ese motivo al vencer. La sesión no guarda credencial de Mailcow; toda conexión nueva lee la que está sellada en ese momento. No hay camino de vuelta de solo lectura en esta versión (contrato de cuentas §2.4).
+
+**Comportamiento conocido y aceptado al borrar.** La orden de borrar el correo del teléfono se da al empezar, antes de que Mailcow confirme. Si Mailcow rechaza el borrado, un teléfono que se conectó en el medio ya borró su copia de una casilla que sigue existiendo: el correo vuelve al ingresar de nuevo; lo que no había enviado, no. El orden inverso dejaría correo en teléfonos que no vuelven a conectarse.
 
 **Cambio de contraseña de la casilla.**
 - *Hoy:* nada lo detecta (H19). Basic deja de valer en ≤ 10 min, más los 5 de la caché de Dovecot, salvo mientras falle la verificación de contraseñas de Mailcow (§5.19); las delegadas no se enteran; la credencial de Muu es independiente.
@@ -873,7 +878,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 - **Las sesiones delegadas vivas siguen vivas** (test con una fila real). Pierden el acceso a las rutas de marca (§5.11): va al registro de cambios del contrato de cuentas.
 - **Los usuarios de Basic** notan una sola cosa, y solo con E2: una app password de solo-IMAP deja de servir para entrar a la web (§5.21).
 - **`account_audit`** gana acciones `session.*` y `pairing.*`; la dirección se copia en la fila.
-- **Vuelta atrás:** el `Down` **borra primero las filas `kind <> 'delegated'`** (si no, no puede restaurar `issuer NOT NULL`), después deshace columnas y renombre. Los teléfonos vuelven a ingresar; las delegadas sobreviven.
+- **Vuelta atrás:** el binario anterior arranca con la 0018 aplicada pero no sirve al portal, así que hay que deshacerla (`deploy/README.md` §5.7). El `Down` **borra primero las filas `kind <> 'delegated'`** (si no, no puede restaurar `issuer NOT NULL`), después deshace columnas y renombre. Los teléfonos vuelven a ingresar; las delegadas sobreviven.
 - **Orden de despliegue:** la web (service worker con los prefijos nuevos) **antes** de publicar la app (§5.1).
 - **Documentación:** `deploy/README.md` gana "Apps en el teléfono" (qué se abre, DNS, cómo apagar cada cosa, **la desviación del perfil por DPoP**, el riesgo del modo manual) y la tabla de §9; `SECURITY.md` nombra la superficie nueva.
 
@@ -1184,3 +1189,21 @@ Encontrado al rehacer el diseño para la v2:
 | Credencial propia de Muu por Basic | Se rechaza siempre | §5.19 |
 | La contraseña de la casilla **anterior** entra durante una falla interna y la sesión nace con el `pw_marker` ya nuevo | Dos LOGIN con una lista fresca en el medio; sesión limitada si la contraseña cambió hace menos de 7 días; el marcador se lee en el paso de la API | §5.19 "Regla de S2" |
 | Queda para S2 | El límite de ingresos correctos de `/oauth/authorize` | §5.19-2 |
+
+### De la v2.2 a la v2.3 (construir S1)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| 403 contra el 404 de la marca | §5.11 pedía 403 en toda ruta; las de marca prometen no distinguir y E2 ya contestaba 404. Siguen en 404 | §5.11 |
+| Esquema del desafío | `DPoP` no es el esquema de una sesión delegada ni de Basic | §5.11 |
+| Métodos de `core` sin entrada | Se niegan en vez de caer en `mail` | §5.11 |
+| Sucesos sin razón asignada | El portal que cierra (§3.6 del contrato) y el logout: `user_signed_out`. Pasar a solo lectura: `admin_revoked` | §5.13 |
+| Host de una sesión delegada | Se guarda el del canje y la renovación lo copia, pero **no se compara** en cada request: hoy no se compara y su cable no cambia. La ata a una puerta el vínculo de dominio | §5.9, §5.10 |
+| `oauth_codes` | Además de lo de §5.6 guarda `app_password_id`, `pw_marker` y `device_platform`: el canje los necesita y no vuelven a viajar | §5.10 |
+| Sesión renovada mientras se revoca | Dos agujeros. La renovación insertaba la fila nueva sin mirar otra vez la vieja: ahora es una transacción que bloquea la vieja. Y una revocación por cuenta espera ese bloqueo pero no ve la fila recién insertada: `RevokeSessions` repite hasta no encontrar nada. El logout nombra el ingreso entero (cuenta, emisor, techo), no una fila | §5.13 |
+| Suspender y después borrar | Al borrar, un dispositivo ya revocado **sin** orden de borrado pasa a `account_deleted` con `wipe = true`, con fecha nueva y otra vez pendiente para el hook. El que ya tenía la orden no se toca | §5.13 |
+| Todas las clases | Suspender, borrar y la credencial revocada cierran sesiones de toda clase, también sin inicio de sesión delegado configurado | §5.13 |
+| Adelantado de S5 | La purga con sus reglas (30 días; 90 si la orden de borrado no se entregó; nunca con el hook pendiente), el vencimiento por inactividad o techo, y el barrido que avisa al hook cada 30 s hasta que acepte, hoy con la implementación nula. Las filas delegadas vencidas se purgan a los 30 días | §5.14, §7-3 |
+| Queda para S5 | Avisar al hook **en el acto** (hoy, en el siguiente barrido), `MUU_SESSION_TOMBSTONE` y `MUU_DEVICE_SESSION_IDLE` (hoy son constantes; con otra inactividad configurada la purga tiene que usarla), métricas, `muuctl session`, y grabar `wipe_signaled_at` | §5.13, §5.14, §9 |
+| Binario viejo con la 0018 aplicada | **Arranca**, `/healthz` da 200 y el correo anda; los ingresos por portal dan 503 y no se puede borrar una cuenta con una sesión del portal. Comprobado con el binario. Volver atrás exige deshacer la 0018 | §8 |
+| `ActiveDevice` y `DevicesOfAccount` | Quedaron implementados sobre la tabla (`store.SessionDirectory`); nadie los llama todavía | §7-4 |

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"runtime/debug"
 	"time"
+
+	"github.com/GrupoNU/muu/internal/session"
 )
 
 // identityKey is the private context key carrying the authenticated Identity.
@@ -42,7 +44,11 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		if !s.admitHost(w, r, id) {
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+		ctx := context.WithValue(r.Context(), identityKey{}, id)
+		if id.Session != nil {
+			ctx = session.NewContext(ctx, id.Session)
+		}
+		next(w, r.WithContext(ctx))
 	}
 }
 

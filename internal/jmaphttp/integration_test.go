@@ -85,7 +85,7 @@ func TestIntegrationJMAPOverRealDovecot(t *testing.T) {
 	}
 	if created {
 		defer func() {
-			if derr := st.DeleteAccount(context.Background(), acct.ID); derr != nil {
+			if derr := st.DeleteAccount(context.Background(), acct.ID, time.Now()); derr != nil {
 				t.Errorf("cleanup: deleting test account: %v", derr)
 			}
 		}()

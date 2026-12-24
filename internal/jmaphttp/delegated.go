@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/branding"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -40,9 +41,11 @@ import (
 // The Bearer path resolves to the same Identity the Basic path does, through
 // the same per-request store consultation (requireProvisionedByID), so
 // everything downstream — the JMAP session object, method dispatch, push and
-// blob tokens, uploads, the brand admin — is unchanged and unaware. That is
-// the design's whole economy: one new credential type, zero new code paths
-// below the authenticator.
+// blob tokens, uploads — is unchanged and unaware. That is the design's whole
+// economy: one new credential type, zero new code paths below the
+// authenticator. What differs is what the Identity may do: a delegated session
+// holds the mail scope and no other (scopes.go), so a portal, or whoever steals
+// a session from one, cannot administer the brand or the owner's devices.
 //
 // # Why an opaque session token and not the JWT itself
 //
@@ -54,7 +57,7 @@ import (
 // API (suspend, delete). None of that is expressible with a token whose life
 // is fixed by its signer. The precedent is token.go: mint our own artifact,
 // register it, verify against the registry — here the registry is a table
-// (migration 0013), because a session must survive a restart where a
+// (sessions), because a session must survive a restart where a
 // ten-minute push token need not.
 //
 // # What a refusal says
@@ -149,16 +152,19 @@ const (
 )
 
 // DelegatedSessionStore is the persistence the session layer needs: the
-// delegated_sessions and delegated_jti rows of migration 0013. *store.Store
+// sessions and delegated_jti rows. *store.Store
 // satisfies it; tests use an in-memory fake.
 type DelegatedSessionStore interface {
-	CreateDelegatedSession(ctx context.Context, s store.DelegatedSession) (store.DelegatedSession, error)
-	GetDelegatedSession(ctx context.Context, tokenHash []byte) (store.DelegatedSession, error)
-	TouchDelegatedSession(ctx context.Context, id int64, now time.Time) error
-	SetDelegatedSessionExpiry(ctx context.Context, id int64, expiresAt time.Time) error
-	RevokeDelegatedSession(ctx context.Context, id int64, now time.Time) error
-	RevokeDelegatedSessionsByIssuer(ctx context.Context, accountID int64, issuer string, now time.Time) (int64, error)
-	RevokeDelegatedSessionsForAccount(ctx context.Context, accountID int64, now time.Time) (int64, error)
+	CreateDelegatedSession(ctx context.Context, s store.Session) (store.Session, error)
+	GetDelegatedSession(ctx context.Context, tokenHash []byte) (store.Session, error)
+	TouchSession(ctx context.Context, id int64, now time.Time) error
+	// RenewDelegatedSession creates next in place of oldID, whose token then
+	// works until graceUntil at most. store.ErrNotFound, and nothing created,
+	// when the old session was revoked meanwhile.
+	RenewDelegatedSession(ctx context.Context, oldID int64, next store.Session, graceUntil time.Time) (store.Session, error)
+	// RevokeSessions ends every live session the filter names, recording one
+	// of the session.Reason codes, and returns how many were alive.
+	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)
 	// DelegatedSignInLive reports whether a sign-in still has a live session:
 	// the one it began with or any renewal of it, which share the issuer and
 	// the absolute expiry.
@@ -328,11 +334,16 @@ func looksLikeSessionToken(token string) bool {
 	return err == nil
 }
 
-// issueSession creates a session for the account and builds the response.
-func (d *delegatedAPI) issueSession(ctx context.Context, acct store.Account, issuer string, absolute time.Time) (string, store.DelegatedSession, error) {
+// newSession prepares a session for the account, still to be stored, and the
+// token that opens it.
+//
+// host is the front door of the EXCHANGE: a renewal passes the old session's
+// on, empty when that one predates the column. It is a record, not a check —
+// what binds a delegated session to a host is its mailbox's domain (admitHost).
+func (d *delegatedAPI) newSession(acct store.Account, host, issuer string, absolute time.Time) (string, store.Session, error) {
 	token, hash, err := mintSessionToken()
 	if err != nil {
-		return "", store.DelegatedSession{}, err
+		return "", store.Session{}, err
 	}
 	now := d.now()
 	expires := now.Add(d.ttl)
@@ -341,18 +352,16 @@ func (d *delegatedAPI) issueSession(ctx context.Context, acct store.Account, iss
 		// session rather than one that outlives the ceiling.
 		expires = absolute
 	}
-	sess, err := d.sessions.CreateDelegatedSession(ctx, store.DelegatedSession{
+	return token, store.Session{
 		TokenHash:         hash,
 		AccountID:         acct.ID,
+		Host:              host,
 		Issuer:            issuer,
+		Scopes:            grantableScopes(session.KindDelegated, store.AuthnDelegated),
 		CreatedAt:         now,
 		ExpiresAt:         expires,
 		AbsoluteExpiresAt: absolute,
-	})
-	if err != nil {
-		return "", store.DelegatedSession{}, err
-	}
-	return token, sess, nil
+	}, nil
 }
 
 // sessionResponse is the OpenAPI `Session` schema, field for field.
@@ -381,7 +390,7 @@ func wireTime(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000Z07:00")
 }
 
-func (d *delegatedAPI) writeSession(w http.ResponseWriter, token string, sess store.DelegatedSession, acct store.Account, status AccountStatus) {
+func (d *delegatedAPI) writeSession(w http.ResponseWriter, token string, sess store.Session, acct store.Account, status AccountStatus) {
 	name := status.Name
 	if name == "" {
 		name = acct.Email
@@ -472,22 +481,22 @@ var errSessionRefused = errors.New("delegated session refused")
 // resolveSession finds the live session behind a presented token. A refusal
 // is errSessionRefused (or store.ErrNotFound); anything else is a store
 // failure and must NOT be answered as a bad token.
-func (d *delegatedAPI) resolveSession(ctx context.Context, token string) (store.DelegatedSession, error) {
+func (d *delegatedAPI) resolveSession(ctx context.Context, token string) (store.Session, error) {
 	if !looksLikeSessionToken(token) {
-		return store.DelegatedSession{}, fmt.Errorf("%w: not a session token", errSessionRefused)
+		return store.Session{}, fmt.Errorf("%w: not a session token", errSessionRefused)
 	}
 	sess, err := d.sessions.GetDelegatedSession(ctx, hashSessionToken(token))
 	if err != nil {
-		return store.DelegatedSession{}, err
+		return store.Session{}, err
 	}
 	now := d.now()
 	switch {
 	case sess.RevokedAt != nil:
-		return store.DelegatedSession{}, fmt.Errorf("%w: revoked", errSessionRefused)
+		return store.Session{}, fmt.Errorf("%w: revoked", errSessionRefused)
 	case !sess.ExpiresAt.After(now):
-		return store.DelegatedSession{}, fmt.Errorf("%w: expired", errSessionRefused)
+		return store.Session{}, fmt.Errorf("%w: expired", errSessionRefused)
 	case !sess.AbsoluteExpiresAt.After(now):
-		return store.DelegatedSession{}, fmt.Errorf("%w: past absolute lifetime", errSessionRefused)
+		return store.Session{}, fmt.Errorf("%w: past absolute lifetime", errSessionRefused)
 	}
 	return sess, nil
 }
@@ -553,6 +562,8 @@ func (s *Server) authenticateBearer(w http.ResponseWriter, r *http.Request) (*Id
 		return nil, false
 	}
 	id.Delegated = &sess
+	id.Session = infoOf(sess)
+	id.scopes = effectiveScopes(sess)
 	id.session = sessionKeyOf(sess)
 	d.touch(r.Context(), sess)
 	return id, true
@@ -560,12 +571,12 @@ func (s *Server) authenticateBearer(w http.ResponseWriter, r *http.Request) (*Id
 
 // touch records use, at most once per delegatedTouchInterval per session.
 // Best-effort: its failure is logged and never fails the request.
-func (d *delegatedAPI) touch(ctx context.Context, sess store.DelegatedSession) {
+func (d *delegatedAPI) touch(ctx context.Context, sess store.Session) {
 	now := d.now()
 	if sess.LastSeenAt != nil && now.Sub(*sess.LastSeenAt) < delegatedTouchInterval {
 		return
 	}
-	if err := d.sessions.TouchDelegatedSession(ctx, sess.ID, now); err != nil {
+	if err := d.sessions.TouchSession(ctx, sess.ID, now); err != nil {
 		d.log.Warn("delegated: recording session use failed", "session_id", sess.ID, "error", err)
 	}
 }
@@ -591,21 +602,41 @@ func writeTooMany(w http.ResponseWriter, wait time.Duration, reason string) {
 	})
 }
 
-// RevokeDelegatedSessions ends every delegated session of an account, the
-// push/blob tokens it minted, and every open event stream of the account —
-// Basic ones included (streams.go). It is the seam M1's accounts.SessionRevoker
-// wires for suspend and delete (contract §2.4). Safe to call when delegated
-// sign-in is not configured: there are then only tokens and streams to end.
+// RevokeAccountSessions ends every session of an account, a portal's and a
+// phone's alike, the push/blob tokens it minted, and every open event stream of
+// the account — Basic ones included (streams.go). It is the seam M1's
+// accounts.SessionRevoker wires for suspend and delete (contract §2.4), and the
+// credential diagnosis for a credential that is gone.
+//
+// reason is one of the session.Reason codes, and is what the rows keep. When it
+// is the account's deletion, devices are also told to erase their mail.
 //
 // The streams are closed last, so that one opened meanwhile meets the
 // revocation in its own check, and always, whatever the store answered.
-func (s *Server) RevokeDelegatedSessions(ctx context.Context, accountID int64) error {
+func (s *Server) RevokeAccountSessions(ctx context.Context, accountID int64, reason string) error {
 	defer s.closeAccountStreams(ctx, accountID)
 	s.tokens.RevokeAccount(accountID)
-	if s.delegated == nil {
+	return s.endSessions(ctx, store.SessionFilter{AccountID: accountID}, reason)
+}
+
+// RevokeWebSessions is RevokeAccountSessions sparing the phones: the portals'
+// sessions end, and with them the tokens and the streams of every browser. It
+// is for an account that became read-only (L2-device-sessions §5.13).
+func (s *Server) RevokeWebSessions(ctx context.Context, accountID int64, reason string) error {
+	defer s.streams.closeWeb(accountID)
+	s.tokens.revokeWeb(accountID)
+	return s.endSessions(ctx, store.SessionFilter{AccountID: accountID, Kind: session.KindDelegated}, reason)
+}
+
+func (s *Server) endSessions(ctx context.Context, f store.SessionFilter, reason string) error {
+	if s.sessions == nil {
 		return nil
 	}
-	_, err := s.delegated.sessions.RevokeDelegatedSessionsForAccount(ctx, accountID, s.delegated.now())
+	now := time.Now()
+	if s.delegated != nil {
+		now = s.delegated.now()
+	}
+	_, err := s.sessions.RevokeSessions(ctx, f, reason, reason == session.ReasonAccountDeleted, now)
 	return err
 }
 
@@ -755,7 +786,10 @@ func (s *Server) handleDelegatedExchange(w http.ResponseWriter, r *http.Request)
 		d.observe(DelegatedExchangeAccount)
 		return
 	}
-	token, sess, err := d.issueSession(ctx, acct, claims.Issuer, d.now().Add(d.maxLife))
+	token, sess, err := d.newSession(acct, delegatedHost(r), claims.Issuer, d.now().Add(d.maxLife))
+	if err == nil {
+		sess, err = d.sessions.CreateDelegatedSession(ctx, sess)
+	}
 	if err != nil {
 		d.log.Error("delegated: issuing a session failed", "account_id", acct.ID, "error", err)
 		writeGenericProblem(w, http.StatusServiceUnavailable, "session could not be created")
@@ -794,19 +828,22 @@ func (s *Server) handleDelegatedRenew(w http.ResponseWriter, r *http.Request) {
 		writeGenericProblem(w, http.StatusServiceUnavailable, "account lookup failed")
 		return
 	}
-	token, sess, err := d.issueSession(ctx, id.Account, old.Issuer, old.AbsoluteExpiresAt)
+	token, sess, err := d.newSession(id.Account, old.Host, old.Issuer, old.AbsoluteExpiresAt)
+	if err == nil {
+		// The old token keeps working for the grace window; a shorter remaining
+		// life is left alone.
+		sess, err = d.sessions.RenewDelegatedSession(ctx, old.ID, sess, d.now().Add(delegatedRenewGrace))
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		// Revoked since this request authenticated: signed out, or suspended.
+		d.log.Info("delegated: renewal refused, the session was revoked meanwhile", "session_id", old.ID)
+		writeBearerChallenge(w, s.auth.realm)
+		return
+	}
 	if err != nil {
 		d.log.Error("delegated: renewing a session failed", "account_id", id.Account.ID, "error", err)
 		writeGenericProblem(w, http.StatusServiceUnavailable, "session could not be renewed")
 		return
-	}
-	// The old token keeps working for the grace window; a shorter remaining
-	// life is left alone.
-	grace := d.now().Add(delegatedRenewGrace)
-	if grace.Before(old.ExpiresAt) {
-		if err := d.sessions.SetDelegatedSessionExpiry(ctx, old.ID, grace); err != nil {
-			d.log.Warn("delegated: shortening the renewed session failed", "session_id", old.ID, "error", err)
-		}
 	}
 	d.writeSession(w, token, sess, id.Account, status)
 }
@@ -822,7 +859,12 @@ func (s *Server) handleDelegatedLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if token, isBearer := bearerToken(r); isBearer {
 		if sess, err := d.resolveSession(r.Context(), token); err == nil {
-			if err := d.sessions.RevokeDelegatedSession(r.Context(), sess.ID, d.now()); err != nil {
+			// The whole sign-in, not the one row: a renewal answered just
+			// before this, or whose answer never arrived, is the same person
+			// signing out.
+			if _, err := d.sessions.RevokeSessions(r.Context(), store.SessionFilter{AccountID: sess.AccountID,
+				Kind: session.KindDelegated, Issuer: sess.Issuer, AbsoluteExpiresAt: sess.AbsoluteExpiresAt},
+				session.ReasonUserSignedOut, false, d.now()); err != nil {
 				d.log.Warn("delegated: logout revoke failed", "session_id", sess.ID, "error", err)
 			}
 			s.tokens.RevokeAccount(sess.AccountID)
@@ -855,7 +897,11 @@ func (s *Server) handleDelegatedRevoke(w http.ResponseWriter, r *http.Request) {
 		writeGenericProblem(w, http.StatusServiceUnavailable, "account lookup failed")
 		return
 	}
-	n, err := d.sessions.RevokeDelegatedSessionsByIssuer(ctx, acct.ID, claims.Issuer, d.now())
+	// The person signed out of the portal (§3.6), which is the portal's way of
+	// saying they signed out here.
+	n, err := d.sessions.RevokeSessions(ctx,
+		store.SessionFilter{AccountID: acct.ID, Kind: session.KindDelegated, Issuer: claims.Issuer},
+		session.ReasonUserSignedOut, false, d.now())
 	if err != nil {
 		d.log.Error("delegated: issuer revoke failed", "account_id", acct.ID, "error", err)
 		writeGenericProblem(w, http.StatusServiceUnavailable, "sessions could not be revoked")

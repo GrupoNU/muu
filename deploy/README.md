@@ -824,7 +824,9 @@ What the panel's API (`/branding/admin`) enforces:
 - an admin edits **the hostname they are signed in on** (the `Host` header
   decides; there is no host in the URL);
 - a signed-in user who is not an admin of that host gets the generic **404**
-  of an unknown route;
+  of an unknown route, and so does an admin who signed in with an app password
+  or through an external portal (section 4.6): administering the brand takes the
+  mailbox password;
 - every write is validated by the same rules as `muuctl branding set`,
   written atomically, limited to **10 writes per minute per user**, and logged
   (`branding admin: write`, with host, actor, action, size and sha256);
@@ -1182,6 +1184,12 @@ on every audit and log line.
   clears that attribute, for the Mailcow UI. If the old app password cannot be
   deleted, an `ERROR` line names its id: **that credential still permits SMTP
   until you remove it in Mailcow.**
+  Phones stay signed in and go on reading; browsers and portals sign in again.
+  A message scheduled earlier is not sent: it fails when it comes due.
+- **Deleting tells the owner's phones to erase their copy at once**, before
+  Mailcow confirms. If Mailcow then refuses the deletion, a phone may already
+  have done it: its mail comes back when it signs in again, an unsent message
+  does not.
 - **An export is one zip per mailbox** (one `.eml` per message plus a
   `manifest.json`) written under `exports/` in the blobs volume. Budget disk:
   an export is a copy of the mailbox (`muu_pending_exports` shows a queue
@@ -1246,6 +1254,9 @@ writing:
 
 If the JWKS cannot be fetched and no cached key matches, the exchange answers
 `503` with `Retry-After`: look at the portal's JWKS endpoint, not at Muu.
+
+A session opened this way can use the mailbox and nothing else: it does not
+administer the brand, even when the mailbox is a brand admin's.
 
 The token never reaches a log: it travels in the URL fragment, which browsers
 never send to a server, and the PWA posts it in a request body. **Never let an
@@ -1531,6 +1542,26 @@ docker compose logs -f muud                  # "database migrations applied", th
   5.5, with the older release), accepting that changes made since — new
   accounts, preferences, outgoing mail — are lost. Mail itself is resynced from
   Dovecot.
+- **Undoing migration 0018 without a restore.** 0018 renames
+  `delegated_sessions` to `sessions`, which an older muud does not know. **It does
+  start**, `/healthz` answers `200` and mail works, so nothing on the surface
+  says that anything is wrong; but every portal sign-in (section 4.6) answers
+  `503` (`relation "delegated_sessions" does not exist` in the log), and an
+  account with a portal session cannot be deleted. Undo 0018 first. If
+  0018 is the newest migration applied (the query below answers `18`), it can
+  be undone in place, keeping everything written since. No `muuctl` command is
+  involved. With the **new** release's files still checked out:
+
+  ```bash
+  docker compose stop muud
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 18;'
+  } | docker compose exec -T postgres sh -c \
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 -f -'
+  ```
+
+  Then set `MUU_VERSION` back, `git checkout` the old tag and `docker compose
+  up -d`. Portal sessions stay open; phones have to sign in again.
 
 To see whether a release added migrations, compare
 `internal/store/migrations/` between the two tags, or the schema version in the

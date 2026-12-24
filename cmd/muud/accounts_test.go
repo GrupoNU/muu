@@ -12,7 +12,7 @@ import (
 // Contract §2.4 promises that suspend and delete revoke "every session and
 // token" of an account, and §3.4 makes a delegated session outlive any single
 // request by twelve hours. Those two sentences meet in exactly one statement:
-// serverRevoker.RevokeAccount calling Server.RevokeDelegatedSessions.
+// serverRevoker.RevokeAccount calling Server.RevokeAccountSessions.
 //
 // # Why this is a source assertion and not a behavioral one
 //
@@ -24,7 +24,7 @@ import (
 //
 // What can be lost silently LONG before that gate runs is the call itself.
 // Each half is independently well tested: jmaphttp proves
-// RevokeDelegatedSessions kills sessions, and internal/accounts proves suspend
+// RevokeAccountSessions kills sessions, and internal/accounts proves suspend
 // calls its SessionRevoker. Both suites stay green if the one line joining
 // them is deleted, because each half's fake stands in for the other. The
 // failure that would follow is invisible in exactly the way that matters: a
@@ -46,7 +46,7 @@ func TestSuspendRevokesDelegatedSessions(t *testing.T) {
 	const (
 		recv   = "serverRevoker"
 		method = "RevokeAccount"
-		want   = "RevokeDelegatedSessions"
+		want   = "RevokeAccountSessions"
 	)
 
 	fn := findMethod(file, recv, method)

@@ -132,7 +132,7 @@ func (s *apiStore) GetAccountByEmail(_ context.Context, email string) (store.Acc
 	return a, nil
 }
 
-func (s *apiStore) DeleteAccount(context.Context, int64) error { return nil }
+func (s *apiStore) DeleteAccount(context.Context, int64, time.Time) error { return nil }
 
 func (s *apiStore) AccountSyncSummary(context.Context, int64) (store.AccountSyncSummary, error) {
 	return store.AccountSyncSummary{Messages: 3, EverSynced: true}, nil
@@ -310,7 +310,8 @@ func (p *apiProvisioner) Reissue(_ context.Context, email string, _ provision.Re
 
 type apiRevoker struct{}
 
-func (apiRevoker) RevokeAccount(context.Context, int64) error { return nil }
+func (apiRevoker) RevokeAccount(context.Context, int64, string) error     { return nil }
+func (apiRevoker) RevokeWebSessions(context.Context, int64, string) error { return nil }
 
 // --- the harness -------------------------------------------------------------
 
@@ -1205,7 +1206,7 @@ func TestM1e_ReadOnlyTravelsOnTheCaller(t *testing.T) {
 
 	var seen jmap.Caller
 	var got bool
-	s.Registry().Register("Test/peek", jmap.CapCore,
+	s.Registry().Register("Test/peek", jmap.CapMail,
 		func(ctx context.Context, _ json.RawMessage) (any, *jmap.MethodError) {
 			seen, got = jmap.CallerFromContext(ctx)
 			return map[string]any{}, nil

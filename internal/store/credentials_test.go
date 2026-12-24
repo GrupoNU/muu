@@ -102,7 +102,7 @@ func TestMigration0015Backfill(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateAccount: %v", err)
 		}
-		t.Cleanup(func() { _ = s.DeleteAccount(context.Background(), a.ID) })
+		t.Cleanup(func() { _ = s.DeleteAccount(context.Background(), a.ID, time.Now()) })
 		return a
 	}
 	exec := func(q string, args ...any) {
@@ -582,12 +582,12 @@ func TestAddressesAreUniqueIgnoringCase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
-	t.Cleanup(func() { _ = s.DeleteAccount(context.Background(), a.ID) })
+	t.Cleanup(func() { _ = s.DeleteAccount(context.Background(), a.ID, time.Now()) })
 
 	mixed := "Case-" + strings.TrimPrefix(lower, "case-")
 	dup, err := s.CreateAccount(ctx, store.Account{Email: mixed, IMAPHost: "dovecot"})
 	if err == nil {
-		_ = s.DeleteAccount(ctx, dup.ID)
+		_ = s.DeleteAccount(ctx, dup.ID, time.Now())
 		t.Fatalf("%q was accepted as a second account next to %q", mixed, lower)
 	}
 	if !strings.Contains(err.Error(), "already exists") {

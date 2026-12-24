@@ -16,6 +16,7 @@ import (
 	"github.com/GrupoNU/muu/internal/accounts"
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/jmap/mail"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Timeouts for the *http.Server that mounts Handler. They are exported so
@@ -202,6 +203,11 @@ type Config struct {
 	// everywhere, so an installation that never configures an issuer has no
 	// second authentication path at all.
 	Delegated *DelegatedConfig
+	// Sessions ends the sessions of an account that is suspended, deleted or
+	// without a credential, whatever kind they are and whether or not delegated
+	// sign-in is on. nil falls back to Delegated's store; with neither, this
+	// server has issued no session to end.
+	Sessions SessionEnder
 	// TrustedProxies are the networks of the reverse proxies in front of
 	// this server (MUU_TRUSTED_PROXIES). Only a request whose TCP peer is in
 	// one of them has its client address taken from X-Forwarded-For — the
@@ -213,6 +219,12 @@ type Config struct {
 	// top of every private and special range it always refuses — in practice
 	// the host's own public addresses (MUU_IMGPROXY_DENY, CONT-8).
 	ImageProxyDeny []netip.Prefix
+}
+
+// SessionEnder is the one thing the server needs from the table of sessions for
+// every kind of them. *store.Store satisfies it.
+type SessionEnder interface {
+	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)
 }
 
 // AccountsAPIConfig is the accounts API's dependency set (contract §2).
@@ -324,6 +336,8 @@ type Server struct {
 	accountsAPI *accountsAPI
 	// Delegated sign-in (M2). nil when not configured. See delegated.go.
 	delegated *delegatedAPI
+	// sessions ends sessions of any kind; nil when none can exist.
+	sessions SessionEnder
 }
 
 // New builds a Server over an Authenticator.
@@ -349,6 +363,7 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 	// The capability set the engine accepts in "using" is exactly the set the
 	// session advertises — one list, used twice, so they cannot drift.
 	engine := jmap.NewEngine(registry, cfg.Limits, supportedCapabilities(&cfg), cfg.Logger)
+	engine.SetGate(jmapGate)
 
 	maxSSE := cfg.MaxSSEPerAccount
 	if maxSSE <= 0 {
@@ -395,6 +410,11 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		}
 	}
 
+	sessions := cfg.Sessions
+	if sessions == nil && delegated != nil {
+		sessions = delegated.sessions
+	}
+
 	var ipResolver *clientIPResolver
 	if len(cfg.TrustedProxies) > 0 {
 		ipResolver = newClientIPResolver(cfg.TrustedProxies)
@@ -423,6 +443,7 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		tokens:           tokens,
 		accountsAPI:      newAccountsAPI(cfg.Accounts),
 		delegated:        delegated,
+		sessions:         sessions,
 	}, nil
 }
 
