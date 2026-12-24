@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.3, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2 y S1 (registro de cambios al final).
+> **Estado:** v2.4, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1 y S2 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -147,7 +147,7 @@ web/               — "Tus dispositivos"; "Agregar a tu teléfono" (con la reba
 - **Conjunto cerrado de emisores** (A-S11): los hosts declarados por una marca, el host de `MUU_JMAP_EXTERNAL_URL` y los de `MUU_OAUTH_HOSTS`. Para cualquier otro `Host`, con `MUU_OAUTH=0`, o si el request llega con un puerto distinto del 443 en el `Host`, **todas** estas rutas contestan el 404 genérico byte a byte (`routes.go:233`). Una instalación que no sirve en 443 no tiene ingreso de app en v1, y `muud` lo dice al arrancar.
 - **Tres listas que se mueven juntas** (H16): el matcher de `deploy/Caddyfile:136` gana `/oauth/*` y `/.well-known/oauth-*`; `web/public/sw.js:88-112` y `web/vite.config.ts` ganan los mismos prefijos. Un test las compara con la tabla de rutas.
 - **Orden de despliegue:** un service worker viejo ya instalado contesta `/oauth/authorize` con `index.html`. Como toma el control al instalarse (H16), alcanza con **desplegar la web antes de publicar la app**; va escrito en §8.
-- **Log del borde** (H17): se tapa `login_hint` y se borran `resp_headers>Location` y `request>headers>DPoP` en `/oauth/*`. `caddy_log_test.go` lo exige.
+- **Log del borde** (H17): se tapan `login_hint` y `device_name`, y se borran `resp_headers>Location` y `request>headers>Dpop` (así escribe Go el nombre) en todas las rutas: el filtro de Caddy no distingue por ruta. `caddy_log_test.go` lo exige.
 
 ### 5.2 Emisor, recurso y metadata
 
@@ -253,11 +253,13 @@ La app es **un binario**; cada operador tiene **un host distinto** que el binari
 Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self';
                          form-action 'self' com.example.muu:; frame-ancestors 'none'; base-uri 'none'
 Cache-Control: no-store
-Referrer-Policy: no-referrer
+Referrer-Policy: strict-origin
 X-Frame-Options: DENY
 Cross-Origin-Opener-Policy: same-origin
 ```
-`form-action` lleva el esquema del redirect ya validado (o `http://127.0.0.1:* http://[::1]:*`): Chromium y Safari aplican `form-action` a los redirects que siguen a un formulario; Firefox no, así que probar solo en Firefox oculta la rotura. Que acepten un esquema privado ahí **no tiene fuente primaria**: spike V-2, con plan B (página de éxito con un enlace "Volver a la app").
+`strict-origin` y no `no-referrer`: con `no-referrer` el navegador manda `Origin: null` en el POST del formulario (Fetch, "append a request `Origin` header"; comprobado en Chromium), y el control de `Origin` de abajo rechazaría todo ingreso. El borde pone la suya solo si la respuesta no trae (`?Referrer-Policy`).
+
+`form-action` lleva el esquema del redirect ya validado (o `http://127.0.0.1:*`; con `[::1]` no lleva nada, porque la gramática de CSP no admite direcciones IPv6, y la vuelta es con un enlace): Chromium y Safari aplican `form-action` a los redirects que siguen a un formulario; Firefox no, así que probar solo en Firefox oculta la rotura. Que acepten un esquema privado ahí **no tiene fuente primaria**: spike V-2, con plan B (página de éxito con un enlace "Volver a la app").
 
 **CSRF y transacción.** El GET valida todo y devuelve un campo oculto `txn` (los parámetros validados, un vencimiento de 10 min y un id aleatorio, sellados con AEAD bajo `Derive("oauth-authz-txn-v1")`) y una cookie `__Host-muu_authz_<8 hex del id>` (HttpOnly, Secure, SameSite=Strict, Path=/, 10 min) cuyo hash va dentro de `txn`. El nombre lleva el id para que dos ingresos abiertos a la vez no se pisen. El POST exige cookie y `txn` coincidentes y vigentes, `Origin` igual al emisor y, si viene, `Sec-Fetch-Site: same-origin`. **No hay cookie de sesión del servidor de autorización**: cada autorización pide la contraseña (RFC 8252 §8.6).
 
@@ -281,7 +283,7 @@ Cross-Origin-Opener-Policy: same-origin
 | Dominio de otra puerta | "Esta casilla ingresa por **mail.example.org**" con el enlace | `wrong_host` |
 | 20 dispositivos | "Llegaste al máximo de dispositivos. Cerrá alguno desde la web." | `too_many_devices` |
 
-Sin código emitido, la app recibe `error=access_denied` con `iss` y `state`. El motivo no viaja en el redirect.
+Sin código emitido, la página muestra el motivo y un botón "Volver a la app" que lleva `error=access_denied` con `iss` y `state`. El motivo no viaja en el redirect. **Lo mismo para un pedido mal formado: nunca se redirige solo.** RFC 9700 §4.11.2 obliga a autenticar antes de redirigir cuando cualquiera puede registrar un cliente; si no, un enlace con el nombre del servidor de correo abriría cualquier app del teléfono con la dirección que elija un tercero. Lo único que redirige solo es un código, después de una contraseña correcta.
 
 **Lugar para 2FA y proveedor de identidad.** La validación es un paso detrás de una interfaz. La fase B agrega "Continuar con Mailcow" como otro paso; passkeys, un script chico con su hash en `script-src`. La app no cambia en ninguno de los dos casos. La página no supone que el cliente sea una app, que es todo lo que la fase C necesita de M1.
 
@@ -882,7 +884,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 
 | Variable | Defecto | Qué hace |
 |---|---|---|
-| `MUU_OAUTH` | `1` | `0`: todo contesta el 404 genérico |
+| `MUU_OAUTH` | `0` hasta que S3 permita canjear el código; después `1` | `0`: todo contesta el 404 genérico |
 | `MUU_OAUTH_HOSTS` | vacío | Hosts emisores además de los declarados por una marca y el de `MUU_JMAP_EXTERNAL_URL` |
 | `MUU_OAUTH_UNVERIFIED_SIGNIN` | `refuse` | `limited`: sesiones atadas con techo de 7 días cuando no se puede clasificar el secreto (D-S8) |
 | `MUU_OAUTH_ACCESS_TTL` | `1h` | Entre `10m` y `24h`. Las sesiones atadas usan `15m` |
@@ -891,7 +893,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 | `MUU_DEVICE_SESSION_IDLE` | `2160h` | Mínimo `720h` |
 | `MUU_DEVICE_SESSION_MAX` | `0` | Techo absoluto |
 | `MUU_DEVICE_SESSIONS_PER_ACCOUNT` | `20` | |
-| `MUU_OAUTH_FAILURE_FLOOR` | `3s` | |
+| `MUU_OAUTH_FAILURE_FLOOR` | `3s` | Entre `2s` y `30s` |
 | `MUU_OAUTH_ALLOW_HTTP` | `0` | Solo desarrollo |
 | `MUU_DISCOVERY` | `1` | |
 | `MUU_NEW_DEVICE_NOTICE` | `1` | |
@@ -1199,3 +1201,27 @@ Encontrado al rehacer el diseño para la v2:
 | Lápida de una cuenta borrada | Hoy ninguna fila de `sessions` se purga; hasta S5 las lápidas se acumulan, como ya se acumulaban las delegadas vencidas | §5.14 |
 | Un dispositivo ya revocado cuando se borra la cuenta | Conserva su primera razón y su `wipe`: si se había suspendido antes, **no** recibe la orden de borrado. Lo decide S5 | §5.13 |
 | `ActiveDevice` y `DevicesOfAccount` | Quedaron implementados sobre la tabla (`store.SessionDirectory`); nadie los llama todavía | §7-4 |
+
+### De la v2.3 a la v2.4 (construir S2)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| `Referrer-Policy: no-referrer` con el control de `Origin` rompía todo ingreso | `strict-origin` | §5.5 |
+| Redirigir solo un pedido mal formado (§6.3) contra RFC 9700 §4.11.2 | Todo error se muestra, con un botón que lo lleva a la app | §5.5 |
+| `form-action` no puede nombrar `[::1]` | El código vuelve por un enlace en la página, que es el plan B de V-2 | §5.5 |
+| Hoja de estilo | Ruta nueva `/oauth/signin.css`, pública, con los colores del host: la CSP no admite estilos en la página | §5.1 |
+| Metadata de lo que no existe | `revocation_endpoint` y `muu_discovery_endpoint` entran con S4 y S7. `token_endpoint` ya figura porque el perfil lo exige; por eso `MUU_OAUTH` queda en `0` hasta S3 | §5.2, §9 |
+| El segundo desafío del 401 | Solo en `/.well-known/jmap`: RFC 9728 §3.3 hace descartar una metadata cuyo `resource` no sea la URL pedida | §5.2 |
+| Alcance pedido y no registrado | `invalid_scope`, no intersección: el perfil §5.1 dice que tiene que ser un subconjunto | §5.11 |
+| Hash de la metadata | No incluye `software_version` (perfil §4.3). Si no, una app que se actualizó antes de volver a registrarse perdía su sesión tras rotar la clave | §5.3 |
+| Igual costo no alcanza: tiene que cobrarse en el mismo momento | Los presupuestos se reservan antes de mirar nada y se devuelven si no fue una falla; los intentos de una misma casilla y dirección van de a uno; cortar la conexión no acorta nada. Un pedido simultáneo distinguía los dos casos | §5.5 |
+| Con Dovecot caído, solo la casilla existente decía "probá más tarde" | Para la que no existe se comprueba que Dovecot conteste, sin LOGIN | §5.5 |
+| El presupuesto por casilla inexistente vale también para Basic | Solo con `MUU_OAUTH=1`: apagado, la instalación se comporta como antes | §5.5 |
+| `passwd_update` tiene dos formas | Fecha en la zona horaria de la base (`NOW()`) o segundos Unix (`time()`, al crear). Se leen las dos, con 12 h de margen por la zona; una forma desconocida cuenta como reciente | §5.19 |
+| Una casilla **recién creada** también tiene `passwd_update` de hace menos de 7 días | Su primera semana da sesiones limitadas, y a los 7 días hay que volver a ingresar. Consecuencia de la regla, para que la dirección la confirme | §5.19 |
+| Contraseña cambiada hace poco | Se guarda como `authn = unverified`. S3 la acepta aunque `MUU_OAUTH_UNVERIFIED_SIGNIN` sea `refuse` | §5.10 |
+| Ojo para mostrar la contraseña (láminas 1b y 11) | No está: necesita JavaScript | §5.5 |
+| "Mostrar que el cliente no está verificado" y los alcances (perfil §9, SHOULD) | El texto aprobado no lo hace. Desviación declarada | §5.5 |
+| `oauth_codes` | Alcanzó como estaba | §5.10 |
+
+**Citas comprobadas al construir** (texto vivo, 2026-12-23): el perfil -08 completo salvo §6.2 a §7.4 y §10.2 en adelante; RFC 6749 §3.1 y §4.1, 7591 §2 y §3.2, 7636 §4, 8252 §7.1 y §7.3, 8414 §3, 8707 §2, 9207 §2, 9449 §5.2, §7.1 y §10, 9700 §4.11.2, §4.12 y §4.16, 9728 §3 y §5.1, 3986 §3.1; CSP3 §2.3.1; Fetch, encabezado `Origin`. **V-2 en parte:** Chromium (build 1234 de Playwright) acepta un esquema privado en `form-action` y sigue el `303` hasta pedir la app. Faltan Safari, `ASWebAuthenticationSession`, Auth Tab y Samsung Internet.

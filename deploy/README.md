@@ -1361,7 +1361,9 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_delegated_exchanges_total{result}` | Delegated sign-ins: `ok`, `invalid` (the token was refused; deliberately not split by cause), `account` (the account could not be signed in). A rising `invalid` is a broken key rotation at the issuer or someone probing |
 | `muu_delegated_sessions_active` | Live delegated sessions, read from the store at scrape time. A failed read emits **no series** rather than zero |
 | `muu_auth_wrong_host_total{reason}` | Correct credentials presented on a host that does not serve the mailbox's domain (section 4.1, *Binding mail domains to a host*): `other_host` (the domain is bound elsewhere), `unbound` (a bound host reached by a domain nobody claims), `conflict` (two hosts claim the domain, so everyone of it is refused — an operator error worth alerting on). A burst after binding a domain is users still on the old address |
-| `muu_signin_classification_total{where,result}` | What was typed at new sign-ins: `mailbox_password`, `app_password` (with the three protocols), `app_password_scope` (refused), `remembered` (an app password known from before that is no longer listed, or that Mailcow could not confirm), `unverifiable`. A rising `unverifiable` means Mailcow's API is not answering and app passwords are not being told apart |
+| `muu_signin_classification_total{where,result}` | What was typed at new sign-ins: `mailbox_password`, `app_password` (with the three protocols), `app_password_scope` (refused), `remembered` (an app password known from before that is no longer listed, or that Mailcow could not confirm), `unverifiable`. A rising `unverifiable` means Mailcow's API is not answering and app passwords are not being told apart. `where` is `basic` (the webmail) or `authorize` (the page for apps), which also counts `rate_limited` |
+| `muu_oauth_authorize_total{result}` | The sign-in page for apps: `ok`, `invalid_credentials`, `rate_limited`, `account` (not served, another host, too many devices), `app_password` (not enough), `unverifiable`, `client_invalid` (a bad request or an expired page), `backend` |
+| `muu_oauth_authorize_floor_exceeded_total` | Failed sign-ins of that page that took longer than `MUU_OAUTH_FAILURE_FLOOR`. Their duration could tell whether a mailbox exists; if it keeps growing, raise the floor |
 | `muu_build_info{version,commit,go}` | Always 1; identifies the running build |
 
 `/healthz` is a **liveness** probe: it reports that the process and its HTTP
@@ -1369,6 +1371,36 @@ stack are up, and deliberately does not check the database — a health check
 that failed on a PostgreSQL blip would make Docker restart a healthy daemon
 into a crash loop. Store problems show as rising `muu_sync_lag_seconds` and in
 the log.
+
+---
+
+### 4.8 Sign-in for native apps (in development)
+
+**Leave it off: no app can finish a sign-in with this version.** What exists is
+the first half: the documents an app finds this server by, its registration, and
+the page where a person types their password. The half that gives the app its
+session is not built yet.
+
+`MUU_OAUTH=1` turns it on; off, every route of it answers the generic 404. The
+other variables are in [`env.example`](env.example); a value out of range stops
+muud and names its variable. Apps can sign in at the hosts that declare mail
+domains in their branding (section 4.1), at the host of `MUU_JMAP_EXTERNAL_URL`,
+and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
+443. The log line `oauth:` at start lists them.
+
+- **It needs the Mailcow API key** (section 4.3), to tell an app password from
+  the mailbox password. Without one nobody can sign in, unless
+  `MUU_OAUTH_UNVERIFIED_SIGNIN=limited` allows sessions that last seven days and
+  cannot manage other devices.
+- **For seven days after a mailbox password changes, or the mailbox is created,
+  sign-ins get one of those limited sessions**: Dovecot may still be accepting
+  the previous password. If it changed because it leaked, empty Dovecot's cache
+  too (section 4.4).
+- **Apps must support DPoP.** The IETF profile this follows
+  (draft-ietf-mailmaint-oauth-public) does not let a server require it; Muu does.
+- With it on, a guess at a mailbox Muu does not serve spends the global budget of
+  failed logins, in the webmail too (section 6.3). Set `MUU_TRUSTED_PROXIES`, as
+  the compose file does, so that one address cannot spend all of it.
 
 ---
 
@@ -1622,7 +1654,8 @@ image verification. What matters for the operator:
 
 The edge serves the PWA and proxies exactly these paths to muud's JMAP
 listener (`:8620`): `/jmap*`, `/.well-known/jmap*`, `/session*`, `/raw/*`,
-`/upload/*`, `/eventsource*`, `/branding*`, `/admin/*`, `/auth/delegated/*`.
+`/upload/*`, `/eventsource*`, `/branding*`, `/admin/*`, `/auth/delegated/*`,
+`/oauth/*`, `/.well-known/oauth-*`.
 Nothing else reaches muud.
 
 **`/metrics` and `/healthz` (`muud:8080`) are not exposed, and the mechanism is
@@ -1642,7 +1675,9 @@ not the image's), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
 `Permissions-Policy`. The PWA shell gets a strict Content-Security-Policy
 (`script-src 'self'` plus the hash of one inline theme script, no
 `'unsafe-inline'` script); muud's own `default-src 'none'; sandbox` policy on
-attachments, the image proxy and branding assets is never overwritten. Check
+attachments, the image proxy and branding assets is never overwritten, nor are
+the policy and the `Referrer-Policy: strict-origin` of the sign-in page for
+apps. Check
 after a deployment:
 
 ```bash
@@ -1662,7 +1697,8 @@ matters:
   by nature: a distributed attacker can spend it and push uncached logins into
   `429` for a while; signed-in sessions keep working.
 - **Guesses at mailboxes Muu does not serve never reach Dovecot**: they get
-  the same `401` as a wrong password and spend nothing from the global budget.
+  the same `401` as a wrong password and spend nothing from the global budget
+  (with the sign-in for apps on, they spend what a wrong password does).
   The cost: a user whose mailbox was never provisioned sees "wrong password",
   not "ask your administrator".
 - Successful logins are cached, so a signed-in user's traffic never repeats an

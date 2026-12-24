@@ -179,6 +179,22 @@ it. Your Mailcow is never modified.
   `MUU_TRUSTED_PROXIES` set, a client address may cause 5 of the 20 failed
   logins Muu allows itself every ten minutes, and then waits alone.
 
+#### Sign-in for native apps (in development)
+
+- **Off by default, and not usable yet.** `MUU_OAUTH=1` serves the documents an
+  app finds this server by, its registration, and a page of the host's brand
+  where a person signs in with their mailbox password. The exchange that gives
+  the app a session comes later. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+  `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
+  `MUU_OAUTH_FAILURE_FLOOR`, `MUU_OAUTH_ALLOW_HTTP` (development only),
+  `muu_oauth_authorize_total{result}`,
+  `muu_oauth_authorize_floor_exceeded_total`.
+- **An edge of your own needs three changes**, best made before the feature is
+  turned on: send `/oauth/*` and `/.well-known/oauth-*` to muud, set
+  `Referrer-Policy` only when the response has none (`?Referrer-Policy`), and
+  keep `login_hint`, `device_name`, the `Location` response header and the `DPoP`
+  request header out of the access log. `deploy/Caddyfile` has them.
+
 #### Accounts API and delegated sign-in (experimental)
 
 - **Experimental, off by default.** An accounts API that lets an external
