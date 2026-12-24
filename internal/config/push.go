@@ -22,6 +22,11 @@ type PushConfig struct {
 	// AlertTTL is how long a push service may hold a notification for a phone
 	// that is off (MUU_PUSH_ALERT_TTL).
 	AlertTTL time.Duration
+	// SilentTTL is the same for a counter (MUU_PUSH_SILENT_TTL).
+	SilentTTL time.Duration
+	// SilentInterval is how long a change waits before its counter is sent
+	// (MUU_PUSH_SILENT_MIN_INTERVAL).
+	SilentInterval time.Duration
 	// CatchUpMaxAge is the age past which a mail is not notified, after an
 	// outage or an import (MUU_PUSH_CATCHUP_MAX_AGE).
 	CatchUpMaxAge time.Duration
@@ -66,6 +71,8 @@ func loadPush() (PushConfig, error) {
 	}{
 		// FCM holds a message for four weeks at most.
 		{"MUU_PUSH_ALERT_TTL", &p.AlertTTL, 48 * time.Hour, time.Minute, 28 * 24 * time.Hour},
+		{"MUU_PUSH_SILENT_TTL", &p.SilentTTL, 24 * time.Hour, time.Minute, 28 * 24 * time.Hour},
+		{"MUU_PUSH_SILENT_MIN_INTERVAL", &p.SilentInterval, 5 * time.Minute, time.Minute, 24 * time.Hour},
 		{"MUU_PUSH_CATCHUP_MAX_AGE", &p.CatchUpMaxAge, 24 * time.Hour, time.Minute, 7 * 24 * time.Hour},
 		{"MUU_PUSH_FRESH_WINDOW", &p.FreshWindow, 10 * time.Minute, time.Minute, 24 * time.Hour},
 		{"MUU_PUSH_SEND_TIMEOUT", &p.SendTimeout, 10 * time.Second, time.Second, time.Minute},
@@ -106,6 +113,6 @@ func (p PushConfig) String() string {
 	if !p.Enabled {
 		return ""
 	}
-	return fmt.Sprintf(" push_enabled=true push_allow=%s push_content=%s push_alert_ttl=%s push_catchup_max_age=%s push_fresh_window=%s push_bulk_threshold=%d push_send_timeout=%s push_dead_after=%s push_workers=%d",
-		p.Allow, p.Content, p.AlertTTL, p.CatchUpMaxAge, p.FreshWindow, p.BulkThreshold, p.SendTimeout, p.DeadAfter, p.Workers)
+	return fmt.Sprintf(" push_enabled=true push_allow=%s push_content=%s push_alert_ttl=%s push_silent_ttl=%s push_silent_min_interval=%s push_catchup_max_age=%s push_fresh_window=%s push_bulk_threshold=%d push_send_timeout=%s push_dead_after=%s push_workers=%d",
+		p.Allow, p.Content, p.AlertTTL, p.SilentTTL, p.SilentInterval, p.CatchUpMaxAge, p.FreshWindow, p.BulkThreshold, p.SendTimeout, p.DeadAfter, p.Workers)
 }

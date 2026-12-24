@@ -54,9 +54,19 @@ type PushSubscription struct {
 	// good.
 	RejectedStreak int
 	NotFoundAt     *time.Time
+	// LastCount is the picture of each account the phone was last sent.
+	LastCount map[int64]PushCount
 	// LeaseUntil identifies one claim (ClaimPush).
 	LeaseUntil *time.Time
 	CreatedAt  time.Time
+}
+
+// PushCount is a counter and the notifications that were still true with it.
+type PushCount struct {
+	Count     int64     `json:"count"`
+	Updated   time.Time `json:"updated"`
+	Live      []int64   `json:"live,omitempty"`
+	Truncated bool      `json:"truncated,omitempty"`
 }
 
 // PushFailureGap is how far apart two failures may be and still be one trouble.
@@ -91,13 +101,15 @@ func (p *PushSubscription) Accounts() []int64 {
 
 const pushSubscriptionColumns = `s.id, s.session_id, s.device_client_id, s.address, s.service, s.secret_sealed,
 	s.vapid_key_id, s.state, s.verification_hash, s.expires_at, s.email_push, s.email_count, s.notices,
-	s.failure_streak, s.failing_since, s.last_failure_at, s.rejected_streak, s.not_found_at, s.lease_until, s.created_at`
+	s.failure_streak, s.failing_since, s.last_failure_at, s.rejected_streak, s.not_found_at,
+	COALESCE(s.last_count, '{}'), s.lease_until, s.created_at`
 
 func scanPushSubscription(row scanner) (PushSubscription, error) {
 	var p PushSubscription
 	err := row.Scan(&p.ID, &p.SessionID, &p.DeviceClientID, &p.Address, &p.Service, &p.SecretSealed,
 		&p.VAPIDKeyID, &p.State, &p.VerificationHash, &p.ExpiresAt, &p.EmailPush, &p.EmailCount, &p.Notices,
-		&p.FailureStreak, &p.FailingSince, &p.LastFailureAt, &p.RejectedStreak, &p.NotFoundAt, &p.LeaseUntil, &p.CreatedAt)
+		&p.FailureStreak, &p.FailingSince, &p.LastFailureAt, &p.RejectedStreak, &p.NotFoundAt,
+		&p.LastCount, &p.LeaseUntil, &p.CreatedAt)
 	return p, err
 }
 

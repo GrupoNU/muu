@@ -315,8 +315,8 @@ func TestPushQueue(t *testing.T) {
 	ctx := t.Context()
 	const lease = 15 * time.Second
 	sub := f.active(f.session())
-	accounts, err := f.s.PushAccounts(ctx)
-	if err != nil || !slices.Equal(accounts, []int64{f.account.ID}) {
+	accounts, err := f.s.PushInterests(ctx)
+	if err != nil || len(accounts) != 1 || accounts[f.account.ID] != (store.PushInterest{Mail: true}) {
 		t.Fatalf("accounts with push = %v, %v", accounts, err)
 	}
 
@@ -388,7 +388,7 @@ func TestPushQueue(t *testing.T) {
 	if seq, err = f.s.ReservePush(ctx, &claim, ids, 0, later, lease); err != nil || seq != 1 {
 		t.Fatalf("after a refusal the number is %d, %v; want 1 again", seq, err)
 	}
-	if err := f.s.AcceptPush(ctx, sub.ID, ids, later); err != nil {
+	if err := f.s.AcceptPush(ctx, sub.ID, ids, nil, later); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.ReleasePush(ctx, &claim, time.Time{}); err != nil {
@@ -417,7 +417,7 @@ func TestPushQueue(t *testing.T) {
 		if _, err := f.s.ReservePush(ctx, &claim, []int64{queued[0].ID}, 0, at, lease); err != nil {
 			t.Fatal(err)
 		}
-		if err := errors.Join(f.s.AcceptPush(ctx, sub.ID, []int64{queued[0].ID}, at), f.s.ReleasePush(ctx, &claim, time.Time{})); err != nil {
+		if err := errors.Join(f.s.AcceptPush(ctx, sub.ID, []int64{queued[0].ID}, nil, at), f.s.ReleasePush(ctx, &claim, time.Time{})); err != nil {
 			t.Fatal(err)
 		}
 		sent++
@@ -433,7 +433,7 @@ func TestPushQueue(t *testing.T) {
 	if err := f.s.DetachPushAccount(ctx, sub.ID, f.account.ID); err != nil {
 		t.Fatal(err)
 	}
-	if accounts, _ := f.s.PushAccounts(ctx); len(accounts) != 0 || f.count(`SELECT count(*) FROM push_pending`) != 0 {
+	if accounts, _ := f.s.PushInterests(ctx); len(accounts) != 0 || f.count(`SELECT count(*) FROM push_pending`) != 0 {
 		t.Error("a detached account is still followed")
 	}
 }
@@ -528,7 +528,7 @@ func TestAcceptPushDoesNotDeadlockWithADeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	accepted := make(chan error, 1)
-	go func() { accepted <- f.s.AcceptPush(context.Background(), sub.ID, []int64{queued[0].ID}, f.now) }()
+	go func() { accepted <- f.s.AcceptPush(context.Background(), sub.ID, []int64{queued[0].ID}, nil, f.now) }()
 	for f.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0 {
 		time.Sleep(time.Millisecond)
 	}
@@ -576,7 +576,7 @@ func TestDeletingAnAccountWhilePushWorks(t *testing.T) {
 			"delete":   func() error { return f.s.DeleteAccount(ctx, f.account.ID, f.now) },
 			"evaluate": func() error { _, err := f.s.EvaluatePushCandidates(ctx, 100, f.now, always); return err },
 			"drop":     func() error { return f.s.DropQueuedPushes(ctx, ids[:10]) },
-			"accept":   func() error { return f.s.AcceptPush(ctx, sub.ID, ids[10:20], f.now) },
+			"accept":   func() error { return f.s.AcceptPush(ctx, sub.ID, ids[10:20], nil, f.now) },
 			"detach":   func() error { return f.s.DetachPushAccount(ctx, sub.ID, f.account.ID) },
 			"reject":   func() error { return f.s.RejectPush(ctx, &claim, ids[5:35], 1, f.now, f.now) },
 		}

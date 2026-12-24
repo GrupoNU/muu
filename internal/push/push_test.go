@@ -169,7 +169,7 @@ func TestNotificationsAlwaysFit(t *testing.T) {
 		"empty":    "",
 		"plain":    "Presupuesto revisado",
 	}
-	const account, state = int64(1) << 60, "1798034531000000000-9999999999"
+	box := &mailbox{accountID: 1 << 60, state: "1798034531000000000-9999999999", count: &store.PushCount{Count: anyNumber}}
 	for name, text := range nasty {
 		keywords := make([]string, 26)
 		for i := range keywords {
@@ -181,12 +181,12 @@ func TestNotificationsAlwaysFit(t *testing.T) {
 		}
 		row := store.QueuedPush{ID: 1, Message: store.PushMessage{ID: 1 << 60, ThreadID: 1 << 60, MailboxID: 1 << 60,
 			Subject: text, Addresses: from, Keywords: keywords, ReceivedAt: time.Now()}}
-		got := pack([]store.QueuedPush{row, row, row}, account, state, 2, func(m store.PushMessage, room int) json.RawMessage {
+		got := pack([]store.QueuedPush{row, row, row}, box, 2, func(m store.PushMessage, room int) json.RawMessage {
 			return renderEmail(m, emailProperties, ContentSummary, room)
 		})
 		rows := 0
 		for _, n := range got {
-			body := n.body(account, state, anyNumber)
+			body := n.body(box, anyNumber)
 			if len(body) > webpush.MaxPlaintext {
 				t.Errorf("%s: %d bytes, at most %d", name, len(body), webpush.MaxPlaintext)
 			}

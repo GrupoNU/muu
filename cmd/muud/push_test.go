@@ -18,6 +18,7 @@ import (
 	"github.com/GrupoNU/muu/internal/push"
 	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
+	syncengine "github.com/GrupoNU/muu/internal/sync"
 )
 
 func pushConfig(t *testing.T, dsn string) config.Config {
@@ -31,7 +32,7 @@ func pushConfig(t *testing.T, dsn string) config.Config {
 	return config.Config{DatabaseURL: dsn,
 		Sync: config.SyncConfig{Enabled: true, WatcherEnabled: true, BlobRoot: t.TempDir()},
 		Push: config.PushConfig{Enabled: true, Allow: "test=relay.example.test;private", Content: config.PushContentSummary,
-			AlertTTL: time.Hour, CatchUpMaxAge: time.Hour, FreshWindow: time.Minute, BulkThreshold: 20, SendTimeout: time.Second, DeadAfter: time.Hour, Workers: 1}}
+			AlertTTL: time.Hour, SilentTTL: time.Hour, SilentInterval: time.Minute, CatchUpMaxAge: time.Hour, FreshWindow: time.Minute, BulkThreshold: 20, SendTimeout: time.Second, DeadAfter: time.Hour, Workers: 1}}
 }
 
 func exposition(t *testing.T, m *metrics.Metrics) string {
@@ -56,7 +57,7 @@ func TestPushOffIsNothing(t *testing.T) {
 	if _, nop := comp.hook().(session.NopRevocationHook); !nop || comp.arrivals() != nil || comp.advertiser() != nil {
 		t.Error("push off is not the null implementation")
 	}
-	comp.start()
+	comp.start(nil)
 	comp.register(nil, jmap.Limits{})
 	comp.shutdown(t.Context())
 	if log.Len() > 0 || exposition(t, m) != before {
@@ -104,7 +105,16 @@ func TestPushStarts(t *testing.T) {
 	if err != nil || comp == nil {
 		t.Fatalf("startPush = %v, %v; log: %s", comp, err, log.String())
 	}
-	comp.start()
+	broker := syncengine.NewBroker()
+	comp.start(broker)
+	// P-17: the browser keeps its four streams.
+	for range 4 {
+		_, cancel := broker.StateEvents(-1)
+		defer cancel()
+	}
+	if n := broker.Subscribers(-1); n != 4 {
+		t.Errorf("with push on, four tabs count as %d", n)
+	}
 	if comp.advertiser().ApplicationServerKey() == "" || comp.arrivals().Wanted(-1) {
 		t.Error("the service is not ready")
 	}

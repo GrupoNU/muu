@@ -80,15 +80,17 @@ func buildPush(ctx context.Context, cfg config.Config, allow push.Allowlist, key
 		st.Close()
 		return nil, err
 	}
-	// Only for the state strings, which must be the ones Email/get answers with.
+	// Only for the state strings and the counters, which must be the ones
+	// Email/get and Mailbox/get answer with.
 	states, err := mail.NewAdapter(st, blobs)
 	if err != nil {
 		st.Close()
 		return nil, err
 	}
 	opts := push.Options{
-		Store: st, Keyring: keyring, Sessions: store.SessionDirectory{Store: st}, EmailState: states.EmailState,
-		Allow: allow, Content: cfg.Push.Content, AlertTTL: cfg.Push.AlertTTL, CatchUpMaxAge: cfg.Push.CatchUpMaxAge,
+		Store: st, Keyring: keyring, Sessions: store.SessionDirectory{Store: st}, Mail: states,
+		Allow: allow, Content: cfg.Push.Content, AlertTTL: cfg.Push.AlertTTL,
+		SilentTTL: cfg.Push.SilentTTL, SilentInterval: cfg.Push.SilentInterval, CatchUpMaxAge: cfg.Push.CatchUpMaxAge,
 		FreshWindow: cfg.Push.FreshWindow, BulkThreshold: cfg.Push.BulkThreshold,
 		SendTimeout: cfg.Push.SendTimeout, DeadAfter: cfg.Push.DeadAfter, Workers: cfg.Push.Workers, MaxPerAccount: 2 * deviceSessionsPerAccount,
 		Logger: logger,
@@ -134,8 +136,9 @@ func (c *pushComponents) register(r *jmap.Registry, limits jmap.Limits) {
 	}
 }
 
-func (c *pushComponents) start() {
+func (c *pushComponents) start(broker *syncengine.Broker) {
 	if c != nil {
+		broker.Observe(c.svc.Changed)
 		c.svc.Start()
 	}
 }

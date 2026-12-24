@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -58,17 +59,34 @@ func (s *Store) ReadyPushCandidates(ctx context.Context, messageIDs []int64) err
 	return nil
 }
 
-// PushAccounts lists the accounts somebody wants to hear about.
-func (s *Store) PushAccounts(ctx context.Context) ([]int64, error) {
+// PushInterest is what somebody wants to hear about an account.
+type PushInterest struct {
+	Mail    bool
+	Count   bool
+	Notices bool
+}
+
+// PushInterests lists the accounts somebody wants to hear about, and what.
+func (s *Store) PushInterests(ctx context.Context) (map[int64]PushInterest, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT a.account_id
+		SELECT a.account_id, bool_or(s.email_push ? a.account_id::text), bool_or(s.email_count ? a.account_id::text),
+		       bool_or(s.notices ? a.account_id::text)
 		  FROM push_subscription_accounts a JOIN push_subscriptions s ON s.id = a.subscription_id
-		 WHERE s.state IN ('active', 'suspended') AND s.email_push ? a.account_id::text`)
+		 WHERE s.state IN ('active', 'suspended') GROUP BY a.account_id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing accounts with push: %w", err)
 	}
-	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
+	defer rows.Close()
+	out := make(map[int64]PushInterest)
+	for rows.Next() {
+		var id int64
+		var i PushInterest
+		if err := rows.Scan(&id, &i.Mail, &i.Count, &i.Notices); err != nil {
+			return nil, fmt.Errorf("listing accounts with push: %w", err)
+		}
+		out[id] = i
+	}
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing accounts with push: %w", err)
 	}
 	return out, nil
@@ -279,6 +297,75 @@ func (s *Store) ClaimPush(ctx context.Context, now time.Time, lease time.Duratio
 	return p, nil
 }
 
+// TouchPushCounts notes that the counters of these accounts may have changed.
+// The time of the first change is kept: it is what the wait runs from.
+func (s *Store) TouchPushCounts(ctx context.Context, accountIDs []int64, now time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE push_subscriptions p SET count_dirty_at = $2
+		 WHERE state = 'active' AND count_dirty_at IS NULL AND EXISTS (
+		       SELECT 1 FROM push_subscription_accounts a
+		        WHERE a.subscription_id = p.id AND a.account_id = ANY($1) AND p.email_count ? a.account_id::text)`,
+		accountIDs, now); err != nil {
+		return fmt.Errorf("noting changed counters: %w", err)
+	}
+	return nil
+}
+
+// ClaimPushCount leases a subscription whose counters changed at least wait ago,
+// as ClaimPush. The note is taken with it, so that a change made from now on
+// leaves another.
+func (s *Store) ClaimPushCount(ctx context.Context, now time.Time, wait, lease time.Duration) (PushSubscription, error) {
+	p, err := scanPushSubscription(s.pool.QueryRow(ctx, `
+		UPDATE push_subscriptions s SET lease_until = $2, count_dirty_at = NULL
+		 WHERE s.id = (
+		       SELECT id FROM push_subscriptions
+		        WHERE state = 'active' AND count_dirty_at <= $3
+		          AND (expires_at IS NULL OR expires_at > $1)
+		          AND (lease_until IS NULL OR lease_until <= $1)
+		          AND (next_silent_at IS NULL OR next_silent_at <= $1)
+		        ORDER BY count_dirty_at, id
+		        LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING `+pushSubscriptionColumns, now, now.Add(lease), now.Add(-wait)))
+	if err != nil {
+		return PushSubscription{}, notFound(err, "push subscription to count for")
+	}
+	return p, nil
+}
+
+// AlertedPushMessages lists what a subscription was told of an account's mail,
+// as it is now, the latest first.
+func (s *Store) AlertedPushMessages(ctx context.Context, subscriptionID, accountID int64, limit int) ([]PushMessage, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+pushMessageColumns+` FROM push_alerted q `+pushMessageJoins+`
+		 WHERE q.subscription_id = $1 AND q.account_id = $2
+		 ORDER BY q.alerted_at DESC, q.message_id DESC LIMIT $3`, subscriptionID, accountID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing told messages: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (m PushMessage, err error) {
+		err = row.Scan(m.targets()...)
+		return m, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing told messages: %w", err)
+	}
+	return out, nil
+}
+
+// setLastCount records the picture $3 of the account $2.
+const setLastCount = `last_count = jsonb_set(COALESCE(last_count, '{}'), ARRAY[$2::text], $3)`
+
+// AcceptPushCount records that the service took a counter.
+func (s *Store) AcceptPushCount(ctx context.Context, subscriptionID, accountID int64, c PushCount, now time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE push_subscriptions SET `+setLastCount+`, last_silent_at = $4, last_success_at = $4,
+		       failure_streak = 0, failing_since = NULL, last_failure_at = NULL, not_found_at = NULL, next_silent_at = NULL
+		 WHERE id = $1`, subscriptionID, strconv.FormatInt(accountID, 10), c, now); err != nil {
+		return fmt.Errorf("recording an accepted counter: %w", err)
+	}
+	return nil
+}
+
 // ReleasePush ends a claim. notBefore, unless zero, is when to look again.
 func (s *Store) ReleasePush(ctx context.Context, p *PushSubscription, notBefore time.Time) error {
 	var until *time.Time
@@ -378,8 +465,9 @@ func (s *Store) ReservePush(ctx context.Context, p *PushSubscription, ids []int6
 }
 
 // AcceptPush records that the service took a notification: its rows leave the
-// queue and are remembered as told.
-func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int64, now time.Time) error {
+// queue and are remembered as told. counts is the picture it left the phone with,
+// by account, or nil.
+func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int64, counts map[int64]PushCount, now time.Time) error {
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
 		if err := lockAccountsOf(ctx, tx, ids); err != nil {
 			return err
@@ -396,6 +484,12 @@ func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int6
 		}
 		if err != nil {
 			return err
+		}
+		for accountID, c := range counts {
+			if _, err := tx.Exec(ctx, `UPDATE push_subscriptions SET `+setLastCount+` WHERE id = $1`,
+				subscriptionID, strconv.FormatInt(accountID, 10), c); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(ctx, `
 			WITH told AS (DELETE FROM push_pending WHERE id = ANY($2) RETURNING *)
@@ -423,6 +517,8 @@ type PushFailure struct {
 	// Rejected means the service refuses the notifications of a subscription
 	// that is already suspended for that.
 	Rejected bool
+	// Recount means it was a counter, which is still owed.
+	Recount bool
 	// VisibleUntil and SilentUntil hold each class back; zero leaves its clock
 	// alone.
 	VisibleUntil, SilentUntil time.Time
@@ -447,7 +543,8 @@ func orNull(t time.Time) *time.Time {
 }
 
 // freeNumber gives the number $2 back if it was the last one of subscription $1.
-const freeNumber = `UPDATE push_subscriptions SET seq = seq - 1 WHERE id = $1 AND seq = $2`
+// A counter has none, which is 0.
+const freeNumber = `UPDATE push_subscriptions SET seq = seq - 1 WHERE id = $1 AND seq = $2 AND seq > 0`
 
 // FailPush keeps the notification numbered seq queued and holds the
 // subscription back. It ends the claim.
@@ -463,9 +560,10 @@ func (s *Store) FailPush(ctx context.Context, p *PushSubscription, seq int64, f 
 			   SET lease_until = NULL, next_visible_at = COALESCE($3, next_visible_at), next_silent_at = COALESCE($4, next_silent_at),
 			       `+oneMoreFailure("$5", "$6")+`,
 			       not_found_at = CASE WHEN $7 THEN $5 ELSE not_found_at END,
-			       rejected_streak = rejected_streak + CASE WHEN $8 THEN 1 ELSE 0 END
+			       rejected_streak = rejected_streak + CASE WHEN $8 THEN 1 ELSE 0 END,
+			       count_dirty_at = CASE WHEN $9 THEN COALESCE(LEAST(count_dirty_at, created_at), created_at) ELSE count_dirty_at END
 			 WHERE id = $1 AND lease_until = $2`,
-			p.ID, p.LeaseUntil, orNull(f.VisibleUntil), orNull(f.SilentUntil), now, f.Blameless, f.NotFound, f.Rejected); err != nil {
+			p.ID, p.LeaseUntil, orNull(f.VisibleUntil), orNull(f.SilentUntil), now, f.Blameless, f.NotFound, f.Rejected, f.Recount); err != nil {
 			return err
 		}
 		if !f.FreeNumber {

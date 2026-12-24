@@ -245,8 +245,8 @@ func (r *rig) service(change ...func(*Options)) *Service {
 	}
 	r.directory = store.SessionDirectory{Store: r.st, Now: r.clock.now}
 	opts := Options{
-		Store: r.st, Keyring: r.keyring, Sessions: r.directory, EmailState: adapter.EmailState,
-		Allow: allow, Content: ContentSummary, AlertTTL: 48 * time.Hour, CatchUpMaxAge: 24 * time.Hour, FreshWindow: 10 * time.Minute, BulkThreshold: 20,
+		Store: r.st, Keyring: r.keyring, Sessions: r.directory, Mail: adapter,
+		Allow: allow, Content: ContentSummary, AlertTTL: 48 * time.Hour, SilentTTL: 24 * time.Hour, SilentInterval: 5 * time.Minute, CatchUpMaxAge: 24 * time.Hour, FreshWindow: 10 * time.Minute, BulkThreshold: 20,
 		SendTimeout: 5 * time.Second, DeadAfter: 720 * time.Hour, Workers: 4, MaxPerAccount: 40,
 		Logger:         slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		CandidateError: func() { r.errors++ },

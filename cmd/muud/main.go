@@ -183,7 +183,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		return fmt.Errorf("starting operational server: %w", err)
 	}
 
-	pushComp.start()
+	pushComp.start(broker)
 
 	logger.Info("muud is running",
 		"http_addr", cfg.HTTPAddr,

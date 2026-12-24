@@ -35,8 +35,8 @@ type emailPush struct {
 	Type      string `json:"@type"`
 	AccountID string `json:"accountId"`
 	State     string `json:"state"`
-	// EmailCount is null until counters are sent (slice 8).
-	EmailCount any               `json:"emailCount"`
+	// EmailCount is null for a phone that did not ask for it.
+	EmailCount *emailCount       `json:"emailCount"`
 	Emails     []json.RawMessage `json:"emails"`
 	Seq        int64             `json:"muu:seq"`
 	Omitted    int64             `json:"muu:omitted"`
@@ -64,13 +64,29 @@ type notification struct {
 	repeat int64
 	// attempts is how many times it has been refused.
 	attempts int
+	// counts is the picture it leaves the phone with, once accepted.
+	counts map[int64]store.PushCount
 }
 
-func (n notification) body(accountID int64, state string, seq int64) []byte {
-	return marshal(emailPush{
-		Type: "EmailPush", AccountID: jmap.EncodeAccountID(accountID), State: state,
-		Emails: n.emails, Seq: seq, Omitted: int64(len(n.rows) - len(n.emails)),
-	})
+func (n notification) body(box *mailbox, seq int64) []byte {
+	return marshal(box.push(n.emails, seq, int64(len(n.rows)-len(n.emails))))
+}
+
+func (b *mailbox) push(emails []json.RawMessage, seq, omitted int64) emailPush {
+	out := emailPush{Type: "EmailPush", AccountID: jmap.EncodeAccountID(b.accountID), State: b.state,
+		Emails: emails, Seq: seq, Omitted: omitted}
+	if b.count != nil {
+		out.EmailCount = numberOf(b.accountID, *b.count)
+	}
+	return out
+}
+
+func (n notification) messages() []int64 {
+	out := make([]int64, 0, len(n.rows))
+	for _, r := range n.rows {
+		out = append(out, r.Message.ID)
+	}
+	return out
 }
 
 func (n notification) ids() []int64 {
@@ -84,9 +100,8 @@ func (n notification) ids() []int64 {
 // pack divides rows, newest first, into at most limit notifications. Each holds
 // as many emails as fit whole; what is left over is counted in the last one
 // (§6.4).
-func pack(rows []store.QueuedPush, accountID int64, state string, limit int, render func(store.PushMessage, int) json.RawMessage) []notification {
-	envelope := len(marshal(emailPush{Type: "EmailPush", AccountID: jmap.EncodeAccountID(accountID), State: state,
-		Emails: []json.RawMessage{}, Seq: anyNumber, Omitted: anyNumber}))
+func pack(rows []store.QueuedPush, box *mailbox, limit int, render func(store.PushMessage, int) json.RawMessage) []notification {
+	envelope := len(marshal(box.push([]json.RawMessage{}, anyNumber, anyNumber)))
 	room := webpush.MaxPlaintext - envelope
 	var out []notification
 	for len(rows) > 0 {

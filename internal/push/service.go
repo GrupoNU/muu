@@ -20,6 +20,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/crypto"
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/jmap/mail"
 	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 	syncengine "github.com/GrupoNU/muu/internal/sync"
@@ -60,8 +61,12 @@ type Options struct {
 	Keyring *crypto.Keyring
 	// Sessions says who is still signed in. It is asked before every request.
 	Sessions session.Directory
-	// EmailState is the Email state string of an account (RFC 8620 §5.1).
-	EmailState func(ctx context.Context, accountID int64) (string, error)
+	// Mail reads the state string and the counters, the same Email/get and
+	// Mailbox/get answer with. *mail.Adapter satisfies it.
+	Mail interface {
+		EmailState(ctx context.Context, accountID int64) (string, error)
+		MailboxesByID(ctx context.Context, accountID int64, ids []int64) ([]mail.MailboxRow, error)
+	}
 
 	Allow Allowlist
 	// Content is ContentSummary or ContentNone.
@@ -69,6 +74,11 @@ type Options struct {
 	// AlertTTL is how long a push service may hold a notification for a phone
 	// that is off.
 	AlertTTL time.Duration
+	// SilentTTL is the same for a counter.
+	SilentTTL time.Duration
+	// SilentInterval is how long a change waits before its counter is sent, and
+	// so the least time between two.
+	SilentInterval time.Duration
 	// CatchUpMaxAge is the age past which a mail is not worth telling about.
 	CatchUpMaxAge time.Duration
 	// FreshWindow is the age past which mails are joined in one notification.
@@ -113,10 +123,12 @@ type Service struct {
 	destroyed *window
 
 	mu sync.RWMutex
-	// wanted are the accounts somebody wants to hear about.
-	wanted map[int64]bool
-	active *vapidKey
-	keys   map[int64]*vapidKey
+	// interests are the accounts somebody wants to hear about, and changed those
+	// whose counters may have moved.
+	interests map[int64]store.PushInterest
+	changed   map[int64]bool
+	active    *vapidKey
+	keys      map[int64]*vapidKey
 	// arrived are the messages the sync engine has finished with.
 	arrived []int64
 
@@ -142,13 +154,13 @@ type vapidKey struct {
 // if there is none and learns which accounts are followed. Nothing is sent until
 // Start.
 func New(ctx context.Context, opts Options) (*Service, error) {
-	if opts.Store == nil || opts.Keyring == nil || opts.Sessions == nil || opts.EmailState == nil || opts.Logger == nil {
-		return nil, errors.New("push: a store, a keyring, a session directory, a state source and a logger are required")
+	if opts.Store == nil || opts.Keyring == nil || opts.Sessions == nil || opts.Mail == nil || opts.Logger == nil {
+		return nil, errors.New("push: a store, a keyring, a session directory, a mail reader and a logger are required")
 	}
 	if opts.Content != ContentSummary && opts.Content != ContentNone {
 		return nil, fmt.Errorf("push: unknown content policy %q", opts.Content)
 	}
-	if opts.AlertTTL <= 0 || opts.CatchUpMaxAge <= 0 || opts.FreshWindow <= 0 || opts.BulkThreshold <= 0 || opts.DeadAfter <= 0 || opts.SendTimeout <= 0 || opts.Workers <= 0 || opts.MaxPerAccount <= 0 {
+	if opts.AlertTTL <= 0 || opts.SilentTTL <= 0 || opts.SilentInterval <= 0 || opts.CatchUpMaxAge <= 0 || opts.FreshWindow <= 0 || opts.BulkThreshold <= 0 || opts.DeadAfter <= 0 || opts.SendTimeout <= 0 || opts.Workers <= 0 || opts.MaxPerAccount <= 0 {
 		return nil, errors.New("push: every limit must be positive")
 	}
 	if opts.Now == nil {
@@ -171,11 +183,12 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		refusedVerifications: newWindow(10, time.Hour),
 		destroyed:            newWindow(1<<20, disownedMemory),
 
-		wanted: map[int64]bool{},
-		keys:   map[int64]*vapidKey{},
-		wake:   make(chan struct{}, 1),
-		slots:  make(chan struct{}, opts.Workers),
-		done:   make(chan struct{}),
+		interests: map[int64]store.PushInterest{},
+		changed:   map[int64]bool{},
+		keys:      map[int64]*vapidKey{},
+		wake:      make(chan struct{}, 1),
+		slots:     make(chan struct{}, opts.Workers),
+		done:      make(chan struct{}),
 	}
 	if err := s.ensureKey(ctx); err != nil {
 		return nil, err
@@ -281,16 +294,12 @@ func (s *Service) sweep(ctx context.Context) {
 // refresh reads again what another process may have changed: who is followed,
 // and the application server key (muuctl can rotate it).
 func (s *Service) refresh(ctx context.Context) error {
-	accounts, err := s.opts.Store.PushAccounts(ctx)
+	interests, err := s.opts.Store.PushInterests(ctx)
 	if err != nil {
 		return err
 	}
-	wanted := make(map[int64]bool, len(accounts))
-	for _, id := range accounts {
-		wanted[id] = true
-	}
 	s.mu.Lock()
-	s.wanted = wanted
+	s.interests = interests
 	s.mu.Unlock()
 	return s.loadActiveKey(ctx)
 }
@@ -486,7 +495,7 @@ func (s *Service) AccountCapability() map[string]any {
 func (s *Service) Wanted(accountID int64) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.wanted[accountID]
+	return s.interests[accountID].Mail
 }
 
 // Hold implements sync.ArrivalRecorder.
