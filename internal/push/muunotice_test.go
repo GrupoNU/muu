@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -366,5 +367,36 @@ func TestReturnedMailNobodyWasToldAbout(t *testing.T) {
 	pictures := r.changed()
 	if len(pictures) != 1 || fmt.Sprint(p.read(pictures[0])["muu:live"]) != wireIDs(back) {
 		t.Errorf("%d pictures, want one with the mail that returned", len(pictures))
+	}
+}
+
+// The session ends between the claim and the reading of the queue. What is in it
+// by then is the last notice, which has no account and is not this delivery's to
+// judge.
+func TestLastNoticeSurvivesAClaimInTheMiddle(t *testing.T) {
+	r := newRig(t)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"))
+	r.deliver(r.inbox, "One")
+	r.push.status(503)
+	r.round()
+	r.push.take()
+	r.push.answer(nil)
+	r.clock.advance(time.Minute)
+	claimed, err := r.st.ClaimPush(t.Context(), r.clock.now(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.revoke(session.ReasonUserRevoked, false)
+	r.svc.deliver(t.Context(), nil, claimed)
+	if got := r.push.take(); len(got) != 0 {
+		t.Errorf("%d requests by a claim that is over", len(got))
+	}
+	// Nobody else can take it for ordinary work, either.
+	if _, err := r.st.ClaimPush(t.Context(), r.clock.now().Add(time.Hour), time.Minute); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a closing subscription was claimed: %v", err)
+	}
+	if got := r.round(); len(got) != 1 || p.read(got[0])["kind"] != "session.revoked" {
+		t.Errorf("%d requests, want the last notice", len(got))
 	}
 }

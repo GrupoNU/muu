@@ -465,13 +465,15 @@ type QueuedPush struct {
 	NoticeData json.RawMessage
 }
 
-// QueuedPushes lists what a subscription can be told now, newest mail first.
+// QueuedPushes lists what a subscription can be told now, newest mail first. The
+// last notice of a session that has just ended is not in it: only ClaimFinalPush
+// takes that.
 func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit int, now time.Time) ([]QueuedPush, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT q.id, COALESCE(q.seq, 0), q.attempts, COALESCE(q.not_before, to_timestamp(0)), q.batch_size, q.created_at,
 		       COALESCE(q.notice_kind, ''), q.notice_data, `+pushMessageColumns+`
 		  FROM push_pending q `+pushMessageJoins+`
-		 WHERE q.subscription_id = $1 AND (q.not_before IS NULL OR q.not_before <= $3)
+		 WHERE q.subscription_id = $1 AND q.notice_kind IS DISTINCT FROM 'session.revoked' AND (q.not_before IS NULL OR q.not_before <= $3)
 		 ORDER BY q.seq NULLS LAST, q.internal_date DESC, q.id DESC LIMIT $2`, subscriptionID, limit, now)
 	if err != nil {
 		return nil, fmt.Errorf("listing queued notifications: %w", err)
