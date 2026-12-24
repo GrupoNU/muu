@@ -96,7 +96,7 @@ func TestExchangeGivesASession(t *testing.T) {
 	}
 	sess := fx.store.session(1)
 	if sess.Host != oaHost || sess.DPoPJKT != a.key.Thumbprint() || !bytes.Equal(sess.TokenHash, oauth.AccessTokenHash(tok.Access)) ||
-		!sess.AbsoluteExpiresAt.IsZero() || !sess.IdleExpiresAt.Equal(fx.clock.Now().Add(90*24*time.Hour)) || sess.TrustedAt != nil {
+		!sess.AbsoluteExpiresAt.IsZero() || !sess.IdleExpiresAt.Equal(fx.clock.Now().Add(24*time.Hour)) || sess.TrustedAt != nil {
 		t.Errorf("%+v", sess)
 	}
 	if want := []string{"code/ok"}; !slices.Equal(fx.counter.tokens, want) {
@@ -115,7 +115,7 @@ func TestExchangeGivesASession(t *testing.T) {
 		`{"using":["urn:ietf:params:jmap:core"],"methodCalls":[["Core/echo",{"hi":1},"c"]]}`); w.status != http.StatusOK || !strings.Contains(string(w.body), "Core/echo") {
 		t.Errorf("%d %s", w.status, w.body)
 	}
-	if fx.store.session(1).LastSeenAt == nil {
+	if s := fx.store.session(1); s.LastSeenAt == nil || !s.IdleExpiresAt.Equal(fx.clock.Now().Add(90*24*time.Hour)) {
 		t.Error("its use is not recorded")
 	}
 }
@@ -944,6 +944,10 @@ type fakeTokens struct {
 	rotation           store.Rotation
 	previous           []byte
 	previousExpires    time.Time
+	marker, ip         string
+	appPasswordID      int64
+	checkedAt          time.Time
+	signaled           []time.Time
 }
 
 // The sessions of fakeOAuthStore, numbered from 1.
@@ -1003,7 +1007,10 @@ func (f *fakeOAuthStore) ExchangeOAuthCode(ctx context.Context, g store.DeviceGr
 	if f.tokens == nil {
 		f.tokens = map[int64]*fakeTokens{}
 	}
-	f.tokens[s.ID] = &fakeTokens{clientHash: c.ClientHash, sealed: g.SealedKey}
+	f.tokens[s.ID] = &fakeTokens{
+		clientHash: c.ClientHash, sealed: g.SealedKey, marker: c.PasswordMarker, ip: g.IP,
+		appPasswordID: c.AppPasswordID, checkedAt: g.CreatedAt,
+	}
 	for i := range f.codes {
 		if bytes.Equal(f.codes[i].Hash, g.CodeHash) {
 			f.codes[i].UsedAt, f.codes[i].SessionID = &g.CreatedAt, s.ID
@@ -1039,7 +1046,8 @@ func (f *fakeOAuthStore) UpdateDevice(ctx context.Context, id session.DeviceID, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, tok := &f.sessions[found.ID-1], f.tokens[found.ID]
-	d := store.Device{Session: *s, ClientHash: tok.clientHash, SealedKey: tok.sealed, Rotation: tok.rotation}
+	d := store.Device{Session: *s, ClientHash: tok.clientHash, SealedKey: tok.sealed, Rotation: tok.rotation,
+		PasswordMarker: tok.marker, AppPasswordID: tok.appPasswordID, AppPasswordCheckedAt: tok.checkedAt}
 	if s.AccountID != 0 {
 		if d.Account, err = f.accounts.GetAccount(ctx, s.AccountID); err != nil {
 			return err
@@ -1056,6 +1064,9 @@ func (f *fakeOAuthStore) UpdateDevice(ctx context.Context, id session.DeviceID, 
 		tok.previous, tok.previousExpires = s.TokenHash, s.ExpiresAt
 	}
 	tok.rotation = c.Rotation
+	if c.AppPasswordHolds {
+		tok.checkedAt = now
+	}
 	s.TokenHash, s.ExpiresAt, s.IdleExpiresAt = c.TokenHash, c.ExpiresAt, c.IdleExpiresAt
 	if c.Trusted && s.TrustedAt == nil {
 		s.TrustedAt = &now
@@ -1063,14 +1074,17 @@ func (f *fakeOAuthStore) UpdateDevice(ctx context.Context, id session.DeviceID, 
 	return f.updateErr
 }
 
-func (f *fakeOAuthStore) ConfirmDevice(_ context.Context, hash []byte, _, until time.Time) (bool, error) {
+func (f *fakeOAuthStore) ConfirmDevice(_ context.Context, hash []byte, _, until, idleUntil time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return false, f.err
 	}
-	for _, s := range f.sessions {
+	for i, s := range f.sessions {
 		if tok := f.tokens[s.ID]; bytes.Equal(s.TokenHash, hash) {
+			if tok.rotation == (store.Rotation{}) {
+				f.sessions[i].IdleExpiresAt = idleUntil
+			}
 			tok.rotation.Confirmed = true
 			if tok.previousExpires.After(until) {
 				tok.previousExpires = until
@@ -1108,9 +1122,38 @@ func (f *fakeOAuthStore) find(match func(store.Session) bool) (store.Session, er
 	return store.Session{}, store.ErrNotFound
 }
 
-func (f *fakeOAuthStore) TouchSession(_ context.Context, id int64, now time.Time) error {
+func (f *fakeOAuthStore) TouchDevice(_ context.Context, id int64, now time.Time, ip string) error {
 	f.change(id, func(s *store.Session) { s.LastSeenAt = &now })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokens[id].ip = ip
 	return nil
+}
+
+func (f *fakeOAuthStore) MarkWipeSignaled(_ context.Context, id int64, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokens[id].signaled = append(f.tokens[id].signaled, now)
+	return nil
+}
+
+func (f *fakeOAuthStore) EndDevices(_ context.Context, filter store.DeviceFilter, reason string, wipe bool, _ string, now time.Time) ([]int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	var ids []int64
+	for i := range f.sessions {
+		s, tok := &f.sessions[i], f.tokens[f.sessions[i].ID]
+		if s.RevokedAt == nil && s.AccountID == filter.AccountID &&
+			(filter.PasswordNot == "" || tok.marker != "" && tok.marker != filter.PasswordNot) &&
+			(filter.AppPasswordID == 0 || tok.appPasswordID == filter.AppPasswordID) {
+			s.RevokedAt, s.RevokedReason, s.Wipe = &now, reason, wipe
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids, nil
 }
 
 func (f *fakeOAuthStore) RevokeSessions(_ context.Context, filter store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error) {
@@ -1145,6 +1188,12 @@ func (c *oauthCounter) IncOAuthRefreshReuse(rule string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.reuses = append(c.reuses, rule)
+}
+
+func (c *oauthCounter) IncSessionCredentialCheck(what, result string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.checks = append(c.checks, what+"/"+result)
 }
 
 func (c *oauthCounter) IncDPoPProof(where, result string) {

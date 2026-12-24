@@ -127,7 +127,10 @@ grant_type=refresh_token&refresh_token=mrt1_…&client_id=…
 ```
 
 - Refresh shortly before the access token runs out, or on `tokenExpired`. An app nobody is
-  using has no need to. A session ends after 90 days without a refresh.
+  using has no need to. A session ends after 90 days without a refresh, and after one day if
+  it was never used: make the first request right after the exchange.
+- The mailbox password changing, or the app password it was opened with going away, ends the
+  session here: the refresh answers `session_revoked`, with `muu_reason`.
 - **Every answer has a new refresh token. Store it before using the new access token for
   anything.** The first use of either makes the old one worthless, and an app that then comes
   back with the old one is taken for a thief: the session ends.

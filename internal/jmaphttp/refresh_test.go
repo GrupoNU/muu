@@ -602,9 +602,9 @@ type racingStore struct {
 	between func()
 }
 
-func (r *racingStore) ConfirmDevice(ctx context.Context, hash []byte, now, until time.Time) (bool, error) {
+func (r *racingStore) ConfirmDevice(ctx context.Context, hash []byte, now, until, idle time.Time) (bool, error) {
 	if r.between != nil {
 		r.between()
 	}
-	return r.fakeOAuthStore.ConfirmDevice(ctx, hash, now, until)
+	return r.fakeOAuthStore.ConfirmDevice(ctx, hash, now, until, idle)
 }

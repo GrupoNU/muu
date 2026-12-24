@@ -169,6 +169,7 @@ type oauthCounter struct {
 	tokens   []string
 	proofs   []string
 	reuses   []string
+	checks   []string
 	refusals []time.Duration
 }
 

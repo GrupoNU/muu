@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.6, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3 y S4 (registro de cambios al final).
+> **Estado:** v2.7, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4 y S5 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -491,7 +491,7 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 | Suspender la cuenta (`cmd/muud/accounts.go:338`) | `account_suspended` | no |
 | Borrar la cuenta (misma transacción, §5.10) | `account_deleted` | sí |
 | Pasar a solo lectura (`internal/accounts`, `ReadOnly`): cierra las sesiones delegadas, como antes de S1. **Los teléfonos no**: la persona sigue leyendo y solo se le niega enviar | `admin_revoked` (delegadas) | no |
-| Deshabilitar (`muuctl account disable`): el barrido, en ≤ 5 min; cada request ya se rechaza con `disabled` (`auth.go:294`) | `account_disabled` | no |
+| Deshabilitar (`muuctl account disable`): el barrido, en ≤ 30 s; cada request ya se rechaza con `disabled` (`auth.go:294`) | `account_disabled` | no |
 | Diagnóstico `revoked` de la credencial de Muu (`diagnose.go:411`) | `credential_revoked` | no |
 | Cambió la contraseña de la casilla | `password_changed` | no |
 | La app password de una sesión atada ya no existe, está inactiva o perdió un protocolo | `app_password_revoked` | no |
@@ -1325,6 +1325,23 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | Queda para S5 | **Ninguna sesión se cierra todavía al cambiar la contraseña o borrar la app password**, y ahora duran 90 días: hasta S5, solo casillas de prueba. `deploy/README.md` §4.8 dice cómo cerrarlas. `MUU_DEVICE_SESSION_IDLE` y `MUU_DEVICE_SESSION_MAX` | §5.13, §5.19 |
 
 **Citas comprobadas** (texto vivo, 2026-12-24): el perfil -08 §6.3 a §6.5 y §9; RFC 7009 §2 a §2.2.1; 6749 §6.
+
+### De la v2.6 a la v2.7 (construir S5, y la auditoría de S4)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| Cuándo se le pregunta a Mailcow | Entre dos pasadas sobre la fila, nunca con ella bloqueada, y solo si el pedido ya probó todo lo demás: quien no tiene la clave no puede hacer que Muu consulte | §5.13, §5.19 |
+| Respuesta que falta | Se recuerda 1 min, para que cada refresco no espere a un Mailcow caído; una buena, 5 min | §5.19 |
+| Cambio de contraseña | Cierra todas las sesiones de la casilla con otro marcador, también las atadas a una app password, y retira sus códigos sin canjear. Un marcador que no se conocía al ingresar, o que ahora viene vacío, no cierra nada | §5.13 |
+| Hook en el acto | Quien cierra una sesión despierta al barrido, que es el único que llama al hook: un solo camino, con o sin `muuctl` de por medio. El barrido cierra además lo que quedó abierto en este proceso | §5.13, §7-3 |
+| Deshabilitar, y una suspensión cuyo cierre falló | Las encuentra el barrido, cada 30 s. Solo teléfonos: las del portal siguen como siempre | §5.13 |
+| Sesión que nadie usó (auditoría, b-3) | Nace con 24 h; el primer uso o el primer refresco le da los 90 días. Un ingreso abandonado no ocupa un lugar | §5.8 |
+| Reloj que salta (auditoría, b-2) | `internal/clockguard`: compara el reloj con el tiempo que el proceso lleva andando y, al arrancar, con el último rastro que dejó una sesión. Si está más de un día adelantado, nada vence ni se purga por inactividad, y al teléfono se le contesta `503` en vez de "terminó", porque con lo otro tira sus tokens. Dura hasta que el reloj vuelve, o un día de tiempo real: un servidor puede haber estado apagado un mes | §5.13, §5.14 |
+| R6 (auditoría, b-1) | Sigue en tres. En el registro y la auditoría dice "respuestas perdidas repetidas, o un token copiado", no que haya copia | §5.8, §10 |
+| `muu_delegated_sessions_active` | Se queda junto a `muu_sessions_active{kind}`: sacarla rompía paneles ya hechos | §10 |
+| `MUU_SESSION_TOMBSTONE` | Vale también para las filas del portal; mínimo 24 h | §9 |
+| Auditoría | `session.revoke` por cada teléfono que se cierra, con su razón y quién fue (`muud`, `muuctl`, `device`). El borrado de una cuenta ya tiene su renglón | §10 |
+| Queda para S6 | La persona todavía no ve ni cierra sus dispositivos, y no recibe avisos | §5.15, §5.16 |
 
 ### Construir S7
 
