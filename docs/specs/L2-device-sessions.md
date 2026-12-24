@@ -609,6 +609,16 @@ Sesión `kind = device`, `authn = pairing`, con los dos avisos y el tope. `MUU_P
 
 **"Probado" no es "abrir solo".** Un dominio mal tipeado responde por sí mismo tan bien como el correcto y ningún control los distingue. La app muestra **siempre** el host y espera un toque; al confirmar, además, es una pregunta con el host adentro, sin "sí" por defecto y sin la marca, que la elige ese servidor.
 
+**Lo que la pantalla de la app debe cumplir (obligación de M5):**
+1. Mostrar **siempre** el host, también en `found`, y no abrir el ingreso sin un toque de la persona.
+2. `delegated` y `unverified` se ven **distintos** entre sí: en el primero lo dijo el dominio; en el segundo no lo dijo nadie que se pueda probar.
+3. En una confirmación **nunca** va la marca (nombre, logo ni colores): la elige el servidor que se está poniendo en duda.
+
+**Riesgos que quedan:**
+- **R-1. Subdominio abandonado.** Quien se queda con un nombre del dominio que apunta a un servicio dado de baja puede tener un certificado válido para él. Si además falsifica el DNS del teléfono, el SRV lo nombra y sale `found`. La app muestra el host; el remedio es del dueño del dominio: borrar los registros que no usa.
+- **R-2. El sitio web del dominio.** Quien lo maneja (una agencia, un hosting, quien lo haya tomado) contesta en `https://example.com/.well-known/jmap` y su palabra es la del dominio. A un host de afuera pide confirmación (`delegated`); en el propio dominio, o en un subdominio que también controle, sale `found`.
+- **R-3. Dominios cuyos subdominios son de otros** (universidades, proveedores que los reparten). "Termina en `.example.com`" no significa ahí "es de `example.com`": el dueño de un subdominio pasa por host del dominio si el DNS lo nombra o el sitio redirige a él. Sin la lista pública de sufijos no se reconocen, y tampoco los cubre a todos.
+
 Para cada host candidato: (1) `GET https://H/oauth/discovery?domain=example.com`: vale solo si repite el dominio y su `issuer` es el origen de `H`; un `elsewhere` se sigue **una** vez y el otro tiene que contestar `here`; (2) metadata sin seguir redirects (perfil §2.1), con emisor y endpoints en el origen de `H`; (3) mostrar el host; (4) abrir el ingreso. Solo TLS válido: un certificado inválido es un servidor que no contestó. Seis segundos por pedido, quince en total.
 
 **Resultados** (`packages/core/src/signin/discovery.ts`): `found`, `confirm` (con `reason`), `notServed` (hay un Muu en ese host y no atiende el dominio: es para su administrador), `none` (alguien contestó y no hay: "Tu empresa puede sumarse a Muu"), `unreachable` (no se pudo saber; con `host` si es ese servidor el que no contesta), `invalidAddress`, `cancelled`. Lo que la app no conozca se trata como "no".
