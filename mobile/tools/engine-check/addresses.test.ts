@@ -11,8 +11,8 @@ import { ADDRESSES, plain, readings } from "./addresses";
  *
  *   - Names "xn--" that no decoder can read. The phone's class lets them through as
  *     they are, and Node takes them for no address. No browser opens them.
- *   - "\u1e9e", capital sharp s: "ss" before 2024 and "\u00df" since, two different names.
- *   - "^" in a path: written "%5E" since 2023, and as it is before.
+ *   - "\u1e9e", capital sharp s: "ss" in some releases of Node and "\u00df" in others, two different names.
+ *   - "^" in a path: written "%5E" in newer releases, and as it is in others.
  */
 const MAY_DIFFER: ReadonlySet<string> = new Set([
   "https://xn--/", "https://xn--a/", "https://xn--a-ecp.ru/", "https://\u1e9e.example/", "https://a.example/x^y",
