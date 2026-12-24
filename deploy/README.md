@@ -30,6 +30,7 @@ The files this guide uses, all in this directory:
 | [`secrets/README.md`](secrets/README.md) | The secret files, their owner and mode |
 | [`Caddyfile`](Caddyfile) | The edge configuration baked into the `muu-web` image (reference; you do not edit it) |
 | [`prometheus/`](prometheus/) | Example Prometheus scrape configuration and alert rules |
+| [`relay/`](relay/) | The notification relay: a separate program with its own guide, for whoever publishes their own phone app. Not part of a Muu installation |
 
 ---
 

@@ -103,6 +103,7 @@ updates:
     directories:
       - /
       - /deploy
+      - /deploy/relay
     schedule:
       interval: weekly
       day: monday

@@ -102,6 +102,9 @@ go test -race -count=1 -p 1 ./internal/store/... ./internal/blob/... ./internal/
 `blob`'s global GC sweep collides with anything running concurrently against it.
 Without it you get failures that look like flakes and are not.
 
+One test of the notification relay runs a real Caddy and skips without it:
+point `MUU_TEST_CADDY` at a `caddy` binary to run it.
+
 The `internal/imap` integration suite talks to a real Dovecot and is gated the
 same way — `make test-imap-integration` names the variables it needs. Its
 password must come from the environment: this repository is public and no

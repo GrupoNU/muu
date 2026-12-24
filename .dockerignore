@@ -16,6 +16,10 @@
 credentials/
 deploy/*.env
 !deploy/env.example
+# The relay's compose file builds from this very tree, on a host where these
+# exist (deploy/relay/). Patterns are anchored, so the ones above miss them.
+**/.env
+deploy/**/secrets/
 
 # VCS and CI
 .git
