@@ -37,7 +37,8 @@ const read = (path: string): string =>
 const GENERIC = "Caddyfile";
 /** Private deployment overlays in this checkout (none in a clean clone). */
 const OVERLAYS = readdirSync(deployDir, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
+  // relay/ is the edge of the notification relay, which serves no webmail.
+  .filter((entry) => entry.isDirectory() && entry.name !== "relay")
   .flatMap((dir) =>
     readdirSync(resolve(deployDir, dir.name))
       .filter((file) => file.startsWith("Caddyfile"))
@@ -150,6 +151,17 @@ describe("the generic Caddyfile (muu-web release image)", () => {
   it("hands muud the sign-in for native apps", () => {
     expect(jmapPaths(generic)).toContain("/oauth/*");
     expect(jmapPaths(generic)).toContain("/.well-known/oauth-*");
+  });
+
+  /*
+   * Two Muus on one host: the plain `muud` is the name of both, and an edge that
+   * reaches the wrong one hands it the passwords of the people signing in.
+   */
+  it("dials muud by a name that only its own installation has", () => {
+    const compose = read("docker-compose.yml");
+    const name = "muud-${COMPOSE_PROJECT_NAME}";
+    expect(compose).toContain(`      front:\n        aliases:\n          - ${name}\n`);
+    expect(compose).toContain(`      MUU_UPSTREAM: ${name}:8620\n`);
   });
 
   it("is configured only through the documented environment variables", () => {

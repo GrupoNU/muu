@@ -69,6 +69,8 @@ export default defineConfig(({ mode }) => {
       {
         target,
         changeOrigin: true,
+        // muud refuses what comes from another site, and compares Origin with Host.
+        headers: { origin: new URL(target).origin },
         secure: true,
         // EventSource must stream; buffering it would make push look broken in
         // development only.

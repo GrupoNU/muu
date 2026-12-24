@@ -128,6 +128,12 @@ it. Your Mailcow is never modified.
 
 #### Security
 
+- **Another site cannot act through a browser that remembers the password.** The
+  server's challenge is Basic, and a browser where somebody once typed the password in
+  its own dialog adds it to any request, also to a form on another page: enough to
+  reset a brand. Every route that changes something now refuses what comes from
+  another site. Mail clients and `MUU_JMAP_CORS_ORIGINS` are not affected; the short
+  tokens and the image proxy ask for `application/json`.
 - Three independent layers of HTML sanitization: `bluemonday` on the server
   for every HTML body served over JMAP (so third-party clients are protected
   too), DOMPurify in the client, and a sandboxed iframe without
@@ -201,7 +207,7 @@ it. Your Mailcow is never modified.
 
 #### Sign-in for native apps (in development)
 
-- **Off by default; for test mailboxes.** `MUU_OAUTH=1` serves the documents an
+- **Off by default.** `MUU_OAUTH=1` serves the documents an
   app finds this server by, its registration, a page of the host's brand where a
   person signs in with their mailbox password, and the exchange that gives the
   app its session. The session is bound to a key in the phone (DPoP, RFC 9449)
@@ -209,14 +215,23 @@ it. Your Mailcow is never modified.
   90 days pass without the app refreshing it; every refresh changes its tokens,
   and a copy of an old one ends it. It ends too
   when the mailbox password changes in Mailcow, or the app password it was opened
-  with is gone. **The person has no list of their devices yet**; until then it is
-  not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+  with is gone. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
   `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
   `MUU_OAUTH_ACCESS_TTL`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both
   for development), `muu_oauth_authorize_total{result}`,
   `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
   `muu_oauth_refresh_reuse_total{rule}`, the audit actions `session.create` and
   `session.reuse_detected`.
+- **"Your devices", in Settings → Account**: the phones that have the mailbox open,
+  signing out of one or all of them, and asking a phone to erase the mail it keeps.
+  A message in the Inbox tells of each new device (`MUU_NEW_DEVICE_NOTICE`,
+  `muu_new_device_notice_total{result}`, and an alert rule for the ones that could not
+  be written). A phone whose session a new password closed can still be told to erase
+  its mail. The guide asks for SPF and DMARC records for the webmail's name.
+- **The edge dials muud by a name of its own installation**,
+  `muud-<project name>`: with two Muus on one host, the plain `muud` could resolve to
+  the other one. If you keep a compose file of your own, copy the alias and
+  `MUU_UPSTREAM`.
 - **`muuctl session list` and `session revoke [-wipe]`**: who is signed in from a
   phone or a portal, and ending one phone or all of a mailbox's. `-wipe` asks
   first, unless `-yes`.

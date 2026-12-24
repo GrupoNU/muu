@@ -286,6 +286,9 @@ func TestHostBindingEveryAuthenticatedRouteRefusesTheWrongHost(t *testing.T) {
 		if rt.public || rt.serviceScope != "" {
 			continue // anonymous by design, or the service-account class
 		}
+		if isOAuthPath(rt.pattern) {
+			continue // nowhere without MUU_OAUTH; TestDevicesOnlyWhereAppsSignIn has it on
+		}
 		path := strings.NewReplacer("{accountId}", "a8", "{blobId}", "b1", "{name}", "n",
 			"{kind}", "logo", "{asset}", "logo").Replace(rt.pattern)
 		body := ""

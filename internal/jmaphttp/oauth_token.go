@@ -471,6 +471,7 @@ func (s *Server) beginSession(ctx context.Context, r *http.Request, issuer strin
 	}
 	o.log.Info("oauth: a device session began", "account_id", sess.AccountID, "session_id", sess.ID, "device", sess.PublicID,
 		"host", sess.Host, "authn", sess.Authn, slog.Bool("limited", limited))
+	s.deviceAdded(ctx, sess)
 	return tokenResponse{
 		TokenType: "DPoP", AccessToken: access, ExpiresIn: int64(ttl / time.Second), RefreshToken: refresh,
 		Scope:        strings.Join(sess.Scopes, " "),

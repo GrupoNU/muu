@@ -179,7 +179,7 @@ type SealedDeviceKey struct {
 func (s *Store) SealedDeviceKeys(ctx context.Context, afterID int64, limit int) ([]SealedDeviceKey, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, public_id, rt_key_sealed FROM sessions
-		 WHERE kind = 'device' AND revoked_at IS NULL AND id > $1 ORDER BY id LIMIT $2`, afterID, limit)
+		 WHERE kind = 'device' AND id > $1 ORDER BY id LIMIT $2`, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing the keys of device sessions: %w", err)
 	}

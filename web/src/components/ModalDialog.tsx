@@ -112,6 +112,8 @@ export interface ConfirmDialogProps extends BaseProps {
    * label, because the cost of a mis-click is different.
    */
   readonly destructive?: boolean;
+  /** What else has to be decided along with it, under the message. */
+  readonly children?: React.ReactNode;
 }
 
 export function ConfirmDialog({
@@ -120,6 +122,7 @@ export function ConfirmDialog({
   title,
   confirmLabel,
   destructive = false,
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps): React.JSX.Element {
@@ -134,6 +137,7 @@ export function ConfirmDialog({
           {title ?? t("dialog.confirmTitle")}
         </h2>
         <p className={styles.message}>{message}</p>
+        {children}
         <div className={styles.actions}>
           <button type="button" className={styles.secondary} onClick={onCancel}>
             {t("dialog.cancel")}

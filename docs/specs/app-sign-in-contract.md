@@ -188,7 +188,7 @@ for a log.
 | 401 | `clockSkew` | "Check the date and time" |
 | 401 | `tokenExpired` | Refresh |
 | 401 | `tokenInvalid` | Not a token of this server, this host or this key. Refresh once. If that answers `invalid_grant`, sign in again; if it has no answer, a 429 or a 5xx, repeat it as in section 4 |
-| 401 | `sessionRevoked` | The session is over: section 7 |
+| 401 | `sessionRevoked` | The session is over: section 8 |
 | 403 | `suspended`, `disabled`, `notProvisioned`, `wrongHost` | Show the reason. Erase nothing |
 | 403 | none | The account is being deleted, or something newer than the app. Show a general message |
 | 403 | `insufficientScope` | Hide what asked for it |
@@ -198,7 +198,40 @@ for a log.
 Codes never change their meaning and new ones appear without notice: treat one you do not know
 as its status says.
 
-## 7. When a session ends
+## 7. The person's devices
+
+Like any other request of the session, with its token and a proof.
+
+| Request | Answer |
+|---|---|
+| `GET /oauth/sessions` | `{"sessions":[…],"canManage":true,"canWipe":false}` |
+| `POST /oauth/sessions/{id}/revoke` | 204. Also if it was closed already. 404 if it is not a device of this mailbox |
+| `POST /oauth/sessions/revoke-others` | `{"revoked":3,"wipe":false}` |
+
+```json
+{"id":"dv_k3J9s0QxT1u2V3w4X5y6Zg","kind":"device","current":true,"state":"active",
+ "clientName":"Muu","deviceName":"Pixel","platform":"android",
+ "authn":"mailbox_password","limited":false,
+ "createdAt":"2026-12-23T14:02:11Z","lastSeenAt":"2026-12-23T18:40:00Z"}
+```
+
+- `state` is `active`, `revoked`, `expired`, or something newer. The last two come with a
+  `reason` (section 8), and a revoked one with `revokedAt` and, if it was told to erase its mail,
+  `"wipe":true` and, once it connected and was told, `wipeSignaledAt`. `lastSeenAt` is `null` until
+  the first use.
+- **`canManage: false`**: only this device is listed, and the others answer 403
+  `insufficientScope`. It is so with an app password, and for the first ten minutes or so of a new
+  sign-in: the scope comes with the first refresh after that. Say that the others can be seen later,
+  or from the webmail.
+- **An app cannot have another device erase its mail.** Do not offer it. A body `{"wipe":true}`
+  closes the session and answers `200 {"wipe":false}`: closed, and nothing is erased.
+- The two POSTs need `Content-Type: application/json`, also with an empty object for a body, or
+  answer 415. Send no `Origin`: any but the server's own is a 403.
+- Names are what each app said about itself. Show them as text, and never as a proof of anything.
+- To sign out of this device use `/oauth/revoke` (section 4), which works without a valid access
+  token.
+
+## 8. When a session ends
 
 ```json
 {"type":"about:blank","status":401,"code":"sessionRevoked","reason":"user_revoked","wipe":true}
@@ -209,8 +242,19 @@ proves the key of the session.
 
 - **`wipe: true`**, received over valid TLS from the host of the sign-in: erase what the phone
   keeps of that sign-in — database, keys, attachments — and only then say so. Missing means `false`.
-- Otherwise keep everything and ask the person to sign in again. When they do, it is a new
-  session: what was waiting to be sent goes out with it.
+- Otherwise keep everything, stop showing the mail, and ask the person to sign in again. When they
+  do, it is a new session: what was waiting to be sent goes out with it, and what follows does not
+  apply any more to the old one.
+- **Go on asking.** Keep the last access token, the refresh token and the key of a session that ended
+  without `wipe: true`, for as long as the phone keeps mail of that account. Each time the app is
+  opened, and at most once an hour while it stays open, repeat `GET /.well-known/jmap` with that
+  token and a new proof. The person may have changed their password first, which ends the session, and
+  told the phone to erase its mail afterwards: then this answer comes with `"wipe": true`, and is
+  obeyed like any other. An expired access token does not matter here.
+  - `sessionRevoked` with `"wipe": false`: nothing new. Ask again the next time.
+  - `tokenInvalid`: ask once at `/oauth/token`, with the refresh token, and obey `muu_wipe`. If that
+    says `token_invalid` too, the server has forgotten the session. Stop asking and keep the mail locked.
+  - No answer, 429 or 5xx: ask again the next time.
 - `reason` is for the screen: `user_revoked`, `user_signed_out`, `admin_revoked`,
   `account_suspended`, `account_deleted`, `account_disabled`, `credential_revoked`,
   `password_changed`, `app_password_revoked`, `refresh_reuse`, `code_reuse`, `idle_expired`,

@@ -22,7 +22,7 @@ import (
 // mail; it does not administer anything, whoever's it is (§5.21).
 func basicScopes(g grant) []string {
 	switch g {
-	case grantFull:
+	case grantFull, grantUnproven:
 		return []string{session.ScopeMail, session.ScopeDevices, session.ScopeBrandAdmin}
 	case grantMail:
 		return []string{session.ScopeMail}

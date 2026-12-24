@@ -154,8 +154,8 @@ func (s *Server) askCredentials(ctx context.Context, d store.Device, now time.Ti
 		o.countCheck(CheckAppPassword, CheckUnchanged)
 	case authn.AppPasswordGone:
 		o.countCheck(CheckAppPassword, CheckChanged)
-		if err := s.endDevices(ctx, store.DeviceFilter{AccountID: d.AccountID, AppPasswordID: d.AppPasswordID},
-			session.ReasonAppPasswordRevoked, now); err != nil {
+		if _, err := s.endDevices(ctx, store.DeviceFilter{AccountID: d.AccountID, AppPasswordID: d.AppPasswordID},
+			session.ReasonAppPasswordRevoked, false, actorMuud, now); err != nil {
 			return credentialVerdict{}, err
 		}
 	default:
@@ -176,29 +176,30 @@ func (s *Server) endOlderPasswords(ctx context.Context, accountID int64, current
 		if authn.SameMarker(marker, current) {
 			continue
 		}
-		if err := s.endDevices(ctx, store.DeviceFilter{AccountID: accountID, PasswordMarker: marker}, session.ReasonPasswordChanged, now); err != nil {
+		if _, err := s.endDevices(ctx, store.DeviceFilter{AccountID: accountID, PasswordMarker: marker}, session.ReasonPasswordChanged, false, actorMuud, now); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// endDevices ends device sessions of one account with what they left open.
-func (s *Server) endDevices(ctx context.Context, f store.DeviceFilter, reason string, now time.Time) error {
-	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+// endDevices ends device sessions of one account with what they left open, and
+// returns which. It does not stop half way when whoever asked hangs up.
+func (s *Server) endDevices(ctx context.Context, f store.DeviceFilter, reason string, wipe bool, actor string, now time.Time) ([]int64, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 	defer cancel()
-	ids, err := s.oauth.store.EndDevices(ctx, f, reason, false, actorMuud, now)
+	ids, err := s.oauth.store.EndDevices(ctx, f, reason, wipe, actor, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, id := range ids {
 		s.closeDevice(f.AccountID, id)
 	}
 	if len(ids) > 0 {
-		s.log.Info("oauth: device sessions ended", "account_id", f.AccountID, "sessions", len(ids), "reason", reason)
+		s.log.Info("oauth: device sessions ended", "account_id", f.AccountID, "sessions", len(ids), "reason", reason, "by", actor)
 		s.announceEnded()
 	}
-	return nil
+	return ids, nil
 }
 
 // SessionEnded closes what a session that is over left open in this process. The

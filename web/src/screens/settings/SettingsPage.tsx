@@ -46,6 +46,9 @@ import {
   REPLY_BEHAVIOR_NOTES,
 } from "./optionLabels";
 import { InboxTypeThumb, ReadingPaneThumb } from "./QuickThumbnails";
+import type { DevicesClient } from "@muu/core/signin/devices";
+import { DevicesRow } from "./DevicesRow";
+import { useDevices } from "./useDevices";
 import { QuotaRow, type QuotaRowProps } from "./QuotaRow";
 import { VacationSection, type VacationSectionProps } from "./VacationSection";
 import { DEFAULT_SETTINGS_TAB, SETTINGS_TABS, type SettingsTab } from "../../router/routes";
@@ -184,6 +187,11 @@ export interface SettingsPageProps {
   readonly vacation?: VacationSectionProps | undefined;
   readonly quota?: QuotaRowProps | undefined;
   /**
+   * The phones signed in to the mailbox. Absent for a portal's session, which is
+   * not the owner's; the row also goes where no app signs in.
+   */
+  readonly devices?: DevicesClient | undefined;
+  /**
    * L2-brand-admin: the Marca tab, present ONLY for a brand administrator.
    *
    * Absent is the normal case and removes the tab from the row, removes its
@@ -245,6 +253,7 @@ export function SettingsPage({
   forwarding,
   vacation,
   quota,
+  devices,
   brand,
 }: SettingsPageProps): React.JSX.Element {
   const { t } = useTranslation();
@@ -533,6 +542,7 @@ export function SettingsPage({
                   showRow={showRow}
                   addresses={addresses}
                   quota={quota}
+                  devices={devices}
                   prefs={prefs}
                 />
               )}
@@ -1204,6 +1214,7 @@ function AccountSection({
   showRow,
   addresses,
   quota,
+  devices: devicesClient,
   prefs,
 }: {
   readonly identity: Identity | undefined;
@@ -1212,6 +1223,7 @@ function AccountSection({
   readonly showRow: (id: string) => boolean;
   readonly addresses: AddressSettings | undefined;
   readonly quota: QuotaRowProps | undefined;
+  readonly devices: DevicesClient | undefined;
   /** prefs v2: the named signatures row lives in this section. */
   readonly prefs: PrefsApi;
 }): React.JSX.Element {
@@ -1221,6 +1233,7 @@ function AccountSection({
   const fieldId = useId();
   /** E11: replaces the `window.confirm` that guarded clearing the index. */
   const { confirm, dialog: confirmDialog } = useConfirm();
+  const devices = useDevices(devicesClient);
 
   // The identity arrives asynchronously; the textarea must adopt it when it
   // does, but must NOT stomp on what the user has typed since.
@@ -1374,6 +1387,12 @@ function AccountSection({
               have been the dishonest half of this change.
             */}
           </div>
+        </SettingRow>
+      )}
+
+      {showRow("devices") && devices.state !== "absent" && (
+        <SettingRow labelKey="devices.label" descriptionKey="devices.description">
+          <DevicesRow {...devices} />
         </SettingRow>
       )}
 

@@ -58,7 +58,7 @@ an unprivileged user (uid 65532), and are signed (section 3.2).
                          internet
                             │  :80 :443 (on MUU_PUBLISH_ADDRESS)
                       ┌─────▼─────┐
-                      │    web    │  TLS, PWA, /jmap* /branding* ... → muud:8620
+                      │    web    │  TLS, PWA, /jmap* /branding* ... → muud :8620
                       └─────┬─────┘
                    front    │   (pinned subnet, MUU_FRONT_SUBNET)
                       ┌─────▼─────┐   :8080 /healthz /metrics (never published)
@@ -78,7 +78,12 @@ an unprivileged user (uid 65532), and are signed (section 3.2).
   internet.
 - **`front`** joins the edge and muud. Its subnet is pinned
   (`MUU_FRONT_SUBNET`, default `172.31.253.0/24`) because muud believes
-  `X-Forwarded-For` only from that subnet (section 6.4).
+  `X-Forwarded-For` only from that subnet (section 6.4). The edge reaches muud by a
+  name that only this installation has, `muud-<project name>`. The plain `muud` is
+  the name of every Muu: **if you ever attach the edge to a network where another Muu
+  is, or write a compose file of your own, never use `muud` as the upstream**.
+  Docker may answer with the other installation's address, and sign-ins, passwords
+  included, would go there.
 - **Mailcow's network** (`mailcowdockerized_mailcow-network` by default) is
   joined as an **external** network: this stack never creates, renames or
   deletes it. muud dials Dovecot, Postfix and (optionally) the Mailcow API by
@@ -1352,6 +1357,7 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `MuuCredentialNeedsAction` | `sum by (state) (muu_account_credential_state{state=~"revoked\|needs-scope\|mailbox-inactive"}) > 0` | An account whose credential Mailcow refuses; the log names the account and the command (needs the write key) |
 | `MuuExportQueueStuck` | `muu_pending_exports > 0` for 1 h | The export runner is not draining (accounts API) |
 | `MuuMailcowSilentForPhones` | `muu_session_credential_check_total` counts `unknown` and nothing else for 2 h | Mailcow's API does not answer muud. After a day of it phones stop (section 4.8) |
+| `MuuNewDeviceNoticeFailed` | `increase(muu_new_device_notice_total{result="failed"}[1h]) > 0` | A mailbox was not told of a new device, for three days. It may be full; the log has the account |
 | `MuuPushRefused`, `MuuPushServiceDown`, `MuuPushStuck`, `MuuPushNotRecorded`, `MuuPushServiceRetiring` | see the file | Phone notifications (section 4.9). Silent while they are off |
 
 #### The catalogue
@@ -1389,6 +1395,7 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_oauth_token_total{grant,result}` | Requests of apps to the token endpoint: `ok`, `retry` (a refresh whose answer was lost, repeated: normal on bad networks), `invalid`, `account` (it cannot sign in now), `revoked` (the session was over), `reuse` (**a code or a refresh token used twice, and its session ended**), `dpop`, `rate_limited`, `backend`. `grant` is `code`, `refresh` or `other` |
 | `muu_sessions_active{kind}`, `muu_session_hook_pending` | Sessions alive (`device`, `delegated`), and ended ones still to be acted on: more than a few for minutes means that what follows a revocation is failing |
 | `muu_sessions_revoked_total{kind,reason}` | Sessions that ended and why, whichever process ended them. A burst of `password_changed` with no such change means that Mailcow changed how it records them |
+| `muu_new_device_notice_total{result}` | Messages about a new device: `sent`, `failed` (given up after three days), `skipped` (turned off, or the account is gone) |
 | `muu_session_credential_check_total{what,result}` | What Mailcow said about the `password` or `app_password` of phones that refreshed: `unchanged`, `changed`, `unknown`. A rising `unknown` means its API does not answer: **worth an alert**, since phones stop after a day of it |
 | `muu_oauth_refresh_reuse_total{rule}` | Sessions ended by what their refresh tokens did. `r4`, a replaced one came back: **worth an alert**, though a phone restored from a backup does it too. `r6`, three answers in a row had to be repeated: a copied token, or just a very bad network. `account_audit` has the mailbox, as `session.reuse_detected` |
 | `muu_dpop_proof_total{where,result}` | Signatures of apps, at the token endpoint (`token`) and everywhere else (`resource`): `ok`, `nonce` (asked to repeat with a new one; normal every few minutes), `replay` (a request sent twice), `invalid`, `key_mismatch` (**a token used without its phone**), `skew` (a wrong clock), `full` (more than 4096 requests of one phone in ten minutes) |
@@ -1404,14 +1411,71 @@ the log.
 
 ### 4.8 Sign-in for native apps (in development)
 
-**Off by default. Turn it on for test mailboxes, not for people yet.** An app
-can sign in, use the mailbox and stay signed in: until 90 days pass without it
-using its session, or for seven days if the session is a limited one. What is
-missing is what the person needs to be in control of that: **a list of their own
-devices, a way to close one, and a notice when a new one signs in.** Until that
-exists, they have to ask you.
+**Off by default, and new: start with a few people who know it.** An app can sign
+in, use the mailbox and stay signed in: until 90 days pass without it using its
+session, or for seven days if the session is a limited one.
 
-**Who is signed in, and ending it:**
+**The person is in control of their own devices.** *Settings → Account → Your
+devices* lists the phones that have their mail open, closes one or all of them, and
+asks a phone to erase the mail it keeps, which is ticked unless they say otherwise.
+That takes the mailbox password: signed in with an app password they see no list,
+and without the Mailcow key (section 4.3) nobody can have another phone erased. When
+a new phone signs in, Muu puts a message in the Inbox about it
+(`MUU_NEW_DEVICE_NOTICE=0` turns that off). It is not sent, so it says nothing to a
+spam filter and works in a read-only mailbox. After three in an hour, the rest of
+that hour's go in one. A message that cannot be written, **as in a full mailbox**, is
+tried again for three days and then given up, with an error in the log and the alert
+`MuuNewDeviceNoticeFailed`: tell the person yourself.
+
+**Publish SPF and DMARC for the webmail's own name.** The message comes from
+`no-reply@` that name, which never sends mail. Without these records anybody can send
+people one that looks the same, with a link of their own:
+
+```
+webmail.example.com.         TXT  "v=spf1 -all"
+_dmarc.webmail.example.com.  TXT  "v=DMARC1; p=reject"
+```
+
+The real one has no links, and says so. Its `X-Muu-Notice` header is for the person's
+filters: a message from outside can carry it too, so it proves nothing.
+
+#### The first time for real
+
+Before a person's own mailbox goes through it:
+
+1. **What is typed on the sign-in page decides the session.** The mailbox password
+   gives a full one. An app password with IMAP, SMTP and Sieve gives a limited one,
+   which ends with that app password; without one of the three it is refused. If the
+   mailbox password changed in the last seven days the session is limited too, and is
+   over seven days later: do not reset the password just to try this.
+2. **The Mailcow API key** (section 4.3) must work from muud's address: check that the
+   key's list of allowed addresses has it. Read `oauth:` and `app passwords` in the
+   log after the start.
+3. **A real certificate on port 443**, and `MUU_JMAP_EXTERNAL_URL` with exactly the
+   name that phones will use. A session belongs to that name: change it and everybody
+   signs in again.
+4. **No proxy or content network in front that is not in `MUU_TRUSTED_PROXIES`**
+   (section 6.4). With one that is not, all phones look like one address to the rate
+   limits, open streams are cut at its own limit, and one that rewrites pages breaks
+   the sign-in page. If your DNS provider offers to proxy the name, say no.
+5. **Is there another Muu on the same Mailcow, or the same host?** Give each its own app password, and
+   never retire (`account retire-app-password`) one that you do not know: each
+   installation calls the other's a leftover. On the same host, use another project
+   name (`docker compose -p`), another `MUU_FRONT_SUBNET`, and other addresses or
+   ports, and do not let the edge of one join a network of the other (section 1.2). Let Mailcow's fail2ban know the network of the new one, or a few wrong
+   passwords cut it off.
+6. **The master key and a backup of the database** (section 5.4), kept apart. Without
+   the key no phone can refresh its session.
+7. **The clock on NTP**, and `MUU_OAUTH_ALLOW_HTTP` and `MUU_OAUTH_LOOPBACK` unset.
+8. **The first days, look at** `muu_oauth_token_total`, `muu_dpop_proof_total` and
+   `muu_oauth_refresh_reuse_total`. The last one above zero with a phone nobody
+   touched is a very bad network or a defect of the app, and signs that phone out:
+   please report it.
+9. **Tell people what to do if they lose a phone**: sign it out from *Your devices*,
+   with the box ticked, and then change the password. If they changed it first, the
+   phone is under *Closed* there, and can still be told to erase its mail.
+
+#### Who is signed in, and ending it
 
 ```bash
 docker compose exec muud muuctl session list -account user@example.com
@@ -1419,6 +1483,9 @@ docker compose exec muud muuctl session revoke -id dv_...            # one phone
 docker compose exec muud muuctl session revoke -account user@example.com  # all of them
 docker compose exec muud muuctl session revoke -id dv_... -wipe      # and erase its mail
 ```
+
+The last one also works on a session that is over, which is what a changed password
+leaves behind: `session list -all` shows its id.
 
 `-wipe` asks before doing it; in a script, add `-yes` and take `-T` for `exec`.
 
@@ -1864,6 +1931,13 @@ after a deployment:
 curl -sI https://webmail.example.com/mail/inbox | grep -i content-security
 ```
 
+**Requests that other sites have a browser send.** Whatever changes something in a
+mailbox or a brand is refused (403) when the browser says that a page of another
+site sent it. Pages of the origins in `MUU_JMAP_CORS_ORIGINS` are let through; mail
+clients say nothing of the sort and are not affected. muud compares the page's origin
+with the `Host` of the request: **a reverse proxy of your own in front must pass
+`Host` as it came**, or the webmail itself is refused.
+
 ### 6.3 Rate limiting
 
 The stock edge has **no per-request rate limiter** (Caddy's `rate_limit` is a
@@ -2089,7 +2163,7 @@ file reads, with defaults. The compose file sets muud's internal variables
 | `branding set\|show\|list\|unset\|grant\|revoke` | Brands and brand admins (sections 4.1, 4.2) |
 | `service-account create\|list\|revoke` | Accounts-API keys (section 4.5) |
 | `session list [-account <email>] [-all]` | The phones and portals signed in (section 4.8) |
-| `session revoke (-id <dv_…>\|-account <email>) [-wipe]` | End the session of a phone, or of every phone of a mailbox |
+| `session revoke (-id <dv_…>\|-account <email>) [-wipe [-yes]]` | End the session of a phone, or of every phone of a mailbox |
 | `signin forget <email>` | Forget the app passwords recognized at a mailbox's sign-ins (section 4.4) |
 
 Run them as `docker compose exec muud muuctl …`, or as `docker compose run

@@ -181,6 +181,9 @@ type Metrics struct {
 	// SessionsRevoked counts sessions that ended, by kind and reason, whichever
 	// process ended them.
 	SessionsRevoked *Counter
+	// NewDeviceNotices counts the messages to a mailbox about a new device, by
+	// result ("sent", "failed", "skipped").
+	NewDeviceNotices *Counter
 	// SessionCredentialChecks counts what Mailcow said about the credentials of phones
 	// that refreshed, by what ("password", "app_password") and result.
 	SessionCredentialChecks *Counter
@@ -436,6 +439,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Sessions that ended and whose end has not been acted on yet."),
 		SessionsRevoked: r.Counter("muu_sessions_revoked_total",
 			"Sessions that ended, by kind and reason."),
+		NewDeviceNotices: r.Counter("muu_new_device_notice_total",
+			"Messages to a mailbox about a new device, by result (sent, failed, skipped)."),
 		SessionCredentialChecks: r.Counter("muu_session_credential_check_total",
 			"What Mailcow said about the credentials of phones that refreshed, by what (password, app_password) and result (unchanged, changed, unknown)."),
 		DPoPProofs: r.Counter("muu_dpop_proof_total",
@@ -698,6 +703,9 @@ func (m *Metrics) IncOAuthToken(grant, result string) {
 
 // IncOAuthRefreshReuse counts one session ended for copied tokens.
 func (m *Metrics) IncOAuthRefreshReuse(rule string) { m.OAuthRefreshReuse.Inc(Labels{"rule": rule}) }
+
+// IncNewDeviceNotice counts what became of one message about a new device.
+func (m *Metrics) IncNewDeviceNotice(result string) { m.NewDeviceNotices.Inc(Labels{"result": result}) }
 
 // IncSessionCredentialCheck counts one answer about the credentials of a session.
 func (m *Metrics) IncSessionCredentialCheck(what, result string) {

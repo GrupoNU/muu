@@ -112,6 +112,96 @@ func TestEndDevicesOfAccountsNotServed(t *testing.T) {
 	}
 }
 
+// AC 1, mutation: filtering by id and not by mailbox.
+func TestDevicesOfOneMailbox(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	acct, other := newAccount(t, s), newAccount(t, s)
+	first, _ := newDevice(t, s, acct.ID, now)
+	second, _ := newDevice(t, s, acct.ID, now.Add(time.Second))
+	third, _ := newDevice(t, s, acct.ID, now.Add(2*time.Second))
+	foreign, _ := newDevice(t, s, other.ID, now)
+	insertDelegated(t, s, acct.ID, now)
+	f := store.DeviceFilter{AccountID: acct.ID, ID: session.DeviceID(foreign.PublicID)}
+	if ids, err := s.EndDevices(ctx, f, session.ReasonUserRevoked, true, "web", now); err != nil || len(ids) != 0 {
+		t.Errorf("ended %v of another mailbox (%v)", ids, err)
+	}
+	f = store.DeviceFilter{AccountID: acct.ID, ExceptID: session.DeviceID(second.PublicID)}
+	ids, err := s.EndDevices(ctx, f, session.ReasonUserRevoked, false, "device", now)
+	slices.Sort(ids)
+	if err != nil || !slices.Equal(ids, []int64{first.ID, third.ID}) {
+		t.Errorf("all but one: %v %v", ids, err)
+	}
+	var got []string
+	lines, err := s.ListDevices(ctx, acct.ID, now)
+	for _, l := range lines {
+		got = append(got, l.PublicID)
+	}
+	// The live one first, then the others, and no portal.
+	if want := []string{second.PublicID, third.PublicID, first.PublicID}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("listed %v, want %v (%v)", got, want, err)
+	}
+	if _, err := s.ListDevices(ctx, 0, now); err == nil {
+		t.Error("no mailbox meant everybody's")
+	}
+}
+
+// Audit of S6, M-1: the order comes after the end, and the row waits for the phone.
+func TestWipeOrderedAfterTheEnd(t *testing.T) {
+	s := freshStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	acct, other := newAccount(t, s), newAccount(t, s)
+	sess, _ := newDevice(t, s, acct.ID, now)
+	id := session.DeviceID(sess.PublicID)
+	order := func(accountID int64) bool {
+		t.Helper()
+		there, err := s.OrderWipe(ctx, accountID, id, "web", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return there
+	}
+	if order(acct.ID) {
+		t.Error("ordered to one that is alive, without ending it")
+	}
+	if _, err := s.EndDevices(ctx, store.DeviceFilter{AccountID: acct.ID}, session.ReasonPasswordChanged, false, "muud", now); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := s.PendingRevocations(ctx, 0, 10)
+	if len(evs) != 1 {
+		t.Fatalf("%+v", evs)
+	}
+	if err := s.AcknowledgeRevocation(ctx, evs[0], now); err != nil {
+		t.Fatal(err)
+	}
+	if order(other.ID) {
+		t.Error("ordered by another mailbox")
+	}
+	for range 2 { // giving it twice is no error
+		if !order(acct.ID) {
+			t.Error("the order was not taken")
+		}
+	}
+	if _, reason, wipe, _ := tombstone(t, s, sess.ID); reason != session.ReasonPasswordChanged || !wipe {
+		t.Errorf("%q %t", reason, wipe)
+	}
+	audit, err := s.ListAudit(ctx, acct.Email, 10)
+	n := 0
+	for _, a := range audit {
+		if a.Action == "session.wipe" && a.ActorID == "web" && strings.Contains(a.Note, sess.PublicID) {
+			n++
+		}
+	}
+	if err != nil || n != 1 {
+		t.Errorf("%d lines in the audit (%v)", n, err)
+	}
+	if n, _ := s.PurgeSessions(ctx, now.Add(40*24*time.Hour), retention); n != 0 {
+		t.Error("purged before the phone could be told")
+	}
+}
+
 func TestWipeIsDatedOnce(t *testing.T) {
 	s := testStore(t)
 	acct := newAccount(t, s)

@@ -19,6 +19,8 @@ import (
 type DeviceFilter struct {
 	ID        session.DeviceID
 	AccountID int64
+	// ExceptID leaves one out.
+	ExceptID session.DeviceID
 	// PasswordMarker is for the sessions born under the mailbox password of this
 	// marker, letter by letter (DevicePasswordMarkers).
 	PasswordMarker string
@@ -55,11 +57,11 @@ func (s *Store) EndDevices(ctx context.Context, f DeviceFilter, reason string, w
 	rows, err := s.pool.Query(ctx, `
 		WITH ended AS (
 			UPDATE sessions SET revoked_at = $7, revoked_reason = $8, wipe = $9
-			 WHERE kind = 'device' AND revoked_at IS NULL AND ($1::text = '' OR public_id = $1) AND `+narrow+`
+			 WHERE kind = 'device' AND revoked_at IS NULL AND ($1::text = '' OR public_id = $1) AND public_id <> $11 AND `+narrow+`
 			RETURNING id, public_id, account_id),
 		`+auditEnded+`
 		SELECT id FROM ended`,
-		string(f.ID), f.AccountID, f.PasswordMarker, f.AppPasswordID, f.Disabled, f.Suspended, now, reason, wipe, actor)
+		string(f.ID), f.AccountID, f.PasswordMarker, f.AppPasswordID, f.Disabled, f.Suspended, now, reason, wipe, actor, string(f.ExceptID))
 	if err != nil {
 		return nil, fmt.Errorf("ending device sessions (%s): %w", reason, err)
 	}
@@ -97,6 +99,34 @@ const auditEnded = `
 			SELECT $10::text, 'session.revoke', a.email, 'ok', $8::text,
 			       concat('device ', e.public_id, CASE WHEN $9::boolean THEN ', told to erase its mail' END)
 			  FROM ended e JOIN accounts a ON a.id = e.account_id)`
+
+// OrderWipe has a device whose session is over erase its mail, if it was not told
+// to already, and reports whether there is such a session and it has the order.
+// accountID 0 is any mailbox's.
+//
+// It matters after a theft: whoever loses a phone changes the password first, which
+// ends every session and orders nothing. Why and when the session ended stay as
+// they were. The row is kept for the device to come and ask, as long as for any
+// other order (PurgeSessions).
+func (s *Store) OrderWipe(ctx context.Context, accountID int64, id session.DeviceID, actor string, now time.Time) (bool, error) {
+	var there bool
+	err := s.pool.QueryRow(ctx, `
+		WITH ordered AS (
+			UPDATE sessions SET wipe = true
+			 WHERE public_id = $1 AND kind = 'device' AND ($2::bigint = 0 OR account_id = $2) AND revoked_at IS NOT NULL AND NOT wipe
+			RETURNING public_id, account_id),
+		audited AS (
+			INSERT INTO account_audit (at, actor_id, action, address, result, note)
+			SELECT $4, $3, 'session.wipe', a.email, 'ok', concat('device ', o.public_id, ', told to erase its mail after its session ended')
+			  FROM ordered o JOIN accounts a ON a.id = o.account_id)
+		SELECT EXISTS (SELECT 1 FROM ordered) OR EXISTS (
+			SELECT 1 FROM sessions WHERE public_id = $1 AND kind = 'device' AND ($2::bigint = 0 OR account_id = $2) AND revoked_at IS NOT NULL AND wipe)`,
+		string(id), accountID, actor, now).Scan(&there)
+	if err != nil {
+		return false, fmt.Errorf("ordering a device to erase its mail: %w", err)
+	}
+	return there, nil
+}
 
 // MarkWipeSignaled records that a device was told to erase its mail, the first
 // time it was.
@@ -151,6 +181,25 @@ type SessionLine struct {
 // ListSessions lists sessions, those of one account or, with 0, everybody's:
 // live ones first, then what is left of the others.
 func (s *Store) ListSessions(ctx context.Context, accountID int64, now time.Time) ([]SessionLine, error) {
+	return s.listSessions(ctx, `$1::bigint = 0 OR s.account_id = $1
+		 ORDER BY revoked_at IS NOT NULL, s.id`, accountID, now)
+}
+
+// maxDevicesListed bounds what a person is shown: every live session (there are
+// at most maxDevicesPerAccount in the configuration) and the latest of the others.
+const maxDevicesListed = 1100
+
+// ListDevices lists the device sessions of one account: live ones first, then what
+// is left of the others, the newest of each first.
+func (s *Store) ListDevices(ctx context.Context, accountID int64, now time.Time) ([]SessionLine, error) {
+	if accountID == 0 {
+		return nil, errDeviceFilter // it means everybody to ListSessions
+	}
+	return s.listSessions(ctx, fmt.Sprintf(`s.account_id = $1 AND s.kind = 'device'
+		 ORDER BY revoked_at IS NOT NULL, COALESCE(revoked_at, s.created_at) DESC, s.id DESC LIMIT %d`, maxDevicesListed), accountID, now)
+}
+
+func (s *Store) listSessions(ctx context.Context, which string, accountID int64, now time.Time) ([]SessionLine, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT public_id, s.kind, COALESCE(a.email, ''), COALESCE(host, ''), authn, COALESCE(client_name, ''),
 		       COALESCE(device_name, ''), COALESCE(device_platform, ''), s.created_at, last_seen_at, revoked_at,
@@ -160,8 +209,7 @@ func (s *Store) ListSessions(ctx context.Context, accountID int64, now time.Time
 		            WHEN idle_expires_at <= $2 OR (s.kind = 'delegated' AND expires_at <= $2) THEN $4
 		            ELSE '' END
 		  FROM sessions s LEFT JOIN accounts a ON a.id = s.account_id
-		 WHERE $1::bigint = 0 OR s.account_id = $1
-		 ORDER BY revoked_at IS NOT NULL, s.id`, accountID, now, session.ReasonMaxLifetime, session.ReasonIdleExpired)
+		 WHERE `+which, accountID, now, session.ReasonMaxLifetime, session.ReasonIdleExpired)
 	if err != nil {
 		return nil, fmt.Errorf("listing sessions: %w", err)
 	}
@@ -170,4 +218,45 @@ func (s *Store) ListSessions(ctx context.Context, accountID int64, now time.Time
 		return nil, fmt.Errorf("listing sessions: %w", err)
 	}
 	return out, nil
+}
+
+// DeviceNotice is a message owed to a mailbox about a session of its own.
+type DeviceNotice struct {
+	SessionID int64
+	PublicID  string
+	// AccountID is 0, and Email empty, once the account is gone.
+	AccountID  int64
+	Email      string
+	Host       string
+	DeviceName string
+	ClientName string
+	CreatedAt  time.Time
+}
+
+// PendingDeviceNotices lists what is owed, by session, after the given one. The
+// debt is written with the session itself (ExchangeOAuthCode).
+func (s *Store) PendingDeviceNotices(ctx context.Context, afterID int64, limit int) ([]DeviceNotice, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.id, public_id, COALESCE(account_id, 0), COALESCE(a.email, ''), COALESCE(host, ''),
+		       COALESCE(device_name, ''), COALESCE(client_name, ''), s.created_at
+		  FROM sessions s LEFT JOIN accounts a ON a.id = s.account_id
+		 WHERE notice_state = 'pending' AND s.id > $1
+		 ORDER BY s.id LIMIT $2`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing the notices of new devices: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[DeviceNotice])
+	if err != nil {
+		return nil, fmt.Errorf("listing the notices of new devices: %w", err)
+	}
+	return out, nil
+}
+
+// SettleDeviceNotice records what became of one.
+func (s *Store) SettleDeviceNotice(ctx context.Context, sessionID int64, state string) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET notice_state = $2 WHERE id = $1 AND notice_state = 'pending'`, sessionID, state); err != nil {
+		return fmt.Errorf("settling the notice of session %d: %w", sessionID, err)
+	}
+	return nil
 }

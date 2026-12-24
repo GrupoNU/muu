@@ -266,6 +266,9 @@ func TestMarkerWrittenOtherwise(t *testing.T) {
 	old, a, twin := born(second), born(first), born(sameOne)
 	mailcow.says.PasswordMarker = sameOne
 	wantServed(t, "the same instant", a.refresh())
+	if want := []string{"password/unchanged"}; !slices.Equal(fx.counter.checks, want) {
+		t.Errorf("counted %v", fx.counter.checks)
+	}
 	if got := old.refresh(); got.status != http.StatusBadRequest {
 		t.Errorf("another instant: %d", got.status)
 	}

@@ -17,6 +17,11 @@ type fakeSessions struct {
 	wipe   bool
 	actor  string
 	ended  []int64
+	over   session.DeviceID
+}
+
+func (f *fakeSessions) OrderWipe(_ context.Context, _ int64, id session.DeviceID, _ string, _ time.Time) (bool, error) {
+	return id == f.over, nil
 }
 
 func (*fakeSessions) GetAccountByEmailFold(_ context.Context, email string) (store.Account, error) {
@@ -102,6 +107,14 @@ func TestSessionRevoke(t *testing.T) {
 	st.ended = nil
 	if err := runSessionRevoke(context.Background(), e, st, "dv_gone", "", false, time.Now()); err == nil {
 		t.Error("ending nothing by its id passed for done")
+	}
+	st.over = "dv_over"
+	out.Reset()
+	if err := runSessionRevoke(context.Background(), e, st, "dv_over", "", true, time.Now()); err != nil || !strings.Contains(out.String(), "over already") {
+		t.Errorf("erasing after the end: %v %s", err, &out)
+	}
+	if err := runSessionRevoke(context.Background(), e, st, "dv_gone", "", true, time.Now()); err == nil {
+		t.Error("nobody was told to erase, and it passed for done")
 	}
 	if err := runSessionRevoke(context.Background(), e, st, "", "ana@example.test", false, time.Now()); err != nil {
 		t.Errorf("a mailbox without phones is not an error: %v", err)

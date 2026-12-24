@@ -65,6 +65,10 @@ type route struct {
 	// the service-account ones, which authenticate another way.
 	scope string
 
+	// body is what a route behind the mailbox authenticator that is not a read takes
+	// (crosssite.go). The zero value is the strictest.
+	body bodyKind
+
 	// tokenScope, when set, additionally lets the route accept a scoped
 	// short-lived token in the query string (token.go) — for the browser
 	// contexts that cannot attach an Authorization header. The zero value
@@ -96,19 +100,19 @@ type route struct {
 func (s *Server) routes() []route {
 	return []route{
 		{method: http.MethodGet, pattern: PathWellKnown, handler: s.handleSession, scope: session.ScopeMail},
-		{method: http.MethodPost, pattern: PathAPI, handler: s.handleAPI, scope: session.ScopeMail},
+		{method: http.MethodPost, pattern: PathAPI, handler: s.handleAPI, scope: session.ScopeMail, body: bodyJSONOwn},
 		// Download and EventSource additionally accept a scoped token in the
 		// query string: an <a download>, an <img> and an EventSource cannot
 		// attach an Authorization header (verified against the live pilot —
 		// web/README.md gap 4). Each route accepts ONLY its own scope.
 		{method: http.MethodGet, pattern: PathDownload, handler: s.handleDownload, scope: session.ScopeMail, tokenScope: ScopeBlob},
-		{method: http.MethodPost, pattern: PathUpload, handler: s.handleUpload, scope: session.ScopeMail},
+		{method: http.MethodPost, pattern: PathUpload, handler: s.handleUpload, scope: session.ScopeMail, body: bodyAny},
 		{method: http.MethodGet, pattern: PathEventSource, handler: s.handleEventSource, scope: session.ScopeMail, tokenScope: ScopePush},
 
 		// Token minting and revocation (token.go). Basic-authenticated like
 		// any other route — minting rides the same cache/lockout/budget path.
-		{method: http.MethodPost, pattern: PathToken, handler: s.handleTokenMint, scope: session.ScopeMail},
-		{method: http.MethodPost, pattern: PathTokenRevoke, handler: s.handleTokenRevoke, scope: session.ScopeMail},
+		{method: http.MethodPost, pattern: PathToken, handler: s.handleTokenMint, scope: session.ScopeMail, body: bodyJSON},
+		{method: http.MethodPost, pattern: PathTokenRevoke, handler: s.handleTokenRevoke, scope: session.ScopeMail, body: bodyJSON},
 
 		// Forwarding verification (E6, forwarding.go). Authenticated by the
 		// table's default; the token in the query is consent evidence, not a
@@ -140,7 +144,7 @@ func (s *Server) routes() []route {
 		// this table's sense and authorized by HMAC instead — the full
 		// argument is in imgproxy.go, and the public-set pin in
 		// branding_test.go names it.
-		{method: http.MethodPost, pattern: PathImageProxySign, handler: s.handleImageProxySign, scope: session.ScopeMail},
+		{method: http.MethodPost, pattern: PathImageProxySign, handler: s.handleImageProxySign, scope: session.ScopeMail, body: bodyJSON},
 		{method: http.MethodGet, pattern: PathImageProxy, handler: s.handleImageProxy, public: true},
 
 		// The per-domain accounts API (epic M1, admin_accounts.go). Every row
@@ -196,6 +200,12 @@ func (s *Server) routes() []route {
 		{method: http.MethodGet, pattern: PathOAuthStylesheet, handler: s.oauthRoute(s.handleSigninStylesheet), public: true, sameOrigin: true},
 		{method: http.MethodPost, pattern: oauth.PathToken, handler: s.oauthRoute(s.handleOAuthToken), public: true, sameOrigin: true},
 		{method: http.MethodPost, pattern: oauth.PathRevoke, handler: s.oauthRoute(s.handleOAuthRevoke), public: true, sameOrigin: true},
+
+		// The person's own devices (devices.go). Behind the mailbox authenticator;
+		// the handlers ask for the devices scope when it is about another one.
+		{method: http.MethodGet, pattern: PathDevices, handler: s.handleDevices, scope: session.ScopeMail, sameOrigin: true},
+		{method: http.MethodPost, pattern: PathDeviceRevoke, handler: s.handleDeviceRevoke, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
+		{method: http.MethodPost, pattern: PathDevicesOthers, handler: s.handleDevicesRevokeOthers, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
 	}
 }
 
@@ -279,7 +289,19 @@ func (s *Server) Handler() http.Handler {
 
 // mailboxRoute puts a route behind the mailbox authenticator and then its
 // scope: who is calling, and only then what they may do.
+//
+// And before either, that no other site sent it (crosssite.go).
 func (s *Server) mailboxRoute(rt route) http.HandlerFunc {
+	h := s.guardSite(rt, s.authenticatedRoute(rt))
+	if isOAuthPath(rt.pattern) {
+		// Before anything else: where nobody signs in from an app the route does not
+		// exist, and must not ask for a password either.
+		return s.oauthRoute(func(w http.ResponseWriter, r *http.Request, _ string) { h(w, r) })
+	}
+	return h
+}
+
+func (s *Server) authenticatedRoute(rt route) http.HandlerFunc {
 	h := requireScope(rt.scope, rt.handler)
 	switch {
 	case rt.tokenScope != "":

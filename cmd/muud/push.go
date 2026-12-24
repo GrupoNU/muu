@@ -180,8 +180,7 @@ func (c *pushComponents) hook() session.RevocationHook {
 	return c.svc
 }
 
-// notices is where a new sign-in tells the other devices. The devices' sign-in
-// (L2-device-sessions §7) is what calls it.
+// notices is where a new sign-in tells the other devices (L2-device-sessions §7).
 func (c *pushComponents) notices() session.NoticeSink {
 	if c == nil {
 		return session.NopNoticeSink{}
