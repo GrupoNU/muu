@@ -201,13 +201,18 @@ it. Your Mailcow is never modified.
 
 #### Sign-in for native apps (in development)
 
-- **Off by default, and not usable yet.** `MUU_OAUTH=1` serves the documents an
-  app finds this server by, its registration, and a page of the host's brand
-  where a person signs in with their mailbox password. The exchange that gives
-  the app a session comes later. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+- **Off by default; for test mailboxes.** `MUU_OAUTH=1` serves the documents an
+  app finds this server by, its registration, a page of the host's brand where a
+  person signs in with their mailbox password, and the exchange that gives the
+  app its session. The session is bound to a key in the phone (DPoP, RFC 9449)
+  and opens the same routes a password does, except the brand's. **It lasts an
+  hour and cannot be renewed yet**, and there is no list of devices to close one
+  from; until then it is not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
   `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
-  `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both for development),
-  `muu_oauth_authorize_total{result}`.
+  `MUU_OAUTH_ACCESS_TTL`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both
+  for development), `muu_oauth_authorize_total{result}`,
+  `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
+  the audit action `session.create`.
 - **Apps find the server from a mail address.** `GET /oauth/discovery?domain=`
   says whether a mail domain signs in at a host, at another one, or neither; it
   takes no mailbox. On with `MUU_OAUTH`, off with `MUU_DISCOVERY=0`.

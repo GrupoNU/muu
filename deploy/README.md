@@ -1379,6 +1379,8 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `muu_auth_wrong_host_total{reason}` | Correct credentials presented on a host that does not serve the mailbox's domain (section 4.1, *Binding mail domains to a host*): `other_host` (the domain is bound elsewhere), `unbound` (a bound host reached by a domain nobody claims), `conflict` (two hosts claim the domain, so everyone of it is refused — an operator error worth alerting on). A burst after binding a domain is users still on the old address |
 | `muu_signin_classification_total{where,result}` | What was typed at new sign-ins: `mailbox_password`, `app_password` (with the three protocols), `app_password_scope` (refused), `remembered` (an app password known from before that is no longer listed, or that Mailcow could not confirm), `unverifiable`. A rising `unverifiable` means Mailcow's API is not answering and app passwords are not being told apart. `where` is `basic` (the webmail) or `authorize` (the page for apps), which also counts `rate_limited` |
 | `muu_oauth_authorize_total{result}` | The sign-in page for apps: `ok`, `invalid_credentials`, `rate_limited`, `account` (not served, another host, too many devices), `app_password` (not enough), `unverifiable`, `client_invalid` (a bad request or an expired page), `backend` |
+| `muu_oauth_token_total{grant,result}` | Requests of apps to the token endpoint: `ok`, `invalid`, `account` (it cannot sign in now), `reuse` (**a code exchanged twice, and its session ended**: a lost answer now and then, somebody copying codes if it goes on), `dpop`, `rate_limited`, `backend`. `grant` is `code`, `refresh` or `other` |
+| `muu_dpop_proof_total{where,result}` | Signatures of apps, at the token endpoint (`token`) and everywhere else (`resource`): `ok`, `nonce` (asked to repeat with a new one; normal every few minutes), `replay` (a request sent twice), `invalid`, `key_mismatch` (**a token used without its phone**), `skew` (a wrong clock), `full` (more than 4096 requests of one phone in ten minutes) |
 | `muu_signin_refusal_seconds{where}` | How long Dovecot took to refuse a password (`basic`, the webmail; `authorize`, the page for apps). `MUU_SIGNIN_FAILURE_FLOOR` belongs above its 99th percentile |
 | `muu_signin_floor_exceeded_total{where}` | Refusals that took longer than that floor. A few are normal; a steady rate means the floor is too low |
 | `muu_build_info{version,commit,go}` | Always 1; identifies the running build |
@@ -1391,10 +1393,18 @@ the log.
 
 ### 4.8 Sign-in for native apps (in development)
 
-**Leave it off: no app can finish a sign-in with this version.** What exists is
-the first half: the documents an app finds this server by, its registration, and
-the page where a person types their password. The half that gives the app its
-session is not built yet.
+**Off by default. Turn it on for test mailboxes, not for people yet.** An app
+can sign in and use the mailbox: read, send, and keep an event stream open. What
+it does not have yet is what a person needs:
+
+- **It is signed out within the hour** (`MUU_OAUTH_ACCESS_TTL`; 15 minutes for a
+  limited session). There is no refresh: the refresh token an app receives cannot
+  be used, and the server answers it `unsupported_grant_type`.
+- **Nobody can close one phone.** There is no list of devices, in the webmail or
+  in `muuctl`, no notice when a new one signs in, and the app has no way to sign
+  itself out. Suspending the account ends all of its sessions at once.
+- **Changing the mailbox password, or deleting an app password, does not end a
+  session** that is already open. It ends by itself within the hour.
 
 `MUU_OAUTH=1` turns it on; off, every route of it answers the generic 404. The
 other variables are in [`env.example`](env.example); a value out of range stops
@@ -1417,6 +1427,18 @@ and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
   is Muu's: at most, that it "introduces itself as Muu". Any other is "an app this
   mail service does not know", with the name it gives itself and a warning. None
   can register with a name that could be taken for your brand's.
+- **Writing an app?** The requests and every answer are in
+  [`docs/specs/app-sign-in-contract.md`](../docs/specs/app-sign-in-contract.md).
+- **Apps must support DPoP** (RFC 9449): every request is signed with a key that
+  stays in the phone, so a token copied from a log or a backup opens nothing. The
+  IETF profile this follows (draft-ietf-mailmaint-oauth-public) does not let a
+  server require it; Muu does.
+- **The clock matters.** A phone or a server more than 15 minutes off is refused
+  with `clock_skew`; watch `muu_dpop_proof_total{result="skew"}`.
+- **A session belongs to the host it was created on.** Take a host out of
+  `MUU_OAUTH_HOSTS` or out of the branding and its phones have to sign in again.
+- **One muud process.** What keeps a request from being repeated is in its
+  memory. A restart costs each app one extra round trip and nothing else.
 - **It needs `MUU_TRUSTED_PROXIES`** (section 6.4; the compose file sets it), and
   muud does not start without it. With the sign-in on, a guess at a mailbox Muu
   does not serve spends the global budget of failed logins, in the webmail too

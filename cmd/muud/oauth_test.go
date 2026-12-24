@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/config"
 	"github.com/GrupoNU/muu/internal/crypto"
@@ -21,6 +22,21 @@ func TestOAuthResultConstantsAgree(t *testing.T) {
 		{jmaphttp.OAuthResultUnverifiable, metrics.OAuthUnverifiable},
 		{jmaphttp.OAuthResultClientInvalid, metrics.OAuthClientInvalid},
 		{jmaphttp.OAuthResultBackend, metrics.OAuthBackend},
+		{jmaphttp.OAuthGrantCode, metrics.OAuthGrantCode},
+		{jmaphttp.OAuthGrantRefresh, metrics.OAuthGrantRefresh},
+		{jmaphttp.OAuthGrantOther, metrics.OAuthGrantOther},
+		{jmaphttp.OAuthResultInvalid, metrics.OAuthInvalid},
+		{jmaphttp.OAuthResultReuse, metrics.OAuthReuse},
+		{jmaphttp.OAuthResultDPoP, metrics.OAuthDPoP},
+		{jmaphttp.DPoPAtToken, metrics.DPoPAtToken},
+		{jmaphttp.DPoPAtResource, metrics.DPoPAtResource},
+		{jmaphttp.DPoPResultOK, metrics.DPoPOK},
+		{jmaphttp.DPoPResultNonce, metrics.DPoPNonce},
+		{jmaphttp.DPoPResultReplay, metrics.DPoPReplay},
+		{jmaphttp.DPoPResultInvalid, metrics.DPoPInvalid},
+		{jmaphttp.DPoPResultKeyMismatch, metrics.DPoPKeyMismatch},
+		{jmaphttp.DPoPResultSkew, metrics.DPoPSkew},
+		{jmaphttp.DPoPResultFull, metrics.DPoPFull},
 		{jmaphttp.DiscoveryHere, metrics.DiscoveryHere},
 		{jmaphttp.DiscoveryElsewhere, metrics.DiscoveryElsewhere},
 		{jmaphttp.DiscoveryUnknown, metrics.DiscoveryUnknown},
@@ -46,12 +62,15 @@ func TestOAuthWiring(t *testing.T) {
 	if off, err := buildOAuthConfig(config.OAuthConfig{}, &store.Store{}, kr, nil, nil); off != nil || err != nil {
 		t.Errorf("off by default: %+v %v", off, err)
 	}
-	on, err := buildOAuthConfig(config.OAuthConfig{Enabled: true}, &store.Store{}, kr, nil, nil)
+	on, err := buildOAuthConfig(config.OAuthConfig{Enabled: true, AccessTTL: 20 * time.Minute}, &store.Store{}, kr, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A typed nil in either would be taken for the real thing.
 	if on.Classifier != nil || on.Recorder != nil || on.Discovery != nil {
+		t.Errorf("%+v", on)
+	}
+	if on.Sealer == nil || on.AccessTTL != 20*time.Minute {
 		t.Errorf("%+v", on)
 	}
 	on, err = buildOAuthConfig(config.OAuthConfig{Enabled: true, Discovery: true}, &store.Store{}, kr, nil, nil)

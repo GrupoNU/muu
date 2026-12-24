@@ -373,19 +373,29 @@ func (c *Classifier) compare(rows []mailcow.AppPassword, secret string, who Subj
 	if len(rows) == 0 {
 		return comparison{}, nil
 	}
-	timer := time.NewTimer(c.slotWait)
-	defer timer.Stop()
-	select {
-	case c.slots <- struct{}{}:
-		defer func() { <-c.slots }()
-	case <-timer.C:
-		return comparison{}, ErrBusy
+	leave, err := c.enter()
+	if err != nil {
+		return comparison{}, err
 	}
+	defer leave()
 	match, unsettled := find(rows, secret)
 	if match != nil {
 		return comparison{match: match}, nil
 	}
 	return comparison{unsettled: unsettled, credible: ownErr == nil && c.shows(rows, who, own)}, nil
+}
+
+// enter waits for one of the slots in which hashes are compared, and returns how
+// to give it back.
+func (c *Classifier) enter() (leave func(), err error) {
+	timer := time.NewTimer(c.slotWait)
+	defer timer.Stop()
+	select {
+	case c.slots <- struct{}{}:
+		return func() { <-c.slots }, nil
+	case <-timer.C:
+		return nil, ErrBusy
+	}
 }
 
 // find compares secret with the first MaxCompared rows.

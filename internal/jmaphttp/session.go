@@ -11,6 +11,7 @@ import (
 	"github.com/GrupoNU/muu/internal/branding"
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/jmap/mail"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/version"
 )
 
@@ -31,7 +32,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	// §2: "it is RECOMMENDED to disable HTTP caching altogether" for the
 	// session — clients refetch only on a sessionState change.
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	writeJSON(w, http.StatusOK, s.sessionObject(s.baseURL(r), id))
+	writeJSON(w, http.StatusOK, s.sessionObject(s.sessionBase(r, id), id))
 }
 
 // sessionObject builds the RFC 8620 §2 Session object for one authenticated
@@ -519,11 +520,24 @@ func (s *Server) baseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
+// sessionBase is where the caller's URLs lead. A device session only works on
+// the host it was created on, which is where this request arrived
+// (authenticateDevice): its URLs name that host, whatever the configured one, and
+// a scheme no header chose (docs/specs/L2-device-sessions.md §5.2).
+func (s *Server) sessionBase(r *http.Request, id *Identity) string {
+	if id.Session != nil && id.Session.Kind == session.KindDevice {
+		if issuer := s.oauth.issuer(r); issuer != "" {
+			return issuer
+		}
+	}
+	return s.baseURL(r)
+}
+
 // sessionState computes the caller's session "state" string for API
 // responses (Response.sessionState, §3.4 — "the current value of the 'state'
 // string on the Session object").
 func (s *Server) sessionState(r *http.Request, id *Identity) string {
-	return s.sessionState0(s.baseURL(r), id)
+	return s.sessionState0(s.sessionBase(r, id), id)
 }
 
 // sessionState0 fingerprints everything the Session object is built from, so

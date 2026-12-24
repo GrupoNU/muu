@@ -381,6 +381,10 @@ func AccountAAD(accountID int64) []byte {
 	return []byte("muu:account:" + strconv.FormatInt(accountID, 10))
 }
 
+// SessionAAD binds the sealed key of a device session to that session, by its
+// public id: moved to another row it does not open.
+func SessionAAD(publicID string) []byte { return []byte("muu:session:" + publicID) }
+
 // zero overwrites a plaintext buffer.
 //
 // Go's garbage collector may already have copied the value elsewhere, so this

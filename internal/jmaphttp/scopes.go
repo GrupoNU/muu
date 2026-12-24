@@ -56,6 +56,11 @@ func grantableScopes(kind, authn string) []string {
 // above reaches the sessions already out there.
 func effectiveScopes(sess store.Session) []string {
 	allowed := grantableScopes(sess.Kind, sess.Authn)
+	if sess.TrustedAt == nil {
+		// Under observation (§5.19-5): if the secret was taken for something it
+		// was not, at least the session cannot begin by closing the others.
+		allowed = slices.DeleteFunc(allowed, func(scope string) bool { return scope == session.ScopeDevices })
+	}
 	var out []string
 	for _, scope := range sess.Scopes {
 		if slices.Contains(allowed, scope) {
@@ -73,6 +78,7 @@ func infoOf(sess store.Session) *session.Info {
 		Kind:               sess.Kind,
 		PrincipalAccountID: sess.AccountID,
 		Host:               sess.Host,
+		Platform:           sess.Platform,
 	}.WithScopes(effectiveScopes(sess)...)
 	return &info
 }

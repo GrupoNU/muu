@@ -133,6 +133,9 @@ them.
   page and remote-wipe signal, and how an app finds the Muu of a mail domain.
   It opens with what the code does today and ends with its own weak points.
   Its "Contrato con M2" section is what the push epic builds on.
+- **[Signing in from a native app: the wire contract](specs/app-sign-in-contract.md)**
+  *(English)* — For whoever writes an app that talks to Muu: every request of the
+  sign-in, the DPoP proof, and what to do with each answer.
 - **[L2 — Push and the notification relay](specs/L2-push.md)** *(Spanish)* — Epics
   M2 and M3 of the mobile plan: JMAP `PushSubscription` with VAPID and
   end-to-end encrypted payloads, what triggers a notification and what must

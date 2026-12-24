@@ -86,7 +86,15 @@ func (fx *streamFixture) open(t *testing.T, name, query string, header map[strin
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	return openLive(t, http.DefaultClient, req, name)
+}
+
+// openLive sends the request of a stream and waits for its first event.
+func openLive(t *testing.T, client *http.Client, req *http.Request, name string) *liveStream {
+	t.Helper()
+	ctx, cancel := context.WithCancel(req.Context())
+	t.Cleanup(cancel)
+	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
