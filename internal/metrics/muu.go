@@ -168,6 +168,11 @@ type Metrics struct {
 	// every sign-in and only counts below.
 	OAuthToken *Counter
 
+	// OAuthRefreshReuse counts sessions ended because their refresh tokens were
+	// copied, by rule ("r4", a replaced token came back; "r6", three answers in a
+	// row had to be repeated). Worth an alert.
+	OAuthRefreshReuse *Counter
+
 	// DPoPProofs counts the proofs apps sent, by where ("token", "resource") and
 	// result. A rising "replay" is somebody repeating requests; a rising "skew",
 	// phones with the wrong time.
@@ -410,7 +415,9 @@ func NewWithRegistry(r *Registry) *Metrics {
 		OAuthAuthorize: r.Counter("muu_oauth_authorize_total",
 			"Sign-ins on the page for apps, by result (ok, invalid_credentials, rate_limited, account, app_password, unverifiable, client_invalid, backend)."),
 		OAuthToken: r.Counter("muu_oauth_token_total",
-			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, invalid, account, reuse, dpop, rate_limited, backend)."),
+			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, retry, invalid, account, reuse, revoked, dpop, rate_limited, backend)."),
+		OAuthRefreshReuse: r.Counter("muu_oauth_refresh_reuse_total",
+			"Device sessions ended because their refresh tokens were copied, by the rule that noticed (r4, r6)."),
 		DPoPProofs: r.Counter("muu_dpop_proof_total",
 			"DPoP proofs of apps, by where (token, resource) and result (ok, nonce, replay, invalid, key_mismatch, skew, full)."),
 		Discovery: r.Counter("muu_discovery_total",
@@ -639,6 +646,11 @@ const (
 	OAuthInvalid = "invalid"
 	OAuthReuse   = "reuse"
 	OAuthDPoP    = "dpop"
+	OAuthRetry   = "retry"
+	OAuthRevoked = "revoked"
+
+	RefreshReuseReplaced = "r4"
+	RefreshReuseRetries  = "r6"
 
 	DPoPAtToken    = "token"
 	DPoPAtResource = "resource"
@@ -657,6 +669,9 @@ const (
 func (m *Metrics) IncOAuthToken(grant, result string) {
 	m.OAuthToken.Inc(Labels{"grant": grant, "result": result})
 }
+
+// IncOAuthRefreshReuse counts one session ended for copied tokens.
+func (m *Metrics) IncOAuthRefreshReuse(rule string) { m.OAuthRefreshReuse.Inc(Labels{"rule": rule}) }
 
 // IncDPoPProof counts one proof.
 func (m *Metrics) IncDPoPProof(where, result string) {

@@ -83,18 +83,21 @@ const (
 	DPoPResultFull        = "full"
 )
 
-// Sealer seals the key a session's refresh tokens are derived from.
+// Sealer seals and opens the key a session's refresh tokens are derived from.
 // *crypto.Keyring satisfies it.
 type Sealer interface {
 	Seal(plaintext, aad []byte) ([]byte, error)
+	Open(envelope, aad []byte) ([]byte, error)
 }
 
 // refusal is an answer of the token endpoint that is not a session.
 type refusal struct {
 	status int
 	oauth.TokenError
-	// reason is muu_reason, for account_unavailable.
+	// reason is muu_reason, for account_unavailable and for a session that is
+	// over; for that one, wipe is muu_wipe.
 	reason string
+	wipe   *bool
 	wait   time.Duration
 	// result is its label in muu_oauth_token_total, "" for one that is part of
 	// every sign-in.
@@ -120,7 +123,7 @@ func refuseAccount(reason string) *refusal {
 
 func unavailable(muuCode string) *refusal {
 	return &refusal{status: http.StatusServiceUnavailable, result: OAuthResultBackend,
-		TokenError: oauth.TokenError{Code: "temporarily_unavailable", MuuCode: muuCode, Description: "retry later with the same code"}} // secret-guard:allow
+		TokenError: oauth.TokenError{Code: "temporarily_unavailable", MuuCode: muuCode, Description: "nothing was changed; retry later with the same request and a new proof"}} // secret-guard:allow
 }
 
 func throttled(wait time.Duration) *refusal {
@@ -132,28 +135,36 @@ func (r *refusal) write(w http.ResponseWriter) {
 	if r.wait > 0 {
 		w.Header().Set("Retry-After", retryAfter(r.wait))
 	}
-	body := map[string]string{"error": r.Code, "error_description": r.Description}
+	body := map[string]any{"error": r.Code, "error_description": r.Description}
 	if r.MuuCode != "" {
 		body["muu_code"] = r.MuuCode
 	}
 	if r.reason != "" {
 		body["muu_reason"] = r.reason
 	}
+	if r.wipe != nil {
+		body["muu_wipe"] = *r.wipe
+	}
 	writeJSON(w, r.status, body)
 }
 
-// tokenResponse is RFC 6749 §5.1 and what Muu adds. It names no account: those
-// are in the JMAP session object.
+// tokenResponse is RFC 6749 §5.1, which is all a refresh answers.
 type tokenResponse struct {
 	TokenType    string `json:"token_type"`
 	AccessToken  string `json:"access_token"`
 	ExpiresIn    int64  `json:"expires_in"`
 	RefreshToken string `json:"refresh_token"`
 	Scope        string `json:"scope"`
-	DeviceID     string `json:"muu_device_id"`
-	Login        string `json:"muu_login"`
-	Limited      bool   `json:"muu_limited"`
-	JMAPSession  string `json:"muu_jmap_session"`
+	*sessionBirth
+}
+
+// sessionBirth is what Muu adds when the session begins. It names no account:
+// those are in the JMAP session object.
+type sessionBirth struct {
+	DeviceID    string `json:"muu_device_id"`
+	Login       string `json:"muu_login"`
+	Limited     bool   `json:"muu_limited"`
+	JMAPSession string `json:"muu_jmap_session"`
 }
 
 // handleOAuthToken serves POST /oauth/token. Every refusal is a 400, whatever
@@ -166,48 +177,54 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request, issuer
 	h.Set("Pragma", "no-cache")
 	h.Set("DPoP-Nonce", o.tokenNonces.Current(o.now()))
 
-	grant, answer, refused := s.exchange(w, r, issuer)
+	grant, answer, result, refused := s.answerToken(w, r, issuer)
 	if refused != nil {
 		o.countToken(grant, refused.result)
 		refused.write(w)
 		return
 	}
-	o.countToken(grant, OAuthResultOK)
+	o.countToken(grant, result)
 	writeJSON(w, http.StatusOK, answer)
 }
 
-// exchange answers a token request. The steps are in the order in which each
-// needs the one before.
-func (s *Server) exchange(w http.ResponseWriter, r *http.Request, issuer string) (grant string, answer tokenResponse, refused *refusal) {
-	o := s.oauth
-	none := tokenResponse{}
-	grant = OAuthGrantOther
-	if ok, wait := o.tokenRequests.take(clientNetwork(r)); !ok {
-		return grant, none, throttled(wait)
+func (s *Server) answerToken(w http.ResponseWriter, r *http.Request, issuer string) (grant string, answer tokenResponse, result string, refused *refusal) {
+	if ok, wait := s.oauth.tokenRequests.take(clientNetwork(r)); !ok {
+		return OAuthGrantOther, answer, "", throttled(wait)
 	}
 	form, ok := readTokenForm(w, r)
 	if !ok {
-		return grant, none, refuse(oauth.ErrInvalidRequest, oauth.CodeMalformed, "the body must be a form, and short", OAuthResultInvalid)
+		return OAuthGrantOther, answer, "", refuse(oauth.ErrInvalidRequest, oauth.CodeMalformed, "the body must be a form, and short", OAuthResultInvalid)
 	}
-	switch form.Get("grant_type") {
-	case oauth.GrantAuthorizationCode:
+	if form.Get("grant_type") == oauth.GrantRefreshToken {
+		answer, result, refused = s.refresh(r, issuer, form, s.oauth.now())
+		return OAuthGrantRefresh, answer, result, refused
+	}
+	grant = OAuthGrantOther
+	if form.Get("grant_type") == oauth.GrantAuthorizationCode {
 		grant = OAuthGrantCode
-	case oauth.GrantRefreshToken:
-		grant = OAuthGrantRefresh
 	}
+	answer, refused = s.exchange(r, issuer, form)
+	return grant, answer, OAuthResultOK, refused
+}
+
+// exchange answers a request with a code. The steps are in the order in which
+// each needs the one before.
+func (s *Server) exchange(r *http.Request, issuer string, form url.Values) (tokenResponse, *refusal) {
+	o := s.oauth
+	none := tokenResponse{}
 	req, err := oauth.ParseExchange(form, oauth.Resource(issuer), o.clients)
 	if wrong := (*oauth.TokenError)(nil); errors.As(err, &wrong) {
-		return grant, none, refuse(wrong.Code, wrong.MuuCode, wrong.Description, OAuthResultInvalid)
+		return none, refuse(wrong.Code, wrong.MuuCode, wrong.Description, OAuthResultInvalid)
 	}
 	if err != nil {
 		o.log.Error("oauth: a registration could not be hashed", "error", err)
-		return grant, none, unavailable("backend_unavailable")
+		return none, unavailable("backend_unavailable")
 	}
 
 	now := o.now()
 	proof, err := oauth.CheckProof(r.Header.Values("DPoP"), http.MethodPost, issuer+oauth.PathToken, o.tokenNonces, now)
 	if err != nil {
-		return grant, none, o.refuseProof(err)
+		return none, o.refuseProof(err)
 	}
 
 	// Not cancelable from here on: an app that hangs up must not leave a session
@@ -217,38 +234,37 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request, issuer string)
 	code, err := o.store.GetOAuthCode(ctx, hash)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return grant, none, refuseCode()
+		return none, refuseCode()
 	case err != nil:
 		o.log.Error("oauth: a code could not be looked up", "error", err)
-		return grant, none, unavailable("backend_unavailable")
+		return none, unavailable("backend_unavailable")
 	}
 	if code.Host != resolveBrandingHost(r.Host) || !req.Redeems(code.ClientHash, code.RedirectURI, code.CodeChallenge) {
-		return grant, none, refuseCode()
+		return none, refuseCode()
 	}
 	if proof.Thumbprint != code.DPoPJKT {
 		o.countProof(DPoPAtToken, DPoPResultKeyMismatch)
 		if code.UsedAt != nil {
-			return grant, none, refuseCode()
+			return none, refuseCode()
 		}
-		return grant, none, refuse(oauth.ErrInvalidDPoPProof, oauth.CodeDPoPKeyMismatch, "the proof is by another key than the sign-in's", OAuthResultDPoP)
+		return none, refuse(oauth.ErrInvalidDPoPProof, oauth.CodeDPoPKeyMismatch, "the proof is by another key than the sign-in's", OAuthResultDPoP)
 	}
 	// Only the key of a code gets this far, so only that key's memory can fill.
 	if err := o.tokenProofs.Use(proof.Thumbprint, proof, now); err != nil {
-		return grant, none, o.refuseProof(err)
+		return none, o.refuseProof(err)
 	}
 	o.countProof(DPoPAtToken, DPoPResultOK)
 
 	if code.UsedAt != nil {
-		return grant, none, s.codeReused(ctx, code)
+		return none, s.codeReused(ctx, code)
 	}
 	if !code.ExpiresAt.After(now) {
-		return grant, none, refuseCode()
+		return none, refuseCode()
 	}
 	if refused := s.appPasswordStillHolds(ctx, code); refused != nil {
-		return grant, none, refused
+		return none, refused
 	}
-	answer, refused = s.beginSession(ctx, r, issuer, req, code, now)
-	return grant, answer, refused
+	return s.beginSession(ctx, r, issuer, req, code, now)
 }
 
 // readTokenForm reads the body, and nothing but the body: parameters in the URL
@@ -349,6 +365,32 @@ func (e accountRefused) Error() string { return "the account cannot sign in: " +
 // Reasons of account_unavailable that are not outcomes of the sign-in page.
 const reasonNotProvisioned = "not_provisioned"
 
+// admitDevice decides whether an account may have a device session on a host. Its
+// error is an accountRefused.
+func (s *Server) admitDevice(host string, acct store.Account) error {
+	if problem := accountProblem(acct); problem != signinOK {
+		return accountRefused{problem}
+	}
+	if v := s.branding.hostBinding().Admits(host, acct.Email); !v.OK {
+		return accountRefused{signinWrongHost}
+	}
+	return nil
+}
+
+// limitedSession reports whether a way of signing in gives a session that is
+// tied to an app password, or that could not be told apart from one.
+func limitedSession(authnKind string) bool {
+	return authnKind != store.AuthnMailboxPassword && authnKind != store.AuthnPairing
+}
+
+// ttlFor is how long an access token lasts.
+func (o *oauthAPI) ttlFor(authnKind string) time.Duration {
+	if limitedSession(authnKind) {
+		return min(o.accessTTL, limitedAccessTTL)
+	}
+	return o.accessTTL
+}
+
 // beginSession creates the session of a code and everything its app needs.
 func (s *Server) beginSession(ctx context.Context, r *http.Request, issuer string, req oauth.Exchange, code store.OAuthCode, now time.Time) (tokenResponse, *refusal) {
 	o := s.oauth
@@ -377,29 +419,14 @@ func (s *Server) beginSession(ctx context.Context, r *http.Request, issuer strin
 		return broken("the refresh key could not be sealed", err)
 	}
 
-	limited := code.Authn != store.AuthnMailboxPassword
-	ttl := o.accessTTL
-	if limited {
-		ttl = min(ttl, limitedAccessTTL)
-	}
+	limited, ttl := limitedSession(code.Authn), o.ttlFor(code.Authn)
 	grant := store.DeviceGrant{
 		CodeHash: code.Hash, ID: id, TokenHash: accessHash, SealedKey: sealed,
 		ClientName: req.Client.Name, SoftwareID: req.Client.SoftwareID, UserAgent: oauth.CleanText(r.UserAgent(), maxUserAgent),
 		CreatedAt: now, ExpiresAt: now.Add(ttl),
-		// Until there is a refresh (slice S4) the access token is all the app
-		// has, and a session is over with it. Kept any longer it would only take
-		// the place of a device that nobody can use, or close.
-		IdleExpiresAt: now.Add(ttl),
+		IdleExpiresAt: now.Add(store.DeviceIdle),
 		MaxDevices:    o.signin.maxDevices,
-		Admit: func(acct store.Account) error {
-			if problem := accountProblem(acct); problem != signinOK {
-				return accountRefused{problem}
-			}
-			if v := s.branding.hostBinding().Admits(code.Host, acct.Email); !v.OK {
-				return accountRefused{signinWrongHost}
-			}
-			return nil
-		},
+		Admit:         func(acct store.Account) error { return s.admitDevice(code.Host, acct) },
 	}
 	if code.Authn == store.AuthnUnverified {
 		grant.AbsoluteExpiresAt = now.Add(limitedSessionMax)
@@ -435,8 +462,8 @@ func (s *Server) beginSession(ctx context.Context, r *http.Request, issuer strin
 		"host", sess.Host, "authn", sess.Authn, slog.Bool("limited", limited))
 	return tokenResponse{
 		TokenType: "DPoP", AccessToken: access, ExpiresIn: int64(ttl / time.Second), RefreshToken: refresh,
-		Scope: strings.Join(sess.Scopes, " "), DeviceID: sess.PublicID, Login: acct.Email, Limited: limited,
-		JMAPSession: oauth.Resource(issuer),
+		Scope:        strings.Join(sess.Scopes, " "),
+		sessionBirth: &sessionBirth{DeviceID: sess.PublicID, Login: acct.Email, Limited: limited, JMAPSession: oauth.Resource(issuer)},
 	}, nil
 }
 

@@ -8,7 +8,7 @@
 > It follows `draft-ietf-mailmaint-oauth-public-08`, with one deliberate difference: DPoP
 > (RFC 9449) is always required.
 >
-> **In development.** What is marked *(not yet)* does not exist in this version.
+> **In development.** It can change until the first release that turns it on by default.
 > A client that does all of this, step by step, is `internal/jmaphttp/app_client_test.go`.
 
 ## 1. Signing in
@@ -57,8 +57,10 @@
    `scope` may be less than you asked for. `muu_limited` marks a session with a shorter access
    token and no device management. The accounts are in the JMAP session object, not here.
 
-   **If this answer is lost, start the sign-in again.** Exchanging a code twice ends the
-   session of the first time.
+   **If this answer is lost, start the sign-in again**, and say why: "The connection dropped
+   just as you were signing in. Please do it once more." Exchanging a code twice ends the
+   session of the first time, so trying again with the same code gives `code_invalid`. It is
+   the only answer an app cannot recover by itself.
 
 ## 2. The proof
 
@@ -81,6 +83,11 @@ A JWT for each request, signed with the key; never the same one twice, not even 
 - **Nonces.** Every answer brings a `DPoP-Nonce` header; use it in the next proof. Keep two:
   one for `/oauth/token`, one for everything else. A nonce lasts five to ten minutes. The
   first request has none and is told to repeat, which is not an error.
+- **If your HTTP library repeats a request by itself** after a dropped connection, it repeats
+  the proof, and gets `dpopInvalid`. Make a new proof and send it again, once.
+- **How many.** A session may use 4096 proofs while a nonce lasts: seven requests a second,
+  all the time. Past that it waits with a 429, for up to ten minutes. Ask for several things in
+  one JMAP request, and download attachments a few at a time.
 
 ## 3. Using the session
 
@@ -95,7 +102,39 @@ DPoP: <proof with ath>
 - An event stream takes the same two headers. It outlives its access token and ends with the
   session: when it closes, reconnect, and the answer will say if there is a reason.
 
-## 4. Answers of `/oauth/token`
+## 4. Refreshing, and signing out
+
+```http
+POST /oauth/token
+Content-Type: application/x-www-form-urlencoded
+DPoP: <proof>
+
+grant_type=refresh_token&refresh_token=mrt1_…&client_id=…
+```
+```json
+{"token_type":"DPoP","access_token":"mat1_…","expires_in":3600,"refresh_token":"mrt1_…","scope":"…"}
+```
+
+- Refresh shortly before the access token runs out, or on `tokenExpired`. An app nobody is
+  using has no need to. A session ends after 90 days without a refresh.
+- **Every answer has a new refresh token. Store it before using the new access token for
+  anything.** The first use of either makes the old one worthless, and an app that then comes
+  back with the old one is taken for a thief: the session ends.
+- **One at a time**, for each session and across every process of the app, the notification
+  extension included.
+- **No answer, or a 5xx: send the same refresh token again**, with a new proof, for as long as
+  it takes. The answer that was lost comes back with the same refresh token. Until then the old
+  access token goes on working as long as it lasts.
+- Throw the refresh token away only for `invalid_grant`. With `invalid_client`, register again
+  with the same metadata and repeat.
+- Three refreshes in a row whose answers had to be repeated end the session: it is what a
+  copied key looks like. It should never happen to one app on one phone.
+
+**Signing out**: `POST /oauth/revoke` with `token=<refresh token>&client_id=…`. No proof. The
+answer is 200, also when there was nothing left to end; on 429 or 503, repeat. Then erase what
+the phone keeps. An access token is refused (`unsupported_token_type`).
+
+## 5. Answers of `/oauth/token`
 
 400 unless the table says otherwise. Decide by `error` and `muu_code`; `error_description` is
 for a log.
@@ -105,17 +144,20 @@ for a log.
 | `use_dpop_nonce` | — | A nonce is missing or old | Repeat with the one in `DPoP-Nonce` |
 | `invalid_grant` | `code_invalid` | Unknown, expired, used, or not yours | Start the sign-in again |
 | `invalid_grant` | `account_unavailable` | `muu_reason`: `suspended`, `disabled`, `deleting`, `not_provisioned`, `wrong_host`, `credential_revoked`, `too_many_devices` | Show the reason. Erase nothing |
+| `invalid_grant` | `token_invalid` | Not a refresh token of this session, app or server | Sign in again |
+| `invalid_grant` | `refresh_reuse` | The session was ended because its tokens seem to have been copied | Sign in again, and say so |
+| `invalid_grant` | `session_revoked`, `session_expired` | The session is over, with `muu_reason` and `muu_wipe` | Section 7 |
 | `invalid_client` | `client_unknown` | The `client_id` is no longer good | Register again and repeat |
 | `invalid_dpop_proof` | `dpop_invalid` | The proof is missing, repeated or wrong | Make a new one, once |
-| `invalid_dpop_proof` | `dpop_key_mismatch` | Another key than the sign-in's | Sign in again |
+| `invalid_dpop_proof` | `dpop_key_mismatch` | Another key than the session's | Sign in again |
 | `invalid_dpop_proof` | `clock_skew` | The phone is more than 15 minutes off | "Check the date and time" |
 | `invalid_target` | `resource_not_here` | `resource` is another server's | A bug |
+| `invalid_scope` | `scope_not_granted` | More than the session has | A bug |
 | `invalid_request` | `malformed` | Something missing, or twice | A bug |
-| `unsupported_grant_type` | — | Refreshing *(not yet)* | Sign in again when the session ends |
 | `rate_limited` (**429**) | `rate_limited` | With `Retry-After` | Wait that long |
-| `temporarily_unavailable` (**503**) | `backend_unavailable`, `verification_unavailable` | Nothing was decided | Repeat with the same code and a new proof, waiting longer each time |
+| `temporarily_unavailable` (**503**) | `backend_unavailable`, `verification_unavailable` | Nothing was decided, or nobody knows | Repeat the same request with a new proof, waiting longer each time. Discard nothing |
 
-## 5. Answers of everything else
+## 6. Answers of everything else
 
 `application/problem+json` with a `code`. A 401 also says it in `WWW-Authenticate: DPoP error="…"`.
 
@@ -124,9 +166,9 @@ for a log.
 | 401 | `dpopNonce` | Repeat with the one in `DPoP-Nonce` |
 | 401 | `dpopInvalid` | Make a new proof, once |
 | 401 | `clockSkew` | "Check the date and time" |
-| 401 | `tokenExpired` | Refresh *(not yet)* |
+| 401 | `tokenExpired` | Refresh |
 | 401 | `tokenInvalid` | Not a token of this server, this host or this key. Refresh once; if that fails, sign in again |
-| 401 | `sessionRevoked` | The session is over: section 6 |
+| 401 | `sessionRevoked` | The session is over: section 7 |
 | 403 | `suspended`, `disabled`, `notProvisioned`, `wrongHost` | Show the reason. Erase nothing |
 | 403 | none | The account is being deleted, or something newer than the app. Show a general message |
 | 403 | `insufficientScope` | Hide what asked for it |
@@ -136,11 +178,14 @@ for a log.
 Codes never change their meaning and new ones appear without notice: treat one you do not know
 as its status says.
 
-## 6. When a session ends
+## 7. When a session ends
 
 ```json
 {"type":"about:blank","status":401,"code":"sessionRevoked","reason":"user_revoked","wipe":true}
 ```
+
+At `/oauth/token` the same thing is `muu_reason` and `muu_wipe`. The server tells only who
+proves the key of the session.
 
 - **`wipe: true`**, received over valid TLS from the host of the sign-in: erase what the phone
   keeps of that sign-in — database, keys, attachments — and only then say so. Missing means `false`.
@@ -149,6 +194,5 @@ as its status says.
   `account_suspended`, `account_deleted`, `account_disabled`, `credential_revoked`,
   `password_changed`, `app_password_revoked`, `refresh_reuse`, `code_reuse`, `idle_expired`,
   `max_lifetime`; anything else is unknown.
-
-**In this version a session lasts as long as its access token**, an hour or less, and then
-answers `sessionRevoked` with `idle_expired`.
+- After 90 days without reaching the server, lock what the phone keeps until the person signs
+  in again: an order to erase may have been waiting, and is not kept for ever.

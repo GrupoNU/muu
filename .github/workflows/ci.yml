@@ -180,7 +180,7 @@ jobs:
       - name: app sign-in, end to end
         env:
           MUU_TEST_DATABASE_URL: postgres://muu:muu@localhost:5432/muu?sslmode=disable
-        run: go test -race -count=1 -v -run TestAnAppSignsInAndReadsItsMail ./internal/jmaphttp
+        run: go test -race -count=1 -v -run TestAnApp ./internal/jmaphttp
 
   conformance:
     name: JMAP conformance (RFC 8620/8621)

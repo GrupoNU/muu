@@ -10,6 +10,7 @@ const (
 	PathResourceMetadata = "/.well-known/oauth-protected-resource" + PathResource
 	PathRegister         = "/oauth/register"
 	PathAuthorize        = "/oauth/authorize"
+	PathRevoke           = "/oauth/revoke"
 	PathToken            = "/oauth/token" // #nosec G101 -- a route, not a credential; secret-guard:allow
 	PathDiscovery        = "/oauth/discovery"
 )
@@ -18,15 +19,13 @@ const (
 var dpopAlgorithms = []string{"ES256"}
 
 // ServerMetadata is the RFC 8414 document of one issuer.
-//
-// The revocation endpoint (spec §5.2) is not in it yet: it joins with the slice
-// that builds it. token_endpoint is there already because the profile requires
-// it (§3.2).
 type ServerMetadata struct {
 	Issuer                string   `json:"issuer"`
 	AuthorizationEndpoint string   `json:"authorization_endpoint"`
 	TokenEndpoint         string   `json:"token_endpoint"`
 	RegistrationEndpoint  string   `json:"registration_endpoint"`
+	RevocationEndpoint    string   `json:"revocation_endpoint"`
+	RevocationAuthMethods []string `json:"revocation_endpoint_auth_methods_supported"`
 	ResponseTypes         []string `json:"response_types_supported"`
 	GrantTypes            []string `json:"grant_types_supported"`
 	TokenAuthMethods      []string `json:"token_endpoint_auth_methods_supported"`
@@ -47,6 +46,8 @@ func NewServerMetadata(issuer string) ServerMetadata {
 		AuthorizationEndpoint: issuer + PathAuthorize,
 		TokenEndpoint:         issuer + PathToken,
 		RegistrationEndpoint:  issuer + PathRegister,
+		RevocationEndpoint:    issuer + PathRevoke,
+		RevocationAuthMethods: []string{"none"},
 		ResponseTypes:         []string{"code"},
 		GrantTypes:            []string{"authorization_code", "refresh_token"},
 		TokenAuthMethods:      []string{"none"},

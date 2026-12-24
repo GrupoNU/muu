@@ -142,6 +142,10 @@ type fakeOAuthStore struct {
 	// accounts and sessions are for the exchange (device_test.go).
 	accounts *fakeDirectory
 	sessions []store.Session
+	// tokens is the refresh side of each session, and updateErr what writing it
+	// answers after it was written, as a commit whose answer is lost does.
+	tokens    map[int64]*fakeTokens
+	updateErr error
 }
 
 func (f *fakeOAuthStore) CreateOAuthCode(_ context.Context, c store.OAuthCode) error {
@@ -164,6 +168,7 @@ type oauthCounter struct {
 	exceeded []string
 	tokens   []string
 	proofs   []string
+	reuses   []string
 	refusals []time.Duration
 }
 

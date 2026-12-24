@@ -72,6 +72,11 @@ type Session struct {
 	TrustedAt *time.Time
 	// Platform is what the app said it runs on. Not verified.
 	Platform string
+	// Previous says that the token it was found by is the one before the newest,
+	// whose hash and expiry are then in TokenHash and ExpiresAt. Unconfirmed says
+	// that the newest has never been used (Rotation.Confirmed).
+	Previous    bool
+	Unconfirmed bool
 }
 
 // Over reports whether a device session has ended by itself, and why: one of the
@@ -209,11 +214,21 @@ func (s *Store) GetDelegatedSession(ctx context.Context, tokenHash []byte) (Sess
 // ErrNotFound when no device row carries the hash, including when a row of
 // another kind does: each credential scheme resolves one kind (§5.9).
 func (s *Store) GetDeviceSession(ctx context.Context, tokenHash []byte) (Session, error) {
+	var previous, confirmed bool
+	var previousExpires *time.Time
 	out, err := scanSession(s.pool.QueryRow(ctx, `
-		SELECT `+sessionColumns+` FROM sessions WHERE token_hash = $1 AND kind = $2`,
-		tokenHash, session.KindDevice))
+		SELECT `+sessionColumns+`, prev_token_hash IS NOT DISTINCT FROM $1, rt_confirmed, prev_token_expires_at
+		  FROM sessions WHERE (token_hash = $1 OR prev_token_hash = $1) AND kind = $2`,
+		tokenHash, session.KindDevice), &previous, &confirmed, &previousExpires)
 	if err != nil {
 		return Session{}, notFound(err, "device session")
+	}
+	out.Previous, out.Unconfirmed = previous, !confirmed
+	if previous {
+		out.TokenHash, out.ExpiresAt = tokenHash, time.Time{}
+		if previousExpires != nil {
+			out.ExpiresAt = *previousExpires
+		}
 	}
 	return out, nil
 }
@@ -385,13 +400,14 @@ func (s *Store) ConsumeDelegatedJTI(ctx context.Context, issuer, jti string, ret
 	return tag.RowsAffected() == 1, nil
 }
 
-func scanSession(row scanner) (Session, error) {
+// scanSession reads sessionColumns, and into more whatever was selected after.
+func scanSession(row scanner, more ...any) (Session, error) {
 	var d Session
 	var absolute, idle *time.Time
-	err := row.Scan(&d.ID, &d.PublicID, &d.Kind, &d.TokenHash, &d.AccountID,
+	err := row.Scan(append([]any{&d.ID, &d.PublicID, &d.Kind, &d.TokenHash, &d.AccountID,
 		&d.Host, &d.Issuer, &d.Scopes, &d.Authn, &d.CreatedAt, &d.ExpiresAt,
 		&absolute, &d.RevokedAt, &d.RevokedReason, &d.Wipe, &d.LastSeenAt,
-		&idle, &d.DPoPJKT, &d.TrustedAt, &d.Platform)
+		&idle, &d.DPoPJKT, &d.TrustedAt, &d.Platform}, more...)...)
 	if absolute != nil {
 		d.AbsoluteExpiresAt = *absolute
 	}
@@ -409,7 +425,9 @@ const (
 	// UnsignaledWipe is how long an order to erase waits for a device that has
 	// not collected it: as long as a device may stay away and still be signed
 	// in, or the order would lapse before the session it ends.
-	UnsignaledWipe = 90 * 24 * time.Hour
+	UnsignaledWipe = DeviceIdle
+	// DeviceIdle is how long a device may go without refreshing its tokens.
+	DeviceIdle = 90 * 24 * time.Hour
 )
 
 // EndExpiredDevices revokes the device sessions that ran past their inactivity

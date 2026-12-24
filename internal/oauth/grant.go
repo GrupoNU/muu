@@ -69,12 +69,8 @@ type Exchange struct {
 // ParseExchange validates the form of a token request (profile §6.1) for the
 // server whose one resource is given. A refusal is a *TokenError.
 func ParseExchange(form url.Values, resource string, clients *Clients) (Exchange, error) {
-	// Any parameter twice, known or not (RFC 6749 §3.2), except resource
-	// (RFC 8707 §2.2).
-	for name, values := range form {
-		if len(values) > 1 && name != "resource" {
-			return Exchange{}, malformed("a parameter is repeated")
-		}
+	if problem := repeated(form); problem != nil {
+		return Exchange{}, problem
 	}
 	switch form.Get("grant_type") {
 	case GrantAuthorizationCode:
@@ -94,14 +90,12 @@ func ParseExchange(form url.Values, resource string, clients *Clients) (Exchange
 	}
 	// Optional in the profile, where leaving it out asks for everything that was
 	// authorized: here, the only resource there is.
-	for _, r := range form["resource"] {
-		if r != resource {
-			return Exchange{}, &TokenError{Code: ErrInvalidTarget, MuuCode: CodeResourceNotHere, Description: "resource is not this server's"}
-		}
+	if problem := checkResource(form, resource); problem != nil {
+		return Exchange{}, problem
 	}
 	var err error
 	if e.Client, err = clients.Open(form.Get("client_id")); err != nil {
-		return Exchange{}, &TokenError{Code: ErrInvalidClient, MuuCode: CodeClientUnknown, Description: "register again"}
+		return Exchange{}, unknownClient()
 	}
 	if e.clientHash, err = e.Client.Hash(); err != nil {
 		return Exchange{}, err

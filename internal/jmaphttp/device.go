@@ -118,6 +118,16 @@ func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request, issu
 	if !ok {
 		return nil, false
 	}
+	if sess.Host != resolveBrandingHost(r.Host) {
+		o.log.Warn("oauth: a device session was presented on another host", "session_id", sess.ID, "host", sess.Host)
+		invalidToken("the access token is not for this host").write(w)
+		return nil, false
+	}
+	// Before anything is said about the session: a token somebody found somewhere
+	// says nothing, not even that it is over.
+	if !s.proven(w, r, issuer, sess, now) {
+		return nil, false
+	}
 	switch over := sess.Over(now); {
 	case sess.RevokedAt != nil:
 		reason := sess.RevokedReason
@@ -132,17 +142,13 @@ func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request, issu
 	case !sess.ExpiresAt.After(now):
 		deviceRefusal{code: deviceTokenExpired, err: "invalid_token", detail: "the access token expired"}.write(w)
 		return nil, false
-	case sess.Host != resolveBrandingHost(r.Host):
-		o.log.Warn("oauth: a device session was presented on another host", "session_id", sess.ID, "host", sess.Host)
-		invalidToken("the access token is not for this host").write(w)
-		return nil, false
-	}
-	if !s.proven(w, r, issuer, sess, now) {
-		return nil, false
 	}
 
 	id, ok := s.deviceAccount(w, r, sess.AccountID)
 	if !ok {
+		return nil, false
+	}
+	if sess.Unconfirmed && !sess.Previous && !s.confirmed(w, r, sess, now) {
 		return nil, false
 	}
 	id.Session, id.scopes, id.session = infoOf(sess), effectiveScopes(sess), sessionKeyOf(sess)
@@ -152,6 +158,27 @@ func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request, issu
 		}
 	}
 	return id, true
+}
+
+// confirmed records that the newest access token of a session is in use (rule
+// R3), which is what makes the refresh token before it worthless. Only a request
+// that proved its key gets here, and only the first of each token writes.
+//
+// It fails when the token stopped working since it was looked up. That way no
+// request, and no stream, is ever served with a token that a refresh has taken
+// back.
+func (s *Server) confirmed(w http.ResponseWriter, r *http.Request, sess store.Session, now time.Time) bool {
+	ok, err := s.oauth.store.ConfirmDevice(r.Context(), sess.TokenHash, now, now.Add(previousTokenGrace))
+	switch {
+	case err != nil:
+		s.oauth.log.Error("oauth: the use of a token could not be recorded", "session_id", sess.ID, "error", err)
+		writeGenericProblem(w, http.StatusServiceUnavailable, "session lookup failed")
+		return false
+	case !ok:
+		invalidToken("the access token was replaced").write(w)
+		return false
+	}
+	return true
 }
 
 // deviceOfToken finds the session of an access token.
@@ -237,17 +264,25 @@ func (s *Server) deviceAccount(w http.ResponseWriter, r *http.Request, accountID
 // endDeviceSession ends one device session with what it left open: its
 // short-lived tokens, then its streams (streams.go, on the order).
 func (s *Server) endDeviceSession(ctx context.Context, accountID, sessionID int64, reason string) error {
-	key := sessionKey{device: sessionID}
-	defer s.streams.closeSession(accountID, key)
+	defer s.closeDevice(accountID, sessionID)
 	_, err := s.oauth.store.RevokeSessions(ctx, store.SessionFilter{ID: sessionID}, reason, false, s.oauth.now())
-	s.tokens.revokeSession(accountID, key)
 	return err
+}
+
+// closeDevice ends what a session that is over left open.
+func (s *Server) closeDevice(accountID, sessionID int64) {
+	key := sessionKey{device: sessionID}
+	s.tokens.revokeSession(accountID, key)
+	s.streams.closeSession(accountID, key)
 }
 
 // deviceOver reports whether the device session behind something it left open has
 // ended, and as what label of muu_eventsource_closed_total. A store that does
 // not answer is an error and says nothing.
-func (s *Server) deviceOver(ctx context.Context, key sessionKey) (reason string, err error) {
+//
+// host is where that something is being used, "" if it has not moved since it
+// was opened: a session is good on one host, and so is what it leaves (§5.9).
+func (s *Server) deviceOver(ctx context.Context, key sessionKey, host string) (reason string, err error) {
 	if !key.isDevice() || s.oauth == nil {
 		return "", nil
 	}
@@ -257,6 +292,8 @@ func (s *Server) deviceOver(ctx context.Context, key sessionKey) (reason string,
 		return StreamClosedRevoked, nil
 	case err != nil:
 		return "", err
+	case host != "" && host != sess.Host:
+		return StreamClosedRevoked, nil
 	case sess.Over(s.oauth.now()) != "":
 		return StreamClosedExpired, nil
 	}
