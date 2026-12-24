@@ -48,8 +48,11 @@ export interface AccountRef {
 export type AccountKey = string & { readonly __accountKey: true };
 
 export function accountKey(ref: AccountRef): AccountKey {
-  // Encoded one by one, so that no part can spell the separator.
-  return [ref.server, ref.signInId, ref.accountId].map(encodeURIComponent).join("|") as AccountKey;
+  // Encoded one by one, so that no part can spell the separator. With "~" for
+  // "%", because the key travels in routes and the router decodes percent signs.
+  const encode = (part: string): string =>
+    encodeURIComponent(part).replaceAll("~", "%7E").replaceAll("%", "~");
+  return [ref.server, ref.signInId, ref.accountId].map(encode).join("|") as AccountKey;
 }
 
 /** What the interface shows about an account. */

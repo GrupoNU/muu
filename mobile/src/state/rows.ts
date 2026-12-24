@@ -155,7 +155,9 @@ export function rowDate(
   const date = new Date(iso ?? "");
   if (Number.isNaN(date.getTime())) return "";
   if (isSameDay(date, now)) {
-    return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+    const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+    // Android's own formatter pads the hour whatever it is asked.
+    return time.replace(/^0(?=\d)/, "");
   }
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   return isSameDay(date, yesterday) ? yesterdayWord : formatListDate(iso, locale, now);

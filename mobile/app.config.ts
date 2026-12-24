@@ -37,7 +37,10 @@ const config: ExpoConfig = {
     package: appId,
     // Mail and sessions must not travel to a cloud backup.
     allowBackup: false,
-    predictiveBackGestureEnabled: true,
+    // Turning this on breaks "back" on Android 13 to 15: React Native 0.88 only
+    // answers the new system callback from Android 16 (ReactActivity.onCreate),
+    // so the gesture left the app from any screen. Try again with each release.
+    predictiveBackGestureEnabled: false,
     adaptiveIcon: {
       foregroundImage: "./assets/icon-foreground.png",
       monochromeImage: "./assets/icon-monochrome.png",

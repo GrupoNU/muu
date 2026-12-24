@@ -18,8 +18,8 @@ export default function RootLayout() {
 }
 
 /**
- * A native stack: the system's own transitions, the swipe from the edge on
- * iOS and the predictive back gesture on Android come with it.
+ * A native stack: the system's own transitions and the swipe from the edge on
+ * iOS come with it, and Android's back gesture goes one screen back.
  */
 function Screens() {
   const { colors, scheme } = useTheme();

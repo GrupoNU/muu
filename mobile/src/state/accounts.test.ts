@@ -35,6 +35,16 @@ describe("a sign-in is not an account (A-M7)", () => {
   });
 });
 
+describe("an account key", () => {
+  it("survives a trip through a route, which decodes what it carries", () => {
+    const key = accountKey({ server: "https://a.example:8443", signInId: "50%", accountId: "a~41 ñ" });
+    expect(decodeURIComponent(key)).toBe(key);
+    expect(key).not.toBe(
+      accountKey({ server: "https://a.example:8443", signInId: "50%", accountId: "a%41 ñ" }),
+    );
+  });
+});
+
 describe("codes from the server (A-M8)", () => {
   it("keeps the ones it knows and never guesses the others", () => {
     expect(readCode(SIGN_IN_STATUSES, "suspended")).toBe("suspended");
