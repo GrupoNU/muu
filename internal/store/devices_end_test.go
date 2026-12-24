@@ -1,0 +1,217 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GrupoNU/muu/internal/session"
+	"github.com/GrupoNU/muu/internal/store"
+)
+
+func TestEndDevicesByWhatHappened(t *testing.T) {
+	s := testStore(t)
+	acct, other := newAccount(t, s), newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	signIn := func(accountID int64, marker string, appPassword int64) store.Session {
+		t.Helper()
+		g := grantFor(t, issuedCode(t, s, accountID, now, func(c *store.OAuthCode) { c.PasswordMarker, c.AppPasswordID = marker, appPassword }), now)
+		sess, err := s.ExchangeOAuthCode(ctx, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess
+	}
+	old, unknown, tied, fresh, foreign := signIn(acct.ID, "one", 0), signIn(acct.ID, "", 0), signIn(acct.ID, "one", 3),
+		signIn(acct.ID, "two", 0), signIn(other.ID, "one", 3)
+	portal := insertDelegated(t, s, acct.ID, now)
+	oldCode := issuedCode(t, s, acct.ID, now, func(c *store.OAuthCode) { c.PasswordMarker = "one" })
+	newCode := issuedCode(t, s, acct.ID, now, func(c *store.OAuthCode) { c.PasswordMarker = "two" })
+	end := func(f store.DeviceFilter, reason string) []int64 {
+		t.Helper()
+		ids, err := s.EndDevices(ctx, f, reason, false, "muud", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got := end(store.DeviceFilter{AccountID: acct.ID, AppPasswordID: 3}, session.ReasonAppPasswordRevoked); !slices.Equal(got, []int64{tied.ID}) {
+		t.Errorf("by app password: %v", got)
+	}
+	if got := end(store.DeviceFilter{AccountID: acct.ID, PasswordNot: "two"}, session.ReasonPasswordChanged); !slices.Equal(got, []int64{old.ID}) {
+		t.Errorf("by password: %v, want only the one known to be older", got)
+	}
+	if _, err := s.GetOAuthCode(ctx, oldCode.Hash); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a sign-in half done with the old password: %v", err)
+	}
+	if _, err := s.GetOAuthCode(ctx, newCode.Hash); err != nil {
+		t.Errorf("one with the new: %v", err)
+	}
+	// One, by its public id, with the order to erase; twice is once.
+	id := store.DeviceFilter{ID: session.DeviceID(fresh.PublicID)}
+	for i, want := range [][]int64{{fresh.ID}, nil} {
+		if got, err := s.EndDevices(ctx, id, session.ReasonAdminRevoked, true, "muuctl", now); err != nil || !slices.Equal(got, want) {
+			t.Errorf("time %d: %v %v", i, got, err)
+		}
+	}
+	if _, reason, wipe, _ := tombstone(t, s, fresh.ID); reason != session.ReasonAdminRevoked || !wipe {
+		t.Errorf("%q %t", reason, wipe)
+	}
+	audit, err := s.ListAudit(ctx, acct.Email, 1)
+	if err != nil || audit[0].Action != "session.revoke" || audit[0].ActorID != "muuctl" || audit[0].Reason != session.ReasonAdminRevoked ||
+		!strings.Contains(audit[0].Note, fresh.PublicID) || !strings.Contains(audit[0].Note, "erase") {
+		t.Errorf("%+v %v", audit, err)
+	}
+	for name, id := range map[string]int64{"of an unknown marker": unknown.ID, "of another mailbox": foreign.ID, "a portal's": portal.ID} {
+		if _, _, _, revoked := tombstone(t, s, id); revoked {
+			t.Errorf("the session %s was ended", name)
+		}
+	}
+	if _, err := s.EndDevices(ctx, store.DeviceFilter{PasswordNot: "x"}, "x", false, "x", now); err == nil {
+		t.Error("a filter without an account was taken for everybody")
+	}
+}
+
+// AC 1: the accounts closed by another process.
+func TestEndDevicesOfAccountsNotServed(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	disabled, suspended, served := newAccount(t, s), newAccount(t, s), newAccount(t, s)
+	ids := map[string]int64{}
+	for name, acct := range map[string]store.Account{"disabled": disabled, "suspended": suspended, "served": served} {
+		sess, _ := newDevice(t, s, acct.ID, now)
+		ids[name] = sess.ID
+	}
+	if err := s.SetAccountState(ctx, disabled.ID, store.AccountDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, `UPDATE accounts SET suspended = true, state = 'disabled' WHERE id = $1`, suspended.ID); err != nil {
+		t.Fatal(err)
+	}
+	for f, reason := range map[store.DeviceFilter]string{{Disabled: true}: session.ReasonAccountDisabled, {Suspended: true}: session.ReasonAccountSuspended} {
+		if _, err := s.EndDevices(ctx, f, reason, false, "muud", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{"disabled": session.ReasonAccountDisabled, "suspended": session.ReasonAccountSuspended, "served": ""} {
+		if _, reason, _, _ := tombstone(t, s, ids[name]); reason != want {
+			t.Errorf("%s: ended for %q, want %q", name, reason, want)
+		}
+	}
+}
+
+func TestWipeIsDatedOnce(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	wiped, _ := newDevice(t, s, acct.ID, now)
+	plain, _ := newDevice(t, s, acct.ID, now)
+	if _, err := s.EndDevices(ctx, store.DeviceFilter{ID: session.DeviceID(wiped.PublicID)}, session.ReasonUserRevoked, true, "x", now); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{wiped.ID, plain.ID} {
+		for _, at := range []time.Time{now, now.Add(time.Hour)} {
+			if err := s.MarkWipeSignaled(ctx, id, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	lines, err := s.ListSessions(ctx, acct.ID, now)
+	if err != nil || len(lines) != 2 {
+		t.Fatalf("%+v %v", lines, err)
+	}
+	// The live one comes first.
+	if l := lines[0]; l.PublicID != plain.PublicID || l.SignaledAt != nil || l.Email != acct.Email || l.DeviceName != "Pixel" || l.ClientName != "Cliente" || l.Over != "" {
+		t.Errorf("%+v", l)
+	}
+	if l := lines[1]; l.SignaledAt == nil || !l.SignaledAt.Equal(now) || !l.Wipe || l.Reason != session.ReasonUserRevoked {
+		t.Errorf("%+v", l)
+	}
+	lines, _ = s.ListSessions(ctx, acct.ID, now.Add(100*24*time.Hour))
+	if lines[0].Over != session.ReasonIdleExpired {
+		t.Errorf("a hundred days later: %+v", lines[0])
+	}
+}
+
+// AC 6, mutation: purging with the hook pending.
+func TestTombstoneWaitsForHook(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if at, err := s.LastSessionTrace(ctx); err != nil || !at.IsZero() {
+		t.Errorf("a trace of nobody: %s %v", at, err)
+	}
+	sess, _ := newDevice(t, s, acct.ID, now)
+	if at, err := s.LastSessionTrace(ctx); err != nil || !at.Equal(now) {
+		t.Errorf("the last trace: %s %v", at, err)
+	}
+	if _, err := s.EndDevices(ctx, store.DeviceFilter{AccountID: acct.ID}, session.ReasonAdminRevoked, false, "x", now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(365 * 24 * time.Hour)
+	if n, err := s.PurgeSessions(ctx, later, retention); err != nil || n != 0 {
+		t.Errorf("purged %d before anybody was told (%v)", n, err)
+	}
+	evs, err := s.PendingRevocations(ctx, 0, 10)
+	if err != nil || len(evs) != 1 || evs[0].SessionID != sess.ID {
+		t.Fatalf("%+v %v", evs, err)
+	}
+	if err := s.AcknowledgeRevocation(ctx, evs[0], now); err != nil {
+		t.Fatal(err)
+	}
+	// And for as long as the operator says.
+	if n, _ := s.PurgeSessions(ctx, now.Add(9*24*time.Hour), store.SessionRetention{Tombstone: 10 * 24 * time.Hour}); n != 0 {
+		t.Error("purged before its time")
+	}
+	if n, _ := s.PurgeSessions(ctx, now.Add(11*24*time.Hour), store.SessionRetention{Tombstone: 10 * 24 * time.Hour}); n != 1 {
+		t.Error("kept after its time")
+	}
+}
+
+// AC 7, mutation: reading expires_at. A phone in a pocket has an expired access
+// token most of the time, and is still signed in; one that ran out is not, before
+// any sweep has said so.
+func TestLivenessIgnoresAccessTokenExpiry(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	now := time.Now().UTC()
+	sess, g := newDevice(t, s, acct.ID, now)
+	at := now
+	dir := store.SessionDirectory{Store: s, Now: func() time.Time { return at }}
+	for _, tc := range []struct {
+		after time.Duration
+		want  bool
+	}{{0, true}, {g.ExpiresAt.Sub(now) + time.Minute, true}, {g.IdleExpiresAt.Sub(now), false}} {
+		at = now.Add(tc.after)
+		if got, err := dir.ActiveDevice(context.Background(), sess.ID); err != nil || got != tc.want {
+			t.Errorf("after %s: %t %v", tc.after, got, err)
+		}
+	}
+}
+
+func TestCountSessions(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	newDevice(t, s, acct.ID, now)
+	over, _ := newDevice(t, s, acct.ID, now)
+	insertDelegated(t, s, acct.ID, now)
+	if _, err := s.EndDevices(ctx, store.DeviceFilter{ID: session.DeviceID(over.PublicID)}, session.ReasonUserRevoked, false, "x", now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CountSessions(ctx, now); err != nil || got != (store.SessionCounts{Delegated: 1, Device: 1, HookPending: 1}) {
+		t.Errorf("%+v %v", got, err)
+	}
+	if got, _ := s.CountSessions(ctx, now.Add(400*24*time.Hour)); got.Delegated != 0 || got.Device != 0 {
+		t.Errorf("a year later: %+v", got)
+	}
+}

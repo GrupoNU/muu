@@ -173,6 +173,18 @@ type Metrics struct {
 	// row had to be repeated). Worth an alert.
 	OAuthRefreshReuse *Counter
 
+	// SessionsActive is how many sessions are alive, by kind ("delegated",
+	// "device"), and SessionHookPending how many that ended are still to be told
+	// to server push. Both are read from the store at each scrape.
+	SessionsActive     *Gauge
+	SessionHookPending *Gauge
+	// SessionsRevoked counts sessions that ended, by kind and reason, whichever
+	// process ended them.
+	SessionsRevoked *Counter
+	// SessionCredentialChecks counts what Mailcow said about the credentials of phones
+	// that refreshed, by what ("password", "app_password") and result.
+	SessionCredentialChecks *Counter
+
 	// DPoPProofs counts the proofs apps sent, by where ("token", "resource") and
 	// result. A rising "replay" is somebody repeating requests; a rising "skew",
 	// phones with the wrong time.
@@ -418,6 +430,14 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, retry, invalid, account, reuse, revoked, dpop, rate_limited, backend)."),
 		OAuthRefreshReuse: r.Counter("muu_oauth_refresh_reuse_total",
 			"Device sessions ended because their refresh tokens were copied, by the rule that noticed (r4, r6)."),
+		SessionsActive: r.Gauge("muu_sessions_active",
+			"Sessions that are alive, by kind (delegated, device)."),
+		SessionHookPending: r.Gauge("muu_session_hook_pending",
+			"Sessions that ended and whose end has not been acted on yet."),
+		SessionsRevoked: r.Counter("muu_sessions_revoked_total",
+			"Sessions that ended, by kind and reason."),
+		SessionCredentialChecks: r.Counter("muu_session_credential_check_total",
+			"What Mailcow said about the credentials of phones that refreshed, by what (password, app_password) and result (unchanged, changed, unknown)."),
 		DPoPProofs: r.Counter("muu_dpop_proof_total",
 			"DPoP proofs of apps, by where (token, resource) and result (ok, nonce, replay, invalid, key_mismatch, skew, full)."),
 		Discovery: r.Counter("muu_discovery_total",
@@ -652,6 +672,12 @@ const (
 	RefreshReuseReplaced = "r4"
 	RefreshReuseRetries  = "r6"
 
+	CheckPassword    = "password"     // #nosec G101 -- a metric label, not a credential
+	CheckAppPassword = "app_password" // #nosec G101 -- a metric label, not a credential
+	CheckUnchanged   = "unchanged"
+	CheckChanged     = "changed"
+	CheckUnknown     = "unknown"
+
 	DPoPAtToken    = "token"
 	DPoPAtResource = "resource"
 
@@ -672,6 +698,16 @@ func (m *Metrics) IncOAuthToken(grant, result string) {
 
 // IncOAuthRefreshReuse counts one session ended for copied tokens.
 func (m *Metrics) IncOAuthRefreshReuse(rule string) { m.OAuthRefreshReuse.Inc(Labels{"rule": rule}) }
+
+// IncSessionCredentialCheck counts one answer about the credentials of a session.
+func (m *Metrics) IncSessionCredentialCheck(what, result string) {
+	m.SessionCredentialChecks.Inc(Labels{"what": what, "result": result})
+}
+
+// IncSessionRevoked counts one session that ended.
+func (m *Metrics) IncSessionRevoked(kind, reason string) {
+	m.SessionsRevoked.Inc(Labels{"kind": kind, "reason": reason})
+}
 
 // IncDPoPProof counts one proof.
 func (m *Metrics) IncDPoPProof(where, result string) {

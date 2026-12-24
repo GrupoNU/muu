@@ -39,17 +39,53 @@ func TestOAuthConfiguration(t *testing.T) {
 	}
 }
 
+func TestDeviceSessionConfiguration(t *testing.T) {
+	t.Setenv("MUU_DATABASE_URL", "postgres://u:p@h/db")
+	load := func() OAuthConfig {
+		t.Helper()
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.JMAP.OAuth
+	}
+	if o := load(); o.DeviceIdle != 2160*time.Hour || o.DeviceMax != 0 || o.Tombstone != 720*time.Hour ||
+		o.AppPasswordGrace != 6*time.Hour || o.KeepOnPasswordChange || !o.RecordIP {
+		t.Errorf("%+v", o)
+	}
+	for name, value := range map[string]string{
+		"MUU_DEVICE_SESSION_IDLE": "720h", "MUU_DEVICE_SESSION_MAX": "4320h", "MUU_SESSION_TOMBSTONE": "240h",
+		"MUU_APP_PASSWORD_CHECK_GRACE": "2h", "MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE": "0", "MUU_SESSIONS_RECORD_IP": "0",
+	} {
+		t.Setenv(name, value)
+	}
+	if o := load(); o.DeviceIdle != 720*time.Hour || o.DeviceMax != 4320*time.Hour || o.Tombstone != 240*time.Hour ||
+		o.AppPasswordGrace != 2*time.Hour || !o.KeepOnPasswordChange || o.RecordIP {
+		t.Errorf("%+v", o)
+	}
+	t.Setenv("MUU_DEVICE_SESSION_MAX", "0")
+	if o := load(); o.DeviceMax != 0 {
+		t.Errorf("0 is no limit: %s", o.DeviceMax)
+	}
+}
+
 // A value out of range stops the start and names its variable (spec §9).
 func TestOAuthRefusesBadValues(t *testing.T) {
 	for name, value := range map[string]string{
-		"MUU_OAUTH":                       "maybe",
-		"MUU_OAUTH_ALLOW_HTTP":            "maybe",
-		"MUU_OAUTH_LOOPBACK":              "maybe",
-		"MUU_DISCOVERY":                   "maybe",
-		"MUU_OAUTH_UNVERIFIED_SIGNIN":     "full",
-		"MUU_DEVICE_SESSIONS_PER_ACCOUNT": "0",
-		"MUU_OAUTH_ACCESS_TTL":            "9m",
-		"MUU_SIGNIN_FAILURE_FLOOR":        "100ms",
+		"MUU_OAUTH":                              "maybe",
+		"MUU_OAUTH_ALLOW_HTTP":                   "maybe",
+		"MUU_OAUTH_LOOPBACK":                     "maybe",
+		"MUU_DISCOVERY":                          "maybe",
+		"MUU_OAUTH_UNVERIFIED_SIGNIN":            "full",
+		"MUU_DEVICE_SESSIONS_PER_ACCOUNT":        "0",
+		"MUU_OAUTH_ACCESS_TTL":                   "9m",
+		"MUU_DEVICE_SESSION_IDLE":                "719h",
+		"MUU_DEVICE_SESSION_MAX":                 "1h",
+		"MUU_SESSION_TOMBSTONE":                  "0",
+		"MUU_APP_PASSWORD_CHECK_GRACE":           "10m",
+		"MUU_SESSIONS_RECORD_IP":                 "maybe",
+		"MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE": "maybe",
+		"MUU_SIGNIN_FAILURE_FLOOR":               "100ms",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("MUU_DATABASE_URL", "postgres://u:p@h/db")

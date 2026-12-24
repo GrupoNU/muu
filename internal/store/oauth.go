@@ -93,6 +93,8 @@ type DeviceGrant struct {
 	ClientName string
 	SoftwareID string
 	UserAgent  string
+	// IP is where it was created from, "" to keep none.
+	IP string
 
 	CreatedAt time.Time
 	// ExpiresAt is the access token's. IdleExpiresAt and AbsoluteExpiresAt are
@@ -164,16 +166,17 @@ func (s *Store) ExchangeOAuthCode(ctx context.Context, g DeviceGrant) (Session, 
 			    (public_id, kind, authn, token_hash, account_id, host, scopes, created_at, expires_at,
 			     idle_expires_at, absolute_expires_at, rt_key_sealed, dpop_jkt, client_hash,
 			     app_password_id, app_password_checked_at, pw_marker, device_name, device_platform,
-			     client_name, client_software_id, user_agent, notice_state)
+			     client_name, client_software_id, user_agent, created_ip, last_seen_ip, notice_state)
 			SELECT $2, $3, c.authn, $4, c.account_id, c.host, c.scopes, $5, $6,
 			       $7, $8, $9, c.dpop_jkt, c.client_hash,
 			       c.app_password_id, CASE WHEN c.app_password_id IS NOT NULL THEN $5::timestamptz END, c.pw_marker,
 			       c.device_name, c.device_platform,
-			       NULLIF($10::text, ''), NULLIF($11::text, ''), NULLIF($12::text, ''), 'pending'
+			       NULLIF($10::text, ''), NULLIF($11::text, ''), NULLIF($12::text, ''),
+			       NULLIF($13::text, '')::inet, NULLIF($13::text, '')::inet, 'pending'
 			  FROM oauth_codes c WHERE c.code_hash = $1
 			RETURNING `+sessionColumns,
 			g.CodeHash, string(g.ID), session.KindDevice, g.TokenHash, g.CreatedAt, g.ExpiresAt,
-			g.IdleExpiresAt, absolute, g.SealedKey, g.ClientName, g.SoftwareID, g.UserAgent)); err != nil {
+			g.IdleExpiresAt, absolute, g.SealedKey, g.ClientName, g.SoftwareID, g.UserAgent, g.IP)); err != nil {
 			return fmt.Errorf("creating a device session for account %d: %w", accountID, err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE oauth_codes SET used_at = $2, session_id = $3 WHERE code_hash = $1`,

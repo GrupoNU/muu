@@ -818,6 +818,8 @@ func TestRevocationsArePendingUntilAcknowledged(t *testing.T) {
 	}
 }
 
+var retention = store.SessionRetention{Tombstone: store.DefaultSessionTombstone, UnsignaledWipe: store.DefaultDeviceIdle}
+
 func TestPurgeSessions(t *testing.T) {
 	s := freshStore(t)
 	acct := newAccount(t, s)
@@ -846,7 +848,7 @@ func TestPurgeSessions(t *testing.T) {
 		insertDelegated(t, s, acct.ID, now.Add(-29*day)).ID:  true,
 		insertDelegated(t, s, acct.ID, now).ID:               true,
 	}
-	n, err := s.PurgeSessions(ctx, now)
+	n, err := s.PurgeSessions(ctx, now, retention)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -889,7 +891,7 @@ func TestSessionSweepsUseTheirIndexes(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		"sessions_ended":        {store.PurgeSessionsSQL, []any{now.Add(-store.SessionTombstone), now.Add(-store.UnsignaledWipe)}},
+		"sessions_ended":        {store.PurgeSessionsSQL, []any{now.Add(-store.DefaultSessionTombstone), now.Add(-store.DefaultDeviceIdle)}},
 		"sessions_hook_pending": {`SELECT id FROM sessions WHERE revoked_at IS NOT NULL AND hook_done_at IS NULL AND id > $1 ORDER BY id LIMIT 100`, []any{0}},
 	} {
 		rows, err := s.Pool().Query(ctx, `EXPLAIN `+q.sql, q.args...)

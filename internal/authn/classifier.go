@@ -193,6 +193,8 @@ type Classifier struct {
 	// ownIDs remembers which listed app password an unresolved credential
 	// turned out to be, so that it is compared once and not at every sign-in.
 	ownIDs map[int64]int64
+	// standings are the answers of Standing (standing.go).
+	standings map[standingKey]standingAnswer
 }
 
 type answer struct {
@@ -233,6 +235,8 @@ func New(cfg Config) (*Classifier, error) {
 		listWait: listTimeout,
 		answers:  make(map[[sha256.Size]byte]answer),
 		ownIDs:   make(map[int64]int64),
+
+		standings: make(map[standingKey]standingAnswer),
 	}, nil
 }
 

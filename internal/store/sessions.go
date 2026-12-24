@@ -244,6 +244,17 @@ func (s *Store) GetDeviceSessionByID(ctx context.Context, id int64) (Session, er
 	return out, nil
 }
 
+// TouchDevice records that a device session was used, and from where unless ip is
+// "". Best-effort and throttled by the caller, like TouchSession.
+func (s *Store) TouchDevice(ctx context.Context, id int64, now time.Time, ip string) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET last_seen_at = $2, last_seen_ip = COALESCE(NULLIF($3::text, '')::inet, last_seen_ip)
+		 WHERE id = $1`, id, now, ip); err != nil {
+		return fmt.Errorf("touching session %d: %w", id, err)
+	}
+	return nil
+}
+
 // TouchSession records that the session was used. Best-effort and throttled by
 // the caller; a failure here never fails a request.
 func (s *Store) TouchSession(ctx context.Context, id int64, now time.Time) error {
@@ -312,7 +323,11 @@ func (s *Store) RevokeSessions(ctx context.Context, f SessionFilter, reason stri
 				   AND ($6::text = '' OR kind = $6)
 				   AND ($7::text = '' OR issuer = $7)
 				   AND ($8::timestamptz IS NULL OR absolute_expires_at = $8)
-				RETURNING kind <> 'delegated' OR expires_at > $1 AS live)
+				RETURNING id, public_id, account_id, kind, kind <> 'delegated' OR expires_at > $1 AS live),
+			audited AS (
+				INSERT INTO account_audit (actor_id, action, address, result, reason, note)
+				SELECT 'muud', 'session.revoke', a.email, 'ok', $2::text, 'device ' || e.public_id
+				  FROM ended e JOIN accounts a ON a.id = e.account_id WHERE e.kind = 'device')
 			SELECT count(*), count(*) FILTER (WHERE live) FROM ended`,
 			now, reason, wipe, f.ID, f.AccountID, f.Kind, f.Issuer, absolute).Scan(&ended, &live)
 		if err != nil {
@@ -417,17 +432,24 @@ func scanSession(row scanner, more ...any) (Session, error) {
 	return d, err
 }
 
-// How long a session that is over stays in the table (§5.14).
-const (
-	// SessionTombstone is how long a device that comes back is told that its
-	// session was revoked, and why.
-	SessionTombstone = 30 * 24 * time.Hour
+// SessionRetention is how long a session that is over stays in the table
+// (§5.14).
+type SessionRetention struct {
+	// Tombstone is how long a device that comes back is told that its session
+	// was revoked, and why.
+	Tombstone time.Duration
 	// UnsignaledWipe is how long an order to erase waits for a device that has
 	// not collected it: as long as a device may stay away and still be signed
 	// in, or the order would lapse before the session it ends.
-	UnsignaledWipe = DeviceIdle
-	// DeviceIdle is how long a device may go without refreshing its tokens.
-	DeviceIdle = 90 * 24 * time.Hour
+	UnsignaledWipe time.Duration
+}
+
+// The defaults of the configuration.
+const (
+	DefaultSessionTombstone = 30 * 24 * time.Hour
+	// DefaultDeviceIdle is how long a device may go without refreshing its
+	// tokens, and so how long an order to erase waits for it.
+	DefaultDeviceIdle = 90 * 24 * time.Hour
 )
 
 // EndExpiredDevices revokes the device sessions that ran past their inactivity
@@ -490,8 +512,8 @@ func (s *Store) AcknowledgeRevocation(ctx context.Context, ev session.DeviceRevo
 //
 // Two things keep a row longer: a hook that has not been told, and an order to
 // erase that its device has not collected.
-func (s *Store) PurgeSessions(ctx context.Context, now time.Time) (int64, error) {
-	tag, err := s.pool.Exec(ctx, purgeSessionsSQL, now.Add(-SessionTombstone), now.Add(-UnsignaledWipe))
+func (s *Store) PurgeSessions(ctx context.Context, now time.Time, keep SessionRetention) (int64, error) {
+	tag, err := s.pool.Exec(ctx, purgeSessionsSQL, now.Add(-keep.Tombstone), now.Add(-max(keep.Tombstone, keep.UnsignaledWipe)))
 	if err != nil {
 		return 0, fmt.Errorf("purging sessions: %w", err)
 	}
@@ -564,4 +586,18 @@ func (d SessionDirectory) DevicesOfAccount(ctx context.Context, accountID int64)
 		return nil, fmt.Errorf("listing the device sessions of account %d: %w", accountID, err)
 	}
 	return out, nil
+}
+
+// LastSessionTrace is the last moment any session was created, used or ended,
+// zero if there never was one: what the clock is compared with when muud starts.
+func (s *Store) LastSessionTrace(ctx context.Context) (time.Time, error) {
+	var at *time.Time
+	if err := s.pool.QueryRow(ctx, `
+		SELECT max(GREATEST(created_at, last_seen_at, revoked_at, hook_done_at)) FROM sessions`).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("reading the last trace of a session: %w", err)
+	}
+	if at == nil {
+		return time.Time{}, nil
+	}
+	return *at, nil
 }

@@ -12,8 +12,7 @@ import (
 // (docs/specs/L2-device-sessions.md §9).
 type OAuthConfig struct {
 	// Enabled turns it on (MUU_OAUTH). Off by default for as long as a
-	// session cannot be renewed: an app signed in now is signed out within the
-	// hour.
+	// person cannot see and close their own devices.
 	Enabled bool
 
 	// Hosts are issuers besides the hosts a brand declares and the external
@@ -31,6 +30,30 @@ type OAuthConfig struct {
 	// AccessTTL is how long an access token lasts (MUU_OAUTH_ACCESS_TTL). A
 	// session tied to an app password uses 15 minutes at most.
 	AccessTTL time.Duration
+
+	// DeviceIdle is how long a phone may go without refreshing its session
+	// (MUU_DEVICE_SESSION_IDLE), and DeviceMax how long a session lives at all
+	// (MUU_DEVICE_SESSION_MAX; 0 is no limit).
+	DeviceIdle time.Duration
+	DeviceMax  time.Duration
+
+	// Tombstone is how long a phone that comes back is told that its session was
+	// ended, and why (MUU_SESSION_TOMBSTONE). It applies to portals' sessions
+	// too, whether or not Enabled.
+	Tombstone time.Duration
+
+	// KeepOnPasswordChange is MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE=0: sessions
+	// stay open when Mailcow says that the mailbox password changed.
+	KeepOnPasswordChange bool
+
+	// AppPasswordGrace is how long a session tied to an app password goes on
+	// while Mailcow does not say whether that still exists
+	// (MUU_APP_PASSWORD_CHECK_GRACE).
+	AppPasswordGrace time.Duration
+
+	// RecordIP keeps the address each phone signed in from and was last seen at
+	// (MUU_SESSIONS_RECORD_IP).
+	RecordIP bool
 
 	// FailureFloor is the least a failed sign-in takes, in the webmail too and
 	// whether or not Enabled (MUU_SIGNIN_FAILURE_FLOOR), so that how long it took
@@ -59,6 +82,18 @@ const (
 	minOAuthAccessTTL = 10 * time.Minute
 	maxOAuthAccessTTL = 24 * time.Hour
 
+	day = 24 * time.Hour
+
+	defaultDeviceIdle = 90 * day
+	minDeviceIdle     = 30 * day // the profile's own least (§6.5)
+	maxDeviceDuration = 10 * 365 * day
+
+	defaultSessionTombstone = 30 * day
+
+	defaultAppPasswordGrace = 6 * time.Hour
+	minAppPasswordGrace     = time.Hour
+	maxAppPasswordGrace     = 7 * day
+
 	defaultOAuthFailureFloor = 4 * time.Second
 	// Dovecot itself takes about two seconds to refuse a password: a floor
 	// under that would hide nothing.
@@ -67,7 +102,10 @@ const (
 )
 
 func loadOAuth() (OAuthConfig, error) {
-	o := OAuthConfig{DevicesPerAccount: defaultDevicesPerAccount, AccessTTL: defaultOAuthAccessTTL, FailureFloor: defaultOAuthFailureFloor}
+	o := OAuthConfig{
+		DevicesPerAccount: defaultDevicesPerAccount, AccessTTL: defaultOAuthAccessTTL, FailureFloor: defaultOAuthFailureFloor,
+		DeviceIdle: defaultDeviceIdle, Tombstone: defaultSessionTombstone, AppPasswordGrace: defaultAppPasswordGrace,
+	}
 	var err error
 	if o.Enabled, err = ParseBool("MUU_OAUTH", false); err != nil {
 		return OAuthConfig{}, err
@@ -100,23 +138,42 @@ func loadOAuth() (OAuthConfig, error) {
 		}
 		o.DevicesPerAccount = n
 	}
-	if os.Getenv("MUU_OAUTH_ACCESS_TTL") != "" {
-		if o.AccessTTL, err = envDuration("MUU_OAUTH_ACCESS_TTL"); err != nil {
-			return OAuthConfig{}, err
-		}
-		if o.AccessTTL < minOAuthAccessTTL || o.AccessTTL > maxOAuthAccessTTL {
-			return OAuthConfig{}, fmt.Errorf("MUU_OAUTH_ACCESS_TTL: %s must be from %s to %s",
-				o.AccessTTL, minOAuthAccessTTL, maxOAuthAccessTTL)
-		}
+	if o.KeepOnPasswordChange, err = ParseBool("MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE", true); err != nil {
+		return OAuthConfig{}, err
 	}
-	if os.Getenv("MUU_SIGNIN_FAILURE_FLOOR") != "" {
-		if o.FailureFloor, err = envDuration("MUU_SIGNIN_FAILURE_FLOOR"); err != nil {
+	o.KeepOnPasswordChange = !o.KeepOnPasswordChange // secret-guard:allow
+	if o.RecordIP, err = ParseBool("MUU_SESSIONS_RECORD_IP", true); err != nil {
+		return OAuthConfig{}, err
+	}
+	for _, d := range []struct {
+		name     string
+		to       *time.Duration
+		min, max time.Duration
+		// off is whether 0 is allowed, and means no limit.
+		off bool
+	}{
+		{"MUU_OAUTH_ACCESS_TTL", &o.AccessTTL, minOAuthAccessTTL, maxOAuthAccessTTL, false},
+		{"MUU_SIGNIN_FAILURE_FLOOR", &o.FailureFloor, minOAuthFailureFloor, maxOAuthFailureFloor, false},
+		{"MUU_DEVICE_SESSION_IDLE", &o.DeviceIdle, minDeviceIdle, maxDeviceDuration, false},
+		{"MUU_DEVICE_SESSION_MAX", &o.DeviceMax, day, maxDeviceDuration, true},
+		{"MUU_SESSION_TOMBSTONE", &o.Tombstone, day, maxDeviceDuration, false},
+		{"MUU_APP_PASSWORD_CHECK_GRACE", &o.AppPasswordGrace, minAppPasswordGrace, maxAppPasswordGrace, false},
+	} {
+		switch raw := os.Getenv(d.name); {
+		case raw == "":
+			continue
+		case raw == "0" && d.off:
+			*d.to = 0
+			continue
+		}
+		v, err := envDuration(d.name)
+		if err != nil {
 			return OAuthConfig{}, err
 		}
-		if o.FailureFloor < minOAuthFailureFloor || o.FailureFloor > maxOAuthFailureFloor {
-			return OAuthConfig{}, fmt.Errorf("MUU_SIGNIN_FAILURE_FLOOR: %s must be from %s to %s",
-				o.FailureFloor, minOAuthFailureFloor, maxOAuthFailureFloor)
+		if v < d.min || v > d.max {
+			return OAuthConfig{}, fmt.Errorf("%s: %s must be from %s to %s", d.name, v, d.min, d.max)
 		}
+		*d.to = v
 	}
 	return o, nil
 }
@@ -124,7 +181,10 @@ func loadOAuth() (OAuthConfig, error) {
 // String renders the settings for logging. Nothing here is a secret.
 func (o OAuthConfig) String() string {
 	return fmt.Sprintf("oauth=%t oauth_hosts=%s oauth_limit_unverified=%t oauth_devices_per_account=%d "+
-		"oauth_access_ttl=%s oauth_failure_floor=%s oauth_discovery=%t oauth_loopback=%t oauth_allow_http=%t",
+		"oauth_access_ttl=%s oauth_failure_floor=%s oauth_discovery=%t oauth_loopback=%t oauth_allow_http=%t "+
+		"device_session_idle=%s device_session_max=%s session_tombstone=%s sessions_revoke_on_password_change=%t "+
+		"app_password_check_grace=%s sessions_record_ip=%t",
 		o.Enabled, orUnset(strings.Join(o.Hosts, ",")), o.LimitUnverified, o.DevicesPerAccount,
-		o.AccessTTL, o.FailureFloor, o.Discovery, o.AllowLoopback, o.AllowHTTP)
+		o.AccessTTL, o.FailureFloor, o.Discovery, o.AllowLoopback, o.AllowHTTP,
+		o.DeviceIdle, o.DeviceMax, o.Tombstone, !o.KeepOnPasswordChange, o.AppPasswordGrace, o.RecordIP)
 }
