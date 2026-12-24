@@ -195,6 +195,7 @@ func (s *Server) routes() []route {
 		{method: http.MethodGet, pattern: oauth.PathDiscovery, handler: s.oauthRoute(s.handleDiscovery), public: true, sameOrigin: true},
 		{method: http.MethodGet, pattern: PathOAuthStylesheet, handler: s.oauthRoute(s.handleSigninStylesheet), public: true, sameOrigin: true},
 		{method: http.MethodPost, pattern: oauth.PathToken, handler: s.oauthRoute(s.handleOAuthToken), public: true, sameOrigin: true},
+		{method: http.MethodPost, pattern: oauth.PathRevoke, handler: s.oauthRoute(s.handleOAuthRevoke), public: true, sameOrigin: true},
 	}
 }
 

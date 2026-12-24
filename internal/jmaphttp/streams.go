@@ -243,7 +243,7 @@ func (s *Server) streamStillAllowed(w http.ResponseWriter, r *http.Request, id *
 			return false
 		}
 	}
-	over, err := s.deviceOver(r.Context(), id.session)
+	over, err := s.deviceOver(r.Context(), id.session, "")
 	switch {
 	case err != nil:
 		s.log.Error("jmaphttp: session lookup failed", "error", err)
@@ -277,7 +277,7 @@ func (s *Server) streamOver(ctx context.Context, st *openStream) string {
 	}
 	// A device's own access token running out does not count: the stream lasts
 	// as long as the session (§5.9).
-	if over, err := s.deviceOver(ctx, st.session); err == nil {
+	if over, err := s.deviceOver(ctx, st.session, ""); err == nil {
 		return over
 	}
 	return ""
