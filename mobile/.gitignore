@@ -14,3 +14,10 @@ expo-env.d.ts
 *.apk
 *.aab
 /modules/*/android/build/
+/modules/*/android-test/build/
+/modules/*/android-test/.gradle/
+/modules/*/android-test/.kotlin/
+
+# What a Java that crashed leaves behind: paths and names of this machine
+hs_err_pid*.log
+replay_pid*.log
