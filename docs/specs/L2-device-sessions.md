@@ -474,7 +474,7 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 | `muuctl session revoke [-wipe]` | `admin_revoked` | según `-wipe` |
 | Suspender la cuenta (`cmd/muud/accounts.go:338`) | `account_suspended` | no |
 | Borrar la cuenta (misma transacción, §5.10) | `account_deleted` | sí |
-| Pasar a solo lectura (`internal/accounts`, `ReadOnly`): cierra todas las sesiones, por el mismo camino que suspender; la persona puede volver a entrar | `admin_revoked` | no |
+| Pasar a solo lectura (`internal/accounts`, `ReadOnly`): cierra las sesiones delegadas, como antes de S1. **Los teléfonos no**: la persona sigue leyendo y solo se le niega enviar | `admin_revoked` (delegadas) | no |
 | Deshabilitar (`muuctl account disable`): el barrido, en ≤ 5 min; cada request ya se rechaza con `disabled` (`auth.go:294`) | `account_disabled` | no |
 | Diagnóstico `revoked` de la credencial de Muu (`diagnose.go:411`) | `credential_revoked` | no |
 | Cambió la contraseña de la casilla | `password_changed` | no |
@@ -482,6 +482,10 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 | Token superado o reintentos repetidos (R4, R6) | `refresh_reuse` | no |
 | Código canjeado dos veces con prueba correcta | `code_reuse` | no |
 | Inactividad / techo | `idle_expired` / `max_lifetime` | no |
+
+**Solo lectura con un teléfono adentro.** Su sesión, su stream y sus tokens cortos siguen. En el siguiente request la cuenta se lee de nuevo: cambia el `state` de la sesión y `isReadOnly` pasa a `true`. `EmailSubmission/set` da `forbidden`, y un envío ya encolado (programado, o en su ventana de deshacer) falla de forma permanente con ese motivo al vencer. La sesión no guarda credencial de Mailcow; toda conexión nueva lee la que está sellada en ese momento. No hay camino de vuelta de solo lectura en esta versión (contrato de cuentas §2.4).
+
+**Comportamiento conocido y aceptado al borrar.** La orden de borrar el correo del teléfono se da al empezar, antes de que Mailcow confirme. Si Mailcow rechaza el borrado, un teléfono que se conectó en el medio ya borró su copia de una casilla que sigue existiendo: el correo vuelve al ingresar de nuevo; lo que no había enviado, no. El orden inverso dejaría correo en teléfonos que no vuelven a conectarse.
 
 **Cambio de contraseña de la casilla.**
 - *Hoy:* nada lo detecta (H19). Basic deja de valer en ≤ 10 min, más los 5 de la caché de Dovecot, salvo mientras falle la verificación de contraseñas de Mailcow (§5.19); las delegadas no se enteran; la credencial de Muu es independiente.
@@ -1198,7 +1202,7 @@ Encontrado al rehacer el diseño para la v2:
 | `oauth_codes` | Además de lo de §5.6 guarda `app_password_id`, `pw_marker` y `device_platform`: el canje los necesita y no vuelven a viajar | §5.10 |
 | Sesión renovada mientras se revoca | Dos agujeros. La renovación insertaba la fila nueva sin mirar otra vez la vieja: ahora es una transacción que bloquea la vieja. Y una revocación por cuenta espera ese bloqueo pero no ve la fila recién insertada: `RevokeSessions` repite hasta no encontrar nada. El logout nombra el ingreso entero (cuenta, emisor, techo), no una fila | §5.13 |
 | Suspender y después borrar | Al borrar, un dispositivo ya revocado **sin** orden de borrado pasa a `account_deleted` con `wipe = true`, con fecha nueva y otra vez pendiente para el hook. El que ya tenía la orden no se toca | §5.13 |
-| Todas las clases | Suspender, borrar, pasar a solo lectura y la credencial revocada cierran sesiones de toda clase, también sin inicio de sesión delegado configurado | §5.13 |
+| Todas las clases | Suspender, borrar y la credencial revocada cierran sesiones de toda clase, también sin inicio de sesión delegado configurado | §5.13 |
 | Adelantado de S5 | La purga con sus reglas (30 días; 90 si la orden de borrado no se entregó; nunca con el hook pendiente), el vencimiento por inactividad o techo, y el barrido que avisa al hook cada 30 s hasta que acepte, hoy con la implementación nula. Las filas delegadas vencidas se purgan a los 30 días | §5.14, §7-3 |
 | Queda para S5 | Avisar al hook **en el acto** (hoy, en el siguiente barrido), `MUU_SESSION_TOMBSTONE` y `MUU_DEVICE_SESSION_IDLE` (hoy son constantes; con otra inactividad configurada la purga tiene que usarla), métricas, `muuctl session`, y grabar `wipe_signaled_at` | §5.13, §5.14, §9 |
 | Binario viejo con la 0018 aplicada | **Arranca**, `/healthz` da 200 y el correo anda; los ingresos por portal dan 503 y no se puede borrar una cuenta con una sesión del portal. Comprobado con el binario. Volver atrás exige deshacer la 0018 | §8 |

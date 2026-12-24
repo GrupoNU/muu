@@ -1184,6 +1184,12 @@ on every audit and log line.
   clears that attribute, for the Mailcow UI. If the old app password cannot be
   deleted, an `ERROR` line names its id: **that credential still permits SMTP
   until you remove it in Mailcow.**
+  Phones stay signed in and go on reading; browsers and portals sign in again.
+  A message scheduled earlier is not sent: it fails when it comes due.
+- **Deleting tells the owner's phones to erase their copy at once**, before
+  Mailcow confirms. If Mailcow then refuses the deletion, a phone may already
+  have done it: its mail comes back when it signs in again, an unsent message
+  does not.
 - **An export is one zip per mailbox** (one `.eml` per message plus a
   `manifest.json`) written under `exports/` in the blobs volume. Budget disk:
   an export is a copy of the mailbox (`muu_pending_exports` shows a queue

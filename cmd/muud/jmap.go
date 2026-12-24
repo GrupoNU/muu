@@ -133,7 +133,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	// The write path (W1). Email/set applies to Dovecot through the sync
 	// engine's write executor, which needs the credential keyring to open
 	// per-account IMAP connections.
-	dialer := &accountDialer{keyring: keyring, serverName: cfg.JMAP.IMAPServerName, logger: logger, cred: hub}
+	dialer := &accountDialer{keyring: keyring, serverName: cfg.JMAP.IMAPServerName, logger: logger,
+		fresh: st.GetAccount, cred: hub}
 	writer, err := syncengine.NewWriteExecutor(st, syncengine.ConnectorFunc(dialer.connect),
 		// Blobs enables the append path (W3): Email/set create and the
 		// outbox's \Sent copy store what they append.

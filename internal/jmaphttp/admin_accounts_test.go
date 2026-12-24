@@ -310,7 +310,8 @@ func (p *apiProvisioner) Reissue(_ context.Context, email string, _ provision.Re
 
 type apiRevoker struct{}
 
-func (apiRevoker) RevokeAccount(context.Context, int64, string) error { return nil }
+func (apiRevoker) RevokeAccount(context.Context, int64, string) error     { return nil }
+func (apiRevoker) RevokeWebSessions(context.Context, int64, string) error { return nil }
 
 // --- the harness -------------------------------------------------------------
 

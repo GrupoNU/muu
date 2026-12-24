@@ -616,6 +616,19 @@ func writeTooMany(w http.ResponseWriter, wait time.Duration, reason string) {
 func (s *Server) RevokeAccountSessions(ctx context.Context, accountID int64, reason string) error {
 	defer s.closeAccountStreams(ctx, accountID)
 	s.tokens.RevokeAccount(accountID)
+	return s.endSessions(ctx, store.SessionFilter{AccountID: accountID}, reason)
+}
+
+// RevokeWebSessions is RevokeAccountSessions sparing the phones: the portals'
+// sessions end, and with them the tokens and the streams of every browser. It
+// is for an account that became read-only (L2-device-sessions §5.13).
+func (s *Server) RevokeWebSessions(ctx context.Context, accountID int64, reason string) error {
+	defer s.streams.closeWeb(accountID)
+	s.tokens.revokeWeb(accountID)
+	return s.endSessions(ctx, store.SessionFilter{AccountID: accountID, Kind: session.KindDelegated}, reason)
+}
+
+func (s *Server) endSessions(ctx context.Context, f store.SessionFilter, reason string) error {
 	if s.sessions == nil {
 		return nil
 	}
@@ -623,8 +636,7 @@ func (s *Server) RevokeAccountSessions(ctx context.Context, accountID int64, rea
 	if s.delegated != nil {
 		now = s.delegated.now()
 	}
-	_, err := s.sessions.RevokeSessions(ctx, store.SessionFilter{AccountID: accountID},
-		reason, reason == session.ReasonAccountDeleted, now)
+	_, err := s.sessions.RevokeSessions(ctx, f, reason, reason == session.ReasonAccountDeleted, now)
 	return err
 }
 

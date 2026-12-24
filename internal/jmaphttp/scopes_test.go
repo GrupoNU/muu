@@ -76,7 +76,7 @@ func phone(authn string, scopes ...string) *Identity {
 	id := caller()
 	sess := store.Session{ID: 9, PublicID: "dv_x", Kind: session.KindDevice, Authn: authn, AccountID: id.Account.ID,
 		Host: "mail.example.test", Scopes: scopes}
-	id.Session, id.scopes = infoOf(sess), effectiveScopes(sess)
+	id.Session, id.scopes, id.session = infoOf(sess), effectiveScopes(sess), sessionKeyOf(sess)
 	return id
 }
 
@@ -606,5 +606,85 @@ func TestLogoutEndsTheWholeSignIn(t *testing.T) {
 	}
 	if w := fx.do(http.MethodGet, PathWellKnown, "", bearer(other.SessionToken)); w.Code != http.StatusOK {
 		t.Errorf("another sign-in: %d, want 200", w.Code)
+	}
+}
+
+// A mailbox that becomes read-only under a phone: the phone stays signed in,
+// keeps its open stream, learns of the change on its next request, reads, and
+// may not send. The browsers go as they always did.
+func TestReadOnlyUnderADeviceSession(t *testing.T) {
+	t.Parallel()
+	s := everyMethod(t)
+	dir, ok := s.auth.directory.(*fakeDirectory)
+	if !ok {
+		t.Fatal("not the fake directory")
+	}
+	// now is the phone as the next request finds it: its session, and the
+	// account read anew.
+	now := func() *Identity {
+		id := phone(store.AuthnMailboxPassword, session.ScopeMail)
+		acct, err := dir.GetAccount(context.Background(), id.Account.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id.Account = acct
+		return id
+	}
+	using := supportedCapabilities(&s.cfg)
+	const submission = `{"accountId":%q,"create":{}}`
+	before := now()
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	stateBefore := s.sessionState(request, before)
+
+	portal := caller(session.ScopeMail)
+	portal.session = sessionKeyOf(store.Session{Kind: session.KindDelegated, Issuer: "https://id.example.test"})
+	phoneStream, webStream, portalStream := s.streams.open(before), s.streams.open(caller(session.ScopeMail)), s.streams.open(portal)
+	phoneToken, _, _ := s.tokens.Mint(before.Account.ID, ScopeBlob, before.session)
+	webToken, _, _ := s.tokens.Mint(before.Account.ID, ScopeBlob, sessionKey{})
+
+	acct := before.Account
+	acct.ReadOnly, acct.UpdatedAt = true, acct.UpdatedAt.Add(time.Second)
+	dir.put(acct)
+	if err := s.RevokeWebSessions(context.Background(), acct.ID, session.ReasonAdminRevoked); err != nil {
+		t.Fatal(err)
+	}
+
+	if phoneStream.isClosed() || s.streamOver(context.Background(), phoneStream) != "" {
+		t.Error("the phone's stream was closed")
+	}
+	if !webStream.isClosed() || !portalStream.isClosed() {
+		t.Error("a browser's stream stayed open")
+	}
+	if _, err := s.tokens.Verify(phoneToken, ScopeBlob); err != nil {
+		t.Errorf("the phone's token: %v", err)
+	}
+	if _, err := s.tokens.Verify(webToken, ScopeBlob); err == nil {
+		t.Error("a browser's token still works")
+	}
+
+	after := now()
+	if s.sessionState(request, after) == stateBefore {
+		t.Error("the session's state did not change: the phone would not notice")
+	}
+	obj, err := json.Marshal(s.sessionObject("https://mail.example.test", after))
+	if err != nil || !strings.Contains(string(obj), `"isReadOnly":true`) {
+		t.Errorf("the session object does not say it is read-only (%v)", err)
+	}
+	args := fmt.Sprintf(submission, after.AccountID)
+	if name, errType := call(t, s, after, using, "EmailSubmission/set", args); name != "error" || errType != "forbidden" {
+		t.Errorf("sending: %q %q, want forbidden", name, errType)
+	}
+	if name, errType := call(t, s, after, using, "Email/get", fmt.Sprintf(`{"accountId":%q,"ids":[]}`, after.AccountID)); name != "Email/get" {
+		t.Errorf("reading: %q %q", name, errType)
+	}
+	// Suspending is another matter.
+	if err := s.RevokeAccountSessions(context.Background(), acct.ID, session.ReasonAccountSuspended); err != nil {
+		t.Fatal(err)
+	}
+	if !phoneStream.isClosed() {
+		t.Error("a suspension left the phone's stream open")
+	}
+	if _, err := s.tokens.Verify(phoneToken, ScopeBlob); err == nil {
+		t.Error("a suspension left the phone's token working")
 	}
 }

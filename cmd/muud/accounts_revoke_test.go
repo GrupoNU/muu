@@ -224,3 +224,41 @@ func TestSuspendRevokesDeviceSessions(t *testing.T) {
 		}
 	}
 }
+
+// Becoming read-only ends what it always ended, the portals' sessions and the
+// cached passwords, and leaves the phones alone.
+func TestReadOnlyKeepsDeviceSessions(t *testing.T) {
+	t.Parallel()
+	acct := store.Account{ID: 7, Email: revokeTestEmail, State: store.AccountActive}
+	dir := oneAccountDirectory{acct: acct}
+	v := &countingValidator{}
+	auth, err := jmaphttp.NewAuthenticator(jmaphttp.AuthConfig{Validator: v, Directory: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &recordingSessions{}
+	srv, err := jmaphttp.New(jmaphttp.Config{Sessions: sessions}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func() {
+		r := httptest.NewRequest(http.MethodGet, jmaphttp.PathWellKnown, nil)
+		r.SetBasicAuth(revokeTestEmail, revokeTestPassword)
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), r)
+	}
+	login()
+	p := &atomic.Pointer[jmaphttp.Server]{}
+	p.Store(srv)
+	r := serverRevoker{server: p, auth: auth, store: dir}
+	if err := r.RevokeWebSessions(context.Background(), acct.ID, session.ReasonAdminRevoked); err != nil {
+		t.Fatal(err)
+	}
+	want := recordingSessions{store.SessionFilter{AccountID: acct.ID, Kind: session.KindDelegated}, session.ReasonAdminRevoked, false}
+	if *sessions != want {
+		t.Errorf("revoked %+v, want %+v", *sessions, want)
+	}
+	login()
+	if got := v.calls.Load(); got != 2 {
+		t.Errorf("%d upstream validations, want 2: the cached password outlived the change", got)
+	}
+}
