@@ -1931,6 +1931,13 @@ after a deployment:
 curl -sI https://webmail.example.com/mail/inbox | grep -i content-security
 ```
 
+**Requests that other sites have a browser send.** Whatever changes something in a
+mailbox or a brand is refused (403) when the browser says that a page of another
+site sent it. Pages of the origins in `MUU_JMAP_CORS_ORIGINS` are let through; mail
+clients say nothing of the sort and are not affected. muud compares the page's origin
+with the `Host` of the request: **a reverse proxy of your own in front must pass
+`Host` as it came**, or the webmail itself is refused.
+
 ### 6.3 Rate limiting
 
 The stock edge has **no per-request rate limiter** (Caddy's `rate_limit` is a

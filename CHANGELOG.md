@@ -128,6 +128,12 @@ it. Your Mailcow is never modified.
 
 #### Security
 
+- **Another site cannot act through a browser that remembers the password.** The
+  server's challenge is Basic, and a browser where somebody once typed the password in
+  its own dialog adds it to any request, also to a form on another page: enough to
+  reset a brand. Every route that changes something now refuses what comes from
+  another site. Mail clients and `MUU_JMAP_CORS_ORIGINS` are not affected; the short
+  tokens and the image proxy ask for `application/json`.
 - Three independent layers of HTML sanitization: `bluemonday` on the server
   for every HTML body served over JMAP (so third-party clients are protected
   too), DOMPurify in the client, and a sandboxed iframe without
