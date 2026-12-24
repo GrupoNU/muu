@@ -40,6 +40,12 @@ export interface Phone {
   readonly resolveSrv?: SrvResolver;
   readonly isOnline?: () => Promise<boolean>;
   readonly pauseImpl?: Pause;
+  /**
+   * Whether this is the first start since the app was installed, asked once. On
+   * iOS the keychain outlives the app: somebody who deleted it, and with it their
+   * accounts, must not find them there on installing it again.
+   */
+  readonly isNewInstall?: () => boolean;
   readonly now?: () => number;
 }
 
@@ -121,7 +127,15 @@ export class SignIns {
 
   /** Reads what is on the phone, and finishes erasing what a crash interrupted. */
   async load(): Promise<void> {
-    const signIns = await this.records.load();
+    let signIns = await this.records.load();
+    if (this.phone.isNewInstall?.() === true) {
+      for (const item of signIns) {
+        await this.leaveBehind(item);
+        await this.erase(item.id);
+      }
+      await this.records.erasePending();
+      signIns = [];
+    }
     this.publish(signIns);
     for (const item of signIns) {
       if (item.ended?.wipe === true && !item.ended.erased) await this.end(item.id, item.ended);

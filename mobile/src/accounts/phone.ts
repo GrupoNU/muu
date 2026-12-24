@@ -1,5 +1,5 @@
 import * as Network from "expo-network";
-import { Platform } from "react-native";
+import { Platform, Settings } from "react-native";
 
 import native from "../../modules/muu-device";
 import { APP_ID, APP_VERSION, CLIENT_NAME } from "../build/appInfo";
@@ -26,8 +26,16 @@ export const thisPhone: Phone = {
   vault: secureVault,
   openPage,
   resolveSrv: systemSrv(native),
+  isNewInstall,
   isOnline: async () => (await Network.getNetworkStateAsync()).isInternetReachable !== false,
 };
+
+/** iOS keeps these with the app, and deletes them with it. Android deletes everything. */
+function isNewInstall(): boolean {
+  if (Platform.OS !== "ios" || Settings.get("installed") === 1) return false;
+  Settings.set({ installed: 1 });
+  return true;
+}
 
 /** For the person to recognize on the page: the maker and model, or just "iPhone". */
 function deviceName(): string {

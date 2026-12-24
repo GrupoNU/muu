@@ -372,6 +372,16 @@ describe("removing an account from this phone", () => {
     expect(kept).not.toContain(ANA);
   });
 
+  it("counts deleting the app as removing them all, where the keychain outlives it", async () => {
+    await enter();
+    const again = new SignIns(Object.assign(Object.create(phone) as TestPhone, { isNewInstall: () => true }));
+    await again.load();
+    await again.sayGoodbye();
+    expect(again.getState()).toEqual({ loaded: true, signIns: [] });
+    expect(phone.held.size).toBe(0);
+    expect([...aurora.sessions.values()][0]?.over?.reason).toBe("user_signed_out");
+  });
+
   it("does not claim what it could not check", async () => {
     await enter();
     jest.spyOn(phone.keys, "erase").mockResolvedValue();
