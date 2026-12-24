@@ -26,10 +26,16 @@ internal const val CONTENT_SECURITY_POLICY =
     "form-action 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox"
 
 /**
- * The first WebView whose WebP decoder cannot be taken over by an image
- * (CVE-2023-4863, mended in Chromium 117). A message brings its images, and in
- * Android 7 they are drawn inside this app. Every Android the app runs on can
- * have it: the last WebView for Android 7 is 119.
+ * The oldest WebView that draws a message. A message brings its images, and in
+ * Android 7 they are drawn inside this app: before the fix of CVE-2023-4863 one
+ * of them could take over the WebP decoder.
+ *
+ * That fix is in 116.0.5845.187. 117 is the first major version that has it from
+ * the start, and only the major version can be read for sure. The last WebView
+ * for Android 7 is 119, so every phone the app runs on can have one.
+ *
+ * To be looked at again when another decoder of images falls that way, and when
+ * the app stops running on Android 7: then nothing holds it below 120.
  */
 internal const val MIN_WEBVIEW = 117
 
