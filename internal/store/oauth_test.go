@@ -200,7 +200,7 @@ func TestExchangeCreatesTheSessionOfItsCode(t *testing.T) {
 	var checkedAt *time.Time
 	if err := s.Pool().QueryRow(ctx, `
 		SELECT client_hash, rt_key_sealed, client_name, client_software_id, device_name, user_agent, pw_marker,
-		       notice_state, app_password_id, app_password_checked_at FROM sessions WHERE id = $1`, sess.ID).Scan(
+		       notice_state, app_password_id, credentials_checked_at FROM sessions WHERE id = $1`, sess.ID).Scan(
 		&clientHash, &sealed, &client, &software, &device, &agent, &marker, &notice, &appPassword, &checkedAt); err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +226,47 @@ func TestExchangeCreatesTheSessionOfItsCode(t *testing.T) {
 	}
 	if n := liveSessions(t, s, acct.ID); n != 1 {
 		t.Errorf("%d sessions", n)
+	}
+}
+
+// AC 4, mutation: a session that is born without owing the notice. And settling it
+// is once.
+func TestNewDeviceMailNoticeIsTransactional(t *testing.T) {
+	s := freshStore(t)
+	ctx := context.Background()
+	acct := newAccount(t, s)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	g := grantFor(t, issuedCode(t, s, acct.ID, now, nil), now)
+	owed := func() []store.DeviceNotice {
+		t.Helper()
+		got, err := s.PendingDeviceNotices(ctx, 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	refused := g
+	refused.Admit = func(store.Account) error { return errors.New("no") }
+	if _, err := s.ExchangeOAuthCode(ctx, refused); err == nil || len(owed()) != 0 {
+		t.Errorf("a refused sign-in: %v, %+v", err, owed())
+	}
+	sess, err := s.ExchangeOAuthCode(ctx, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := owed()
+	if len(got) != 1 || got[0] != (store.DeviceNotice{SessionID: sess.ID, PublicID: sess.PublicID, AccountID: acct.ID, Email: acct.Email,
+		Host: sess.Host, DeviceName: "Pixel", ClientName: "Cliente", CreatedAt: got[0].CreatedAt}) || !got[0].CreatedAt.Equal(now) {
+		t.Fatalf("%+v", got)
+	}
+	for _, state := range []string{"sent", "failed"} {
+		if err := s.SettleDeviceNotice(ctx, sess.ID, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var state string
+	if err := s.Pool().QueryRow(ctx, `SELECT notice_state FROM sessions WHERE id = $1`, sess.ID).Scan(&state); err != nil || state != "sent" || len(owed()) != 0 {
+		t.Errorf("%q %v %+v", state, err, owed())
 	}
 }
 

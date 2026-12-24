@@ -235,6 +235,12 @@ func validKeyword(k string) bool {
 	return true
 }
 
+// KeywordSet is the Email "keywords" object (RFC 8621 §4.1.1) of a stored
+// message, for the notifications that carry one (internal/push).
+func KeywordSet(flags store.Flags, stored []string) map[string]bool {
+	return keywordSet(jmapKeywords(uint64(flags), stored))
+}
+
 // keywordSet renders a keyword list as the JSON object RFC 8621 §4.1.1
 // requires: "a set of keywords... A set is represented as an object with the
 // keys as the set's members and true as the value for each".

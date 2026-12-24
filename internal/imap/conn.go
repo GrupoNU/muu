@@ -118,7 +118,10 @@ func (cl *client) Connect(ctx context.Context, cfg Config) error {
 	// NOTIFY (among others) to an unauthenticated connection (S2 T2a).
 	// go-imap re-requests them automatically after LOGIN invalidates its
 	// cache, so Caps() here is the post-login set.
-	caps := capsFromGoIMAP(gc.Caps())
+	caps, err := capsAfterLogin(gc)
+	if err != nil {
+		return err
+	}
 
 	var missing []string
 	for _, want := range requiredCapabilities {
@@ -231,6 +234,20 @@ const logoutDrainTimeout = 2 * time.Second
 // going away", which is the expected state after a completed LOGOUT.
 func isBenignCloseError(err error) bool {
 	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF)
+}
+
+// capsAfterLogin reads the capabilities. go-imap answers a connection that is
+// gone with no capabilities at all, which must not pass for a server that lacks
+// them: that one is an operator's problem, and this one goes away by itself.
+func capsAfterLogin(gc *imapclient.Client) (Capabilities, error) {
+	select {
+	case <-gc.Closed():
+	default:
+		if set := gc.Caps(); set != nil {
+			return capsFromGoIMAP(set), nil
+		}
+	}
+	return nil, fmt.Errorf("imap: the server hung up after the login: %w", ErrNotConnected)
 }
 
 // conn returns the live connection, or ErrNotConnected.

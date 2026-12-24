@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.6, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3 y S4 (registro de cambios al final).
+> **Estado:** v2.10, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5 y S6 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -422,7 +422,7 @@ Migración 0018: `ALTER TABLE delegated_sessions RENAME TO sessions` y columnas 
 | `scopes` | text[] NOT NULL | `{mail}` (§5.11) | los concedidos |
 | `authn` | text | `delegated` | `mailbox_password` \| `app_password` \| `unverified` \| `pairing` |
 | `app_password_id` | bigint NULL | — | la app password a la que está atada (§5.19) |
-| `app_password_checked_at` | timestamptz NULL | — | última comprobación exitosa |
+| `credentials_checked_at` | timestamptz NULL | — | última vez que Mailcow dijo que aquello con que se entró sigue igual |
 | `trusted_at` | timestamptz NULL | — | fin de la observación (§5.19-5); NULL = todavía en observación |
 | `paired_by` | text NULL | — | quién aprobó el QR |
 | `client_name`, `client_software_id`, `client_hash` | text, text, bytea | — | del registro sellado (§5.3) |
@@ -491,7 +491,7 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 | Suspender la cuenta (`cmd/muud/accounts.go:338`) | `account_suspended` | no |
 | Borrar la cuenta (misma transacción, §5.10) | `account_deleted` | sí |
 | Pasar a solo lectura (`internal/accounts`, `ReadOnly`): cierra las sesiones delegadas, como antes de S1. **Los teléfonos no**: la persona sigue leyendo y solo se le niega enviar | `admin_revoked` (delegadas) | no |
-| Deshabilitar (`muuctl account disable`): el barrido, en ≤ 5 min; cada request ya se rechaza con `disabled` (`auth.go:294`) | `account_disabled` | no |
+| Deshabilitar (`muuctl account disable`): el barrido, en ≤ 30 s; cada request ya se rechaza con `disabled` (`auth.go:294`) | `account_disabled` | no |
 | Diagnóstico `revoked` de la credencial de Muu (`diagnose.go:411`) | `credential_revoked` | no |
 | Cambió la contraseña de la casilla | `password_changed` | no |
 | La app password de una sesión atada ya no existe, está inactiva o perdió un protocolo | `app_password_revoked` | no |
@@ -505,8 +505,9 @@ Una revocación escrita por otro proceso (`muuctl`) vale desde el siguiente requ
 
 **Cambio de contraseña de la casilla.**
 - *Hoy:* nada lo detecta (H19). Basic deja de valer en ≤ 10 min, más los 5 de la caché de Dovecot, salvo mientras falle la verificación de contraseñas de Mailcow (§5.19); las delegadas no se enteran; la credencial de Muu es independiente.
-- *Diseño (A-S14):* Mailcow actualiza `attributes.passwd_update` en sus tres caminos de cambio, solo con `authsource = 'mailcow'` (§13). Cada sesión guarda en `pw_marker` el valor visto al nacer (una sesión por QR copia el valor leído al aprobar). **En cada refresco**, con clave de la API, se lee la casilla (caché de 5 min) y se revocan las sesiones de dispositivo de esa cuenta **cuyo `pw_marker` difiere del valor actual**. Se comparan marcadores, no fechas. Latencia máxima: la vida del access token.
-- API caída o sin clave: no se revoca (`unknown`, métrica). Casillas con proveedor de identidad: sin detección.
+- *Diseño (A-S14):* Mailcow actualiza `attributes.passwd_update` en sus tres caminos de cambio, solo con `authsource = 'mailcow'` (§13). Cada sesión guarda en `pw_marker` el valor visto al nacer (una sesión por QR copia el valor leído al aprobar). **En cada refresco**, con clave de la API, se lee la casilla (caché de 5 min) y se revocan las sesiones de dispositivo de esa cuenta **cuyo `pw_marker` difiere del valor actual**. Se comparan marcadores entre sí, no contra la fecha de la sesión, y como instantes: el mismo instante escrito de otra forma es la misma contraseña.
+- **Cuánto tarda.** Se nota cuando *algún* teléfono de la casilla refresca: hasta la vida del access token (1 h) más los 5 min de memoria. Un stream que un teléfono robado ya tenía abierto sigue hasta entonces. Quien no puede esperar cierra el dispositivo, que es inmediato.
+- API caída o sin clave: no se revoca (`unknown`, métrica). **A las 24 h de no poder saber el marcador, el refresco espera**: `503` `verification_unavailable`, sin cerrar ni borrar nada, y sigue solo cuando Mailcow contesta. Se cuenta por sesión, desde la última vez que se supo. Desde la primera hora hay un error en el registro. Que Mailcow conteste que no guarda la contraseña (proveedor de identidad) es una respuesta: no hay detección y no se espera.
 - `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE=1` (D-S2). Verificado en el código de Mailcow, no en una instalación: V-1.
 
 ### 5.14 La señal de borrado remoto
@@ -538,26 +539,27 @@ GET /oauth/sessions
 ```json
 {"sessions":[
   {"id":"dv_k3J9s0QxT1u2V3w4X5y6Zg","kind":"device","current":false,"state":"active",
-   "clientName":"Muu","deviceName":"Pixel","platform":"android","hardwareBound":true,
+   "clientName":"Muu","deviceName":"Pixel","platform":"android",
    "authn":"mailbox_password","limited":false,
    "createdAt":"2026-12-23T14:02:11.000Z","lastSeenAt":"2026-12-23T18:40:00.000Z"},
   {"id":"dv_8Hq2…","kind":"device","current":false,"state":"revoked","reason":"user_revoked",
    "wipe":true,"wipeSignaledAt":null,"clientName":"Muu","deviceName":"iPhone","platform":"ios",
-   "hardwareBound":true,"authn":"pairing","limited":false,
+   "authn":"pairing","limited":false,
    "createdAt":"2026-11-02T09:00:00.000Z","revokedAt":"2026-12-20T10:00:00.000Z"}
-]}
+],"canManage":true,"canWipe":true}
 ```
 - `state`: `active` | `revoked` | `expired` (pasó su inactividad o su techo, calculado al leer; no depende del barrido) | desconocido ⇒ `unknown`.
-- Sin ubicación. La IP se guarda para el operador y la auditoría, no se muestra.
-- `POST /oauth/sessions/{id}/revoke` con `{"wipe": true}` → 204, idempotente; id ajeno o inexistente → 404 genérico. `POST /oauth/sessions/revoke-others` → `{"revoked": 3}`.
-- **`wipe: true` sobre otro dispositivo solo se honra si quien lo pide es la web con la contraseña de la casilla probada** (Basic clasificado, §5.21). Pedido desde un teléfono, o desde la web con una app password, la sesión se cierra con `wipe: false` y la respuesta lo dice (`{"wipe": false}`). Lo local se re-sincroniza; una bandeja de salida sin enviar, no.
+- Sin ubicación. La IP se guarda solo si el operador enciende `MUU_SESSIONS_RECORD_IP`, y no se muestra.
+- `POST /oauth/sessions/{id}/revoke` con `{"wipe": true}` → 204, idempotente; id ajeno o inexistente → 404 genérico. `POST /oauth/sessions/revoke-others`, con el mismo cuerpo → `{"revoked": 3, "wipe": true}`.
+- `canManage`: quien pide tiene el alcance `devices`; sin él ve y cierra solo la suya, y las demás dan `403 insufficientScope`. `canWipe`: además probó la contraseña de la casilla en la web.
+- **`wipe: true` sobre otro dispositivo solo se honra si quien lo pide es la web con la contraseña de la casilla probada** (Basic clasificado, §5.21). Pedido desde un teléfono, o desde la web con un secreto que no se pudo distinguir de una app password, la sesión se cierra con `wipe: false` y la respuesta lo dice (`{"wipe": false}`). Lo local se re-sincroniza; una bandeja de salida sin enviar, no.
 - **Pantalla web** (Ajustes → Cuenta → "Tus dispositivos"): una fila por dispositivo; "Cerrar sesión" abre un diálogo con la casilla "**Borrar el correo guardado en ese dispositivo**", **marcada por defecto**, y la aclaración "Se borra cuando ese dispositivo se conecte"; "Cerrar todas las demás"; y, con la rebanada del QR, "Agregar a tu teléfono". Los nombres se muestran como texto.
 - **En la app** (M5): la misma API, sin la casilla de borrado para otros dispositivos.
 
 ### 5.16 Avisos de nuevo dispositivo
 
 Al crear una sesión de dispositivo:
-1. En la **misma transacción**, `notice_state = 'pending'`: un trabajador agrega a Recibidos, por IMAP APPEND (`internal/imap/append.go:34`), "Nuevo dispositivo con acceso a tu correo": equipo y app que se informaron, fecha, enlace a "Tus dispositivos", "Si no fuiste vos, cerrá esa sesión y cambiá tu contraseña". Idioma de la cuenta (`store/prefs.go:178`). Headers `Auto-Submitted: auto-generated` y `X-Muu-Notice: new-device`. Nunca pide la contraseña ni enlaza a un formulario. Reintentos con backoff; un fallo no impide el ingreso. Funciona en casillas de solo lectura.
+1. En la **misma transacción**, `notice_state = 'pending'`: un trabajador agrega a Recibidos, por IMAP APPEND (`internal/imap/append.go:34`), "Nuevo dispositivo con acceso a tu correo": equipo y app que se informaron, fecha, dónde está "Tus dispositivos" (sin enlace), "Si no fuiste vos, cerrá esa sesión y cambiá tu contraseña". Idioma de la cuenta (`store/prefs.go:178`). Headers `Auto-Submitted: auto-generated` y `X-Muu-Notice: new-device`. No lleva ningún enlace, y lo dice. Reintentos con backoff; un fallo no impide el ingreso. Funciona en casillas de solo lectura.
 2. **`device.added` para las demás sesiones de dispositivo del ingreso**, por `session.NoticeSink.Enqueue(ctx, accountID, exceptSessionID, kind, data)`, que M2 implementa. M1 la llama **después** del commit de la sesión; es de mejor esfuerzo y su error se registra y no afecta al ingreso. El aviso por correo sí nace en la transacción (`notice_state = 'pending'`). No depende del correo: la sesión nueva tiene alcance `mail` y puede borrar el mensaje antes de que nadie lo vea (T17). M2 reserva el `kind` `device.added` en `noticeKinds`; su contenido lo define la spec de push.
 
 El registro durable es la lista de dispositivos. `MUU_NEW_DEVICE_NOTICE=1` (D-S4).
@@ -734,6 +736,7 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 8. La consulta SRV necesita un módulo nativo o DNS sobre HTTPS (que le revela el dominio a un tercero). Recomendado: un módulo propio chico sobre el resolver del sistema; opciones en `packages/core/README.md`. M5 decide.
 9. **Tras 90 días sin un contacto exitoso con el servidor, bloquear lo local de ese ingreso hasta volver a ingresar.** Cubre al teléfono que estuvo apagado más que la lápida.
 10. Mostrar `muu_login` antes de guardar una cuenta agregada por QR (§5.17).
+11. **Una sesión que terminó sin `wipe` no es el final.** Dejar de mostrar el correo, guardar sus últimos tokens y su clave, y volver a preguntar con ellos cada vez que se abre la app, mientras quede correo de esa cuenta: la orden de borrar puede llegar después (contrato §8).
 
 ### 5.21 El ingreso Basic de la web tiene hoy el mismo problema
 
@@ -943,7 +946,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 | `MUU_DISCOVERY` | `1` | |
 | `MUU_NEW_DEVICE_NOTICE` | `1` | |
 | `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE` | `1` | Requiere clave de la API |
-| `MUU_SESSIONS_RECORD_IP` | `1` | |
+| `MUU_SESSIONS_RECORD_IP` | `0` | Guarda en claro desde dónde ingresó y se vio por última vez cada teléfono. Apagado: es un dato personal y ninguna pantalla lo muestra |
 | `MUU_SESSION_TOMBSTONE` | `720h` | §5.14 |
 | `MUU_PAIRING` | `1` | Con la rebanada del QR |
 
@@ -967,8 +970,9 @@ Sin dependencias nuevas. Etiquetas de conjunto cerrado; constantes pinneadas por
 | `muu_sessions_revoked_total` | `kind`, `reason` |
 | `muu_session_hook_pending` | — |
 | `muu_session_credential_check_total` | `what` = password, app_password · `result` = unchanged, changed, unknown |
+| `muu_new_device_notice_total` | `result` = sent, failed, skipped |
 | `muu_eventsource_closed_total` | `reason` = revoked, suspended, token_voided, expired |
-| `muu_pairing_total`, `muu_discovery_total`, `muu_new_device_notice_total` | `result` / `status` |
+| `muu_pairing_total`, `muu_discovery_total` | `result` / `status` |
 
 **Auditoría** (`account_audit`): `session.create` (kind, authn, id público, app), `session.revoke` (razón, wipe, actor), `session.reuse_detected`, `signin.app_password_refused`, `pairing.approve`, `pairing.deny`. Nunca tokens, códigos, contraseñas, hashes ni pruebas. Logs: nunca la query (`middleware.go:97-99`), nunca el cuerpo de `/oauth/*`.
 
@@ -1067,7 +1071,7 @@ Ordenadas para que **una app ingrese de verdad lo antes posible**. "Mutación" =
 
 **S5 — Revocación por sucesos.**
 1. Suspender, borrar, deshabilitar y el diagnóstico `revoked` cierran las sesiones de dispositivo con su razón.
-2. Contraseña: marcador distinto ⇒ revoca esas; API caída ⇒ nada; sin clave ⇒ nada y se dice al arrancar.
+2. Contraseña: marcador distinto ⇒ revoca esas; API caída menos de 24 h ⇒ refresca; más ⇒ 503 sin revocar.
 3. Sesión atada: app password borrada, inactiva o sin un protocolo ⇒ revocada; API caída menos que la gracia (6 h) ⇒ refresca; más ⇒ 503 sin revocar.
 4. Señal de §5.14 con `wipe`; `wipe_signaled_at` una vez; los tokens cortos de esa sesión se revocan (el dato viene de E1) y sus streams se cierran, los de otras no.
 5. Hook después del commit, al menos una vez; reintento por barrido; `muud` muerto entre commit y hook. **Con el hook nulo, `hook_done_at` se marca de inmediato** y las lápidas se purgan a su tiempo.
@@ -1325,6 +1329,70 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | Queda para S5 | **Ninguna sesión se cierra todavía al cambiar la contraseña o borrar la app password**, y ahora duran 90 días: hasta S5, solo casillas de prueba. `deploy/README.md` §4.8 dice cómo cerrarlas. `MUU_DEVICE_SESSION_IDLE` y `MUU_DEVICE_SESSION_MAX` | §5.13, §5.19 |
 
 **Citas comprobadas** (texto vivo, 2026-12-24): el perfil -08 §6.3 a §6.5 y §9; RFC 7009 §2 a §2.2.1; 6749 §6.
+
+### De la v2.6 a la v2.7 (construir S5, y la auditoría de S4)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| Cuándo se le pregunta a Mailcow | Entre dos pasadas sobre la fila, nunca con ella bloqueada, y solo si el pedido ya probó todo lo demás: quien no tiene la clave no puede hacer que Muu consulte | §5.13, §5.19 |
+| Respuesta que falta | Se recuerda 1 min, para que cada refresco no espere a un Mailcow caído; una buena, 5 min | §5.19 |
+| Cambio de contraseña | Cierra todas las sesiones de la casilla con otro marcador, también las atadas a una app password, y retira sus códigos sin canjear. Un marcador que no se conocía al ingresar, o que ahora viene vacío, no cierra nada | §5.13 |
+| Hook en el acto | Quien cierra una sesión despierta al barrido, que es el único que llama al hook: un solo camino, con o sin `muuctl` de por medio. El barrido cierra además lo que quedó abierto en este proceso | §5.13, §7-3 |
+| Deshabilitar, y una suspensión cuyo cierre falló | Las encuentra el barrido, cada 30 s. Solo teléfonos: las del portal siguen como siempre | §5.13 |
+| Sesión que nadie usó (auditoría, b-3) | Nace con 24 h; el primer uso o el primer refresco le da los 90 días. Un ingreso abandonado no ocupa un lugar | §5.8 |
+| Reloj que salta (auditoría, b-2) | `internal/clockguard`: compara el reloj con el tiempo que el proceso lleva andando y, al arrancar, con el último rastro que dejó una sesión. Si está más de un día adelantado, nada vence ni se purga por inactividad, y al teléfono se le contesta `503` en vez de "terminó", porque con lo otro tira sus tokens. Dura hasta que el reloj vuelve, o un día de tiempo real: un servidor puede haber estado apagado un mes | §5.13, §5.14 |
+| R6 (auditoría, b-1) | Sigue en tres. En el registro y la auditoría dice "respuestas perdidas repetidas, o un token copiado", no que haya copia | §5.8, §10 |
+| `muu_delegated_sessions_active` | Se queda junto a `muu_sessions_active{kind}`: sacarla rompía paneles ya hechos | §10 |
+| `MUU_SESSION_TOMBSTONE` | Vale también para las filas del portal; mínimo 24 h | §9 |
+| La IP de cada teléfono | Apagada por defecto (antes `1`): las pantallas aprobadas no la muestran. Quien la quiera la enciende y lo declara (`deploy/README.md` §1.5) | §5.10, §5.15, §9 |
+| Auditoría | `session.revoke` por cada teléfono que se cierra, con su razón y quién fue (`muud`, `muuctl`, `device`). El borrado de una cuenta ya tiene su renglón | §10 |
+| Queda para S6 | La persona todavía no ve ni cierra sus dispositivos, y no recibe avisos | §5.15, §5.16 |
+
+### De la v2.7 a la v2.8 (auditoría de S5)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| M-1 · Mailcow que no contesta | A las 24 h una sesión de contraseña de casilla espera, como las atadas a las 6 h. Error en el registro desde la primera hora, y regla de alerta | §5.13 |
+| Sin la clave de la API que antes había | Es no poder saber: mismo trato. Las sesiones que nacieron sin marcador no esperan | §5.13 |
+| Un teléfono apagado más de un día | Al volver espera si Mailcow no contesta en ese momento: el plazo corre desde la última vez que se supo de esa sesión | §5.13 |
+| b-1 · Último rastro del reloj | Tabla `clock_trace` de una fila, en la 0018 (sin publicar): la hora en que se creyó por última vez. Se escribe al arrancar y cada hora, nunca con el reloj en duda. La fecha de un ingreso ya no avala al reloj | §5.13 |
+| b-2 · Comparar instantes | `authn.SameMarker`. Entre una fecha sin zona y segundos Unix vale una diferencia de zonas: cuartos de hora enteros, hasta 14 h. Lo que no se puede leer se compara como texto | §5.13 |
+| b-3 · Cuánto tarda en notarse | Escrito | §5.13 |
+| b-4 · `session revoke -wipe` | Pide escribir `erase`; `-yes` para guiones | §5.13 |
+| Columna `app_password_checked_at` | Ahora `credentials_checked_at`, y vale para las dos clases de sesión. **La 0018 cambió: una base de desarrollo que ya la tenía se crea de nuevo** | §5.10 |
+
+### De la v2.8 a la v2.9 (construir S6)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| Web con una app password | §5.11 y §5.15 no coincidían. Manda §5.11: no tiene `devices`, así que ni ve ni cierra los otros (`403`); la pantalla le dice con qué entrar. El caso "se cierra sin borrar" queda para el teléfono y para el secreto que no se pudo clasificar | §5.15 |
+| Secreto sin clasificar en la web | Conserva los alcances de siempre, pero no puede ordenar borrar: para eso hay que haber probado la contraseña. Sin clave de la API nadie puede borrar a distancia desde la web; queda `muuctl` | §5.15, §5.21 |
+| `hardwareBound` | No se informa. El servidor sabe que la sesión está atada a una clave, no que la clave vive en un chip | §5.15 |
+| Cerrar una que ya estaba cerrada | 204; si se pidió borrar y se había cerrado sin esa orden, `{"wipe": false}`: la orden no se agrega después | §5.15 |
+| Cerrar todas las demás | Acepta `wipe` con la misma regla | §5.15 |
+| Cerrar la propia por esta ruta | `user_signed_out`, nunca con orden de borrar | §5.13 |
+| Host sin ingreso de apps | 404 antes de autenticar: donde no hay dispositivos la ruta no pide contraseña. La web no muestra la fila, y tampoco en una sesión delegada | §5.1, §5.15 |
+| Sesiones ya terminadas y el aviso por correo | **También se avisa.** No avisar le servía a quien entra, se lleva el correo y cierra. Se intenta durante tres días; después, `failed` y un error en el registro | §5.16 |
+| Nombres en el aviso | Solo letras, números, espacios y `-_'()+`, hasta 40: un nombre con una dirección adentro se volvía un enlace dentro de un mensaje en el que la persona confía | §5.16 |
+| Idioma del aviso | El de la cuenta. Si la cuenta sigue al del navegador, que el servidor no conoce, en castellano y en inglés | §5.16 |
+| Repetidos | El `Message-ID` sale de la sesión: si el mensaje llegó y `muud` murió antes de anotarlo, no se escribe otro | §5.16 |
+| Remitente | `no-reply@` el host, con el nombre de la marca. No se envía nada: es un APPEND | §5.16 |
+| `device.added` | `{"deviceId":"dv_…"}`, después del commit, con 2 s como mucho. Conectado a M2 (`cmd/muud/push.go`, `notices`) | §5.16, §7-6 |
+| Sin probar | El APPEND contra un Dovecot real, y la pantalla en un navegador real | S8 |
+
+### De la v2.9 a la v2.10 (auditoría de S6)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| M-1 · Orden de borrar a una sesión ya cerrada | Se puede, mientras exista la lápida y con la contraseña de la casilla probada: quien pierde el teléfono cambia primero la contraseña, y eso cierra sin ordenar nada. No cambian la razón ni la fecha del cierre; queda en la auditoría como `session.wipe`. También con `muuctl session revoke -id … -wipe` | §5.14, §5.15 |
+| Cómo se entera el teléfono | **La app sigue preguntando** cada vez que se abre, con los últimos tokens de la sesión y una prueba, mientras guarde correo de esa cuenta. El servidor contesta la lápida antes de mirar si el access token venció, y también por el refresco. `muuctl key rotate` re-sella además las claves de las sesiones cerradas, para que ese camino no se corte al rotar | §5.14, §5.20, contrato §8 |
+| La pantalla | "Cerrados": los que no recibieron la orden, salvo los que se fueron solos (`user_signed_out`), que ya borraron | §5.15 |
+| M-2 · Pedidos armados desde otro sitio | Las tres rutas rechazan (`403`) un `Origin` que no sea el propio y un `Sec-Fetch-Site` que no sea `same-origin` o `none`; las dos que cambian algo exigen `application/json` (`415`). Vale sobre todo para el navegador que guardó la contraseña de su propio diálogo y la agrega sola | §5.15 |
+| b-1 · SPF y DMARC | En la guía, para el nombre del webmail | — |
+| b-2 · `X-Muu-Notice` | Sirve para los filtros de la persona. **No prueba nada**: un correo de afuera puede traerlo, y ningún cliente debe mostrar el mensaje como auténtico por él | §5.16 |
+| b-3 · Enlace del aviso | Se saca. Dice dónde mirar, y que un mensaje parecido con un enlace no es de Muu | §5.16 |
+| b-4 · Muchos ingresos seguidos | Tres mensajes por hora y por casilla; lo que sigue espera a que pase la hora y va en uno, que nombra hasta diez. El primero sale siempre en el acto | §5.16 |
+| b-5 · Casilla llena | El aviso se abandona a los tres días. Error en el registro y regla de alerta; la persona lo ve igual en la lista | §5.16 |
 
 ### Construir S7
 

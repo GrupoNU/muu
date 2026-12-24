@@ -32,15 +32,24 @@ type Device struct {
 	// SealedKey is what the refresh tokens are derived from, sealed.
 	SealedKey []byte
 	Rotation  Rotation
+
+	// PasswordMarker is Mailcow's record of the last change of the mailbox
+	// password as it was at the sign-in; empty if it was not known.
+	PasswordMarker string
+	// AppPasswordID is the app password the session is tied to, 0 for none.
+	AppPasswordID int64
+	// CredentialsCheckedAt is when Mailcow last said that all of the above is as
+	// it was.
+	CredentialsCheckedAt time.Time
 }
 
 // DeviceChange is what a refresh leaves written.
 type DeviceChange struct {
 	// Revoke ends the session instead, with one of the session.Reason codes.
 	Revoke string
-	// Suspicious says that it was ended because its tokens were copied: it is
-	// audited.
-	Suspicious bool
+	// Evidence is why the tokens of a session that is ended seem to have been
+	// copied, in words for the audit. Empty when that is not the reason.
+	Evidence string
 
 	Rotation Rotation
 	// TokenHash and ExpiresAt are of the new access token.
@@ -54,6 +63,9 @@ type DeviceChange struct {
 	IdleExpiresAt time.Time
 	// Trusted ends the observation (§5.19-5), if it was still on.
 	Trusted bool
+	// CredentialsChecked records that Mailcow has just said that what the session
+	// was opened with still holds.
+	CredentialsChecked bool
 }
 
 // UpdateDevice reads a device session, has decide say what becomes of it, and
@@ -65,9 +77,11 @@ func (s *Store) UpdateDevice(ctx context.Context, id session.DeviceID, now time.
 		var d Device
 		var err error
 		if d.Session, err = scanSession(tx.QueryRow(ctx, `
-			SELECT `+sessionColumns+`, client_hash, rt_key_sealed, rt_gen, rt_confirmed, rt_gen_retried, rt_retry_streak
+			SELECT `+sessionColumns+`, client_hash, rt_key_sealed, rt_gen, rt_confirmed, rt_gen_retried, rt_retry_streak,
+			       COALESCE(pw_marker, ''), COALESCE(app_password_id, 0), COALESCE(credentials_checked_at, created_at)
 			  FROM sessions WHERE public_id = $1 AND kind = $2 FOR UPDATE`, string(id), session.KindDevice),
-			&d.ClientHash, &d.SealedKey, &d.Rotation.Generation, &d.Rotation.Confirmed, &d.Rotation.Retried, &d.Rotation.Streak); err != nil {
+			&d.ClientHash, &d.SealedKey, &d.Rotation.Generation, &d.Rotation.Confirmed, &d.Rotation.Retried, &d.Rotation.Streak,
+			&d.PasswordMarker, &d.AppPasswordID, &d.CredentialsCheckedAt); err != nil {
 			return notFound(err, "device session")
 		}
 		// Read, not locked. Whatever suspends the account ends its sessions
@@ -91,10 +105,11 @@ func (s *Store) UpdateDevice(ctx context.Context, id session.DeviceID, now time.
 			       prev_token_expires_at = CASE WHEN $2 THEN expires_at ELSE prev_token_expires_at END,
 			       token_hash = $3, token_gen = $4, expires_at = $5,
 			       rt_gen = $4, rt_confirmed = $6, rt_gen_retried = $7, rt_retry_streak = $8,
-			       idle_expires_at = $9, trusted_at = CASE WHEN $10 THEN COALESCE(trusted_at, $11) ELSE trusted_at END
+			       idle_expires_at = $9, trusted_at = CASE WHEN $10 THEN COALESCE(trusted_at, $11) ELSE trusted_at END,
+			       credentials_checked_at = CASE WHEN $12 THEN $11 ELSE credentials_checked_at END
 			 WHERE id = $1 AND revoked_at IS NULL`,
 			d.ID, c.KeepNewest, c.TokenHash, c.Rotation.Generation, c.ExpiresAt,
-			c.Rotation.Confirmed, c.Rotation.Retried, c.Rotation.Streak, c.IdleExpiresAt, c.Trusted, now)
+			c.Rotation.Confirmed, c.Rotation.Retried, c.Rotation.Streak, c.IdleExpiresAt, c.Trusted, now, c.CredentialsChecked)
 		if err != nil {
 			return fmt.Errorf("refreshing session %d: %w", d.ID, err)
 		}
@@ -111,13 +126,14 @@ func revokeDevice(ctx context.Context, tx pgx.Tx, d Device, c DeviceChange, now 
 		d.ID, now, c.Revoke); err != nil {
 		return fmt.Errorf("revoking session %d: %w", d.ID, err)
 	}
-	if !c.Suspicious {
-		return nil
+	action, note := "session.revoke", "device "+d.PublicID
+	if c.Evidence != "" {
+		action, note = "session.reuse_detected", note+": "+c.Evidence
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO account_audit (actor_id, action, address, result, reason, note)
-		SELECT 'signin', 'session.reuse_detected', email, 'ok', $2, 'device ' || $3::text FROM accounts WHERE id = $1`,
-		d.AccountID, c.Revoke, d.PublicID); err != nil {
+		SELECT 'device', $4::text, email, 'ok', $2, $3 FROM accounts WHERE id = $1`,
+		d.AccountID, c.Revoke, note, action); err != nil {
 		return fmt.Errorf("auditing the end of session %d: %w", d.ID, err)
 	}
 	return nil
@@ -130,10 +146,14 @@ func revokeDevice(ctx context.Context, tx pgx.Tx, d Device, c DeviceChange, now 
 // It reports whether that token still opens the session. It may not: a refresh
 // can have replaced it since the caller looked, and one that repeats a lost
 // answer takes the token back precisely because nobody had used it.
-func (s *Store) ConfirmDevice(ctx context.Context, tokenHash []byte, now, previousUntil time.Time) (bool, error) {
+//
+// The first use of all is what makes a session of a sign-in: until then it is
+// kept for a day (DeviceGrant.IdleExpiresAt), and from then until idleUntil.
+func (s *Store) ConfirmDevice(ctx context.Context, tokenHash []byte, now, previousUntil, idleUntil time.Time) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE sessions SET rt_confirmed = true, prev_token_expires_at = LEAST(prev_token_expires_at, $2)
-		 WHERE token_hash = $1 AND kind = 'device' AND revoked_at IS NULL`, tokenHash, previousUntil)
+		UPDATE sessions SET rt_confirmed = true, prev_token_expires_at = LEAST(prev_token_expires_at, $2),
+		       idle_expires_at = CASE WHEN rt_gen = 0 AND NOT rt_confirmed THEN $3 ELSE idle_expires_at END
+		 WHERE token_hash = $1 AND kind = 'device' AND revoked_at IS NULL`, tokenHash, previousUntil, idleUntil)
 	if err != nil {
 		return false, fmt.Errorf("confirming the tokens of a session: %w", err)
 	}
@@ -159,7 +179,7 @@ type SealedDeviceKey struct {
 func (s *Store) SealedDeviceKeys(ctx context.Context, afterID int64, limit int) ([]SealedDeviceKey, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, public_id, rt_key_sealed FROM sessions
-		 WHERE kind = 'device' AND revoked_at IS NULL AND id > $1 ORDER BY id LIMIT $2`, afterID, limit)
+		 WHERE kind = 'device' AND id > $1 ORDER BY id LIMIT $2`, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing the keys of device sessions: %w", err)
 	}

@@ -201,21 +201,44 @@ it. Your Mailcow is never modified.
 
 #### Sign-in for native apps (in development)
 
-- **Off by default; for test mailboxes.** `MUU_OAUTH=1` serves the documents an
+- **Off by default.** `MUU_OAUTH=1` serves the documents an
   app finds this server by, its registration, a page of the host's brand where a
   person signs in with their mailbox password, and the exchange that gives the
   app its session. The session is bound to a key in the phone (DPoP, RFC 9449)
   and opens the same routes a password does, except the brand's. It lasts until
   90 days pass without the app refreshing it; every refresh changes its tokens,
-  and a copy of an old one ends it. **There is no list of devices to close one
-  from yet, and changing the password does not end a session**; until then it is
-  not for people. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
+  and a copy of an old one ends it. It ends too
+  when the mailbox password changes in Mailcow, or the app password it was opened
+  with is gone. New: `MUU_OAUTH`, `MUU_OAUTH_HOSTS`,
   `MUU_OAUTH_UNVERIFIED_SIGNIN`, `MUU_DEVICE_SESSIONS_PER_ACCOUNT`,
   `MUU_OAUTH_ACCESS_TTL`, `MUU_OAUTH_LOOPBACK` and `MUU_OAUTH_ALLOW_HTTP` (both
   for development), `muu_oauth_authorize_total{result}`,
   `muu_oauth_token_total{grant,result}`, `muu_dpop_proof_total{where,result}`,
   `muu_oauth_refresh_reuse_total{rule}`, the audit actions `session.create` and
   `session.reuse_detected`.
+- **"Your devices", in Settings → Account**: the phones that have the mailbox open,
+  signing out of one or all of them, and asking a phone to erase the mail it keeps.
+  A message in the Inbox tells of each new device (`MUU_NEW_DEVICE_NOTICE`,
+  `muu_new_device_notice_total{result}`, and an alert rule for the ones that could not
+  be written). A phone whose session a new password closed can still be told to erase
+  its mail. The guide asks for SPF and DMARC records for the webmail's name.
+- **The edge dials muud by a name of its own installation**,
+  `muud-<project name>`: with two Muus on one host, the plain `muud` could resolve to
+  the other one. If you keep a compose file of your own, copy the alias and
+  `MUU_UPSTREAM`.
+- **`muuctl session list` and `session revoke [-wipe]`**: who is signed in from a
+  phone or a portal, and ending one phone or all of a mailbox's. `-wipe` asks
+  first, unless `-yes`.
+- **Without an answer from Mailcow for a day, phones wait** instead of going on
+  with a password that may have changed. They are not signed out, and go on when it
+  answers. There is an error in the log from the first hour, and a new alert rule,
+  `MuuMailcowSilentForPhones`.
+- **A clock that jumps ahead by days signs nobody out.** New settings:
+  `MUU_DEVICE_SESSION_IDLE`, `MUU_DEVICE_SESSION_MAX`, `MUU_SESSION_TOMBSTONE`,
+  `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE`, `MUU_APP_PASSWORD_CHECK_GRACE`,
+  `MUU_SESSIONS_RECORD_IP`. New metrics: `muu_sessions_active{kind}`,
+  `muu_sessions_revoked_total{kind,reason}`, `muu_session_hook_pending`,
+  `muu_session_credential_check_total{what,result}`.
 - **`muuctl key rotate` also re-seals the keys of the phones signed in.** Run it
   before taking an old master key out, or they cannot refresh.
 - **Apps find the server from a mail address.** `GET /oauth/discovery?domain=`
@@ -247,11 +270,16 @@ it. Your Mailcow is never modified.
 #### Phone notifications (in development)
 
 - First pieces of push notifications for a future phone app
-  ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` does not send any
-  yet. `muuctl push probe` encrypts a test notification and sends it to a push
+  ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` can encrypt and
+  deliver them, but this is off (`MUU_PUSH_ENABLED`) and of no use yet: there
+  is no app, and no relay is published. `muuctl key rotate` covers what it
+  stores, and `muuctl push status`, `test` and `vapid` operate it. With it on
+  there are metrics for it, alerts in `deploy/prometheus/alerts.yml` and an audit
+  line for each subscription. `muuctl push probe` encrypts a test notification and sends it to a push
   endpoint, and `muu-relay`, a separate program, carries encrypted notifications
-  to Apple without being able to read them. The relay is not part of the
-  released images.
+  to Apple and Google without being able to read them
+  ([guide](deploy/relay/README.md)). The relay is not part of the released
+  images.
 
 #### Operations
 

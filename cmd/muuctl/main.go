@@ -116,6 +116,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = pushCommand(ctx, env, rest[1:])
 	case "discovery":
 		err = discoveryCommand(env, rest[1:])
+	case "session":
+		err = sessionCommand(ctx, env, rest[1:])
 	case "signin":
 		err = signinCommand(ctx, env, rest[1:])
 	case "help", "-h", "--help":
@@ -192,7 +194,12 @@ Commands:
   service-account revoke  revoke an accounts-API key
   discovery print-dns <domain>
                           print the DNS record that lets apps find a domain's Muu
+  push status             show how many phones are subscribed, and whether they are reached
+  push vapid show|rotate  show the key that signs notifications, or replace it (every phone has to subscribe again)
+  push test <email>       send a test notification to every phone of an account
   push probe              send one encrypted test notification to a push endpoint
+  session list            show the phones and portals signed in
+  session revoke          end the session of a phone, or of every phone of a mailbox
   signin forget <email>   forget the app passwords recognized at a mailbox's sign-ins
 
 Flags:

@@ -128,6 +128,8 @@ import { groupByThread, type ThreadGroup } from "@muu/core/mail/threading";
 import { KEYWORD_FLAGGED, KEYWORD_SEEN, type Email, type Mailbox, type Thread } from "@muu/core/mail/types";
 import { fetchIdentities, normalizeIdentityName, type Identity } from "@muu/core/mail/write";
 import { authorizationHeader } from "@muu/core/api/jmap";
+import type { DevicesClient } from "@muu/core/signin/devices";
+import { webDevicesClient } from "../../auth/devicesClient";
 import { useRouter } from "../../router/RouterProvider";
 import {
   DEFAULT_ROUTE,
@@ -2563,6 +2565,19 @@ export function MailScreen(): React.JSX.Element {
    * page so the probe is not re-issued every time somebody opens Settings.
    */
   const brandAdmin = useBrandAdmin({ authorization });
+
+  /*
+   * "Your devices". A portal's session is not the owner's, and could do nothing
+   * there (L2-device-sessions §5.11).
+   */
+  const isDelegated = state.status === "authenticated" && state.delegated !== undefined;
+  const devicesClient = useMemo<DevicesClient | undefined>(
+    () =>
+      authorization === "" || isDelegated
+        ? undefined
+        : webDevicesClient(authorization),
+    [authorization, isDelegated],
+  );
   const brandSettings = useMemo<BrandSectionProps | undefined>(
     () =>
       brandAdmin.doc === undefined
@@ -4987,6 +5002,7 @@ export function MailScreen(): React.JSX.Element {
               forwarding={forwardingSettings}
               vacation={vacationSettings}
               quota={quotaSettings}
+              devices={devicesClient}
               brand={brandSettings}
             />
           </main>

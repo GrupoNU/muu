@@ -11,6 +11,17 @@
 > **In development.** It can change until the first release that turns it on by default.
 > A client that does all of this, step by step, is `internal/jmaphttp/app_client_test.go`.
 
+## Two rules before anything else
+
+1. **Nothing the phone keeps is ever erased unless an answer carries `wipe: true`**
+   (`muu_wipe` at `/oauth/token`). Not for a session that ended, whatever the reason, not for
+   a token refused, not for an account suspended. "Sign in again" means exactly that: the
+   mail stays, and so does what was not sent yet. The person taking the account out of the
+   app is not an answer, and erases it.
+2. **Only an answer ends a session.** No network, a timeout, a 429 or any 5xx decide nothing:
+   keep the tokens, wait and repeat. Wherever this document says that a refresh *fails*, it
+   means that the server answered `invalid_grant`, or `dpop_key_mismatch`.
+
 ## 1. Signing in
 
 1. **Find the server.** `GET https://<host>/oauth/discovery?domain=example.com` says whether
@@ -116,7 +127,10 @@ grant_type=refresh_token&refresh_token=mrt1_…&client_id=…
 ```
 
 - Refresh shortly before the access token runs out, or on `tokenExpired`. An app nobody is
-  using has no need to. A session ends after 90 days without a refresh.
+  using has no need to. A session ends after 90 days without a refresh, and after one day if
+  it was never used: make the first request right after the exchange.
+- The mailbox password changing, or the app password it was opened with going away, ends the
+  session here: the refresh answers `session_revoked`, with `muu_reason`.
 - **Every answer has a new refresh token. Store it before using the new access token for
   anything.** The first use of either makes the old one worthless, and an app that then comes
   back with the old one is taken for a thief: the session ends.
@@ -125,18 +139,24 @@ grant_type=refresh_token&refresh_token=mrt1_…&client_id=…
 - **No answer, or a 5xx: send the same refresh token again**, with a new proof, for as long as
   it takes. The answer that was lost comes back with the same refresh token. Until then the old
   access token goes on working as long as it lasts.
-- Throw the refresh token away only for `invalid_grant`. With `invalid_client`, register again
-  with the same metadata and repeat.
+- **After repeating, ignore whatever arrives late for an earlier attempt.** Its access token no
+  longer works. Close that connection, or drop its answer unread.
+- Throw the refresh token away only for `invalid_grant`, and for `dpop_key_mismatch`, which
+  means that the key is lost: no other token would work with it either. With `invalid_client`,
+  register again with the same metadata and repeat.
 - Three refreshes in a row whose answers had to be repeated end the session: it is what a
   copied key looks like. It should never happen to one app on one phone.
 
 **Signing out**: `POST /oauth/revoke` with `token=<refresh token>&client_id=…`. No proof. The
-answer is 200, also when there was nothing left to end; on 429 or 503, repeat. Then erase what
-the phone keeps. An access token is refused (`unsupported_token_type`).
+answer is 200, also when there was nothing left to end. The person asked to leave, so erase the
+mail at once; but **without a network, or on 429 or 5xx, keep the refresh token and the
+`client_id`, and repeat until the 200 arrives**, when there is a network again. Without it the
+session stays open on the server for 90 days. An access token is refused
+(`unsupported_token_type`).
 
 ## 5. Answers of `/oauth/token`
 
-400 unless the table says otherwise. Decide by `error` and `muu_code`; `error_description` is
+None of these erases anything, except `muu_wipe: true`. 400 unless the table says otherwise. Decide by `error` and `muu_code`; `error_description` is
 for a log.
 
 | `error` | `muu_code` | What it means | What to do |
@@ -145,17 +165,17 @@ for a log.
 | `invalid_grant` | `code_invalid` | Unknown, expired, used, or not yours | Start the sign-in again |
 | `invalid_grant` | `account_unavailable` | `muu_reason`: `suspended`, `disabled`, `deleting`, `not_provisioned`, `wrong_host`, `credential_revoked`, `too_many_devices` | Show the reason. Erase nothing |
 | `invalid_grant` | `token_invalid` | Not a refresh token of this session, app or server | Sign in again |
-| `invalid_grant` | `refresh_reuse` | The session was ended because its tokens seem to have been copied | Sign in again, and say so |
+| `invalid_grant` | `refresh_reuse` | The session was ended because its tokens seem to have been copied | Sign in again, and say so. The mail stays |
 | `invalid_grant` | `session_revoked`, `session_expired` | The session is over, with `muu_reason` and `muu_wipe` | Section 7 |
 | `invalid_client` | `client_unknown` | The `client_id` is no longer good | Register again and repeat |
-| `invalid_dpop_proof` | `dpop_invalid` | The proof is missing, repeated or wrong | Make a new one, once |
-| `invalid_dpop_proof` | `dpop_key_mismatch` | Another key than the session's | Sign in again |
+| `invalid_dpop_proof` | `dpop_invalid` | The proof is missing, repeated or wrong | Make a new one, once. If that is refused too it is a defect of the app: show an error and keep the session |
+| `invalid_dpop_proof` | `dpop_key_mismatch` | Another key than the session's: this phone no longer has it | Throw the tokens away and sign in again |
 | `invalid_dpop_proof` | `clock_skew` | The phone is more than 15 minutes off | "Check the date and time" |
 | `invalid_target` | `resource_not_here` | `resource` is another server's | A bug |
 | `invalid_scope` | `scope_not_granted` | More than the session has | A bug |
 | `invalid_request` | `malformed` | Something missing, or twice | A bug |
 | `rate_limited` (**429**) | `rate_limited` | With `Retry-After` | Wait that long |
-| `temporarily_unavailable` (**503**) | `backend_unavailable`, `verification_unavailable` | Nothing was decided, or nobody knows | Repeat the same request with a new proof, waiting longer each time. Discard nothing |
+| `temporarily_unavailable` (**503**) | `backend_unavailable`, `verification_unavailable` | Nothing was decided, or nobody knows | Repeat the same request with a new proof, waiting longer each time. Discard nothing. `verification_unavailable` can last hours, until the person's mail server answers: go on showing what is on the phone |
 
 ## 6. Answers of everything else
 
@@ -164,11 +184,11 @@ for a log.
 | Status | `code` | What to do |
 |---|---|---|
 | 401 | `dpopNonce` | Repeat with the one in `DPoP-Nonce` |
-| 401 | `dpopInvalid` | Make a new proof, once |
+| 401 | `dpopInvalid` | Make a new proof, once. If that is refused too it is a defect of the app: show an error and keep the session |
 | 401 | `clockSkew` | "Check the date and time" |
 | 401 | `tokenExpired` | Refresh |
-| 401 | `tokenInvalid` | Not a token of this server, this host or this key. Refresh once; if that fails, sign in again |
-| 401 | `sessionRevoked` | The session is over: section 7 |
+| 401 | `tokenInvalid` | Not a token of this server, this host or this key. Refresh once. If that answers `invalid_grant`, sign in again; if it has no answer, a 429 or a 5xx, repeat it as in section 4 |
+| 401 | `sessionRevoked` | The session is over: section 8 |
 | 403 | `suspended`, `disabled`, `notProvisioned`, `wrongHost` | Show the reason. Erase nothing |
 | 403 | none | The account is being deleted, or something newer than the app. Show a general message |
 | 403 | `insufficientScope` | Hide what asked for it |
@@ -178,7 +198,40 @@ for a log.
 Codes never change their meaning and new ones appear without notice: treat one you do not know
 as its status says.
 
-## 7. When a session ends
+## 7. The person's devices
+
+Like any other request of the session, with its token and a proof.
+
+| Request | Answer |
+|---|---|
+| `GET /oauth/sessions` | `{"sessions":[…],"canManage":true,"canWipe":false}` |
+| `POST /oauth/sessions/{id}/revoke` | 204. Also if it was closed already. 404 if it is not a device of this mailbox |
+| `POST /oauth/sessions/revoke-others` | `{"revoked":3,"wipe":false}` |
+
+```json
+{"id":"dv_k3J9s0QxT1u2V3w4X5y6Zg","kind":"device","current":true,"state":"active",
+ "clientName":"Muu","deviceName":"Pixel","platform":"android",
+ "authn":"mailbox_password","limited":false,
+ "createdAt":"2026-12-23T14:02:11Z","lastSeenAt":"2026-12-23T18:40:00Z"}
+```
+
+- `state` is `active`, `revoked`, `expired`, or something newer. The last two come with a
+  `reason` (section 8), and a revoked one with `revokedAt` and, if it was told to erase its mail,
+  `"wipe":true` and, once it connected and was told, `wipeSignaledAt`. `lastSeenAt` is `null` until
+  the first use.
+- **`canManage: false`**: only this device is listed, and the others answer 403
+  `insufficientScope`. It is so with an app password, and for the first ten minutes or so of a new
+  sign-in: the scope comes with the first refresh after that. Say that the others can be seen later,
+  or from the webmail.
+- **An app cannot have another device erase its mail.** Do not offer it. A body `{"wipe":true}`
+  closes the session and answers `200 {"wipe":false}`: closed, and nothing is erased.
+- The two POSTs need `Content-Type: application/json`, also with an empty object for a body, or
+  answer 415. Send no `Origin`: any but the server's own is a 403.
+- Names are what each app said about itself. Show them as text, and never as a proof of anything.
+- To sign out of this device use `/oauth/revoke` (section 4), which works without a valid access
+  token.
+
+## 8. When a session ends
 
 ```json
 {"type":"about:blank","status":401,"code":"sessionRevoked","reason":"user_revoked","wipe":true}
@@ -189,7 +242,19 @@ proves the key of the session.
 
 - **`wipe: true`**, received over valid TLS from the host of the sign-in: erase what the phone
   keeps of that sign-in — database, keys, attachments — and only then say so. Missing means `false`.
-- Otherwise keep it and ask the person to sign in again.
+- Otherwise keep everything, stop showing the mail, and ask the person to sign in again. When they
+  do, it is a new session: what was waiting to be sent goes out with it, and what follows does not
+  apply any more to the old one.
+- **Go on asking.** Keep the last access token, the refresh token and the key of a session that ended
+  without `wipe: true`, for as long as the phone keeps mail of that account. Each time the app is
+  opened, and at most once an hour while it stays open, repeat `GET /.well-known/jmap` with that
+  token and a new proof. The person may have changed their password first, which ends the session, and
+  told the phone to erase its mail afterwards: then this answer comes with `"wipe": true`, and is
+  obeyed like any other. An expired access token does not matter here.
+  - `sessionRevoked` with `"wipe": false`: nothing new. Ask again the next time.
+  - `tokenInvalid`: ask once at `/oauth/token`, with the refresh token, and obey `muu_wipe`. If that
+    says `token_invalid` too, the server has forgotten the session. Stop asking and keep the mail locked.
+  - No answer, 429 or 5xx: ask again the next time.
 - `reason` is for the screen: `user_revoked`, `user_signed_out`, `admin_revoked`,
   `account_suspended`, `account_deleted`, `account_disabled`, `credential_revoked`,
   `password_changed`, `app_password_revoked`, `refresh_reuse`, `code_reuse`, `idle_expired`,

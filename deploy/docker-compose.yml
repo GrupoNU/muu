@@ -180,11 +180,16 @@ services:
     #              dial in; nothing in Mailcow dials us. It is also muud's way
     #              out to the internet (remote-image proxy, delegated sign-in
     #              key sets), because `internal` has none.
-    #   front    — the edge dials muud:8620 here. Inbound only.
+    #   front    — the edge dials muud on :8620 here. Inbound only.
     networks:
-      - internal
-      - mailcow
-      - front
+      internal:
+      mailcow:
+      # The name the edge dials, with the project's in it. The plain `muud` is
+      # every Muu's: an edge that shares a network with another installation
+      # could get that one's address for it, and hand it people's passwords.
+      front:
+        aliases:
+          - muud-${COMPOSE_PROJECT_NAME}
 
     secrets:
       - postgres_password
@@ -265,6 +270,13 @@ services:
       MUU_OAUTH_UNVERIFIED_SIGNIN: ${MUU_OAUTH_UNVERIFIED_SIGNIN:-refuse}
       MUU_DEVICE_SESSIONS_PER_ACCOUNT: ${MUU_DEVICE_SESSIONS_PER_ACCOUNT:-20}
       MUU_OAUTH_ACCESS_TTL: ${MUU_OAUTH_ACCESS_TTL:-1h}
+      MUU_DEVICE_SESSION_IDLE: ${MUU_DEVICE_SESSION_IDLE:-2160h}
+      MUU_DEVICE_SESSION_MAX: ${MUU_DEVICE_SESSION_MAX:-0}
+      MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE: ${MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE:-1}
+      MUU_APP_PASSWORD_CHECK_GRACE: ${MUU_APP_PASSWORD_CHECK_GRACE:-6h}
+      MUU_SESSION_TOMBSTONE: ${MUU_SESSION_TOMBSTONE:-720h}
+      MUU_SESSIONS_RECORD_IP: ${MUU_SESSIONS_RECORD_IP:-0}
+      MUU_NEW_DEVICE_NOTICE: ${MUU_NEW_DEVICE_NOTICE:-1}
       MUU_DISCOVERY: ${MUU_DISCOVERY:-1}
       MUU_OAUTH_LOOPBACK: ${MUU_OAUTH_LOOPBACK:-0}
 
@@ -351,7 +363,8 @@ services:
       # resolve to the address published below.
       MUU_DOMAINS: ${MUU_DOMAINS:?set MUU_DOMAINS in .env (the hostnames the browser uses)}
       MUU_ACME_EMAIL: ${MUU_ACME_EMAIL:?set MUU_ACME_EMAIL in .env (the ACME account contact)}
-      MUU_UPSTREAM: muud:8620
+      # The alias of muud above, and not `muud`.
+      MUU_UPSTREAM: muud-${COMPOSE_PROJECT_NAME}:8620
 
     ports:
       # On a Mailcow host, :80 and :443 of the main address belong to Mailcow's

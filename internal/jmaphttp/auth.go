@@ -83,6 +83,10 @@ type Identity struct {
 	// scopes is what this caller may do (scopes.go). Each authentication path
 	// sets it; one that forgot would authenticate a caller who may do nothing.
 	scopes []string
+
+	// mailboxPassword is that the caller has just shown the mailbox password, and
+	// not something that could not be told apart from it (devices.go).
+	mailboxPassword bool
 }
 
 // SecretClassifier tells an app password from the mailbox password.
@@ -116,8 +120,11 @@ const (
 	grantRefused grant = iota
 	// grantMail: an app password with IMAP, SMTP and Sieve.
 	grantMail
-	// grantFull: the mailbox password, or a secret that could not be told
-	// apart from it.
+	// grantUnproven: a secret that could not be told apart from the mailbox
+	// password. It may do the same, except what only that password may
+	// (Identity.mailboxPassword).
+	grantUnproven
+	// grantFull: the mailbox password.
 	grantFull
 )
 
@@ -126,8 +133,10 @@ const (
 // of the webmail because Mailcow's API is down or was never configured.
 func grantOf(c authn.Classification) grant {
 	switch {
-	case c.Kind != authn.AppPassword:
+	case c.Kind == authn.MailboxPassword:
 		return grantFull
+	case c.Kind != authn.AppPassword:
+		return grantUnproven
 	case c.Sufficient:
 		return grantMail
 	default:
@@ -451,7 +460,7 @@ func (a *Authenticator) admit(ctx context.Context, w http.ResponseWriter, userKe
 				"the mailbox password, or change it if it is the same text as an app password")
 		return nil, false
 	}
-	id.scopes = basicScopes(g)
+	id.scopes, id.mailboxPassword = basicScopes(g), g == grantFull
 	return id, true
 }
 
@@ -620,7 +629,7 @@ func (a *Authenticator) validateUpstream(ctx context.Context, ip, userKey, user,
 // classify decides what a secret Dovecot has just accepted grants.
 func (a *Authenticator) classify(ctx context.Context, acct store.Account, lockKey, pass string) (grant, error) {
 	if a.classifier == nil {
-		return grantFull, nil
+		return grantUnproven, nil
 	}
 	who := authn.Subject{AccountID: acct.ID, Mailbox: acct.Email}
 	c, known := a.classifier.Answered(who, pass)

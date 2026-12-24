@@ -463,6 +463,8 @@ func TestOAuthAuthorizeMetrics(t *testing.T) {
 	m.IncSigninFloorExceeded("basic")
 	m.IncOAuthToken(metrics.OAuthGrantCode, metrics.OAuthReuse)
 	m.IncOAuthRefreshReuse(metrics.RefreshReuseRetries)
+	m.IncSessionCredentialCheck(metrics.CheckPassword, metrics.CheckChanged)
+	m.IncSessionRevoked("device", "password_changed")
 	m.IncDPoPProof(metrics.DPoPAtResource, metrics.DPoPReplay)
 	m.IncDiscovery(metrics.DiscoveryElsewhere)
 	m.ObserveSigninRefusal("basic", 2100*time.Millisecond)
@@ -473,6 +475,8 @@ func TestOAuthAuthorizeMetrics(t *testing.T) {
 		`muu_signin_floor_exceeded_total{where="basic"} 1`,
 		`muu_oauth_token_total{grant="code",result="reuse"} 1`,
 		`muu_oauth_refresh_reuse_total{rule="r6"} 1`,
+		`muu_session_credential_check_total{result="changed",what="password"} 1`,
+		`muu_sessions_revoked_total{kind="device",reason="password_changed"} 1`,
 		`muu_dpop_proof_total{result="replay",where="resource"} 1`,
 		`muu_discovery_total{status="elsewhere"} 1`,
 		`muu_signin_refusal_seconds_bucket{where="basic",le="2"} 0`,

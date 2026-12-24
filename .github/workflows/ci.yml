@@ -96,6 +96,16 @@ jobs:
       - name: go build
         run: go build ./...
 
+      # The relay's example proxy is tested by running it, from the very image
+      # the example names: it must write nothing about a request (L2-push §10.7).
+      - name: Caddy for the relay's privacy test
+        run: |
+          image=$(grep -oE 'caddy:[^ ]+@sha256:[0-9a-f]{64}' deploy/relay/docker-compose.yml)
+          container=$(docker create "$image")
+          docker cp "$container:/usr/bin/caddy" "$RUNNER_TEMP/caddy"
+          docker rm "$container"
+          echo "MUU_TEST_CADDY=$RUNNER_TEMP/caddy" >> "$GITHUB_ENV"
+
       # The store tests need PostgreSQL and are covered by the `store` job. Here
       # they skip cleanly because MUU_TEST_DATABASE_URL is unset.
       - name: go test
@@ -174,7 +184,7 @@ jobs:
           MUU_TEST_DATABASE_URL: postgres://muu:muu@localhost:5432/muu?sslmode=disable
         # -p 1: blob's global GC sweep collides with concurrent packages
         # sharing the one service-container database.
-        run: go test -race -count=1 -p 1 -v ./internal/store/... ./internal/blob/... ./internal/sync/...
+        run: go test -race -count=1 -p 1 -v ./internal/store/... ./internal/blob/... ./internal/sync/... ./internal/push/... ./cmd/muud/...
 
       # The sign-in of an app, end to end, against the same database.
       - name: app sign-in, end to end

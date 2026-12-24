@@ -62,6 +62,20 @@ type ended struct {
 	rule                 string
 }
 
+// evidence says what a rule saw, and no more than that. A replaced token that
+// comes back was copied, or restored from a backup. Three answers in a row that
+// had to be repeated may be that, or a phone on a very bad network.
+func (e ended) evidence() string {
+	if e.rule == RefreshReuseRetries {
+		return "repeated lost answers, or a copied token"
+	}
+	return "a replaced refresh token came back"
+}
+
+func (e ended) change() store.DeviceChange {
+	return store.DeviceChange{Revoke: session.ReasonRefreshReuse, Evidence: e.evidence()}
+}
+
 // refresh answers a refresh request (rules R0 to R6).
 func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now time.Time) (tokenResponse, string, *refusal) {
 	o := s.oauth
@@ -82,9 +96,12 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 		stop   *refusal
 		over   ended
 	)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refreshTimeout)
-	defer cancel()
-	err = o.store.UpdateDevice(ctx, req.Token.Device, now, func(d store.Device) (store.DeviceChange, error) {
+	// asked is what Mailcow says of the credentials behind the session. It is
+	// asked between two passes over the row, not while holding it, and only for a
+	// request that has everything else right: the first pass stops there.
+	var asked *credentialVerdict
+	proven, waited, wiped := false, false, int64(0)
+	pass := func(d store.Device) (store.DeviceChange, error) {
 		none := store.DeviceChange{}
 		key, step, err := o.recognize(d, req.Token)
 		if err != nil {
@@ -95,13 +112,22 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 		if alive && step == oauth.StepReuse {
 			// R4.
 			stop, over = refuseReuse(), ended{d.AccountID, d.ID, RefreshReuseReplaced}
-			return store.DeviceChange{Revoke: session.ReasonRefreshReuse, Suspicious: true}, nil
+			return over.change(), nil
 		}
 
-		if refused := o.provenRefresh(d, proof, proofErr, now); refused != nil {
-			return none, refused
+		if !proven {
+			if refused := o.provenRefresh(d, proof, proofErr, now); refused != nil {
+				return none, refused
+			}
+			proven = true
 		}
 		if !alive {
+			if d.RevokedAt == nil && o.doubtful() {
+				return none, unavailable("backend_unavailable")
+			}
+			if d.RevokedAt != nil && d.Wipe {
+				wiped = d.ID
+			}
 			return none, refuseOver(d, now)
 		}
 		if d.Host != resolveBrandingHost(r.Host) {
@@ -116,13 +142,25 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 			return none, refuseAccount(account.reason)
 		}
 
-		change := store.DeviceChange{KeepNewest: step == oauth.StepAdvance}
+		if asked == nil {
+			return none, askFirst{d}
+		}
+		if !o.mayGoOn(d, *asked, now) {
+			// Nobody can say, and it has been too long to go on assuming. The
+			// session waits; it does not end.
+			waited = true
+			return none, unavailable(cannotVerify)
+		}
+
+		change := store.DeviceChange{
+			KeepNewest: step == oauth.StepAdvance, CredentialsChecked: asked.complete(),
+		}
 		if step == oauth.StepAdvance {
 			next, ok := rotation.Advance()
 			if !ok {
 				// R6.
 				stop, over = refuseReuse(), ended{d.AccountID, d.ID, RefreshReuseRetries}
-				return store.DeviceChange{Revoke: session.ReasonRefreshReuse, Suspicious: true}, nil
+				return over.change(), nil
 			}
 			rotation = next
 		} else {
@@ -140,18 +178,36 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 		ttl := o.ttlFor(d.Authn)
 		change.Rotation = store.Rotation(rotation)
 		change.TokenHash, change.ExpiresAt = accessHash, now.Add(ttl)
-		change.IdleExpiresAt = now.Add(store.DeviceIdle)
+		change.IdleExpiresAt = now.Add(o.idle)
 		change.Trusted = !limitedSession(d.Authn) && !now.Before(d.CreatedAt.Add(observation))
 		answer = tokenResponse{
 			TokenType: "DPoP", AccessToken: access, ExpiresIn: int64(ttl / time.Second), RefreshToken: refresh,
 			Scope: strings.Join(d.Scopes, " "),
 		}
 		return change, nil
-	})
+	}
+	update := func() error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refreshTimeout)
+		defer cancel()
+		return o.store.UpdateDevice(ctx, req.Token.Device, now, pass)
+	}
+	err = update()
+	var ask askFirst
+	if errors.As(err, &ask) {
+		verdict, askErr := s.askCredentials(context.WithoutCancel(r.Context()), ask.device, now)
+		if askErr != nil {
+			o.log.Error("oauth: sessions could not be ended", "account_id", ask.device.AccountID, "error", askErr)
+			return tokenResponse{}, "", unavailable("backend_unavailable")
+		}
+		asked = &verdict
+		err = update()
+		o.unanswered.note(o.log, verdict, waited, now)
+	}
 
 	var refused *refusal
 	switch {
 	case errors.As(err, &refused):
+		s.signaled(r.Context(), wiped, wiped != 0, now)
 		return tokenResponse{}, "", refused
 	case errors.Is(err, store.ErrNotFound):
 		return tokenResponse{}, "", refuseRefreshToken()
@@ -161,9 +217,10 @@ func (s *Server) refresh(r *http.Request, issuer string, form url.Values, now ti
 		o.log.Error("oauth: a refresh failed", "error", err)
 		return tokenResponse{}, "", unavailable("backend_unavailable")
 	case stop != nil:
-		o.log.Warn("oauth: refresh tokens were copied; the session is ended", "account_id", over.accountID, "session_id", over.sessionID)
+		o.log.Warn("oauth: a device session is ended", "why", over.evidence(), "rule", over.rule, "account_id", over.accountID, "session_id", over.sessionID)
 		o.countReuse(over.rule)
 		s.closeDevice(over.accountID, over.sessionID)
+		s.announceEnded()
 		return tokenResponse{}, "", stop
 	}
 	return answer, result, nil
@@ -269,7 +326,7 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request, _ str
 		over = ended{accountID: d.AccountID, sessionID: d.ID}
 		if step == oauth.StepReuse {
 			over.rule = RefreshReuseReplaced
-			return store.DeviceChange{Revoke: session.ReasonRefreshReuse, Suspicious: true}, nil
+			return over.change(), nil
 		}
 		// RFC 7009 §2.1 has the server check whose the token is. A client_id that
 		// no longer opens says nothing about that: the master key was rotated, and
@@ -294,6 +351,7 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request, _ str
 	default:
 		o.countReuse(over.rule)
 		s.closeDevice(over.accountID, over.sessionID)
+		s.announceEnded()
 	}
 	w.WriteHeader(http.StatusOK)
 }

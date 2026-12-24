@@ -135,6 +135,7 @@ func startOutbox(
 	notifier submit.Notifier,
 	blobs *blob.Store,
 	observer submit.Observer,
+	failed func(ctx context.Context, accountID, submissionID int64),
 	logger *slog.Logger,
 ) (*outboxComponent, error) {
 	// The write executor that files the \Sent copy also retires a scheduled
@@ -153,6 +154,7 @@ func startOutbox(
 		// so the two post-send IMAP operations share one connection instead of
 		// opening a second one per scheduled message.
 		Drafts: drafts,
+		Failed: failed,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("building the outbox: %w", err)

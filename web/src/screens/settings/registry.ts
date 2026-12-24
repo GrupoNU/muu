@@ -515,6 +515,31 @@ export const SETTINGS_ROWS: readonly RowSpec[] = [
     ],
   },
   {
+    /* The phones signed in to the mailbox (L2-device-sessions §5.15). */
+    id: "devices",
+    sectionId: "account",
+    labelKey: "devices.label",
+    descriptionKey: "devices.description",
+    keywords: [
+      "devices",
+      "dispositivos",
+      "phone",
+      "telefono",
+      "celular",
+      "tablet",
+      "sessions",
+      "sesiones",
+      "sign out",
+      "cerrar sesion",
+      "lost",
+      "perdido",
+      "robado",
+      "stolen",
+      "erase",
+      "borrar",
+    ],
+  },
+  {
     /* E6: the storage bar, read live from Dovecot (RFC 9425, canon §2.11). */
     id: "quota",
     sectionId: "account",

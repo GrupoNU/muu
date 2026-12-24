@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/GrupoNU/muu/internal/crypto"
+	"github.com/GrupoNU/muu/internal/push"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -98,7 +99,8 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 		out(e.stderr, "Usage: muuctl key rotate [-dry-run]\n\n"+
 			"Re-seals every stored credential, and the keys of the phones signed in,\n"+
 			"under the primary key of MUU_MASTER_KEY.\n"+
-			"Load both the new and the old key before running this.\n\n")
+			"Load both the new and the old key before running this, and restart muud with\n"+
+			"them first: a muud still running with the old key alone goes on sealing with it.\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -170,6 +172,20 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 		}
 		resealed++
 		e.logger.Debug("re-sealed credential", "account_id", a.ID, "key_id", primary)
+	}
+
+	// What server push keeps sealed: the application server key and what
+	// addresses each phone. All or nothing, unlike the accounts: a value that
+	// does not open means the old key is still needed.
+	pushMoved, err := push.Reseal(ctx, st, keyring, *dryRun)
+	if err != nil {
+		failed++
+		outf(e.stderr, "  server push: %v\n", err)
+	}
+	resealed += pushMoved
+	if pushMoved > 0 && !*dryRun {
+		outf(e.stdout, "Server push: %d value(s) moved. If muud was not restarted with the new key first, "+
+			"a phone may have subscribed meanwhile under the old one: run this again before removing it.\n", pushMoved)
 	}
 
 	verb := "Re-sealed"

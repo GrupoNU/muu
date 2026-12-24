@@ -86,9 +86,11 @@ type StateChange struct {
 // one-liner with no enabled/disabled branch: a daemon with no JMAP server
 // wires no broker and pays nothing.
 type Broker struct {
-	mu     sync.Mutex
-	subs   map[int64]map[*subscription]struct{}
-	closed bool
+	mu   sync.Mutex
+	subs map[int64]map[*subscription]struct{}
+	// observers are parts of this daemon (Observe).
+	observers []func(accountID int64)
+	closed    bool
 
 	// now is the clock, injectable for tests.
 	now func() time.Time
@@ -185,6 +187,23 @@ func (b *Broker) Subscribers(accountID int64) int {
 	return len(b.subs[accountID])
 }
 
+// Observe has f told of every change, of every account, for as long as the
+// broker lives.
+//
+// It is for a part of the daemon, not for a client: f is no subscriber, and
+// Subscribers, which bounds the browser's streams, does not count it. A push
+// service that took one of the four places of each account would close the
+// user's fourth tab (L2-push P-17). f is called by whoever made the change and
+// must not block.
+func (b *Broker) Observe(f func(accountID int64)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.observers = append(b.observers, f)
+}
+
 // Notify publishes a state change for one account.
 //
 // It NEVER blocks and never fails: it is called from the sync engine's
@@ -213,7 +232,12 @@ func (b *Broker) Notify(accountID int64) {
 	for sub := range b.subs[accountID] {
 		subs = append(subs, sub)
 	}
+	observers := b.observers
 	b.mu.Unlock()
+
+	for _, f := range observers {
+		f(accountID)
+	}
 
 	if len(subs) == 0 {
 		return

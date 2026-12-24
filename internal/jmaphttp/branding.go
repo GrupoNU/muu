@@ -407,6 +407,12 @@ func (s *Server) handleBrandingAsset(w http.ResponseWriter, r *http.Request) {
 // directory that is silently never served.
 func resolveBrandingHost(raw string) string { return branding.NormalizeHost(raw) }
 
+// BrandName is what a host calls itself.
+func (s *Server) BrandName(host string) string {
+	doc, _ := s.branding.resolve(host)
+	return doc.Name
+}
+
 // resolve returns the branding document for a host and its ETag.
 //
 // It never returns an error: a missing directory, an unreadable file or a

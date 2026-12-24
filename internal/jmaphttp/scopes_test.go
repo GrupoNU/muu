@@ -138,6 +138,9 @@ func TestEveryRouteDeclaresItsScope(t *testing.T) {
 		"PUT " + PathBrandingAdminAsset:    session.ScopeBrandAdmin,
 		"DELETE " + PathBrandingAdminAsset: session.ScopeBrandAdmin,
 		"POST " + PathBrandingAdminReset:   session.ScopeBrandAdmin,
+		"GET " + PathDevices:               session.ScopeMail,
+		"POST " + PathDeviceRevoke:         session.ScopeMail,
+		"POST " + PathDevicesOthers:        session.ScopeMail,
 	}
 	s, _, _, _ := newTestServer(t, nil)
 	got := map[string]string{}

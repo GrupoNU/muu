@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func advance(t *testing.T, d store.Device, now time.Time) store.DeviceChange {
 	t.Helper()
 	return store.DeviceChange{
 		Rotation:  store.Rotation{Generation: d.Rotation.Generation + 1, Streak: 1},
-		TokenHash: hashOf(t), ExpiresAt: now.Add(time.Hour), KeepNewest: true, IdleExpiresAt: now.Add(store.DeviceIdle),
+		TokenHash: hashOf(t), ExpiresAt: now.Add(time.Hour), KeepNewest: true, IdleExpiresAt: now.Add(store.DefaultDeviceIdle),
 	}
 }
 
@@ -82,7 +83,7 @@ func TestUpdateDeviceWritesTheRotation(t *testing.T) {
 	if _, err := s.GetDeviceSession(ctx, first.TokenHash); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the token of the lost answer: %v", err)
 	}
-	if ok, err := s.ConfirmDevice(ctx, first.TokenHash, later, later.Add(time.Minute)); ok || err != nil {
+	if ok, err := s.ConfirmDevice(ctx, first.TokenHash, later, later.Add(time.Minute), later.Add(store.DefaultDeviceIdle)); ok || err != nil {
 		t.Errorf("confirming with it: %t %v", ok, err)
 	}
 	if got := look(g.TokenHash); !got.ExpiresAt.Equal(g.ExpiresAt) || !got.Unconfirmed {
@@ -90,7 +91,7 @@ func TestUpdateDeviceWritesTheRotation(t *testing.T) {
 	}
 
 	// The one before being used says nothing about the newest.
-	if ok, err := s.ConfirmDevice(ctx, g.TokenHash, later, later.Add(time.Minute)); !ok || err != nil {
+	if ok, err := s.ConfirmDevice(ctx, g.TokenHash, later, later.Add(time.Minute), later.Add(store.DefaultDeviceIdle)); !ok || err != nil {
 		t.Errorf("asking about the one before: %t %v", ok, err)
 	}
 	if got := look(g.TokenHash); !got.ExpiresAt.Equal(g.ExpiresAt) || !got.Unconfirmed {
@@ -99,7 +100,7 @@ func TestUpdateDeviceWritesTheRotation(t *testing.T) {
 
 	// In use: a minute for the one before, and never more than it had.
 	for _, until := range []time.Duration{time.Minute, 2 * time.Minute} {
-		if ok, err := s.ConfirmDevice(ctx, second.TokenHash, later, later.Add(until)); !ok || err != nil {
+		if ok, err := s.ConfirmDevice(ctx, second.TokenHash, later, later.Add(until), later.Add(store.DefaultDeviceIdle)); !ok || err != nil {
 			t.Errorf("confirming: %t %v", ok, err)
 		}
 	}
@@ -108,7 +109,7 @@ func TestUpdateDeviceWritesTheRotation(t *testing.T) {
 	}
 	// A request that looked the newest token up just before a refresh made it the
 	// one before.
-	if ok, err := s.ConfirmDevice(ctx, g.TokenHash, later, later.Add(time.Minute)); !ok || err != nil {
+	if ok, err := s.ConfirmDevice(ctx, g.TokenHash, later, later.Add(time.Minute), later.Add(store.DefaultDeviceIdle)); !ok || err != nil {
 		t.Errorf("the one before, still good: %t %v", ok, err)
 	}
 
@@ -151,7 +152,7 @@ func TestUpdateDeviceOrNothing(t *testing.T) {
 
 	// Ending it, with the line an operator reads.
 	if err := s.UpdateDevice(ctx, g.ID, now, func(store.Device) (store.DeviceChange, error) {
-		return store.DeviceChange{Revoke: session.ReasonRefreshReuse, Suspicious: true}, nil
+		return store.DeviceChange{Revoke: session.ReasonRefreshReuse, Evidence: "a replaced token came back"}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -159,10 +160,11 @@ func TestUpdateDeviceOrNothing(t *testing.T) {
 		t.Errorf("revoked %t for %q, wipe %t", revoked, reason, wipe)
 	}
 	audit, err := s.ListAudit(ctx, acct.Email, 10)
-	if err != nil || len(audit) != 2 || audit[0].Action != "session.reuse_detected" || audit[0].Reason != session.ReasonRefreshReuse {
+	if err != nil || len(audit) != 2 || audit[0].Action != "session.reuse_detected" || audit[0].Reason != session.ReasonRefreshReuse ||
+		!strings.Contains(audit[0].Note, "a replaced token came back") {
 		t.Errorf("%+v %v", audit, err)
 	}
-	if ok, err := s.ConfirmDevice(ctx, g.TokenHash, now, now); ok || err != nil {
+	if ok, err := s.ConfirmDevice(ctx, g.TokenHash, now, now, now); ok || err != nil {
 		t.Errorf("a token of a session that is over: %t %v", ok, err)
 	}
 	// And it stays over, whatever is decided later.
@@ -251,7 +253,8 @@ func TestResealDeviceKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, err := s.SealedDeviceKeys(ctx, one.ID-1, 100)
-	if err != nil || len(keys) != 2 || keys[0].PublicID != one.PublicID || string(keys[0].Sealed) != "sealed" || keys[1].SessionID != two.ID {
+	if err != nil || len(keys) != 3 || keys[0].PublicID != one.PublicID || string(keys[0].Sealed) != "sealed" || keys[1].SessionID != two.ID ||
+		keys[2].SessionID != over.ID { // which may still have to be told to erase its mail
 		t.Fatalf("%+v %v", keys, err)
 	}
 	if page, err := s.SealedDeviceKeys(ctx, one.ID, 1); err != nil || len(page) != 1 || page[0].SessionID != two.ID {
@@ -266,5 +269,30 @@ func TestResealDeviceKeys(t *testing.T) {
 	keys, _ = s.SealedDeviceKeys(ctx, one.ID-1, 100)
 	if string(keys[0].Sealed) != "anew" || string(keys[1].Sealed) != "sealed" {
 		t.Errorf("%s %s", keys[0].Sealed, keys[1].Sealed)
+	}
+}
+
+// Audit of S4, b-3: a sign-in given up half way does not hold a place for 90
+// days. The first use is what makes it a session, and only the first.
+func TestFirstUseMakesTheSessionLast(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, used := newDevice(t, s, acct.ID, now)
+	newDevice(t, s, acct.ID, now) // never used
+	long := now.Add(90 * 24 * time.Hour)
+	for _, until := range []time.Time{long, long.Add(time.Hour)} {
+		if ok, err := s.ConfirmDevice(ctx, used.TokenHash, now, now, until); !ok || err != nil {
+			t.Fatalf("%t %v", ok, err)
+		}
+	}
+	if got, err := s.GetDeviceSession(ctx, used.TokenHash); err != nil || !got.IdleExpiresAt.Equal(long) {
+		t.Errorf("until %s, want %s (%v)", got.IdleExpiresAt, long, err)
+	}
+	for at, want := range map[time.Time]int{now.Add(23 * time.Hour): 2, now.Add(25 * time.Hour): 1} {
+		if n, err := s.CountLiveDevices(ctx, acct.ID, at); err != nil || n != want {
+			t.Errorf("at %s: %d devices, want %d (%v)", at, n, want, err)
+		}
 	}
 }

@@ -54,6 +54,9 @@ const (
 	// one with an app password. Nothing extends it (§5.19).
 	limitedSessionMax = 7 * 24 * time.Hour
 
+	// unusedSession is how long a session is kept that nobody has used once.
+	unusedSession = 24 * time.Hour
+
 	// DefaultAccessTTL is OAuthConfig.AccessTTL's default.
 	DefaultAccessTTL = time.Hour
 
@@ -334,7 +337,6 @@ func (s *Server) appPasswordStillHolds(ctx context.Context, code store.OAuthCode
 	if code.Authn != store.AuthnAppPassword {
 		return nil
 	}
-	const cannotTell = "verification_unavailable"
 	acct, err := s.auth.directory.GetAccount(ctx, code.AccountID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -343,13 +345,13 @@ func (s *Server) appPasswordStillHolds(ctx context.Context, code store.OAuthCode
 		s.log.Error("oauth: account lookup failed", "account_id", code.AccountID, "error", err)
 		return unavailable("backend_unavailable")
 	case s.oauth.signin.examiner == nil:
-		return unavailable(cannotTell)
+		return unavailable(cannotVerify)
 	}
 	holds, err := s.oauth.signin.examiner.Holds(ctx, authn.Subject{AccountID: acct.ID, Mailbox: acct.Email}, code.AppPasswordID)
 	switch {
 	case err != nil:
 		s.log.Warn("oauth: an app password could not be checked again", "account_id", acct.ID, "error", err)
-		return unavailable(cannotTell)
+		return unavailable(cannotVerify)
 	case !holds:
 		s.log.Info("oauth: the app password of a sign-in no longer holds", "account_id", acct.ID, "app_password_id", code.AppPasswordID)
 		return refuseCode()
@@ -424,12 +426,21 @@ func (s *Server) beginSession(ctx context.Context, r *http.Request, issuer strin
 		CodeHash: code.Hash, ID: id, TokenHash: accessHash, SealedKey: sealed,
 		ClientName: req.Client.Name, SoftwareID: req.Client.SoftwareID, UserAgent: oauth.CleanText(r.UserAgent(), maxUserAgent),
 		CreatedAt: now, ExpiresAt: now.Add(ttl),
-		IdleExpiresAt: now.Add(store.DeviceIdle),
+		// An app uses its session at once. One that never does was given up half
+		// way, and must not take a place for as long as a phone may be away.
+		IdleExpiresAt: now.Add(min(o.idle, unusedSession)),
 		MaxDevices:    o.signin.maxDevices,
 		Admit:         func(acct store.Account) error { return s.admitDevice(code.Host, acct) },
 	}
-	if code.Authn == store.AuthnUnverified {
-		grant.AbsoluteExpiresAt = now.Add(limitedSessionMax)
+	if o.recordIP {
+		grant.IP = clientIP(r)
+	}
+	if o.maxLife > 0 {
+		grant.AbsoluteExpiresAt = now.Add(o.maxLife)
+	}
+	if ceiling := now.Add(limitedSessionMax); code.Authn == store.AuthnUnverified &&
+		(grant.AbsoluteExpiresAt.IsZero() || grant.AbsoluteExpiresAt.After(ceiling)) {
+		grant.AbsoluteExpiresAt = ceiling
 	}
 
 	acct, err := s.auth.directory.GetAccount(ctx, code.AccountID)
@@ -460,6 +471,7 @@ func (s *Server) beginSession(ctx context.Context, r *http.Request, issuer strin
 	}
 	o.log.Info("oauth: a device session began", "account_id", sess.AccountID, "session_id", sess.ID, "device", sess.PublicID,
 		"host", sess.Host, "authn", sess.Authn, slog.Bool("limited", limited))
+	s.deviceAdded(ctx, sess)
 	return tokenResponse{
 		TokenType: "DPoP", AccessToken: access, ExpiresIn: int64(ttl / time.Second), RefreshToken: refresh,
 		Scope:        strings.Join(sess.Scopes, " "),

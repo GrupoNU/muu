@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/GrupoNU/muu/internal/authn"
 	"github.com/GrupoNU/muu/internal/config"
 	"github.com/GrupoNU/muu/internal/crypto"
 	"github.com/GrupoNU/muu/internal/jmaphttp"
 	"github.com/GrupoNU/muu/internal/metrics"
+	"github.com/GrupoNU/muu/internal/notice"
 	"github.com/GrupoNU/muu/internal/oauth"
 )
 
@@ -33,11 +35,18 @@ func buildOAuthConfig(cfg config.OAuthConfig, st oauthStore, keyring *crypto.Key
 		return nil, fmt.Errorf("deriving the key of the sign-in page: %w", err)
 	}
 	out := &jmaphttp.OAuthConfig{
-		Store:             st,
-		ClientKey:         clientKey,
-		TransactionKey:    transactionKey,
-		Sealer:            keyring,
-		AccessTTL:         cfg.AccessTTL,
+		Store:            st,
+		ClientKey:        clientKey,
+		TransactionKey:   transactionKey,
+		Sealer:           keyring,
+		AccessTTL:        cfg.AccessTTL,
+		DeviceIdle:       cfg.DeviceIdle,
+		DeviceMax:        cfg.DeviceMax,
+		RecordIP:         cfg.RecordIP,
+		AppPasswordGrace: cfg.AppPasswordGrace,
+
+		KeepOnPasswordChange: cfg.KeepOnPasswordChange,
+
 		Hosts:             cfg.Hosts,
 		LimitUnverified:   cfg.LimitUnverified,
 		DevicesPerAccount: cfg.DevicesPerAccount,
@@ -46,7 +55,7 @@ func buildOAuthConfig(cfg config.OAuthConfig, st oauthStore, keyring *crypto.Key
 	}
 	// Never a typed nil inside an interface: nil must keep meaning "none".
 	if classifier != nil {
-		out.Classifier = classifier
+		out.Classifier, out.Standing = classifier, classifier
 	}
 	if cfg.Discovery {
 		out.Discovery = &jmaphttp.DiscoveryConfig{Directory: st}
@@ -58,6 +67,17 @@ func buildOAuthConfig(cfg config.OAuthConfig, st oauthStore, keyring *crypto.Key
 		}
 	}
 	return out, nil
+}
+
+// newDeviceNotices is what writes to a mailbox about each new device.
+func newDeviceNotices(cfg config.OAuthConfig, st notice.Store, writer notice.Appender, brand func(host string) string, m *metrics.Metrics, logger *slog.Logger) *notice.Worker {
+	out := notice.Config{
+		Store: st, Appender: writer, Off: !cfg.NewDeviceNotice, Log: logger, Brand: brand,
+	}
+	if m != nil {
+		out.Count = m.IncNewDeviceNotice
+	}
+	return notice.New(out)
 }
 
 var (

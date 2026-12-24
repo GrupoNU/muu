@@ -22,7 +22,7 @@ import (
 // mail; it does not administer anything, whoever's it is (§5.21).
 func basicScopes(g grant) []string {
 	switch g {
-	case grantFull:
+	case grantFull, grantUnproven:
 		return []string{session.ScopeMail, session.ScopeDevices, session.ScopeBrandAdmin}
 	case grantMail:
 		return []string{session.ScopeMail}
@@ -142,10 +142,10 @@ var capabilityScopes = map[string]string{
 	jmap.CapTriage:     session.ScopeMail,
 	jmap.CapFilters:    session.ScopeMail,
 
-	// Server push (docs/specs/L2-push.md), which this server does not have yet.
-	// Here first, so that the day it does it is not everybody's.
-	"https://github.com/GrupoNU/muu/ns/push": session.ScopePush,
-	"urn:ietf:params:jmap:webpush-vapid":     session.ScopePush,
+	// Server push (docs/specs/L2-push.md §5.1): only a phone's session, and
+	// only if it was granted.
+	jmap.CapPush:         session.ScopePush,
+	jmap.CapWebPushVAPID: session.ScopePush,
 }
 
 // methodScopes is the scope of single methods, and wins over the capability's.

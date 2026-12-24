@@ -196,6 +196,12 @@ func (s *Server) routes() []route {
 		{method: http.MethodGet, pattern: PathOAuthStylesheet, handler: s.oauthRoute(s.handleSigninStylesheet), public: true, sameOrigin: true},
 		{method: http.MethodPost, pattern: oauth.PathToken, handler: s.oauthRoute(s.handleOAuthToken), public: true, sameOrigin: true},
 		{method: http.MethodPost, pattern: oauth.PathRevoke, handler: s.oauthRoute(s.handleOAuthRevoke), public: true, sameOrigin: true},
+
+		// The person's own devices (devices.go). Behind the mailbox authenticator;
+		// the handlers ask for the devices scope when it is about another one.
+		{method: http.MethodGet, pattern: PathDevices, handler: s.handleDevices, scope: session.ScopeMail, sameOrigin: true},
+		{method: http.MethodPost, pattern: PathDeviceRevoke, handler: s.handleDeviceRevoke, scope: session.ScopeMail, sameOrigin: true},
+		{method: http.MethodPost, pattern: PathDevicesOthers, handler: s.handleDevicesRevokeOthers, scope: session.ScopeMail, sameOrigin: true},
 	}
 }
 
@@ -286,6 +292,10 @@ func (s *Server) mailboxRoute(rt route) http.HandlerFunc {
 		return s.requireAuthOrToken(rt.tokenScope, h)
 	case rt.pattern == PathWellKnown:
 		return s.resourceChallenge(s.requireAuth(h))
+	case isOAuthPath(rt.pattern):
+		// Before the authenticator: where nobody signs in from an app the route
+		// must not ask for a password either.
+		return s.deviceRoute(s.requireAuth(h))
 	}
 	return s.requireAuth(h)
 }

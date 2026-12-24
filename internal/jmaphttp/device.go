@@ -134,7 +134,13 @@ func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request, issu
 		if reason == "" {
 			reason = session.ReasonUnknown
 		}
+		s.signaled(r.Context(), sess.ID, sess.Wipe, now)
 		sessionOver(reason, sess.Wipe).write(w)
+		return nil, false
+	case over != "" && o.doubtful():
+		// It may be the clock that is over. An app that is told so throws its
+		// tokens away, and that nobody could undo.
+		writeGenericProblem(w, http.StatusServiceUnavailable, "the clock of this server may be wrong; retry later")
 		return nil, false
 	case over != "":
 		sessionOver(over, false).write(w)
@@ -152,8 +158,13 @@ func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request, issu
 		return nil, false
 	}
 	id.Session, id.scopes, id.session = infoOf(sess), effectiveScopes(sess), sessionKeyOf(sess)
-	if sess.LastSeenAt == nil || now.Sub(*sess.LastSeenAt) >= delegatedTouchInterval {
-		if err := o.store.TouchSession(r.Context(), sess.ID, now); err != nil {
+	// Not by a clock in doubt: the date would vouch for it after a restart.
+	if (sess.LastSeenAt == nil || now.Sub(*sess.LastSeenAt) >= delegatedTouchInterval) && !o.doubtful() {
+		ip := ""
+		if o.recordIP {
+			ip = clientIP(r)
+		}
+		if err := o.store.TouchDevice(r.Context(), sess.ID, now, ip); err != nil {
 			o.log.Warn("oauth: recording session use failed", "session_id", sess.ID, "error", err)
 		}
 	}
@@ -168,7 +179,7 @@ func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request, issu
 // request, and no stream, is ever served with a token that a refresh has taken
 // back.
 func (s *Server) confirmed(w http.ResponseWriter, r *http.Request, sess store.Session, now time.Time) bool {
-	ok, err := s.oauth.store.ConfirmDevice(r.Context(), sess.TokenHash, now, now.Add(previousTokenGrace))
+	ok, err := s.oauth.store.ConfirmDevice(r.Context(), sess.TokenHash, now, now.Add(previousTokenGrace), now.Add(s.oauth.idle))
 	switch {
 	case err != nil:
 		s.oauth.log.Error("oauth: the use of a token could not be recorded", "session_id", sess.ID, "error", err)
@@ -265,6 +276,7 @@ func (s *Server) deviceAccount(w http.ResponseWriter, r *http.Request, accountID
 // short-lived tokens, then its streams (streams.go, on the order).
 func (s *Server) endDeviceSession(ctx context.Context, accountID, sessionID int64, reason string) error {
 	defer s.closeDevice(accountID, sessionID)
+	defer s.announceEnded()
 	_, err := s.oauth.store.RevokeSessions(ctx, store.SessionFilter{ID: sessionID}, reason, false, s.oauth.now())
 	return err
 }
