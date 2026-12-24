@@ -114,17 +114,23 @@ func (r *rig) signedInApp() *phone {
 	return p
 }
 
-func (a *realApp) send(r *http.Request) (*http.Response, []byte) {
+// reply is an answer already read.
+type reply struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func (a *realApp) send(r *http.Request) (reply, []byte) {
 	a.t.Helper()
 	resp, err := a.http.Do(r)
 	if err != nil {
 		a.t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return resp, must(io.ReadAll(resp.Body))
+	return reply{resp.StatusCode, resp.Header}, must(io.ReadAll(resp.Body))
 }
 
-func (a *realApp) post(path, contentType, body string, header ...string) (*http.Response, []byte) {
+func (a *realApp) post(path, contentType, body string, header ...string) (reply, []byte) {
 	a.t.Helper()
 	r := must(http.NewRequestWithContext(a.t.Context(), http.MethodPost, mailIssuer+path, strings.NewReader(body)))
 	r.Header.Set("Content-Type", contentType)
@@ -170,7 +176,7 @@ func (a *realApp) signIn(address, typed string) (granted map[string]any) {
 	filled := url.Values{"txn": {string(found[1])}, "username": {address}}
 	filled.Set("password", typed)
 	var cookies []string
-	for _, c := range resp.Cookies() {
+	for _, c := range (&http.Response{Header: resp.Header}).Cookies() {
 		cookies = append(cookies, c.Name+"="+c.Value)
 	}
 	resp, body = a.post(oauth.PathAuthorize, form, filled.Encode(), "Origin", mailIssuer, "Cookie", strings.Join(cookies, "; "))

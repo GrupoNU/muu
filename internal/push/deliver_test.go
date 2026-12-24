@@ -402,11 +402,8 @@ func TestDisowningEveryPhoneDestroysNoneForAWeek(t *testing.T) {
 	}{"one phone": {410, 1, ""}, "two": {404, 2, "relay.endpoint_unknown"}, "three": {403, 3, codeKeyMismatch}, "five": {410, 5, ""}} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
-			var phones []*phone
 			for i := range c.phones {
-				p := r.phone()
-				p.subscribed(r.endpoint(fmt.Sprint(i)))
-				phones = append(phones, p)
+				r.phone().subscribed(r.endpoint(fmt.Sprint(i)))
 			}
 			left := func() int { return r.count(`SELECT count(*) FROM push_subscriptions`) }
 			r.deliver(r.inbox, "Before")
