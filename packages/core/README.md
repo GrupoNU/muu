@@ -126,14 +126,15 @@ Not used at all: `crypto`, `TextDecoder`, `structuredClone`, streams,
 ### Finding the server of an address
 
 `discoverMuu(address, options)` is safe with whatever a phone gives it, but how
-much it can prove depends on two things JavaScript does not have by itself. Both
-are to be checked on a real phone.
+much it can prove depends on two things. Neither has been tried on a real phone
+yet.
 
 - **Redirects one by one.** The domain's word for a host outside it (`delegated`)
   counts only when every step was seen, so `fetchImpl` has to honour
-  `redirect: "manual"`: answer the 3xx, with its `Location`. One that follows by
-  itself must report the last address in `response.url`; then the host comes out
-  as `unverified`. One that does neither finds nothing by this way.
+  `redirect: "manual"`: answer the 3xx, with its `Location`. The one of `expo`
+  58.1.5 does, by its source, on both systems. One that follows by itself must
+  report the last address in `response.url`; then the host comes out as
+  `unverified`. One that does neither finds nothing by this way.
 - **SRV records.** Without `resolveSrv` the search goes on without them, and a
   domain whose web server does not redirect is found only by a guess, which the
   person has to confirm. There are three ways to have one:
