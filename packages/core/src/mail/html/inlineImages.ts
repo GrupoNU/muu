@@ -47,14 +47,22 @@ export const MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024;
 /** The per-message budget across all inline images. */
 export const MAX_INLINE_TOTAL_BYTES = 6 * 1024 * 1024;
 
+export interface InlineLimits {
+  readonly image: number;
+  readonly total: number;
+}
+
+/** What a data: URL can cost. A client that keeps the images in files has its own. */
+const DOCUMENT_LIMITS: InlineLimits = { image: MAX_INLINE_IMAGE_BYTES, total: MAX_INLINE_TOTAL_BYTES };
+
 /** True for a part that can be inlined at all: a raster with a cid and a blob. */
-export function isInlineCandidate(part: EmailBodyPart): boolean {
+export function isInlineCandidate(part: EmailBodyPart, limits = DOCUMENT_LIMITS): boolean {
   return (
     part.cid !== null &&
     part.cid.trim() !== "" &&
     part.blobId !== null &&
     INLINE_TYPES.has(part.type.toLowerCase()) &&
-    part.size <= MAX_INLINE_IMAGE_BYTES
+    part.size <= limits.image
   );
 }
 
@@ -66,8 +74,9 @@ export function isInlineCandidate(part: EmailBodyPart): boolean {
 export function partsToInline(
   referencedCids: readonly string[],
   parts: readonly EmailBodyPart[],
+  limits = DOCUMENT_LIMITS,
 ): readonly { readonly cid: string; readonly part: EmailBodyPart }[] {
-  const candidates = parts.filter(isInlineCandidate);
+  const candidates = parts.filter((part) => isInlineCandidate(part, limits));
   const exact = new Map<string, EmailBodyPart>();
   const folded = new Map<string, EmailBodyPart>();
   for (const part of candidates) {
@@ -77,7 +86,7 @@ export function partsToInline(
     if (!folded.has(lower)) folded.set(lower, part);
   }
   const chosen: { cid: string; part: EmailBodyPart }[] = [];
-  let budget = MAX_INLINE_TOTAL_BYTES;
+  let budget = limits.total;
   for (const cid of referencedCids) {
     const part = exact.get(cid) ?? folded.get(cid.toLowerCase());
     if (part === undefined) continue;

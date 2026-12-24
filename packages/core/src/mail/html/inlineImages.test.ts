@@ -78,3 +78,11 @@ describe("encoding", () => {
     expect(decoded).toEqual(bytes);
   });
 });
+
+describe("a client with room for more", () => {
+  it("brings its own limits", () => {
+    const photo = { partId: "1", blobId: "b", size: 4 * 1024 * 1024, name: "a.jpg", type: "image/jpeg", charset: null, disposition: "inline", cid: "a@x", language: null, location: null };
+    expect(partsToInline(["a@x"], [photo])).toEqual([]);
+    expect(partsToInline(["a@x"], [photo], { image: 10 * 1024 * 1024, total: 20 * 1024 * 1024 })).toHaveLength(1);
+  });
+});
