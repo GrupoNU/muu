@@ -188,6 +188,15 @@ it. Your Mailcow is never modified.
   [`docs/specs/L2-accounts-api-contract.md`](docs/specs/L2-accounts-api-contract.md)
   with an OpenAPI 3.1 description.
 
+#### Phone notifications (in development)
+
+- First pieces of push notifications for a future phone app
+  ([`docs/specs/L2-push.md`](docs/specs/L2-push.md)). `muud` does not send any
+  yet. `muuctl push probe` encrypts a test notification and sends it to a push
+  endpoint, and `muu-relay`, a separate program, carries encrypted notifications
+  to Apple without being able to read them. The relay is not part of the
+  released images.
+
 #### Operations
 
 - `muuctl`, the operator CLI: master key generation and rotation, account
