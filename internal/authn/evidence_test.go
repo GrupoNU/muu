@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/GrupoNU/muu/internal/mailcow"
 )
 
 func (fx *fixture) examine(t *testing.T, secret string) Evidence {
@@ -77,8 +79,37 @@ func TestRecentPassword(t *testing.T) {
 		{"seconds, eight days ago", unix(8 * day), false},
 		{"a form nobody knows", "last Tuesday", true},
 	} {
-		if got := recent(tc.marker, now); got != tc.want {
-			t.Errorf("%s (%q): recent = %t, want %t", tc.name, tc.marker, got, tc.want)
+		var m mailcow.Mailbox
+		m.Attributes.PasswordUpdate = mailcow.FlexText(tc.marker)
+		// Whatever a creation date far from the change says, or none at all.
+		for _, m.Created = range []string{"", "2020-01-01 00:00:00"} {
+			if got := recentPassword(m, now); got != tc.want {
+				t.Errorf("%s (%q): recent = %t, want %t", tc.name, tc.marker, got, tc.want)
+			}
+		}
+	}
+}
+
+// A password that is as old as its mailbox replaced none.
+func TestFirstPasswordIsNotAChange(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, created, changed string
+		want                   bool
+	}{
+		{"set at creation", "2026-12-23 08:00:00", "2026-12-23 08:00:00", false},
+		{"set seconds later, by the same request", "2026-12-23 08:00:00", "2026-12-23 08:00:03", false},
+		{"in the zone of another continent", "2026-12-24 01:00:00", "2026-12-24 01:00:01", false},
+		{"changed the same morning", "2026-12-23 08:00:00", "2026-12-23 08:02:00", true},
+		{"before the mailbox existed", "2026-12-23 08:00:00", "2026-12-23 07:59:59", true},
+		{"no creation date", "", "2026-12-23 08:00:00", true},
+		{"a creation date nobody can read", "yesterday", "2026-12-23 08:00:00", true},
+	} {
+		m := mailcow.Mailbox{Created: tc.created}
+		m.Attributes.PasswordUpdate = mailcow.FlexText(tc.changed)
+		if got := recentPassword(m, now); got != tc.want {
+			t.Errorf("%s: recent = %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }

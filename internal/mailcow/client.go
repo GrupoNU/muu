@@ -194,6 +194,9 @@ type Mailbox struct {
 	Username string `json:"username"`
 	Domain   string `json:"domain"`
 	Name     string `json:"name"`
+	// Created is when the mailbox was made: a DATETIME by the same clock and in
+	// the same time zone as Attributes.PasswordUpdate.
+	Created string `json:"created"`
 	// Active is 1 or 0. Mailcow sends it as a number here and as a string
 	// elsewhere, which is why it is decoded through flexInt.
 	Active flexInt `json:"active"`

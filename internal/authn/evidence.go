@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GrupoNU/muu/internal/mailcow"
 )
 
 // Evidence is what the Mailcow API says, at one moment, about a secret and the
@@ -40,46 +42,66 @@ func (c *Classifier) Examine(ctx context.Context, who Subject, secret string) (E
 	ctx = context.WithoutCancel(ctx)
 
 	// First, so that a change during the listing leaves the older marker.
-	marker, markerErr := c.passwordMarker(ctx, who.Mailbox)
+	box, boxErr := c.mailbox(ctx, who.Mailbox)
 
 	mac := c.mac(who.AccountID, secret)
 	got, err := c.classify(ctx, who, secret, mac)
 	if err != nil {
 		return Evidence{}, err
 	}
-	if got.Kind == MailboxPassword && markerErr != nil {
-		got = Classification{Reason: "the Mailcow API did not say when the password was last changed: " + markerErr.Error()}
+	if got.Kind == MailboxPassword && boxErr != nil {
+		got = Classification{Reason: "the Mailcow API did not say when the password was last changed: " + boxErr.Error()}
 	}
 	if got.Kind == Unverifiable {
 		c.log.Warn("sign-in: could not tell whether the secret is an app password",
 			"account_id", who.AccountID, "reason", got.Reason)
 	}
-	return Evidence{Classification: got, PasswordMarker: marker, RecentPassword: recent(marker, c.now())}, nil
+	return Evidence{
+		Classification: got, PasswordMarker: string(box.Attributes.PasswordUpdate), RecentPassword: recentPassword(box, c.now()),
+	}, nil
 }
 
-func (c *Classifier) passwordMarker(ctx context.Context, mailbox string) (string, error) {
+func (c *Classifier) mailbox(ctx context.Context, address string) (mailcow.Mailbox, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.listWait)
 	defer cancel()
-	m, err := c.mailcow.GetMailbox(ctx, mailbox)
-	if err != nil {
-		return "", err
-	}
-	return string(m.Attributes.PasswordUpdate), nil
+	return c.mailcow.GetMailbox(ctx, address)
 }
 
-// recent reads a marker. None at all means Mailcow does not keep the password
-// (an identity provider does), and then there is no change to be recent.
-func recent(marker string, now time.Time) bool {
+// creationSlack is the most that setting the first password can take after the
+// row of the mailbox was written: one request of Mailcow's does both.
+const creationSlack = time.Minute
+
+// recentPassword reports whether the mailbox had another password less than
+// RecentPasswordAge ago. The whole rule is here.
+//
+// Mailcow stamps passwd_update when it creates a mailbox too, but then there is
+// no previous password for Dovecot to go on accepting: such a stamp is as old as
+// the mailbox itself. The two are compared as they came, since the same clock
+// wrote both. The one thing it cannot see is a mailbox deleted and created
+// again under the same address: the password of the first is not in the second.
+func recentPassword(m mailcow.Mailbox, now time.Time) bool {
+	marker := string(m.Attributes.PasswordUpdate)
 	if marker == "" {
+		// Mailcow does not keep the password; an identity provider does.
 		return false
 	}
 	if secs, err := strconv.ParseInt(marker, 10, 64); err == nil {
 		return now.Sub(time.Unix(secs, 0)) < RecentPasswordAge
 	}
-	datetime, _, _ := strings.Cut(marker, ".")
-	at, err := time.Parse(time.DateTime, datetime)
+	changed, err := databaseTime(marker)
 	if err != nil {
 		return true
 	}
-	return now.Sub(at) < RecentPasswordAge+markerZoneSlack
+	if created, err := databaseTime(m.Created); err == nil {
+		if d := changed.Sub(created); d >= 0 && d <= creationSlack {
+			return false
+		}
+	}
+	return now.Sub(changed) < RecentPasswordAge+markerZoneSlack
+}
+
+// databaseTime reads a DATETIME as if it were UTC.
+func databaseTime(s string) (time.Time, error) {
+	s, _, _ = strings.Cut(s, ".")
+	return time.Parse(time.DateTime, s)
 }

@@ -1398,10 +1398,13 @@ and at the ones in `MUU_OAUTH_HOSTS`; nowhere else, and only over HTTPS on port
   the mailbox password. Without one nobody can sign in, unless
   `MUU_OAUTH_UNVERIFIED_SIGNIN=limited` allows sessions that last seven days and
   cannot manage other devices.
-- **For seven days after a mailbox password changes, or the mailbox is created,
-  sign-ins get one of those limited sessions**: Dovecot may still be accepting
-  the previous password. If it changed because it leaked, empty Dovecot's cache
-  too (section 4.4).
+- **For seven days after a mailbox password changes, sign-ins get one of those
+  limited sessions**: Dovecot may still be accepting the previous password. If it
+  changed because it leaked, empty Dovecot's cache too (section 4.4). Do it as
+  well after deleting a mailbox and creating it again for somebody else, which
+  Muu cannot tell from a new one.
+- **"Wrong address or password" can also be Mailcow failing to check it.** The
+  page does not say so, because it could only say it for mailboxes that exist.
 - **Apps must support DPoP.** The IETF profile this follows
   (draft-ietf-mailmaint-oauth-public) does not let a server require it; Muu does.
 - With it on, a guess at a mailbox Muu does not serve spends the global budget of

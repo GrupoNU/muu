@@ -243,7 +243,7 @@ La app es **un binario**; cada operador tiene **un host distinto** que el binari
 
 **Qué muestra** (texto aprobado):
 - Marca del host.
-- "**Vas a abrir tu correo en {device_name}, con la app {client_name}.** Si no fuiste vos, cerrá esta página." Los dos nombres los informa la app; la frase no afirma que estén verificados y le pide a la persona que los reconozca. Con el teclado abierto se acorta.
+- "**Vas a abrir tu correo en {device_name}, con la app {client_name}.** Si no fuiste vos, cerrá esta página." Los dos nombres los informa la app; la frase no afirma que estén verificados y le pide a la persona que los reconozca. Con el teclado abierto se achican el encabezado y los márgenes; **la frase queda entera**, porque es el momento en que se va a escribir la contraseña.
 - Dirección (precargada con `login_hint`), contraseña, botón "Entrar".
 - "**¿Necesitás ayuda?**" (un `<details>`, sin script): ahí va "Si tu casilla usa verificación en dos pasos o entrás con la cuenta de tu organización, usá una contraseña de aplicación con acceso a correo, envío y filtros", y el contacto de soporte de la marca si existe.
 - **Nada depende de si la dirección existe**: ni avatar ni nombre antes de probar la contraseña.
@@ -677,7 +677,7 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 
 **Regla de S2: qué exige la página de ingreso antes de dar una sesión.** Muu no puede ver si Dovecot contestó desde su caché ni obligarlo a verificar de verdad: la clave de la caché es servicio, usuario y contraseña, y quien tuvo la contraseña vieja pudo dejar entradas en todos los servicios. Sondear con una contraseña falsa gastaría el presupuesto de fallos que protege a Muu del bloqueo de Mailcow. Entonces, solo para `/oauth/authorize` (Basic revalida cada 10 min):
 1. **Dos LOGIN con una lista fresca en el medio.** LOGIN correcto → lista creíble de la API, pedida en ese momento (la misma de la clasificación, sin la respuesta de 60 s) → **segundo LOGIN** correcto. Una falla temporal o un plazo agotado en cualquiera de los tres pasos es `unverifiable`, y no hay sesión completa. Una entrada vencida solo pasa si la verificación falla en los dos LOGIN y la API contesta bien entre ambos.
-2. **Contraseña cambiada hace poco ⇒ sesión limitada.** Si `passwd_update` tiene menos de **7 días**, la sesión nace limitada como la `unverified` (sin `devices`, sin emparejar, techo absoluto de 7 días), aunque los tres pasos salgan bien. Al vencer, la persona vuelve a ingresar y, pasado el plazo, obtiene la completa.
+2. **Contraseña cambiada hace poco ⇒ sesión limitada.** Si `passwd_update` tiene menos de **7 días**, la sesión nace limitada como la `unverified` (sin `devices`, sin emparejar, techo absoluto de 7 días), aunque los tres pasos salgan bien. No cuenta la contraseña con la que se **creó** la casilla: Mailcow también la fecha, pero no hay una anterior que Dovecot pueda seguir aceptando. Se la reconoce porque su fecha es la de `created` (a lo sumo 1 min después; las escribe el mismo reloj, en el mismo pedido). Al vencer, la persona vuelve a ingresar y, pasado el plazo, obtiene la completa.
 3. **El `pw_marker` se lee en el paso de la API**, ni antes ni después, y queda en la auditoría de `session.create`. Si se leyera después, un cambio ocurrido durante el ingreso quedaría anotado como ya visto.
 4. **Nota al operador** (en `deploy/README.md`): después de forzar un cambio de contraseña por una filtración, vaciar la caché de autenticación de Dovecot. Es lo único que cierra el caso del todo.
 
@@ -888,7 +888,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 
 | Variable | Defecto | Qué hace |
 |---|---|---|
-| `MUU_OAUTH` | `0` hasta que S3 permita canjear el código; después `1` | `0`: todo contesta el 404 genérico |
+| `MUU_OAUTH` | **`0`** hasta que S3 funcione: antes, lo único que podría hacer es pedir contraseñas. S3 lo pasa a `1` | `0`: todo contesta el 404 genérico |
 | `MUU_OAUTH_HOSTS` | vacío | Hosts emisores además de los declarados por una marca y el de `MUU_JMAP_EXTERNAL_URL` |
 | `MUU_OAUTH_UNVERIFIED_SIGNIN` | `refuse` | `limited`: sesiones atadas con techo de 7 días cuando no se puede clasificar el secreto (D-S8) |
 | `MUU_OAUTH_ACCESS_TTL` | `1h` | Entre `10m` y `24h`. Las sesiones atadas usan `15m` |
@@ -1226,7 +1226,8 @@ Encontrado al rehacer el diseño para la v2:
 | Con Dovecot caído, solo la casilla existente decía "probá más tarde" | Para la que no existe se comprueba que Dovecot conteste, sin LOGIN | §5.5 |
 | El presupuesto por casilla inexistente vale también para Basic | Solo con `MUU_OAUTH=1`: apagado, la instalación se comporta como antes | §5.5 |
 | `passwd_update` tiene dos formas | Fecha en la zona horaria de la base (`NOW()`) o segundos Unix (`time()`, al crear). Se leen las dos, con 12 h de margen por la zona; una forma desconocida cuenta como reciente | §5.19 |
-| Una casilla **recién creada** también tiene `passwd_update` de hace menos de 7 días | Su primera semana da sesiones limitadas, y a los 7 días hay que volver a ingresar. Consecuencia de la regla, para que la dirección la confirme | §5.19 |
+| Una casilla **recién creada** también tiene `passwd_update` de hace menos de 7 días | No cuenta como cambio si coincide con `created`. Queda un caso: una casilla borrada y vuelta a crear con la misma dirección; la contraseña de la anterior podría seguir en la caché de Dovecot y Muu no tiene cómo saberlo | §5.19 |
+| Falla temporal de la verificación de contraseñas de Mailcow en el primer LOGIN | Dice "dirección o contraseña incorrectas", aunque Dovecot la distingue (`NO [UNAVAILABLE]`). Decir otra cosa delataría qué casillas existen: para una que no existe no hay LOGIN, y no hay forma de saber que la verificación falla sin gastar un intento fallido contra Mailcow | §5.5 |
 | Contraseña cambiada hace poco | Se guarda como `authn = unverified`. S3 la acepta aunque `MUU_OAUTH_UNVERIFIED_SIGNIN` sea `refuse` | §5.10 |
 | Ojo para mostrar la contraseña (láminas 1b y 11) | No está: necesita JavaScript | §5.5 |
 | "Mostrar que el cliente no está verificado" y los alcances (perfil §9, SHOULD) | El texto aprobado no lo hace. Desviación declarada | §5.5 |
