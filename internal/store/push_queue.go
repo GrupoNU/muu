@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -172,13 +171,34 @@ func (s *Store) EvaluatePushCandidates(
 	ctx context.Context, limit int, now time.Time, decide func(PushSubscription, PushCandidate) bool,
 ) (n int, err error) {
 	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		due := now.Add(-heldTooLong)
+		// Nobody is told about an account that is going away or has gone.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM push_candidates c WHERE kind = 'delivery' AND (state = 'ready' OR created_at < $1)
+			   AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = c.account_id AND a.deleting_since IS NULL)`, due); err != nil {
+			return err
+		}
+		// The accounts before their subscriptions. One that is locked is left
+		// for later, with its candidates: it may be being deleted, which can take
+		// minutes the others must not wait out, or only getting a new credential.
 		rows, err := tx.Query(ctx, `
+			SELECT id FROM accounts WHERE id IN (
+			       SELECT account_id FROM push_candidates WHERE kind = 'delivery' AND (state = 'ready' OR created_at < $1))
+			 ORDER BY id FOR KEY SHARE SKIP LOCKED`, due)
+		if err != nil {
+			return err
+		}
+		accounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(accounts) == 0 {
+			return err
+		}
+		rows, err = tx.Query(ctx, `
 			WITH q AS (
 				SELECT * FROM push_candidates
-				 WHERE kind = 'delivery' AND (state = 'ready' OR created_at < $2)
+				 WHERE kind = 'delivery' AND (state = 'ready' OR created_at < $2) AND account_id = ANY($3)
 				 ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
 			SELECT q.id, q.batch_size, q.created_at, `+pushMessageColumns+`
-			  FROM q `+pushMessageJoins+` ORDER BY q.id`, limit, now.Add(-heldTooLong))
+			  FROM q `+pushMessageJoins+` ORDER BY q.id`, limit, due, accounts)
 		if err != nil {
 			return err
 		}
@@ -191,20 +211,8 @@ func (s *Store) EvaluatePushCandidates(
 		}
 		n = len(candidates)
 		ids := make([]int64, 0, n)
-		accounts := make([]int64, 0, n)
 		for _, c := range candidates {
-			ids, accounts = append(ids, c.ID), append(accounts, c.Message.AccountID)
-		}
-		// The accounts before their subscriptions. One that is locked is being
-		// deleted: nobody will be told about it, and a deletion can take minutes,
-		// which the others must not wait out.
-		rows, err = tx.Query(ctx, `
-			SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR KEY SHARE SKIP LOCKED`, accounts)
-		if err != nil {
-			return err
-		}
-		if accounts, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
-			return err
+			ids = append(ids, c.ID)
 		}
 		rows, err = tx.Query(ctx, `
 			SELECT `+pushSubscriptionColumns+` FROM push_subscriptions s
@@ -223,7 +231,7 @@ func (s *Store) EvaluatePushCandidates(
 		batch := &pgx.Batch{}
 		for _, c := range candidates {
 			for _, sub := range subs {
-				if !slices.Contains(accounts, c.Message.AccountID) || !decide(sub, c) {
+				if !decide(sub, c) {
 					continue
 				}
 				m := &c.Message
@@ -380,7 +388,7 @@ func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int6
 		// remember.
 		var id int64
 		err := tx.QueryRow(ctx, `
-			UPDATE push_subscriptions SET last_success_at = $2, failure_streak = 0, failing_since = NULL,
+			UPDATE push_subscriptions SET last_success_at = $2, failure_streak = 0, failing_since = NULL, last_failure_at = NULL,
 			       state = CASE WHEN state = 'suspended' THEN 'active' ELSE state END, rejected_streak = 0, not_found_at = NULL, next_visible_at = NULL
 			 WHERE id = $1 RETURNING id`, subscriptionID, now).Scan(&id)
 		if isNoRows(err) {
@@ -420,6 +428,17 @@ type PushFailure struct {
 	VisibleUntil, SilentUntil time.Time
 }
 
+// oneMoreFailure counts a failure at the parameter at, unless blameless: the
+// first of a new row if the last one is not recent (PushSubscription.FailuresAt).
+func oneMoreFailure(at, blameless string) string {
+	recent := fmt.Sprintf(`last_failure_at BETWEEN %[1]s::timestamptz - interval '%[2]d hours' AND %[1]s::timestamptz + interval '%[2]d hours'`,
+		at, int(PushFailureGap/time.Hour))
+	return fmt.Sprintf(`
+	failure_streak = CASE WHEN %[3]s THEN failure_streak WHEN %[1]s THEN failure_streak + 1 ELSE 1 END,
+	failing_since = CASE WHEN %[3]s THEN failing_since WHEN %[1]s THEN failing_since ELSE %[2]s END,
+	last_failure_at = CASE WHEN %[3]s THEN last_failure_at ELSE %[2]s END`, recent, at, blameless)
+}
+
 func orNull(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
@@ -442,8 +461,7 @@ func (s *Store) FailPush(ctx context.Context, p *PushSubscription, seq int64, f 
 		if _, err := tx.Exec(ctx, `
 			UPDATE push_subscriptions
 			   SET lease_until = NULL, next_visible_at = COALESCE($3, next_visible_at), next_silent_at = COALESCE($4, next_silent_at),
-			       failure_streak = failure_streak + CASE WHEN $6 THEN 0 ELSE 1 END,
-			       failing_since = CASE WHEN $6 THEN failing_since ELSE COALESCE(failing_since, $5) END,
+			       `+oneMoreFailure("$5", "$6")+`,
 			       not_found_at = CASE WHEN $7 THEN $5 ELSE not_found_at END,
 			       rejected_streak = rejected_streak + CASE WHEN $8 THEN 1 ELSE 0 END
 			 WHERE id = $1 AND lease_until = $2`,
@@ -473,7 +491,7 @@ func (s *Store) RejectPush(ctx context.Context, p *PushSubscription, ids []int64
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			UPDATE push_subscriptions SET failing_since = COALESCE(failing_since, $2) WHERE id = $1`, p.ID, now); err != nil {
+			UPDATE push_subscriptions SET `+oneMoreFailure("$2", "false")+` WHERE id = $1`, p.ID, now); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, freeNumber, p.ID, seq); err != nil {
@@ -517,15 +535,24 @@ func (s *Store) DiscardPush(ctx context.Context, p *PushSubscription, ids []int6
 	return suspended, nil
 }
 
-// PushServiceMissing reports whether so many of a service's endpoints are "not
-// found" that the fault must be the service's: more than three, and more than
-// one in ten of the active ones (L2-push §8.3).
-func (s *Store) PushServiceMissing(ctx context.Context, service string, since time.Time) (bool, error) {
-	var missing, active int64
+// PushServiceWorked reports whether a service took anything since then, of
+// whichever subscription.
+func (s *Store) PushServiceWorked(ctx context.Context, service string, since time.Time) (worked bool, err error) {
 	if err := s.pool.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE not_found_at >= $2), count(*)
-		  FROM push_subscriptions WHERE service = $1 AND state = 'active'`, service, since).Scan(&missing, &active); err != nil {
-		return false, fmt.Errorf("counting missing endpoints: %w", err)
+		SELECT EXISTS (SELECT 1 FROM push_subscriptions WHERE service = $1 AND last_success_at > $2)`,
+		service, since).Scan(&worked); err != nil {
+		return false, fmt.Errorf("looking for a push service's last success: %w", err)
 	}
-	return missing > 3 && missing*10 > active, nil
+	return worked, nil
+}
+
+// PushServiceMissing counts the subscriptions a service has disowned or been
+// failing since then, and all it has. One failure is anybody's.
+func (s *Store) PushServiceMissing(ctx context.Context, service string, since time.Time) (missing, all int64, err error) {
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE not_found_at >= $2 OR (last_failure_at >= $2 AND failure_streak >= 3)), count(*)
+		  FROM push_subscriptions WHERE service = $1 AND state IN ('active', 'suspended')`, service, since).Scan(&missing, &all); err != nil {
+		return 0, 0, fmt.Errorf("counting missing endpoints: %w", err)
+	}
+	return missing, all, nil
 }

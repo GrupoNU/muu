@@ -227,7 +227,8 @@ func TestOriginsPauseLongerEachTime(t *testing.T) {
 		if ok, _ := o.admit("x", now); !ok {
 			t.Fatal("not admitted")
 		}
-		return o.done("x", originFails, 0, now)
+		opened, _ := o.done("x", 1, originFails, 0, now)
+		return opened
 	}
 	for i := range breakerThreshold {
 		if opened := fail(); opened != (i == breakerThreshold-1) {
@@ -241,7 +242,7 @@ func TestOriginsPauseLongerEachTime(t *testing.T) {
 		if ok, _ := o.admit("y", now); !ok {
 			t.Error("another origin pays for it")
 		}
-		o.done("y", originWorks, 0, now)
+		o.done("y", 1, originWorks, 0, now)
 		now = now.Add(pause)
 		if !fail() {
 			t.Error("the probe failed and it stayed open")
@@ -264,7 +265,7 @@ func TestOriginsPauseLongerEachTime(t *testing.T) {
 			if i == 0 {
 				v = originWorks
 			}
-			o.done("x", v, 0, now)
+			o.done("x", 1, v, 0, now)
 		}
 	}
 	o.sweep(now)
@@ -286,15 +287,11 @@ func TestKeyMismatchAndVerificationsNeverMoveTheBreaker(t *testing.T) {
 	if got := r.round(); len(got) != 7 {
 		t.Errorf("%d requests, want 7 and none repeated", len(got))
 	}
-	for i, p := range phones {
-		if alive := len(p.states()) == 1; alive != (i == 6) {
-			t.Errorf("subscription %d alive: %v", i, alive)
-		}
-	}
 	if r.open() {
 		t.Error("key_mismatch opened the breaker")
 	}
 
+	r.exec(`DELETE FROM push_subscriptions WHERE session_id <> $1`, phones[6].sessionID)
 	r.push.status(403)
 	for i := range 6 {
 		p := phones[i]
@@ -412,23 +409,107 @@ func TestSuspendedComesBackByItself(t *testing.T) {
 	}
 }
 
+// A month of failures, and not two bad moments a month apart.
 func TestAnEndpointThatFailsForAMonthIsDestroyed(t *testing.T) {
+	r := newRig(t)
+	p, q := r.phone(), r.phone()
+	p.subscribed(r.endpoint("bad"))
+	q.subscribed(r.endpoint("good"))
+	r.exec(`UPDATE sessions SET idle_expires_at = now() + interval '1 year' WHERE account_id = $1`, r.account.ID)
+	bad := map[string]func(received) (int, map[string]string, string){"/p/v1/bad": answers(500, "")}
+	failFor := func(days int) {
+		for range days {
+			r.deliver(r.inbox, "Daily")
+			r.round()
+			r.clock.advance(24 * time.Hour)
+		}
+	}
+	exists := func() bool { return len(p.states()) == 1 }
+
+	r.answerFor(bad)
+	failFor(1)
+	r.clock.advance(31 * 24 * time.Hour) // nothing to tell for a month
+	failFor(1)
+	if !exists() {
+		t.Fatal("destroyed for two failures a month apart")
+	}
+	// The clock jumps ahead in the middle of a real trouble.
+	failFor(12)
+	r.clock.advance(40 * 24 * time.Hour)
+	failFor(1)
+	if !exists() {
+		t.Fatal("destroyed by a clock that jumped")
+	}
+	failFor(28)
+	if !exists() {
+		t.Error("destroyed before thirty days")
+	}
+	failFor(2)
+	if exists() {
+		t.Error("still there after thirty days of failing")
+	}
+	if len(q.states()) != 1 {
+		t.Error("the good one is gone")
+	}
+}
+
+func TestARelayThatIsAwayForAMonthEndsNobody(t *testing.T) {
 	r := newRig(t)
 	p := r.phone()
 	p.subscribed(r.endpoint("one"))
 	r.push.status(500)
-	r.deliver(r.inbox, "One")
-	r.round()
-	r.clock.advance(29 * 24 * time.Hour)
-	r.deliver(r.inbox, "Two")
-	if r.round(); len(p.states()) != 1 {
-		t.Error("destroyed too soon")
+	for range 40 {
+		r.deliver(r.inbox, "Daily")
+		r.round()
+		r.clock.advance(24 * time.Hour)
 	}
-	r.clock.advance(25 * time.Hour)
-	r.deliver(r.inbox, "Three")
-	if r.round(); len(p.states()) != 0 {
-		t.Error("still there after thirty days")
+	if len(p.states()) != 1 {
+		t.Error("destroyed because the relay was away")
 	}
+}
+
+// A relay that refuses everything loses nobody's mail, once it is clear that it
+// refuses everything.
+func TestARelayThatRefusesEverythingDiscardsNothing(t *testing.T) {
+	r := newRig(t)
+	phones := r.phones(6)
+	r.push.answer(answers(400, "relay.bad_request"))
+	r.deliver(r.inbox, "Kept")
+	for range 60 {
+		r.round()
+		r.clock.advance(time.Minute)
+	}
+	if !r.svc.origins.refusing() {
+		t.Error("the breaker does not know")
+	}
+	if n := r.count(`SELECT count(*) FROM push_pending`); n != 6 {
+		t.Errorf("%d of 6 notifications kept", n)
+	}
+	for i, p := range phones {
+		if got := p.states(); !slices.Equal(got, []string{"active"}) {
+			t.Errorf("subscription %d: %v", i, got)
+		}
+	}
+	r.push.answer(nil)
+	told := 0
+	for range 20 {
+		r.clock.advance(time.Minute)
+		told += len(r.round())
+	}
+	if told != 6 {
+		t.Errorf("%d told once it works again, want 6", told)
+	}
+}
+
+func (o *origins) refusing() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, e := range o.list {
+		if len(e.refused) >= breakerRefused {
+			return true
+		}
+	}
+	return false
 }
 
 // §8.4: the relay is away for two hours. One summary for each account, nothing

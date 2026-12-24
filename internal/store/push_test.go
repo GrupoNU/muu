@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -613,13 +615,98 @@ func TestEvaluationDoesNotWaitForADeletion(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if n, err := f.s.EvaluatePushCandidates(ctx, 10, f.now, always); err != nil || n != 2 {
+	if n, err := f.s.EvaluatePushCandidates(ctx, 10, f.now, always); err != nil || n != 1 {
 		t.Errorf("evaluated %d, %v", n, err)
 	}
 	if n := f.count(`SELECT count(*) FROM push_pending WHERE account_id = $1`, staying.ID); n != 1 ||
 		f.count(`SELECT count(*) FROM push_pending`) != 1 {
 		t.Error("the queue is not that of the account that stays")
 	}
+	// It was only a change of credential, which locks the row as well.
+	if err := deletion.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.evaluate(); n != 1 || f.count(`SELECT count(*) FROM push_pending`) != 2 {
+		t.Errorf("%d evaluated afterwards: the mail that came in meanwhile is lost", n)
+	}
+	// And this one is a deletion.
+	f.ready(f.deliver(f.inbox, "too late"))
+	f.exec(`UPDATE accounts SET deleting_since = now() WHERE id = $1`, f.account.ID)
+	if n := f.evaluate(); n != 0 || f.count(`SELECT count(*) FROM push_candidates`) != 0 {
+		t.Errorf("%d evaluated for an account that is being deleted", n)
+	}
+}
+
+// Subscribing takes the account before the session, as a deletion does.
+func TestCreatePushSubscriptionDoesNotDeadlockWithADeletion(t *testing.T) {
+	f := newPushFixture(t)
+	ctx := t.Context()
+	sess := f.session()
+	deletion, err := f.s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deletion.Rollback(context.Background()) }()
+	if _, err := deletion.Exec(ctx, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, f.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	created := make(chan error, 1)
+	go func() { _, err := f.create(sess); created <- err }()
+	for f.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := deletion.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, sess); err != nil {
+		t.Errorf("the deletion failed: %v", err)
+	}
+	if err := deletion.Commit(ctx); err != nil {
+		t.Errorf("the deletion failed: %v", err)
+	}
+	if err := <-created; !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("subscribing with a session that ended meanwhile: %v", err)
+	}
+}
+
+// What reading a full queue costs an account that has sent a lot of mail. Run by
+// hand:
+//
+//	MUU_BENCH_PUSH_QUEUE=5000 go test ./internal/store -run TestFullPushQueueTiming -v
+func TestFullPushQueueTiming(t *testing.T) {
+	n, _ := strconv.Atoi(os.Getenv("MUU_BENCH_PUSH_QUEUE"))
+	if n == 0 {
+		t.Skip("set MUU_BENCH_PUSH_QUEUE to the number of queued mails to measure")
+	}
+	f := newPushFixture(t)
+	sub := f.active(f.session())
+	rows := make([]store.NewMessage, n)
+	received := f.now
+	for i := range rows {
+		rows[i] = store.NewMessage{
+			Message: store.Message{AccountID: f.account.ID, RawSHA256: seedBlob(t, f.s, fmt.Sprint("queue ", i)), RawSize: 1,
+				MessageID: fmt.Sprintf("m%d@example.test", i), Subject: "Queued", Date: f.now, InternalDate: &received},
+			State: store.MessageState{AccountID: f.account.ID, MailboxID: f.inbox.ID, UID: int64(i + 1), UIDValidity: 1},
+		}
+	}
+	for chunk := range slices.Chunk(rows, 500) {
+		if _, err := f.s.InsertMessages(t.Context(), chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.exec(`INSERT INTO intents (account_id, kind, payload, not_before, email_id, message_rfc_id, state, accepted_at)
+	        SELECT $1, 'send', '{}', now(), (SELECT min(id) FROM messages), 's' || i || '@example.test', 'done', now() FROM generate_series(1, 20000) i`, f.account.ID)
+	f.exec(`INSERT INTO push_pending (subscription_id, account_id, kind, message_id, raw_sha256, internal_date, created_at)
+	        SELECT $1, account_id, 'delivery', id, raw_sha256, internal_date, now() FROM messages`, sub.ID)
+	f.exec(`ANALYZE`)
+	read := func(what string) {
+		start := time.Now()
+		got, err := f.s.QueuedPushes(t.Context(), sub.ID, 5000, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %d queued mails read in %s, with 20,000 sent", what, len(got), time.Since(start))
+	}
+	read("with the index")
+	f.exec(`DROP INDEX intents_send_message`)
+	read("without it")
 }
 
 // Detaching an account takes the account first, like everything else here.

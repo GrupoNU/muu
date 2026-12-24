@@ -13,8 +13,11 @@ const (
 	// breakerThreshold failures in a row, by whichever subscriptions, stop the
 	// requests to an origin.
 	breakerThreshold = 5
-	breakerPause     = 30 * time.Second
-	breakerMaxPause  = 5 * time.Minute
+	// breakerRefused is how many different subscriptions may be refused before it
+	// does the same.
+	breakerRefused  = 3
+	breakerPause    = 30 * time.Second
+	breakerMaxPause = 5 * time.Minute
 	// crowded is when to come back if the origin has as many requests on their
 	// way as it may.
 	crowded = time.Second
@@ -28,12 +31,18 @@ const (
 	aboutOthers verdict = iota
 	originWorks
 	originFails
+	// originRefuses finds fault with a notification. Several subscriptions in a
+	// row that hear that, and nobody anything else, make it the origin's fault:
+	// every body is of the same size and nobody but the phone can read it, so
+	// there is nothing in them to refuse.
+	originRefuses
 	// originFull is our own quota there: relay.rate_limited_key.
 	originFull
 )
 
 type origin struct {
 	failures int
+	refused  map[int64]bool // the subscriptions refused since the last success
 	pause    time.Duration
 	until    time.Time
 	// limit is how many requests may be on their way. It falls to one when the
@@ -79,23 +88,31 @@ func (o *origins) admit(host string, now time.Time) (ok bool, again time.Time) {
 }
 
 // done records what became of an admitted request. wait is how long the service
-// asked for, with originFull. It reports whether the breaker opened now.
-func (o *origins) done(host string, v verdict, wait time.Duration, now time.Time) (opened bool) {
+// asked for, with originFull. It reports whether the breaker opened now, and
+// whether the refusal is one of several.
+func (o *origins) done(host string, subscriptionID int64, v verdict, wait time.Duration, now time.Time) (opened, everyone bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	e := o.get(host)
 	e.flying--
 	switch v {
 	case originWorks:
-		e.failures, e.pause = 0, 0
+		e.failures, e.pause, e.refused = 0, 0, nil
 		e.limit = min(e.limit+1, o.max)
 	case originFails:
 		e.failures++
 		// The requests that were on their way when it opened fail too, and say
 		// nothing new.
-		if e.failures >= breakerThreshold && !now.Before(e.until) {
-			e.pause = min(max(2*e.pause, breakerPause), breakerMaxPause)
-			e.until, e.limit, opened = now.Add(e.pause), 1, true
+		opened = e.failures >= breakerThreshold && e.open(now)
+	case originRefuses:
+		if e.refused == nil {
+			e.refused = make(map[int64]bool)
+		}
+		if len(e.refused) < breakerRefused {
+			e.refused[subscriptionID] = true
+		}
+		if everyone = len(e.refused) >= breakerRefused; everyone {
+			opened = e.open(now)
 		}
 	case originFull:
 		if until := now.Add(wait); until.After(e.until) {
@@ -104,7 +121,16 @@ func (o *origins) done(host string, v verdict, wait time.Duration, now time.Time
 		e.limit = max(1, e.limit/2)
 	case aboutOthers:
 	}
-	return opened
+	return opened, everyone
+}
+
+func (e *origin) open(now time.Time) bool {
+	if now.Before(e.until) {
+		return false
+	}
+	e.pause = min(max(2*e.pause, breakerPause), breakerMaxPause)
+	e.until, e.limit = now.Add(e.pause), 1
+	return true
 }
 
 // sweep forgets the origins there is nothing to remember about.
@@ -112,7 +138,7 @@ func (o *origins) sweep(now time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for host, e := range o.list {
-		if e.flying == 0 && e.failures == 0 && e.limit == o.max && !now.Before(e.until) {
+		if e.flying == 0 && e.failures == 0 && len(e.refused) == 0 && e.limit == o.max && !now.Before(e.until) {
 			delete(o.list, host)
 		}
 	}

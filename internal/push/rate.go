@@ -26,6 +26,16 @@ func (w *window) full(key string, now time.Time) bool {
 	return len(w.recent(key, now)) >= w.max
 }
 
+// count is how many recent events key has.
+func (w *window) count(key string, now time.Time) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.recent(key, now))
+}
+
+// add records an event, whatever the limit.
+func (w *window) add(key string, now time.Time) { w.take(key, now) }
+
 // take records an event and reports whether it was allowed. A refused one does
 // not count.
 func (w *window) take(key string, now time.Time) bool {

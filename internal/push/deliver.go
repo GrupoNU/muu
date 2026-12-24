@@ -36,8 +36,12 @@ const (
 	joinedQuiet = 5 * time.Second
 	joinedWait  = time.Minute
 
-	// goneRetry is when an endpoint reported missing is tried once more.
-	goneRetry = time.Hour
+	// disownedMemory is how far back a service's disowned endpoints are counted
+	// together: past the longest wait for a second word, so that they are all
+	// still there when the first of them gets it.
+	disownedMemory = 90 * time.Minute
+	// deadStreak failures at least, and not only days, make a subscription dead.
+	deadStreak = 10
 	// maxRejections is how many times a refused notification is tried again.
 	maxRejections = 3
 	// suspendAfter notifications in a row given up suspend the subscription.
@@ -171,7 +175,8 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 		// It counts as a failure of the subscription: what is broken here may
 		// stay broken, and must not be tried every few seconds for ever.
 		now := s.opts.Now()
-		until := now.Add(backoffAfter(p.FailureStreak))
+		streak, _ := p.FailuresAt(now)
+		until := now.Add(backoffAfter(streak))
 		log.Warn("push: "+what+" failed; the notification waits", "error", err, "retry_in", until.Sub(now).Round(time.Second))
 		if err := s.opts.Store.FailPush(ctx, &p, 0, store.PushFailure{VisibleUntil: until}, now); err != nil {
 			log.Warn("push: recording a failure failed", "error", err)
@@ -411,7 +416,9 @@ func (s *Service) send(ctx context.Context, p *store.PushSubscription, n notific
 	reserved := func() bool {
 		// Whatever happens in here, the origin gets its place back.
 		defer func() {
-			if s.origins.done(origin, a.verdict(), a.waitOr(backoff[0]), s.opts.Now()) {
+			var opened bool
+			opened, a.everyone = s.origins.done(origin, p.ID, a.verdict(), a.waitOr(backoff[0]), s.opts.Now())
+			if opened {
 				log.Error("push: the push service is failing; requests to it are paused", "answer", a.word(), "code", knownCode(a.code))
 			}
 		}()
@@ -450,16 +457,18 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 			log.Warn("push: recording an accepted notification failed", "error", err)
 			return false
 		}
-		p.State, p.FailureStreak, p.RejectedStreak, p.FailingSince, p.NotFoundAt = store.PushActive, 0, 0, nil, nil
+		p.State, p.FailureStreak, p.RejectedStreak = store.PushActive, 0, 0
+		p.FailingSince, p.LastFailureAt, p.NotFoundAt = nil, nil, nil
 		log.Debug("push: notification accepted", "seq", seq, "mails", len(n.rows), "latency", now.Sub(n.oldest()))
 		return true
 	}
 
 	full := a.verdict() == originFull
+	doubt, condemned := a.condemns()
 	switch {
-	case a.status == http.StatusGone, a.code == codeKeyMismatch && a.status == http.StatusForbidden,
-		a.status == http.StatusNotFound && s.confirmedMissing(ctx, p, now),
-		!full && p.FailingSince != nil && now.Sub(*p.FailingSince) >= s.opts.DeadAfter:
+	case condemned && s.confirmed(ctx, p, doubt, now),
+		!full && !a.everyone && s.dead(ctx, p, now):
+		s.destroyed.add(p.Service, now)
 		if _, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0); err != nil {
 			log.Warn("push: destroying a subscription failed", "error", err)
 			return false
@@ -470,11 +479,12 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 		return s.rejected(ctx, p, n, seq, a, now)
 	}
 
-	wait := now.Add(a.waitOr(backoffAfter(p.FailureStreak)))
-	f := store.PushFailure{FreeNumber: !a.sent || a.status != 0 && a.status < 500, Blameless: full, VisibleUntil: wait, SilentUntil: wait}
+	streak, _ := p.FailuresAt(now)
+	wait := now.Add(a.waitOr(backoffAfter(streak)))
+	f := store.PushFailure{FreeNumber: !a.sent || a.status != 0 && a.status < 500, Blameless: full || a.everyone, VisibleUntil: wait, SilentUntil: wait}
 	switch {
-	case a.status == http.StatusNotFound:
-		wait = now.Add(goneRetry)
+	case condemned:
+		wait = now.Add(doubt)
 		f.NotFound, f.VisibleUntil, f.SilentUntil = true, wait, wait
 	case a.status == http.StatusTooManyRequests && !full:
 		// Holding one class back says nothing about the other: to an iPhone a
@@ -490,7 +500,7 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 		level = slog.LevelError // nobody of this installation is being told anything
 	}
 	log.Log(ctx, level, "push: a notification was not accepted; it waits", "answer", a.word(), "code", knownCode(a.code),
-		"failures", p.FailureStreak+1, "retry_in", wait.Sub(now).Round(time.Second))
+		"failures", streak+1, "retry_in", wait.Sub(now).Round(time.Second))
 	if err := s.opts.Store.FailPush(ctx, p, seq, f, now); err != nil {
 		log.Warn("push: recording a failed notification failed", "error", err)
 	}
@@ -541,6 +551,21 @@ func suspendedWait(streak int) time.Duration {
 	return wait
 }
 
+// dead reports whether a subscription has failed without a pause for so long that
+// it is given up. It takes a service that has worked for somebody meanwhile: a
+// relay that is away for a month ends nobody's subscription.
+func (s *Service) dead(ctx context.Context, p *store.PushSubscription, now time.Time) bool {
+	streak, since := p.FailuresAt(now)
+	if streak < deadStreak || now.Sub(since) < s.opts.DeadAfter || !s.trusted(ctx, p.Service, now) {
+		return false
+	}
+	worked, err := s.opts.Store.PushServiceWorked(ctx, p.Service, since)
+	if err != nil {
+		s.warn(ctx, "looking for the service's last success failed", err)
+	}
+	return worked
+}
+
 // oldest is when the first of the mails reached the store.
 func (n notification) oldest() time.Time {
 	out := n.rows[0].CreatedAt
@@ -552,24 +577,50 @@ func (n notification) oldest() time.Time {
 	return out
 }
 
-// confirmedMissing decides what a 404 means (§8.3). Destroying a subscription
-// cannot be undone until its owner opens the app, so an endpoint has to be
-// missing twice, an hour apart, and not together with many others of the same
-// service: that is a relay restored without its key.
-func (s *Service) confirmedMissing(ctx context.Context, p *store.PushSubscription, now time.Time) bool {
-	// The wait before the second try is goneRetry exactly.
-	if p.NotFoundAt == nil || now.Sub(*p.NotFoundAt) < goneRetry {
+// condemns says that an answer means the end of the subscription, and how long
+// to wait before believing it: a second answer has to say the same.
+//
+// 404 is the relay's word for several things, one of them its own trouble; 410
+// is the platform's about the phone, and a wrong key does not mend itself, so
+// those two are asked again soon.
+func (a answer) condemns() (wait time.Duration, yes bool) {
+	switch {
+	case a.status == http.StatusNotFound:
+		return time.Hour, true
+	case a.status == http.StatusGone, a.status == http.StatusForbidden && a.code == codeKeyMismatch:
+		return 10 * time.Minute, true
+	}
+	return 0, false
+}
+
+// confirmed decides whether a subscription may be destroyed on the word of its
+// service. It cannot be undone until its owner opens the app, so the service
+// must have said so before, at least wait ago; and it must not be saying it of
+// many, or be failing: that is a service restored from an old copy, or without
+// its key, and not a crowd of phones that died together (§8.3).
+func (s *Service) confirmed(ctx context.Context, p *store.PushSubscription, wait time.Duration, now time.Time) bool {
+	if p.NotFoundAt == nil || now.Sub(*p.NotFoundAt) < wait {
 		return false
 	}
-	many, err := s.opts.Store.PushServiceMissing(ctx, p.Service, now.Add(-goneRetry-goneRetry/2))
+	return s.trusted(ctx, p.Service, now)
+}
+
+// trusted reports whether a service's word is good at the moment: at most three
+// of its subscriptions, or one in ten, have been disowned or are failing, the
+// ones already destroyed included.
+func (s *Service) trusted(ctx context.Context, service string, now time.Time) bool {
+	missing, all, err := s.opts.Store.PushServiceMissing(ctx, service, now.Add(-disownedMemory))
 	if err != nil {
-		s.warn(ctx, "counting missing endpoints failed", err)
+		s.warn(ctx, "counting disowned endpoints failed", err)
 		return false
 	}
-	if many {
-		s.log.Error("push: the service says that many endpoints do not exist; nothing is destroyed", "service", p.Service)
+	gone := int64(s.destroyed.count(service, now))
+	if missing, all = missing+gone, all+gone; missing > 3 && missing*10 > all {
+		s.log.Error("push: the service fails many subscriptions at once; none is destroyed", "service", service,
+			"failing", missing, "subscriptions", all)
+		return false
 	}
-	return !many
+	return true
 }
 
 // knownCode keeps text a remote server chose out of the log.

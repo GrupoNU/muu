@@ -239,9 +239,18 @@ func TestAnswers(t *testing.T) {
 	exists := func() bool { return len(p.states()) == 1 }
 
 	p.subscribed(r.endpoint("one"))
+	// A phone that is gone lingers ten minutes and no more.
 	r.push.status(410)
-	if r.deliver(r.inbox, "Gone"); len(r.round()) != 1 || exists() {
-		t.Error("a 410 does not destroy the subscription")
+	if r.deliver(r.inbox, "Gone"); len(r.round()) != 1 || !exists() {
+		t.Error("the first 410 destroyed the subscription")
+	}
+	r.clock.advance(9 * time.Minute)
+	if len(r.round()) != 0 {
+		t.Error("asked again before the ten minutes")
+	}
+	r.clock.advance(time.Minute)
+	if len(r.round()) != 1 || exists() {
+		t.Error("the second 410 does not destroy the subscription")
 	}
 
 	// A 404 can be the relay's own fault, and what is destroyed stays so until
@@ -307,41 +316,67 @@ func TestAnswers(t *testing.T) {
 	}
 }
 
-// A relay that lost its key answers 404 to everybody. That destroys nothing.
+// A relay that lost its key answers 404 to everybody, and one restored from an
+// old copy may say 410 or that every key is wrong. That destroys nothing.
 func TestManyNotFoundFromOneRelayDestroyNothing(t *testing.T) {
 	r := newRig(t)
 	phones := make([]*phone, 0, 20)
+	inboxes := make([]store.Mailbox, 0, 20)
 	for i := range 20 {
 		acct := r.newAccount(fmt.Sprint(i))
+		inboxes = append(inboxes, r.mailbox(acct, "INBOX", store.RoleInbox))
 		p := r.phoneOf(acct)
 		p.subscribed(r.endpoint(fmt.Sprint(i)), func(o map[string]any) {
 			cfg, _ := dig(o, "emailPush", jmap.EncodeAccountID(acct.ID)).(map[string]any)
 			cfg["filter"] = nil
 		})
 		phones = append(phones, p)
-		if i < 4 {
-			r.deliver(r.mailbox(acct, "INBOX", store.RoleInbox), "Waiting")
-		}
 		r.clock.advance(2 * time.Second) // thirty verifications a minute, at most
 	}
-	r.push.status(404)
-	if got := r.round(); len(got) != 4 {
-		t.Fatalf("%d requests, want 4", len(got))
-	}
-	r.clock.advance(goneRetry)
-	if got := r.round(); len(got) != 4 {
-		t.Fatalf("%d requests an hour later, want 4", len(got))
-	}
-	for i, p := range phones {
-		if len(p.states()) != 1 {
-			t.Errorf("subscription %d was destroyed", i)
+	for name, c := range map[string]struct {
+		status int
+		code   string
+		doubt  time.Duration
+	}{"404": {404, "relay.endpoint_unknown", time.Hour}, "410": {410, "relay.device_gone", 10 * time.Minute},
+		"a wrong key": {403, codeKeyMismatch, 10 * time.Minute}} {
+		r.exec(`UPDATE push_subscriptions SET not_found_at = NULL`)
+		r.push.answer(answers(c.status, c.code))
+		for _, inbox := range inboxes[:4] {
+			r.deliver(inbox, name)
+		}
+		for try, wait := range []time.Duration{0, c.doubt, c.doubt} {
+			r.clock.advance(wait)
+			if got := r.round(); len(got) != 4 {
+				t.Fatalf("%s, try %d: %d requests, want 4", name, try, len(got))
+			}
+		}
+		for i, p := range phones {
+			if len(p.states()) != 1 {
+				t.Fatalf("%s: subscription %d was destroyed", name, i)
+			}
+		}
+		// It comes back, and nothing was lost.
+		r.push.answer(nil)
+		r.clock.advance(c.doubt)
+		if got := r.round(); len(got) != 4 {
+			t.Errorf("%s: %d requests once the relay is back, want 4", name, len(got))
 		}
 	}
-	// It comes back, and nothing was lost.
-	r.push.status(201)
-	r.clock.advance(goneRetry)
-	if got := r.round(); len(got) != 4 {
-		t.Errorf("%d requests once the relay is back, want 4", len(got))
+
+	// They need not come all at once: what is destroyed goes on counting.
+	r.push.status(410)
+	for i := range 6 {
+		r.deliver(inboxes[i], "one after the other")
+		r.round()
+		r.clock.advance(10 * time.Minute)
+		r.round()
+	}
+	left := 0
+	for _, p := range phones {
+		left += len(p.states())
+	}
+	if left != 17 {
+		t.Errorf("%d subscriptions left, want 17: three may go, and no more", left)
 	}
 }
 

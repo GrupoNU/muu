@@ -46,9 +46,10 @@ type PushSubscription struct {
 	EmailCount map[int64]json.RawMessage
 	Notices    map[int64]json.RawMessage
 	// FailureStreak is how many attempts in a row have not gone through, since
-	// FailingSince.
+	// FailingSince, the last of them at LastFailureAt. See FailuresAt.
 	FailureStreak int
 	FailingSince  *time.Time
+	LastFailureAt *time.Time
 	// RejectedStreak is how many notifications in a row the service refused for
 	// good.
 	RejectedStreak int
@@ -56,6 +57,21 @@ type PushSubscription struct {
 	// LeaseUntil identifies one claim (ClaimPush).
 	LeaseUntil *time.Time
 	CreatedAt  time.Time
+}
+
+// PushFailureGap is how far apart two failures may be and still be one trouble.
+// Two bad moments a month apart are not a month of failing, and neither is one
+// before and one after a clock that jumped. It is longer than the longest wait
+// between two attempts, a day.
+const PushFailureGap = 48 * time.Hour
+
+// FailuresAt is how many failures in a row there have been, and since when, if
+// the last of them is recent; and none otherwise.
+func (p *PushSubscription) FailuresAt(now time.Time) (streak int, since time.Time) {
+	if p.FailingSince == nil || p.LastFailureAt == nil || now.Sub(*p.LastFailureAt).Abs() > PushFailureGap {
+		return 0, time.Time{}
+	}
+	return p.FailureStreak, *p.FailingSince
 }
 
 // Accounts lists the accounts the subscription mentions.
@@ -75,13 +91,13 @@ func (p *PushSubscription) Accounts() []int64 {
 
 const pushSubscriptionColumns = `s.id, s.session_id, s.device_client_id, s.address, s.service, s.secret_sealed,
 	s.vapid_key_id, s.state, s.verification_hash, s.expires_at, s.email_push, s.email_count, s.notices,
-	s.failure_streak, s.failing_since, s.rejected_streak, s.not_found_at, s.lease_until, s.created_at`
+	s.failure_streak, s.failing_since, s.last_failure_at, s.rejected_streak, s.not_found_at, s.lease_until, s.created_at`
 
 func scanPushSubscription(row scanner) (PushSubscription, error) {
 	var p PushSubscription
 	err := row.Scan(&p.ID, &p.SessionID, &p.DeviceClientID, &p.Address, &p.Service, &p.SecretSealed,
 		&p.VAPIDKeyID, &p.State, &p.VerificationHash, &p.ExpiresAt, &p.EmailPush, &p.EmailCount, &p.Notices,
-		&p.FailureStreak, &p.FailingSince, &p.RejectedStreak, &p.NotFoundAt, &p.LeaseUntil, &p.CreatedAt)
+		&p.FailureStreak, &p.FailingSince, &p.LastFailureAt, &p.RejectedStreak, &p.NotFoundAt, &p.LeaseUntil, &p.CreatedAt)
 	return p, err
 }
 
@@ -109,9 +125,15 @@ func (s *Store) CreatePushSubscription(
 	ctx context.Context, p PushSubscription, limits PushLimits, seal func(id int64) ([]byte, error), now time.Time,
 ) (PushSubscription, error) {
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		// The account before its session, the order DeleteAccount takes them in.
+		var accountID int64
+		if err := tx.QueryRow(ctx, `
+			SELECT id FROM accounts WHERE id = (SELECT account_id FROM sessions WHERE id = $1) FOR KEY SHARE`,
+			p.SessionID).Scan(&accountID); err != nil {
+			return notFound(err, "device session")
+		}
 		// The session's row is held until the commit: a revocation either comes
 		// first, and this finds it, or waits, and the hook finds the new row.
-		var accountID int64
 		err := tx.QueryRow(ctx, `
 			SELECT account_id FROM sessions WHERE id = $2 AND `+liveDevice+` FOR SHARE`,
 			now, p.SessionID).Scan(&accountID)

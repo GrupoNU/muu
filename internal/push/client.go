@@ -79,6 +79,9 @@ type answer struct {
 	// sent is whether the request reached the service, all or in part. If not,
 	// it was certainly not taken.
 	sent bool
+	// everyone means that the service is refusing the notifications of several
+	// subscriptions and accepting none: this one is not at fault.
+	everyone bool
 }
 
 // The codes of our relay that change what is done (L2-push §10.2), and the
@@ -103,6 +106,9 @@ func (a answer) refusesUs() bool {
 // rejects says the fault is in the notification: any refusal without a meaning
 // of its own, and what could not even be sent.
 func (a answer) rejects() bool {
+	if a.everyone {
+		return false
+	}
 	switch a.status {
 	case 0:
 		return a.failure == failureEncrypt || a.failure == failureRequest
@@ -129,6 +135,8 @@ func (a answer) verdict() verdict {
 		return originFails
 	case a.status == 0 && a.failure != "" && a.failure != failureNotAllowed && !a.rejects():
 		return originFails
+	case a.rejects() && a.sent:
+		return originRefuses
 	}
 	return aboutOthers
 }

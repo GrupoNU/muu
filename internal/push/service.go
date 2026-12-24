@@ -109,6 +109,8 @@ type Service struct {
 	// refusedVerifications the client's, by account.
 	failedVerifications  *window
 	refusedVerifications *window
+	// destroyed counts the subscriptions destroyed on their service's word.
+	destroyed *window
 
 	mu sync.RWMutex
 	// wanted are the accounts somebody wants to hear about.
@@ -167,6 +169,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		// Ours: the spec counted these with the others, and then a few accounts
 		// could stop everybody's subscriptions.
 		refusedVerifications: newWindow(10, time.Hour),
+		destroyed:            newWindow(1<<20, disownedMemory),
 
 		wanted: map[int64]bool{},
 		keys:   map[int64]*vapidKey{},
@@ -269,7 +272,7 @@ func (s *Service) warn(ctx context.Context, msg string, err error, attrs ...any)
 func (s *Service) sweep(ctx context.Context) {
 	now := s.opts.Now()
 	s.warn(ctx, "sweeping failed", s.opts.Store.SweepPush(ctx, now, now.Add(-pendingLifetime), now.Add(-s.opts.CatchUpMaxAge), now.Add(-alertedMemory)))
-	for _, w := range []*window{s.creationsPerSession, s.creationsPerAccount, s.verificationsPer, s.failedVerifications, s.refusedVerifications} {
+	for _, w := range []*window{s.creationsPerSession, s.creationsPerAccount, s.verificationsPer, s.failedVerifications, s.refusedVerifications, s.destroyed} {
 		w.sweep(now)
 	}
 	s.origins.sweep(now)

@@ -1,7 +1,7 @@
 -- Muu — migration 0019: server push (docs/specs/L2-push.md §13).
 --
--- Six new, empty tables: the migration is immediate on a populated store and
--- changes nothing of what is there.
+-- Six new, empty tables, and an index over the submissions sent: the migration is
+-- immediate on a populated store and changes nothing of what is there.
 --
 -- Two of them follow the mail. push_candidates is written inside the
 -- transaction that stores a message, in a savepoint, and has no foreign keys:
@@ -13,8 +13,8 @@
 -- key and is never in clear in a column.
 --
 -- The columns the spec's §13 does not list are here so that the rest of the
--- feature needs no change of shape: address, failure_streak, not_found_at and
--- visible_budget_at in push_subscriptions; batch_size, attempts, not_before and
+-- feature needs no change of shape: address, failure_streak, last_failure_at,
+-- not_found_at and visible_budget_at in push_subscriptions; batch_size, attempts, not_before and
 -- seq in push_pending.
 
 -- +goose Up
@@ -82,8 +82,10 @@ CREATE TABLE push_subscriptions (
     visible_budget_at timestamptz,
     failure_streak    integer     NOT NULL DEFAULT 0,
     failing_since     timestamptz,
+    last_failure_at   timestamptz,
     rejected_streak   integer     NOT NULL DEFAULT 0,
-    -- The service said the endpoint does not exist, and has not said otherwise.
+    -- The service said the endpoint is gone, unknown or somebody else's, and has
+    -- not said otherwise.
     not_found_at      timestamptz,
     last_success_at   timestamptz,
     created_at        timestamptz NOT NULL,
@@ -168,10 +170,16 @@ CREATE TABLE push_alerted (
 
 CREATE INDEX push_alerted_account ON push_alerted (account_id);
 
+-- Whether a mail is one's own copy (§7.2, S-7) is asked of every queued
+-- notification, and the outbox keeps every submission.
+CREATE INDEX intents_send_message ON intents (account_id, message_rfc_id) WHERE kind = 'send';
+
 -- +goose StatementEnd
 
 -- +goose Down
 -- +goose StatementBegin
+
+DROP INDEX intents_send_message;
 
 DROP TABLE push_alerted, push_pending, push_candidates, push_subscription_accounts,
            push_subscriptions, push_vapid_keys;
