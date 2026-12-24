@@ -548,7 +548,7 @@ GET /oauth/sessions
 ]}
 ```
 - `state`: `active` | `revoked` | `expired` (pasó su inactividad o su techo, calculado al leer; no depende del barrido) | desconocido ⇒ `unknown`.
-- Sin ubicación. La IP se guarda para el operador y la auditoría, no se muestra.
+- Sin ubicación. La IP se guarda solo si el operador enciende `MUU_SESSIONS_RECORD_IP`, y no se muestra.
 - `POST /oauth/sessions/{id}/revoke` con `{"wipe": true}` → 204, idempotente; id ajeno o inexistente → 404 genérico. `POST /oauth/sessions/revoke-others` → `{"revoked": 3}`.
 - **`wipe: true` sobre otro dispositivo solo se honra si quien lo pide es la web con la contraseña de la casilla probada** (Basic clasificado, §5.21). Pedido desde un teléfono, o desde la web con una app password, la sesión se cierra con `wipe: false` y la respuesta lo dice (`{"wipe": false}`). Lo local se re-sincroniza; una bandeja de salida sin enviar, no.
 - **Pantalla web** (Ajustes → Cuenta → "Tus dispositivos"): una fila por dispositivo; "Cerrar sesión" abre un diálogo con la casilla "**Borrar el correo guardado en ese dispositivo**", **marcada por defecto**, y la aclaración "Se borra cuando ese dispositivo se conecte"; "Cerrar todas las demás"; y, con la rebanada del QR, "Agregar a tu teléfono". Los nombres se muestran como texto.
@@ -943,7 +943,7 @@ DevicesOfAccount(ctx, accountID int64) ([]Info, error)
 | `MUU_DISCOVERY` | `1` | |
 | `MUU_NEW_DEVICE_NOTICE` | `1` | |
 | `MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE` | `1` | Requiere clave de la API |
-| `MUU_SESSIONS_RECORD_IP` | `1` | |
+| `MUU_SESSIONS_RECORD_IP` | `0` | Guarda en claro desde dónde ingresó y se vio por última vez cada teléfono. Apagado: es un dato personal y ninguna pantalla lo muestra |
 | `MUU_SESSION_TOMBSTONE` | `720h` | §5.14 |
 | `MUU_PAIRING` | `1` | Con la rebanada del QR |
 
@@ -1340,6 +1340,7 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | R6 (auditoría, b-1) | Sigue en tres. En el registro y la auditoría dice "respuestas perdidas repetidas, o un token copiado", no que haya copia | §5.8, §10 |
 | `muu_delegated_sessions_active` | Se queda junto a `muu_sessions_active{kind}`: sacarla rompía paneles ya hechos | §10 |
 | `MUU_SESSION_TOMBSTONE` | Vale también para las filas del portal; mínimo 24 h | §9 |
+| La IP de cada teléfono | Apagada por defecto (antes `1`): las pantallas aprobadas no la muestran. Quien la quiera la enciende y lo declara (`deploy/README.md` §1.5) | §5.10, §5.15, §9 |
 | Auditoría | `session.revoke` por cada teléfono que se cierra, con su razón y quién fue (`muud`, `muuctl`, `device`). El borrado de una cuenta ya tiene su renglón | §10 |
 | Queda para S6 | La persona todavía no ve ni cierra sus dispositivos, y no recibe avisos | §5.15, §5.16 |
 

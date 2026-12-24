@@ -52,7 +52,8 @@ type OAuthConfig struct {
 	AppPasswordGrace time.Duration
 
 	// RecordIP keeps the address each phone signed in from and was last seen at
-	// (MUU_SESSIONS_RECORD_IP).
+	// (MUU_SESSIONS_RECORD_IP). Off by default: it is personal data, and nothing
+	// that a person sees shows it.
 	RecordIP bool
 
 	// FailureFloor is the least a failed sign-in takes, in the webmail too and
@@ -142,7 +143,7 @@ func loadOAuth() (OAuthConfig, error) {
 		return OAuthConfig{}, err
 	}
 	o.KeepOnPasswordChange = !o.KeepOnPasswordChange // secret-guard:allow
-	if o.RecordIP, err = ParseBool("MUU_SESSIONS_RECORD_IP", true); err != nil {
+	if o.RecordIP, err = ParseBool("MUU_SESSIONS_RECORD_IP", false); err != nil {
 		return OAuthConfig{}, err
 	}
 	for _, d := range []struct {

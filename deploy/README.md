@@ -144,8 +144,9 @@ has both the database and that key can recover them. `account_audit` keeps the
 mailbox address of administrative actions and refused sign-ins, and the edge's
 access log keeps client addresses in clear (section 5.2). Deleting an account
 deletes its `signin_addresses`. With the sign-in for apps on, `sessions` keeps what
-each phone calls itself and, in clear, the address it signed in from and was last
-seen at (`MUU_SESSIONS_RECORD_IP=0` keeps no address); a session that is over stays
+each phone calls itself, and no address unless you turn `MUU_SESSIONS_RECORD_IP`
+on: then, in clear, the one it signed in from and the last it was seen at. Say so in
+your privacy notice before you do. A session that is over stays
 for `MUU_SESSION_TOMBSTONE`, also after its account is deleted, or for
 `MUU_DEVICE_SESSION_IDLE` if its phone has not collected an order to erase.
 
