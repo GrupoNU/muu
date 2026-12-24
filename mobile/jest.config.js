@@ -1,3 +1,5 @@
+const { transformIgnorePatterns: PRESET } = require("jest-expo/jest-preset");
+
 /** @type {import("jest").Config} */
 module.exports = {
   preset: "jest-expo",
@@ -9,6 +11,8 @@ module.exports = {
   // node_modules above them that contains them.
   modulePaths: ["<rootDir>/node_modules"],
   resolver: "<rootDir>/src/test/resolver.js",
+  // The preset's list, and the HTML parser: it only comes as ES modules.
+  transformIgnorePatterns: PRESET.map((pattern) => pattern.replace("(?!", "(?!parse5|entities|")),
   setupFiles: ["react-native-gesture-handler/jestSetup"],
   setupFilesAfterEnv: ["<rootDir>/src/test/setup.ts"],
 };
