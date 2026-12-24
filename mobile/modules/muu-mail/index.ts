@@ -18,7 +18,10 @@ export interface MuuMailModule {
   /** What there is at the top. */
   names(): Promise<string[]>;
   clean(olderThanMs: number): Promise<void>;
-  /** In the system's viewer for it. Rejects with ERR_NO_APP when there is none. */
+  /**
+   * In the system's viewer for it. Rejects with ERR_NO_APP when there is none, and
+   * with ERR_ONLY_SHARED for what is not opened (openingFiles.ts in @muu/core).
+   */
   open(path: string, type: string): Promise<void>;
   share(path: string, type: string): Promise<void>;
 }
@@ -33,7 +36,7 @@ export interface MailWebViewProps extends ViewProps {
   readonly ground: string;
   readonly onHeight: (event: { readonly nativeEvent: { readonly height: number } }) => void;
   readonly onLink: (event: { readonly nativeEvent: { readonly url: string } }) => void;
-  /** It shows nothing any more, and will not. */
+  /** It shows nothing any more, and will not. "old": the WebView of the phone is. */
   readonly onFail: (event: { readonly nativeEvent: { readonly reason: string } }) => void;
 }
 

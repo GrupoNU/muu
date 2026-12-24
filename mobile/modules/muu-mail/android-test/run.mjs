@@ -71,12 +71,16 @@ function attack(apk) {
 const MUTATIONS = {
   "JavaScript on, and nobody asks": [["javaScriptEnabled = false", "javaScriptEnabled = true"], [`"javascript".takeIf { javaScriptEnabled }`, "null"]],
   "a network, and nobody asks": [["blockNetworkLoads = true", "blockNetworkLoads = false"], [`"network".takeIf { !blockNetworkLoads }`, "null"]],
-  "a weaker policy": [["default-src 'none'; img-src data: $IMAGES_URL", "default-src *; img-src *"]],
+  "a weaker policy": [["default-src 'none'; img-src $IMAGES_URL", "default-src *; img-src *"]],
   "a policy without its sandbox": [["'none'; sandbox\"", "'none'\""]],
   "requests that go to the network": [["= answer(request)", ": WebResourceResponse? = null"]],
   "links that are followed": [["(request.url.toString())\n    return true", "(request.url.toString())\n    return false"]],
   "links without a tap": [["request.isForMainFrame && request.hasGesture()", "request.isForMainFrame"]],
   "images from anywhere": [["proxy.isNotEmpty() && where.startsWith(proxy)", `where.startsWith("http")`]],
+  "images of any size": [["if (size > MAX_PIXELS)", "if (false)"]],
+  "a message with any number of them": [["if (from.addAndGet(amount) > limit)", "if (from.addAndGet(amount) < 0)"]],
+  "a GIF taken at its word": [["return area(maxOf(width, left + little(2)), maxOf(height, top + little(2)))", "return area(width, height)"]],
+  "pages opened like any file": [["extension.lowercase() !in NEVER_OPENED &&", "true ||"]],
   "a proxy that redirects": [["instanceFollowRedirects = false", "instanceFollowRedirects = true"]],
   "a way out of the folder": [["if (!file.path.startsWith(root.path + File.separator))", "if (false)"]],
   "cookies, and nobody asks": [["setAcceptCookie(false)", "setAcceptCookie(true)"], ["cookies.acceptCookie() || ", ""]],
@@ -92,7 +96,7 @@ if (values.only !== "run") {
     rmSync(folder, { recursive: true, force: true });
     cpSync(sources, folder, { recursive: true });
     for (const [from, to] of changes) {
-      const files = ["MailWebView.kt", "MailImages.kt"].map((name) => join(folder, name));
+      const files = ["MailWebView.kt", "MailImages.kt", "ImageSize.kt", "OpenableFiles.kt"].map((name) => join(folder, name));
       const textOf = (file) => readFileSync(file, "utf8").replaceAll("\r\n", "\n");
       const file = files.find((one) => textOf(one).includes(from));
       if (file === undefined) throw new Error(`There is no "${from}" to change any more.`);

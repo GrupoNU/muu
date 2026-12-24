@@ -8,6 +8,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.muumail.webview.inside
+import expo.modules.muumail.webview.isOpened
 import java.io.File
 
 /**
@@ -20,6 +21,9 @@ internal fun mailFolder(context: Context) = File(context.cacheDir, "mail").apply
 class MailFileProvider : FileProvider()
 
 internal class NoAppException : CodedException("ERR_NO_APP", "No app on this phone opens this file", null)
+
+/** A page, a drawing with a program, a certificate, or something nobody thought of. */
+internal class OnlySharedException : CodedException("ERR_ONLY_SHARED", "This kind of file is shared, and not opened", null)
 
 internal class MailFiles(private val context: Context) {
   private val folder get() = mailFolder(context)
@@ -53,6 +57,7 @@ internal class MailFiles(private val context: Context) {
 
   fun open(path: String, declared: String) {
     val (uri, type) = lend(path, declared)
+    if (!isOpened(inside(folder, path).extension, type)) throw OnlySharedException()
     val intent = Intent(Intent.ACTION_VIEW)
       .setDataAndType(uri, type)
       .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -64,7 +69,9 @@ internal class MailFiles(private val context: Context) {
   }
 
   fun share(path: String, declared: String) {
-    val (uri, type) = lend(path, declared)
+    val (uri, known) = lend(path, declared)
+    // What is not opened here does not say what it is to who takes it, either.
+    val type = if (isOpened(inside(folder, path).extension, known)) known else "application/octet-stream"
     val intent = Intent(Intent.ACTION_SEND)
       .setType(type)
       .putExtra(Intent.EXTRA_STREAM, uri)

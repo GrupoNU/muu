@@ -22,8 +22,21 @@ internal const val IMAGES_URL = "https://image.invalid/"
  * an origin of its own, whatever the settings below say.
  */
 internal const val CONTENT_SECURITY_POLICY =
-  "default-src 'none'; img-src data: $IMAGES_URL; style-src 'unsafe-inline'; " +
+  "default-src 'none'; img-src $IMAGES_URL; style-src 'unsafe-inline'; " +
     "form-action 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox"
+
+/**
+ * The first WebView whose WebP decoder cannot be taken over by an image
+ * (CVE-2023-4863, mended in Chromium 117). A message brings its images, and in
+ * Android 7 they are drawn inside this app. Every Android the app runs on can
+ * have it: the last WebView for Android 7 is 119.
+ */
+internal const val MIN_WEBVIEW = 117
+
+/** The WebView of this phone, as Chromium numbers it. 0 when it does not say. */
+internal fun webViewVersion(context: Context): Int = versionIn(WebSettings.getDefaultUserAgent(context))
+
+internal fun versionIn(userAgent: String): Int = Regex("Chrome/(\\d+)").find(userAgent)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
 /** Where the content of an image of the document comes from. May wait: it is asked on another thread. */
 internal fun interface ImageProvider {

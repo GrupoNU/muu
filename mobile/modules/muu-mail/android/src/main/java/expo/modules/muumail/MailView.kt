@@ -8,6 +8,8 @@ import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import expo.modules.muumail.webview.MailImages
 import expo.modules.muumail.webview.MailWebView
+import expo.modules.muumail.webview.MIN_WEBVIEW
+import expo.modules.muumail.webview.webViewVersion
 import kotlin.math.ceil
 
 /** Taller than this, the message scrolls inside itself. */
@@ -29,6 +31,7 @@ class MailView(context: Context, appContext: AppContext) :
   var places: Map<String, String> = emptyMap()
   var ground = Color.WHITE
 
+  private val tooOld by lazy { runCatching { webViewVersion(context) }.getOrDefault(0) < MIN_WEBVIEW }
   private var web: MailWebView? = null
   private var images: MailImages? = null
   private var shown: Pair<String, String>? = null
@@ -41,6 +44,7 @@ class MailView(context: Context, appContext: AppContext) :
     if (document.isEmpty()) return
     if (shown != document to proxy) {
       shown = document to proxy
+      if (tooOld) return onFailed("old")
       ready = false
       images?.close()
       images = MailImages(mailFolder(context), proxy)

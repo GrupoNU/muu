@@ -26,6 +26,12 @@ import expo.modules.muumail.webview.IMAGES_URL
 import expo.modules.muumail.webview.MailImages
 import expo.modules.muumail.webview.MailWebView
 import expo.modules.muumail.webview.inside
+import expo.modules.muumail.webview.isOpened
+import expo.modules.muumail.webview.MAX_PIXELS
+import expo.modules.muumail.webview.MIN_WEBVIEW
+import expo.modules.muumail.webview.pixelsOf
+import expo.modules.muumail.webview.versionIn
+import expo.modules.muumail.webview.webViewVersion
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -83,6 +89,8 @@ class Attacks : Activity() {
     tap()
     doors()
     images()
+    bombs()
+    kinds()
     sizes()
     crash()
   }
@@ -348,6 +356,73 @@ class Attacks : Activity() {
     for (path in listOf("../../databases/x", "/data/data", "a/../../b", "..")) {
       check("there is no way out of the folder with $path", runCatching { inside(folder, path) }.isFailure || !path.startsWith("/").not())
     }
+  }
+
+  /** Few bytes that ask for a lot of memory, and headers that say one thing and then another. */
+  private fun bombs() {
+    val folder = File(cacheDir, "mail").apply { mkdirs() }
+    var made = 0
+    fun file(bytes: ByteArray) = File(folder, "bomb${made++}").apply { writeBytes(bytes) }
+    fun bytes(vararg parts: Any) = ByteArrayOutputStream().also { out ->
+      for (part in parts) when (part) {
+        is String -> out.write(part.toByteArray(Charsets.ISO_8859_1))
+        is Int -> out.write(part)
+        is ByteArray -> out.write(part)
+      }
+    }.toByteArray()
+    fun big(value: Int) = byteArrayOf((value shr 24).toByte(), (value shr 16).toByte(), (value shr 8).toByte(), value.toByte())
+    fun two(value: Int) = byteArrayOf(value.toByte(), (value shr 8).toByte())
+    fun png(width: Int, height: Int) = bytes("\u0089PNG\r\n\u001a\n", big(13), "IHDR", big(width), big(height), 8, 6, 0, 0, 0)
+
+    val picture = Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888)
+    @Suppress("DEPRECATION")
+    for (format in listOf(Bitmap.CompressFormat.PNG, Bitmap.CompressFormat.JPEG, Bitmap.CompressFormat.WEBP)) {
+      val real = ByteArrayOutputStream().also { picture.compress(format, 80, it) }.toByteArray()
+      check("a real $format is measured", pixelsOf(file(real)) == 1200L, pixelsOf(file(real)))
+    }
+    check("a PNG of a gigapixel is measured", pixelsOf(file(png(32_000, 32_000))) == Long.MAX_VALUE || pixelsOf(file(png(32_000, 32_000)))!! > MAX_PIXELS)
+    check("and one whose sides overflow", (pixelsOf(file(png(-1, -1))) ?: Long.MAX_VALUE) > MAX_PIXELS)
+    val gif = bytes("GIF89a", two(10), two(10), 0x80, 0, 0, ByteArray(6), 0x21, 0xf9, 4, ByteArray(4), 0, 0x2c, two(0), two(0), two(60_000), two(60_000))
+    check("a GIF is as large as its first picture", pixelsOf(file(gif))!! > MAX_PIXELS)
+    val jpeg = bytes(0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc2, 0, 17, 8, 0xff, 0xff, 0xff, 0xff)
+    check("a progressive JPEG is measured", pixelsOf(file(jpeg))!! > MAX_PIXELS)
+    val webp = bytes("RIFF", ByteArray(4), "WEBP", "VP8X", two(10), two(0), ByteArray(4), 0xff, 0xff, 0x00, 0xff, 0xff, 0x00)
+    check("an extended WebP is measured", pixelsOf(file(webp))!! > MAX_PIXELS)
+    for ((name, odd) in mapOf("nothing" to ByteArray(0), "a page" to "<html><script>1</script>".toByteArray(), "an SVG" to "<svg xmlns='x' width='9'/>".toByteArray(), "half a PNG" to png(9, 9).copyOf(18), "a PNG without a side" to png(0, 9))) {
+      check("$name is not an image", pixelsOf(file(odd)) == null)
+    }
+
+    fun handed(images: MailImages, index: Int) = runCatching { images.open(index).data.use { it.read() } }.isSuccess
+    val images = MailImages(folder, "")
+    val many = File(folder, "many").apply { writeBytes(png(4000, 4000)) }
+    for (index in 0..3) images.put(index, many.name)
+    images.put(4, file(png(9000, 9000)).name)
+    images.put(5, file(red()).name)
+    check("an image too large to draw is not handed over", !handed(images, 4))
+    check("nor the fourth of sixteen million", handed(images, 0) && handed(images, 1) && handed(images, 2) && !handed(images, 3))
+    check("and a small one still fits", handed(images, 5))
+
+    canary.answer = { Canary.Answer("200 OK", listOf("Content-Type: image/png"), png(30_000, 30_000)) }
+    val outside = MailImages(folder, canary.url).apply { put(0, "${canary.url}/x") }
+    val before = folder.list()!!.size
+    check("the ones of the proxy are measured too", !handed(outside, 0))
+    canary.answer = { Canary.Answer("200 OK", listOf("Content-Type: image/png"), ByteArray(11 shl 20)) }
+    val heavy = MailImages(folder, canary.url).apply { put(0, "${canary.url}/x") }
+    check("and have a limit of bytes", !handed(heavy, 0))
+    check("and leave no file behind", folder.list()!!.size == before, folder.list()!!.toList())
+    canary.answer = { Canary.Answer("204 No Content") }
+    folder.deleteRecursively()
+    check("an old WebView is told by its number", versionIn("Mozilla/5.0 (Linux; Android 7.0) Chrome/52.0.2743.100 Mobile") == 52 && versionIn("nothing") == 0)
+    say("info", "this WebView is ${webViewVersion(this)}, and ${if (webViewVersion(this) < MIN_WEBVIEW) "too old: the app shows text" else "good enough"}")
+  }
+
+  /** With the types this very Android gives to each ending. */
+  private fun kinds() {
+    fun type(extension: String) = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+    val opened = listOf("pdf", "jpg", "jpeg", "png", "gif", "webp", "txt", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "zip", "mp3", "mp4").filterNot { isOpened(it, type(it)) }
+    check("everyday files are opened", opened.isEmpty(), opened.map { "$it ${type(it)}" })
+    val pages = listOf("html", "htm", "HTML", "xhtml", "shtml", "svg", "svgz", "mht", "mhtml", "xml", "xsl", "eml", "cer", "p12", "apk", "swf", "js", "dat", "").filter { isOpened(it, type(it.lowercase())) }
+    check("pages and the like are not", pages.isEmpty(), pages.map { "$it ${type(it)}" })
   }
 
   private fun sizes() {

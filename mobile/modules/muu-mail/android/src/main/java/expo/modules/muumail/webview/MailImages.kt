@@ -4,15 +4,20 @@ import android.webkit.WebResourceResponse
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /** As the server's own limit (internal/jmaphttp/imgproxy.go). */
 private const val MAX_BYTES = 10L shl 20
+
+/** And all the ones of a message together. */
+private const val MAX_MESSAGE_BYTES = 60L shl 20
 private const val WAIT_SECONDS = 30L
 private val RASTER = Regex("image/(?:png|jpeg|gif|webp)")
 
@@ -30,6 +35,8 @@ private val downloads = Semaphore(4)
 internal class MailImages(private val folder: File, private val proxy: String) : ImageProvider {
   private val places = ConcurrentHashMap<Int, CompletableFuture<String>>()
   @Volatile private var closed = false
+  private val bytes = AtomicLong()
+  private val pixels = AtomicLong()
   private val connections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
 
   private fun place(index: Int) = places.computeIfAbsent(index) { CompletableFuture<String>() }
@@ -53,12 +60,41 @@ internal class MailImages(private val folder: File, private val proxy: String) :
     val where = place(index).get(WAIT_SECONDS, TimeUnit.SECONDS)
     return when {
       closed || where.isEmpty() -> throw IOException("There is no image $index")
-      proxy.isNotEmpty() && where.startsWith(proxy) -> download(where)
-      else -> inside(folder, where).inputStream()
+      proxy.isNotEmpty() && where.startsWith(proxy) -> {
+        val file = File.createTempFile("image", null, folder)
+        try {
+          file.outputStream().use { download(where, it) }
+          measured(file)
+        } finally {
+          // Its name goes at once, and its bytes when it has been read: nothing
+          // of the message stays behind, whatever happens to the app.
+          file.delete()
+        }
+      }
+      else -> inside(folder, where).let {
+        take(bytes, it.length(), MAX_MESSAGE_BYTES)
+        measured(it)
+      }
     }
   }
 
-  private fun download(address: String): InputStream {
+  /** The file, if drawing it is within reason. */
+  private fun measured(file: File): InputStream {
+    val size = pixelsOf(file) ?: throw IOException("Not an image")
+    if (size > MAX_PIXELS) throw IOException("The image is too large to draw")
+    take(pixels, size, MAX_MESSAGE_PIXELS)
+    return file.inputStream()
+  }
+
+  private fun take(from: AtomicLong, amount: Long, limit: Long) {
+    if (from.addAndGet(amount) > limit) {
+      // A smaller one may still fit.
+      from.addAndGet(-amount)
+      throw IOException("The message has too much to draw")
+    }
+  }
+
+  private fun download(address: String, out: OutputStream) {
     downloads.acquire()
     try {
       for (attempt in 0..3) {
@@ -77,7 +113,7 @@ internal class MailImages(private val folder: File, private val proxy: String) :
             continue
           }
           if (status != 200 || !RASTER.matches(connection.contentType ?: "")) throw IOException("No image: $status")
-          return connection.inputStream.use { it.readUpTo(MAX_BYTES) }.inputStream()
+          return connection.inputStream.use { copy(it, out) }
         } finally {
           connections -= connection
           connection.disconnect()
@@ -88,16 +124,19 @@ internal class MailImages(private val folder: File, private val proxy: String) :
       downloads.release()
     }
   }
-}
 
-private fun InputStream.readUpTo(limit: Long): ByteArray {
-  val out = java.io.ByteArrayOutputStream()
-  val buffer = ByteArray(16 * 1024)
-  while (true) {
-    val count = read(buffer)
-    if (count < 0) return out.toByteArray()
-    if (out.size() + count > limit) throw IOException("The image is too large")
-    out.write(buffer, 0, count)
+  /** A piece at a time: an image is never whole in memory here. */
+  private fun copy(from: InputStream, to: OutputStream) {
+    val buffer = ByteArray(16 * 1024)
+    var size = 0L
+    while (true) {
+      val count = from.read(buffer)
+      if (count < 0) return
+      size += count
+      if (size > MAX_BYTES) throw IOException("The image is too large")
+      take(bytes, count.toLong(), MAX_MESSAGE_BYTES)
+      to.write(buffer, 0, count)
+    }
   }
 }
 
