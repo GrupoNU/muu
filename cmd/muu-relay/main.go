@@ -1,6 +1,6 @@
 // Command muu-relay carries notifications from Muu servers to phones: it
-// receives standard Web Push and hands it to Apple. It cannot read what it
-// carries and keeps no list of devices (docs/specs/L2-push.md §10,
+// receives standard Web Push and hands it to Apple or Google. It cannot read
+// what it carries and keeps no list of devices (docs/specs/L2-push.md §10,
 // internal/relay).
 //
 // Most operators do not need it: the publisher of a phone app runs one, because
@@ -8,6 +8,7 @@
 //
 // It speaks plain HTTP and expects a TLS proxy in front. That proxy must not log
 // request paths or client addresses either: a path IS a device's endpoint.
+// deploy/relay/ has an example that does not, and the guide to run it.
 //
 // # Configuration
 //
@@ -28,12 +29,17 @@
 //	                                never expose it
 //	RELAY_METRICS_TOKEN_FILE        bearer token it demands, at least 32 characters
 //
-// The platform:
+// At least one platform:
 //
 //	RELAY_APNS_TEAM_ID              Apple team id
 //	RELAY_APNS_KEYS                 "key id:.p8 file", comma separated, up to four.
 //	                                Which key serves which environment is found out
 //	RELAY_APNS_TOPICS               app bundle ids, comma separated
+//
+//	RELAY_FCM_PROJECT_ID            Firebase project id
+//	RELAY_FCM_CREDENTIALS_FILE      service account key file (JSON)
+//	RELAY_FCM_PACKAGES              app package names, comma separated
+//	RELAY_FCM_SECONDARY_CREDENTIALS_FILE  a second one, for rotation
 //
 // Keys are 32 random bytes in base64 (openssl rand -base64 32). They are read
 // from files only: no variable holds one. Files are read at startup, so a
@@ -175,6 +181,7 @@ func run(ctx context.Context, environ []string, logs io.Writer, ready func(publi
 	build := version.Get()
 	logger.Info("muu-relay is running", "version", build.Version, "commit", build.Commit,
 		"apns_apps", strings.Join(cfg.apnsTopics, ","), "apns_keys", len(cfg.apnsKeys),
+		"fcm_apps", strings.Join(cfg.fcmPackages, ","), "fcm_credentials", len(cfg.fcmCredentials),
 		"metrics", metricsLn != nil)
 	if !cfg.sunset.IsZero() {
 		logger.Warn("this relay announces its retirement", "date", cfg.sunset.Format(time.DateOnly))
@@ -205,6 +212,13 @@ func platforms(cfg config, logger *slog.Logger) (map[relay.Platform]relay.Provid
 		for _, p := range []relay.Platform{relay.PlatformAPNs, relay.PlatformAPNsSandbox} {
 			providers[p], apps[p] = apns, cfg.apnsTopics
 		}
+	}
+	if len(cfg.fcmPackages) > 0 {
+		fcm, err := relay.NewFCM(relay.FCMOptions{ProjectID: cfg.fcmProject, Credentials: cfg.fcmCredentials, Logger: logger})
+		if err != nil {
+			return nil, nil, err
+		}
+		providers[relay.PlatformFCM], apps[relay.PlatformFCM] = fcm, cfg.fcmPackages
 	}
 	return providers, apps, nil
 }

@@ -31,9 +31,14 @@ type config struct {
 	metricsAddr  string
 	metricsToken string
 
-	apnsTeam   string
-	apnsKeys   []relay.APNsKey
-	apnsTopics []string
+	// Each platform is optional; at least one is needed. An empty list of apps
+	// means the platform is not configured.
+	apnsTeam       string
+	apnsKeys       []relay.APNsKey
+	apnsTopics     []string
+	fcmProject     string
+	fcmCredentials []relay.FCMCredential
+	fcmPackages    []string
 }
 
 // loader reads variables and remembers what is wrong, so that an operator hears
@@ -109,8 +114,9 @@ func loadConfig(environ []string) (config, error) {
 	}
 
 	l.metricsToken(&c)
-	if !l.apns(&c) {
-		l.errs = append(l.errs, errors.New("no push platform is configured: set the RELAY_APNS_ variables"))
+	apns, fcm := l.apns(&c), l.fcm(&c)
+	if !apns && !fcm {
+		l.errs = append(l.errs, errors.New("no push platform is configured: set the RELAY_APNS_ or the RELAY_FCM_ variables"))
 	}
 	if day := l.optional("RELAY_SUNSET", ""); day != "" {
 		c.sunset, err = time.Parse(time.DateOnly, day)
@@ -184,6 +190,29 @@ func (l *loader) apns(c *config) bool {
 		}
 	}
 	return true
+}
+
+func (l *loader) fcm(c *config) bool {
+	second := l.optional("RELAY_FCM_SECONDARY_CREDENTIALS_FILE", "")
+	if !l.group("RELAY_FCM_PROJECT_ID", "RELAY_FCM_CREDENTIALS_FILE", "RELAY_FCM_PACKAGES") {
+		if second != "" {
+			l.fail("RELAY_FCM_SECONDARY_CREDENTIALS_FILE", errors.New("FCM itself is not configured"))
+		}
+		return false
+	}
+	c.fcmProject = l.optional("RELAY_FCM_PROJECT_ID", "")
+	l.apps(&c.fcmPackages, "RELAY_FCM_PACKAGES")
+	l.fcmCredential(c, "RELAY_FCM_CREDENTIALS_FILE", l.optional("RELAY_FCM_CREDENTIALS_FILE", ""))
+	l.fcmCredential(c, "RELAY_FCM_SECONDARY_CREDENTIALS_FILE", second)
+	return true
+}
+
+func (l *loader) fcmCredential(c *config, name, path string) {
+	if text := l.file(name, path); text != "" {
+		credential, err := relay.ParseFCMCredential([]byte(text))
+		l.fail(name, err)
+		c.fcmCredentials = append(c.fcmCredentials, credential)
+	}
 }
 
 func (l *loader) apps(into *[]string, name string) {

@@ -60,6 +60,8 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 	forbidden := map[string]string{
 		"the client's address": clientAddress,
 		"the device token":     testDevice,
+		"an Android token":     testDroid,
+		"an access token":      "access-1", // secret-guard:allow (invented)
 		"a delivery path":      "/p/v1",
 		"a platform path":      "/3/device",
 		"loopback":             "127.0.0.1",
@@ -72,6 +74,8 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 		logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		apple.opts.Logger, apple.quiet = logger, newQuietLog(logger, apple.opts.Now)
 		panics := false
+		google := newFCMRig(t, "one@example.com")
+		google.opts.Logger, google.quiet = logger, newQuietLog(logger, google.opts.Now)
 		provider := providerFunc(func(ctx context.Context, n Notification) Result {
 			if panics {
 				panic("quoting " + n.Token)
@@ -84,7 +88,7 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 		}
 		r := newRig(t, func(o *Options) {
 			o.Logger = logger
-			o.Providers = map[Platform]Provider{PlatformAPNs: provider}
+			o.Providers = map[Platform]Provider{PlatformAPNs: provider, PlatformFCM: google}
 			o.Revocations = revocations
 			o.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 		})
@@ -178,6 +182,24 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 		apple.apple.Close()
 		want("Apple unreachable", push(phone()), 503)
 
+		android := func(g *registration) { g.platform, g.token = PlatformFCM, testDroid }
+		for _, tc := range []struct {
+			googleStatus int
+			body         string
+			status       int
+		}{
+			{200, "", 201}, {404, fcmError("NOT_FOUND", "UNREGISTERED"), 410}, {404, "{}", 503},
+			{418, fcmError(testDroid, testDroid), 502}, {403, `{"error":{"status":"PERMISSION_DENIED"}}`, 503},
+		} {
+			google.google.set(func(g *fakeGoogle) {
+				g.answer = func(fcmRequest) (int, string) { return tc.googleStatus, tc.body }
+			})
+			want(tc.body, push(r.sealed(android)), tc.status)
+		}
+		google.now = google.now.Add(time.Minute)
+		google.google.Close()
+		want("Google unreachable", push(r.sealed(android)), 503)
+
 		// Garbage that net/http itself complains about.
 		if conn, err := net.Dial("tcp", ln.Addr().String()); err == nil { //nolint:noctx // a test connection
 			_, _ = fmt.Fprintf(conn, "POST %sx HTTP/9.9\r\n\r\n", pathDelivery)
@@ -216,7 +238,7 @@ func TestRelayWritesNothingAboutARequest(t *testing.T) {
 	// reason.
 	for _, expected := range []string{
 		"BadDeviceToken", "InvalidProviderToken", "a handler panicked", "a revocation could not be stored",
-		"apns.visible.accepted", fingerprintSeen,
+		"apns.visible.accepted", "Google refused an FCM credential", "fcm.visible.gone.UNREGISTERED", fingerprintSeen,
 	} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("the output lacks %q, so the scenario that writes it did not run", expected)

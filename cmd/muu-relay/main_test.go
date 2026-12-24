@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GrupoNU/muu/internal/relay"
 	"github.com/GrupoNU/muu/internal/webpush"
 )
 
@@ -166,15 +169,19 @@ func TestLoadConfigRefusals(t *testing.T) {
 		"five keys": {func(v map[string]string) {
 			v["RELAY_APNS_KEYS"] = strings.Repeat(v["RELAY_APNS_KEYS"]+",", 4) + v["RELAY_APNS_KEYS"]
 		}, []string{"at most 4"}},
-		"sunset":                  {func(v map[string]string) { v["RELAY_SUNSET"] = "soon" }, []string{"RELAY_SUNSET"}},
-		"metrics without a token": {func(v map[string]string) { v["RELAY_METRICS_ADDR"] = ":9090" }, []string{"go together"}},
-		"misspelled":              {func(v map[string]string) { v["RELAY_PUBLIC_ULR"] = "x" }, []string{"RELAY_PUBLIC_ULR is not a setting"}},
-		"not built yet":           {func(v map[string]string) { v["RELAY_LIMIT_X"] = "1" }, []string{"RELAY_LIMIT_X is not a setting"}},
-		"body too large":          {func(v map[string]string) { v["RELAY_MAX_BODY"] = "4096" }, []string{"RELAY_MAX_BODY"}},
-		"body too small":          {func(v map[string]string) { v["RELAY_MAX_BODY"] = "100" }, []string{"RELAY_MAX_BODY"}},
-		"lifetime":                {func(v map[string]string) { v["RELAY_ENDPOINT_LIFETIME"] = "90" }, []string{"RELAY_ENDPOINT_LIFETIME"}},
-		"proxies":                 {func(v map[string]string) { v["RELAY_TRUSTED_PROXIES"] = "proxy" }, []string{"RELAY_TRUSTED_PROXIES"}},
-		"header dump":             {func(v map[string]string) { v["GODEBUG"] = "x=1,http2debug=2" }, []string{"http2debug"}},
+		"half of FCM": {func(v map[string]string) { v["RELAY_FCM_PROJECT_ID"] = "muu-test-project" }, []string{
+			"RELAY_FCM_CREDENTIALS_FILE is required", "RELAY_FCM_PACKAGES is required",
+		}},
+		"spare FCM credential alone": {func(v map[string]string) { v["RELAY_FCM_SECONDARY_CREDENTIALS_FILE"] = "/x" }, []string{"FCM itself"}},
+		"sunset":                     {func(v map[string]string) { v["RELAY_SUNSET"] = "soon" }, []string{"RELAY_SUNSET"}},
+		"metrics without a token":    {func(v map[string]string) { v["RELAY_METRICS_ADDR"] = ":9090" }, []string{"go together"}},
+		"misspelled":                 {func(v map[string]string) { v["RELAY_PUBLIC_ULR"] = "x" }, []string{"RELAY_PUBLIC_ULR is not a setting"}},
+		"not built yet":              {func(v map[string]string) { v["RELAY_LIMIT_X"] = "1" }, []string{"RELAY_LIMIT_X is not a setting"}},
+		"body too large":             {func(v map[string]string) { v["RELAY_MAX_BODY"] = "4096" }, []string{"RELAY_MAX_BODY"}},
+		"body too small":             {func(v map[string]string) { v["RELAY_MAX_BODY"] = "100" }, []string{"RELAY_MAX_BODY"}},
+		"lifetime":                   {func(v map[string]string) { v["RELAY_ENDPOINT_LIFETIME"] = "90" }, []string{"RELAY_ENDPOINT_LIFETIME"}},
+		"proxies":                    {func(v map[string]string) { v["RELAY_TRUSTED_PROXIES"] = "proxy" }, []string{"RELAY_TRUSTED_PROXIES"}},
+		"header dump":                {func(v map[string]string) { v["GODEBUG"] = "x=1,http2debug=2" }, []string{"http2debug"}},
 	}
 	for name, tc := range cases {
 		vars := testEnviron(t)
@@ -213,5 +220,41 @@ func TestSeveralAPNsKeys(t *testing.T) {
 	}
 	if len(cfg.apnsKeys) != 2 || cfg.apnsKeys[0].ID != "KEYONE0000" || cfg.apnsKeys[1].ID != "KEYTWO0000" {
 		t.Errorf("%d keys loaded", len(cfg.apnsKeys))
+	}
+}
+
+// A relay for Android alone is a relay.
+func TestFCMOnly(t *testing.T) {
+	vars := testEnviron(t)
+	for _, name := range []string{"RELAY_APNS_TEAM_ID", "RELAY_APNS_KEYS", "RELAY_APNS_TOPICS"} {
+		delete(vars, name)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := json.Marshal(map[string]string{
+		"type": "service_account", "client_email": "relay@example.com",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "fcm.json")
+	if err := os.WriteFile(file, account, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vars["RELAY_FCM_PROJECT_ID"], vars["RELAY_FCM_CREDENTIALS_FILE"], vars["RELAY_FCM_PACKAGES"] = "muu-test-project", file, "com.example.muu"
+	cfg, err := loadConfig(list(vars))
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers, _, err := platforms(cfg, slog.New(slog.DiscardHandler))
+	if err != nil || len(providers) != 1 || providers[relay.PlatformFCM] == nil {
+		t.Errorf("providers = %v, %v", providers, err)
 	}
 }
