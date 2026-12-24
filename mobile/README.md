@@ -131,6 +131,12 @@ An image that would be one or two points, or hidden, is not asked for at all.
 Images wait when the account prefers it and whenever the server could not check
 the sender (`@muu/core/mail/senderCheck`), and never load in Spam.
 
+Mail is written for a page 600 pixels wide. Fixed widths give way so that the
+text keeps its size, and what still does not fit, such as a table of twelve
+columns, makes the page smaller, down to half, and then scrolls sideways. On a
+dark screen every colour of the message moves to a range where any text reads on
+any ground (`@muu/core/mail/html/darkColors`).
+
 A WebView costs tens of megabytes. Only the three open messages nearest to the
 screen have one (`nearness.ts`), and messages without HTML never do.
 
