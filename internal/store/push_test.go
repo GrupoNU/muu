@@ -157,7 +157,7 @@ func TestPushSubscriptionBelongsToALiveSession(t *testing.T) {
 	if list, _ := f.s.PushSubscriptionsOfSession(ctx, two); len(list) != 0 {
 		t.Error("another session sees it")
 	}
-	if ok, _ := f.s.DestroyPushSubscription(ctx, p.ID, two); ok {
+	if gone, _ := f.s.DestroyPushSubscription(ctx, p.ID, two, store.PushEndClient); len(gone) > 0 {
 		t.Error("another session destroyed it")
 	}
 	stolen := p
@@ -175,8 +175,8 @@ func TestPushSubscriptionBelongsToALiveSession(t *testing.T) {
 		t.Errorf("a fourth one for the account: %v", err)
 	}
 
-	if n, err := f.s.ClosePushSubscriptions(ctx, one, false, f.now); err != nil || n != 2 {
-		t.Errorf("ending the session destroyed %d, %v", n, err)
+	if _, gone, err := f.s.ClosePushSubscriptions(ctx, one, false, f.now); err != nil || len(gone) != 2 {
+		t.Errorf("ending the session destroyed %v, %v", gone, err)
 	}
 	if _, err := f.s.RevokeSessions(ctx, store.SessionFilter{ID: one}, session.ReasonUserRevoked, false, f.now); err != nil {
 		t.Fatal(err)
@@ -220,7 +220,7 @@ func TestPushSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sweep := func(now time.Time) int {
-		if err := f.s.SweepPush(t.Context(), now, now.Add(-15*time.Minute), now.Add(-24*time.Hour), now.Add(-time.Hour)); err != nil {
+		if _, err := f.s.SweepPush(t.Context(), now, now.Add(-15*time.Minute), now.Add(-24*time.Hour), now.Add(-time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		return f.count(`SELECT count(*) FROM push_subscriptions`)

@@ -125,7 +125,14 @@ func (s *Service) lease() time.Duration { return 2*s.opts.SendTimeout + leaseMar
 // isNews decides whether a candidate is queued for a subscription.
 func (s *Service) isNews(p store.PushSubscription, c store.PushCandidate) bool {
 	cfg, ok := s.emailConfig(&p, c.Message.AccountID)
-	return ok && s.suppressed(cfg, &c.Message) == ""
+	if !ok {
+		return false
+	}
+	why := s.suppressed(cfg, &c.Message)
+	if why != "" {
+		s.opts.Recorder.Suppressed(why)
+	}
+	return why == ""
 }
 
 // emailConfig is what the subscription asked for about an account's mail.
@@ -153,7 +160,7 @@ func (s *Service) suppressed(cfg emailPushConfig, m *store.PushMessage) string {
 	case m.Muted && syncengine.MuteSilences(m.Addresses, m.OwnAddresses):
 		return "muted" // S-6, whether or not the archiver could move it
 	case m.SentFromHere && fromOneself(m):
-		return "own copy" // S-7
+		return "own_copy" // S-7
 	case m.ReceivedAt.Before(s.opts.Now().Add(-s.opts.CatchUpMaxAge)):
 		return "old" // S-11
 	}
@@ -193,7 +200,7 @@ func (s *Service) reach(ctx context.Context, p *store.PushSubscription) (t targe
 	if sec, err = s.open(p); err != nil {
 		return t, sec, "opening the subscription", err
 	}
-	t.endpoint = sec.URL
+	t.endpoint, t.service = sec.URL, p.Service
 	if t.to, err = webpush.ParseRecipient(sec.P256DH, sec.Auth); err != nil {
 		return t, sec, "reading the subscription's keys", err
 	}
@@ -250,7 +257,8 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 	for _, r := range rows {
 		id := r.Message.AccountID
 		if r.NoticeKind != "" {
-			if s.noticeDue(&r) != "" {
+			if why := s.noticeDue(&r); why != "" {
+				s.opts.Recorder.Suppressed(why)
 				dropped = append(dropped, r.ID)
 			} else {
 				d := of(id)
@@ -266,7 +274,8 @@ func (s *Service) deliver(ctx context.Context, stop <-chan struct{}, p store.Pus
 			}
 			configs[id] = cfg
 		}
-		if s.suppressed(cfg, &r.Message) != "" {
+		if why := s.suppressed(cfg, &r.Message); why != "" {
+			s.opts.Recorder.Suppressed(why)
 			dropped = append(dropped, r.ID)
 			continue
 		}
@@ -461,6 +470,7 @@ const (
 
 // target is where and how a subscription is reached.
 type target struct {
+	service  string
 	endpoint string
 	url      *url.URL
 	to       webpush.Recipient
@@ -482,8 +492,9 @@ type mailbox struct {
 // attempt makes a request, if the origin is taking any, and tells the origin's
 // breaker what came of it. body is asked for at the last moment. A nil answer
 // means that nothing was sent: wait is when to come back.
-func (s *Service) attempt(ctx context.Context, p *store.PushSubscription, t target, ttl time.Duration, body func() ([]byte, error)) (a *answer, wait time.Time) {
+func (s *Service) attempt(ctx context.Context, p *store.PushSubscription, c class, t target, ttl time.Duration, body func() ([]byte, error)) (a *answer, wait time.Time) {
 	origin := webpush.Origin(t.url)
+	s.origins.serves(origin, t.service)
 	if ok, again := s.origins.admit(origin, s.opts.Now()); !ok {
 		return nil, again
 	}
@@ -492,6 +503,9 @@ func (s *Service) attempt(ctx context.Context, p *store.PushSubscription, t targ
 	defer func() {
 		var opened bool
 		opened, got.everyone = s.origins.done(origin, p.ID, got.verdict(), got.waitOr(backoff[0]), s.opts.Now())
+		if a != nil {
+			s.opts.Recorder.Sent(c.String(), p.Service, got.result())
+		}
 		if opened {
 			s.log.Error("push: the push service is failing; requests to it are paused",
 				"service", p.Service, "answer", got.word(), "code", knownCode(got.code))
@@ -533,7 +547,7 @@ func (s *Service) send(ctx context.Context, p *store.PushSubscription, n notific
 	}
 
 	var seq int64
-	a, wait := s.attempt(ctx, p, t, s.opts.AlertTTL, func() ([]byte, error) {
+	a, wait := s.attempt(ctx, p, visible, t, s.opts.AlertTTL, func() ([]byte, error) {
 		// Not found: the budget is spent, or the subscription is not ours any
 		// more.
 		var err error
@@ -582,6 +596,7 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 		}
 		p.State, p.FailureStreak, p.RejectedStreak = store.PushActive, 0, 0
 		p.FailingSince, p.LastFailureAt, p.NotFoundAt = nil, nil, nil
+		s.opts.Recorder.Latency(c.String(), now.Sub(n.oldest()))
 		log.Debug("push: notification accepted", "seq", seq, "mails", len(n.rows), "latency", now.Sub(n.oldest()))
 		return true
 	}
@@ -592,7 +607,15 @@ func (s *Service) settle(ctx context.Context, p *store.PushSubscription, c class
 	case condemned && s.confirmed(ctx, p, doubt, now),
 		!full && !a.everyone && s.dead(ctx, p, now):
 		s.destroyed.add(p.Service, now)
-		if _, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0); err != nil {
+		reason := store.PushEndDead
+		if condemned {
+			if reason = store.PushEndGone; a.code == codeKeyMismatch {
+				reason = store.PushEndKeyMismatch
+			}
+		}
+		gone, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0, reason)
+		s.destroyedFor(gone)
+		if err != nil {
 			log.Warn("push: destroying a subscription failed", "error", err)
 			return false
 		}
@@ -660,6 +683,11 @@ func (s *Service) rejected(ctx context.Context, p *store.PushSubscription, n not
 		log.Warn("push: discarding a notification failed", "error", err)
 		return false
 	}
+	reason := "bad_request"
+	if a.status == http.StatusRequestEntityTooLarge {
+		reason = "too_large"
+	}
+	s.opts.Recorder.Dropped(reason)
 	log.Error("push: a notification was refused for good and discarded", "mails", len(n.rows), "suspended", suspended)
 	p.RejectedStreak++
 	return !suspended
@@ -770,7 +798,7 @@ func (s *Service) request(ctx context.Context, t target, body []byte, ttl time.D
 	if err != nil {
 		return answer{failure: failureRequest}
 	}
-	return s.post(req)
+	return s.post(t.service, req)
 }
 
 // verify sends the endpoint its code (§5.3), the only request a subscription
@@ -798,7 +826,7 @@ func (s *Service) verify(p store.PushSubscription, account, endpoint string, to 
 		if live, err := s.opts.Sessions.ActiveDevice(ctx, p.SessionID); err != nil || !live {
 			return
 		}
-		a = s.request(ctx, target{endpoint: endpoint, to: to, signer: signer, urgency: webpush.UrgencyHigh}, body, verificationTTL)
+		a = s.request(ctx, target{service: p.Service, endpoint: endpoint, to: to, signer: signer, urgency: webpush.UrgencyHigh}, body, verificationTTL)
 		if a.accepted() {
 			return
 		}
@@ -815,15 +843,19 @@ func (s *Service) verify(p store.PushSubscription, account, endpoint string, to 
 	// choice gets a 404 from any service, and from our relay also a 503 with a
 	// Retry-After, for a capsule of a key it does not have.
 	if a.verdict() == originFails && !a.refusesUs() {
+		s.opts.Recorder.Verified("error")
 		s.failedVerifications.take(p.Service, s.opts.Now())
 	} else {
+		s.opts.Recorder.Verified("refused")
 		s.refusedVerifications.take(account, s.opts.Now())
 	}
 	log.Info("push: an endpoint could not be verified", "answer", a.word(), "code", knownCode(a.code))
 	if a.status >= 300 && a.status < 500 {
 		// It never will be. Without an answer the code may still have arrived,
 		// and the row waits its quarter of an hour.
-		if _, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0); err != nil {
+		gone, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0, store.PushEndVerifyFailed)
+		s.destroyedFor(gone)
+		if err != nil {
 			log.Warn("push: destroying a subscription failed", "error", err)
 		}
 	}

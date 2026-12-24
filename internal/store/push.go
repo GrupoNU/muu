@@ -184,6 +184,11 @@ func (s *Store) CreatePushSubscription(
 			p.VerificationHash, p.ExpiresAt, jsonMap(p.EmailPush), jsonMap(p.EmailCount), jsonMap(p.Notices), now); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `
+			WITH hit AS (SELECT id, session_id, address, service FROM push_subscriptions WHERE id = $1)`+
+			auditPush("push.subscribe", "''"), p.ID); err != nil {
+			return err
+		}
 		return setPushAccounts(ctx, tx, &p)
 	})
 	if err != nil {
@@ -259,7 +264,8 @@ func (s *Store) UpdatePushSubscription(ctx context.Context, p PushSubscription) 
 // sent to it.
 func (s *Store) ActivatePushSubscription(ctx context.Context, id int64) error {
 	if _, err := s.pool.Exec(ctx, `
-		UPDATE push_subscriptions SET state = 'active' WHERE id = $1 AND state = 'pending'`, id); err != nil {
+		WITH hit AS (UPDATE push_subscriptions SET state = 'active' WHERE id = $1 AND state = 'pending'
+		             RETURNING id, session_id, address, service)`+auditPush("push.verify", "''"), id); err != nil {
 		return fmt.Errorf("activating push subscription %d: %w", id, err)
 	}
 	return nil
@@ -280,7 +286,7 @@ func (s *Store) CountPushVerifyFailure(ctx context.Context, id int64, limit int)
 			return err
 		}
 		destroyed = true
-		_, err = tx.Exec(ctx, `DELETE FROM push_subscriptions WHERE id = $1`, id)
+		_, err = destroyPush(ctx, tx, PushEndVerifyFailed, `p.id = $1`, id)
 		return err
 	})
 	if err != nil {
@@ -290,14 +296,11 @@ func (s *Store) CountPushVerifyFailure(ctx context.Context, id int64, limit int)
 }
 
 // DestroyPushSubscription deletes one subscription and everything queued for
-// it, and reports whether it was there. sessionID 0 means whoever's it is.
-func (s *Store) DestroyPushSubscription(ctx context.Context, id, sessionID int64) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM push_subscriptions WHERE id = $1 AND ($2::bigint = 0 OR session_id = $2)`, id, sessionID)
-	if err != nil {
-		return false, fmt.Errorf("destroying push subscription %d: %w", id, err)
-	}
-	return tag.RowsAffected() > 0, nil
+// it. sessionID 0 means whoever's it is.
+// reason is one of the PushEnd constants. What was written comes back, or
+// nothing if there was no such subscription.
+func (s *Store) DestroyPushSubscription(ctx context.Context, id, sessionID int64, reason string) ([]string, error) {
+	return destroyPush(ctx, s.pool, reason, `p.id = $1 AND ($2::bigint = 0 OR p.session_id = $2)`, id, sessionID)
 }
 
 // ClosePushSubscriptions ends what a session leaves behind. The session's own
@@ -305,30 +308,28 @@ func (s *Store) DestroyPushSubscription(ctx context.Context, id, sessionID int64
 //
 // With tell, the subscriptions that were in use stay a moment as "closing", with
 // one notice queued that names no account: by now there may be none. Without it,
-// or if they never proved their endpoint, they are deleted. It returns how many
-// there were, and does nothing the second time.
-func (s *Store) ClosePushSubscriptions(ctx context.Context, sessionID int64, tell bool, now time.Time) (n int64, err error) {
+// or if they never proved their endpoint, they are deleted, and destroyed says
+// why. It does nothing the second time.
+func (s *Store) ClosePushSubscriptions(ctx context.Context, sessionID int64, tell bool, now time.Time) (closing int64, destroyed []string, err error) {
 	err = s.InTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			DELETE FROM push_subscriptions
-			 WHERE session_id = $1 AND state <> 'closing' AND (NOT $2 OR state = 'pending')`, sessionID, tell)
+		destroyed, err = destroyPush(ctx, tx, PushEndSession,
+			`p.session_id = $1 AND p.state <> 'closing' AND (NOT $2 OR p.state = 'pending')`, sessionID, tell)
 		if err != nil {
 			return err
 		}
-		n = tag.RowsAffected()
-		tag, err = tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			WITH closed AS (
 				UPDATE push_subscriptions SET state = 'closing', closing_at = $2
 				 WHERE session_id = $1 AND state <> 'closing' RETURNING id)
 			INSERT INTO push_pending (subscription_id, kind, notice_kind, created_at)
 			SELECT id, 'notice', 'session.revoked', $2 FROM closed`, sessionID, now)
-		n += tag.RowsAffected()
+		closing = tag.RowsAffected()
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("closing the push subscriptions of session %d: %w", sessionID, err)
+		return 0, nil, fmt.Errorf("closing the push subscriptions of session %d: %w", sessionID, err)
 	}
-	return n, nil
+	return closing, destroyed, nil
 }
 
 // ClaimFinalPush takes the notice of one closing subscription, which nobody else
@@ -359,12 +360,8 @@ func (s *Store) ClaimFinalPush(ctx context.Context) (p PushSubscription, seq int
 
 // SweepClosingPush deletes the subscriptions that have been closing since before
 // then, told or not: the process may have died in between.
-func (s *Store) SweepClosingPush(ctx context.Context, before time.Time) error {
-	if _, err := s.pool.Exec(ctx, `
-		DELETE FROM push_subscriptions WHERE state = 'closing' AND closing_at <= $1`, before); err != nil {
-		return fmt.Errorf("sweeping closing push subscriptions: %w", err)
-	}
-	return nil
+func (s *Store) SweepClosingPush(ctx context.Context, before time.Time) (destroyed []string, err error) {
+	return destroyPush(ctx, s.pool, PushEndSession, `p.state = 'closing' AND p.closing_at <= $1`, before)
 }
 
 // DetachPushAccount removes an account from a subscription that may no longer
@@ -402,19 +399,27 @@ func (s *Store) DetachPushAccount(ctx context.Context, subscriptionID, accountID
 //
 // It also deletes the subscriptions of sessions that ended while push was off:
 // their revocation was announced to nobody. One that has yet to be announced is
-// left to the hook.
-func (s *Store) SweepPush(ctx context.Context, now, pendingBefore, queuedBefore, alertedBefore time.Time) error {
-	if _, err := s.pool.Exec(ctx, `
-		DELETE FROM push_subscriptions p USING sessions s
-		 WHERE s.id = p.session_id AND s.revoked_at IS NOT NULL AND s.hook_done_at IS NOT NULL AND p.state <> 'closing'`); err != nil {
-		return fmt.Errorf("sweeping push subscriptions: %w", err)
+// left to the hook. It returns why each one was destroyed, also with an error.
+func (s *Store) SweepPush(ctx context.Context, now, pendingBefore, queuedBefore, alertedBefore time.Time) (destroyed []string, err error) {
+	for _, q := range []struct {
+		reason, where string
+		args          []any
+	}{
+		{PushEndSession, `p.state <> 'closing' AND EXISTS (SELECT 1 FROM sessions s
+			WHERE s.id = p.session_id AND s.revoked_at IS NOT NULL AND s.hook_done_at IS NOT NULL)`, nil},
+		{PushEndVerifyFailed, `p.state = 'pending' AND p.created_at < $1`, []any{pendingBefore}},
+		{PushEndExpired, `p.expires_at <= $1`, []any{now}},
+	} {
+		reasons, err := destroyPush(ctx, s.pool, q.reason, q.where, q.args...)
+		if err != nil {
+			return destroyed, err
+		}
+		destroyed = append(destroyed, reasons...)
 	}
 	for _, q := range []struct {
 		sql string
 		arg time.Time
 	}{
-		{`DELETE FROM push_subscriptions WHERE state = 'pending' AND created_at < $1`, pendingBefore},
-		{`DELETE FROM push_subscriptions WHERE expires_at <= $1`, now},
 		// As DropQueuedPushes, and without an account that is being deleted.
 		{`WITH acc AS (SELECT id FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE internal_date < $1)
 		               ORDER BY id FOR KEY SHARE SKIP LOCKED)
@@ -422,10 +427,10 @@ func (s *Store) SweepPush(ctx context.Context, now, pendingBefore, queuedBefore,
 		{`DELETE FROM push_alerted WHERE alerted_at < $1`, alertedBefore},
 	} {
 		if _, err := s.pool.Exec(ctx, q.sql, q.arg); err != nil {
-			return fmt.Errorf("sweeping push subscriptions: %w", err)
+			return destroyed, fmt.Errorf("sweeping push subscriptions: %w", err)
 		}
 	}
-	return nil
+	return destroyed, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -438,12 +443,13 @@ type VAPIDKey struct {
 	PublicKey     string
 	PrivateSealed []byte
 	Active        bool
+	CreatedAt     time.Time
 }
 
-const vapidKeyColumns = `id, public_key, private_key_sealed, active`
+const vapidKeyColumns = `id, public_key, private_key_sealed, active, created_at`
 
 func scanVAPIDKey(row scanner) (k VAPIDKey, err error) {
-	err = row.Scan(&k.ID, &k.PublicKey, &k.PrivateSealed, &k.Active)
+	err = row.Scan(&k.ID, &k.PublicKey, &k.PrivateSealed, &k.Active, &k.CreatedAt)
 	return k, err
 }
 
@@ -486,11 +492,16 @@ func (s *Store) RotateVAPIDKey(ctx context.Context, k VAPIDKey, now time.Time) (
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM push_vapid_keys FOR UPDATE`); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM push_subscriptions`)
+		gone, err := destroyPush(ctx, tx, PushEndVAPIDRotated, `true`)
 		if err != nil {
 			return err
 		}
-		destroyed = tag.RowsAffected()
+		destroyed = int64(len(gone))
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO account_audit (actor_id, action, address, result, note)
+			VALUES ('muuctl', 'push.vapid.rotate', '', 'ok', concat('subscriptions destroyed: ', $1::bigint))`, destroyed); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM push_vapid_keys`); err != nil {
 			return err
 		}

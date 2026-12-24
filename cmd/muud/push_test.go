@@ -125,8 +125,12 @@ func TestPushStarts(t *testing.T) {
 	if !strings.Contains(log.String(), "relay.example.test") {
 		t.Errorf("the log does not say whom muud may connect to: %s", log.String())
 	}
-	if !strings.Contains(exposition(t, m), "muu_push_candidate_errors_total 0") {
-		t.Error("the candidate errors are not exported")
+	exported := exposition(t, m)
+	for _, want := range []string{"muu_push_candidate_errors_total 0", "muu_push_pending 0", "muu_push_oldest_pending_seconds 0",
+		`muu_push_origin_breaker_open{service="test"} 0`, `muu_push_sent_total{class="visible",result="auth",service="test"} 0`} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("%q is not exported", want)
+		}
 	}
 	comp.shutdown(t.Context())
 }

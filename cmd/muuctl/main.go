@@ -188,6 +188,9 @@ Commands:
   service-account create  issue an accounts-API key for one domain (shown once)
   service-account list    list the accounts-API keys
   service-account revoke  revoke an accounts-API key
+  push status             show how many phones are subscribed, and whether they are reached
+  push vapid show|rotate  show the key that signs notifications, or replace it (every phone has to subscribe again)
+  push test <email>       send a test notification to every phone of an account
   push probe              send one encrypted test notification to a push endpoint
   signin forget <email>   forget the app passwords recognized at a mailbox's sign-ins
 

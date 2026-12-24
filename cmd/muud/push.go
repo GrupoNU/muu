@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/GrupoNU/muu/internal/blob"
 	"github.com/GrupoNU/muu/internal/config"
@@ -95,14 +96,58 @@ func buildPush(ctx context.Context, cfg config.Config, allow push.Allowlist, key
 		SendTimeout: cfg.Push.SendTimeout, DeadAfter: cfg.Push.DeadAfter, Workers: cfg.Push.Workers, MaxPerAccount: 2 * deviceSessionsPerAccount,
 		Logger: logger,
 	}
+	var measured *metrics.Push
 	if m != nil {
-		opts.CandidateError = m.PushCandidateErrors().Inc
+		measured = m.NewPush(allow.Services())
+		opts.Recorder = measured
 	}
 	if comp.svc, err = push.New(ctx, opts); err != nil {
 		st.Close()
 		return nil, err
 	}
+	if measured != nil {
+		measured.Collect(pushSources(comp.svc, st, logger))
+	}
 	return comp, nil
+}
+
+// pushSources reads the gauges. A database that does not answer is no number, and
+// not zero.
+func pushSources(svc *push.Service, st *store.Store, logger *slog.Logger) metrics.PushSources {
+	read := func(what string, f func(ctx context.Context) error) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), scrapeCollectTimeout)
+		defer cancel()
+		if err := f(ctx); err != nil {
+			logger.Warn("metrics: "+what+" failed", "error", err)
+			return false
+		}
+		return true
+	}
+	return metrics.PushSources{
+		Subscriptions: func() (samples []metrics.Sample, ok bool) {
+			ok = read("counting push subscriptions", func(ctx context.Context) error {
+				counts, err := st.PushSubscriptionCounts(ctx)
+				for _, c := range counts {
+					samples = append(samples, metrics.Sample{
+						Labels: metrics.Labels{"state": c.State, "service": c.Service}, Value: float64(c.Count)})
+				}
+				return err
+			})
+			return samples, ok
+		},
+		Queue: func() (pending int64, oldest time.Duration, ok bool) {
+			ok = read("measuring the push queue", func(ctx context.Context) error {
+				n, since, err := st.PushQueue(ctx)
+				if pending = n; since != nil {
+					oldest = max(0, time.Since(*since))
+				}
+				return err
+			})
+			return pending, oldest, ok
+		},
+		Paused:  svc.Paused,
+		Sunsets: svc.Sunsets,
+	}
 }
 
 // arrivals is who the sync engine tells about new mail. Never a typed nil: nil

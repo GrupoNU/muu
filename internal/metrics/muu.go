@@ -442,22 +442,6 @@ func NewWithRegistry(r *Registry) *Metrics {
 	}
 }
 
-// PushCandidateErrors counts mail that was stored but not recorded for
-// notification (L2-push P-21, §15). It is registered when server push is on, so
-// that an installation without it exports nothing new.
-func (m *Metrics) PushCandidateErrors() Tally {
-	c := m.reg.Counter("muu_push_candidate_errors_total",
-		"New mail that was stored but could not be recorded for notification.")
-	c.Add(nil, 0) // present from the start, or its first increase goes unseen
-	return Tally{c}
-}
-
-// Tally is a counter without labels.
-type Tally struct{ c *Counter }
-
-// Inc adds one.
-func (t Tally) Inc() { t.c.Inc(nil) }
-
 // Registry exposes the underlying registry, for the /metrics handler.
 func (m *Metrics) Registry() *Registry { return m.reg }
 

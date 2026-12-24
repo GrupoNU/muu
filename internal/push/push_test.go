@@ -100,7 +100,7 @@ func TestTheClientConnectsOnlyWhereAllowed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return svc.post(req)
+		return svc.post("test", req)
 	}
 	ours := "a=relay.example.test:" + port
 	if a := try(ours+";private", "relay.example.test", "127.0.0.1"); a.status != 307 || hits != 1 {

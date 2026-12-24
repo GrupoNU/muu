@@ -95,10 +95,9 @@ type Options struct {
 	MaxPerAccount int
 
 	Logger *slog.Logger
-	// CandidateError counts a mail that was stored and could not be recorded as
-	// news. May be nil.
-	CandidateError func()
-	Now            func() time.Time
+	// Recorder may be nil.
+	Recorder Recorder
+	Now      func() time.Time
 
 	lookup func(context.Context, string) ([]netip.Addr, error) // tests only
 }
@@ -129,6 +128,8 @@ type Service struct {
 	changed   map[int64]bool
 	active    *vapidKey
 	keys      map[int64]*vapidKey
+	// sunsets are the retirements that services have announced.
+	sunsets map[string]time.Time
 	// arrived are the messages the sync engine has finished with.
 	arrived []int64
 
@@ -169,6 +170,9 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.Recorder == nil {
+		opts.Recorder = nopRecorder{}
+	}
 	s := &Service{
 		opts:   opts,
 		log:    opts.Logger,
@@ -189,6 +193,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		interests:  map[int64]store.PushInterest{},
 		changed:    map[int64]bool{},
 		keys:       map[int64]*vapidKey{},
+		sunsets:    map[string]time.Time{},
 		wake:       make(chan struct{}, 1),
 		slots:      make(chan struct{}, opts.Workers),
 		finalSlots: make(chan struct{}, maxFinals),
@@ -244,7 +249,9 @@ func (s *Service) run(ctx context.Context) {
 			if now.Sub(refreshed) >= roundInterval {
 				refreshed = now
 				s.warn(ctx, "refreshing failed", s.refresh(ctx))
-				s.warn(ctx, "sweeping ended sessions failed", s.opts.Store.SweepClosingPush(ctx, s.opts.Now().Add(-closingTime)))
+				ended, err := s.opts.Store.SweepClosingPush(ctx, s.opts.Now().Add(-closingTime))
+				s.destroyedFor(ended)
+				s.warn(ctx, "sweeping ended sessions failed", err)
 			}
 			if now.Sub(swept) >= sweepInterval {
 				swept = now
@@ -289,7 +296,9 @@ func (s *Service) warn(ctx context.Context, msg string, err error, attrs ...any)
 
 func (s *Service) sweep(ctx context.Context) {
 	now := s.opts.Now()
-	s.warn(ctx, "sweeping failed", s.opts.Store.SweepPush(ctx, now, now.Add(-pendingLifetime), now.Add(-s.opts.CatchUpMaxAge), now.Add(-alertedMemory)))
+	gone, err := s.opts.Store.SweepPush(ctx, now, now.Add(-pendingLifetime), now.Add(-s.opts.CatchUpMaxAge), now.Add(-alertedMemory))
+	s.destroyedFor(gone)
+	s.warn(ctx, "sweeping failed", err)
 	for _, w := range []*window{s.creationsPerSession, s.creationsPerAccount, s.verificationsPer, s.failedVerifications, s.refusedVerifications, s.destroyed} {
 		w.sweep(now)
 	}
@@ -510,9 +519,7 @@ func (s *Service) Hold(ctx context.Context, tx pgx.Tx, mailboxID int64, messageI
 // HoldFailed implements sync.ArrivalRecorder.
 func (s *Service) HoldFailed(accountID int64, err error) {
 	s.log.Error("push: new mail was stored but could not be recorded for notification", "account_id", accountID, "error", err)
-	if s.opts.CandidateError != nil {
-		s.opts.CandidateError()
-	}
+	s.opts.Recorder.CandidateError()
 }
 
 // Ready implements sync.ArrivalRecorder. It only takes note: the statement is

@@ -198,7 +198,7 @@ func (s *Service) deliverCounts(ctx context.Context, p store.PushSubscription) {
 			again(s.opts.Now().Add(endedRetry))
 			return
 		}
-		a, wait := s.attempt(ctx, &p, t, s.opts.SilentTTL, func() ([]byte, error) {
+		a, wait := s.attempt(ctx, &p, silent, t, s.opts.SilentTTL, func() ([]byte, error) {
 			return marshal(pictureOf(accountID, *now)), nil
 		})
 		if a == nil {

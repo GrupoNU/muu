@@ -150,12 +150,13 @@ func (s *Service) DeviceRevoked(ctx context.Context, ev session.DeviceRevoked) e
 	// Whoever signed out on the phone knows. So does nobody need telling that a
 	// session ran out, or for a reason this version has never heard of.
 	tell := ev.Wipe || ev.Reason == session.ReasonUserRevoked || ev.Reason == session.ReasonAdminRevoked
-	n, err := s.opts.Store.ClosePushSubscriptions(ctx, ev.SessionID, tell, s.opts.Now())
+	closing, destroyed, err := s.opts.Store.ClosePushSubscriptions(ctx, ev.SessionID, tell, s.opts.Now())
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		s.log.Info("push: a session ended with its subscriptions", "session_id", ev.SessionID, "subscriptions", n, "told", tell)
+	s.destroyedFor(destroyed)
+	if n := int(closing) + len(destroyed); n > 0 {
+		s.log.Info("push: a session ended with its subscriptions", "session_id", ev.SessionID, "subscriptions", n, "told", closing)
 		s.signal()
 	}
 	return nil
@@ -190,7 +191,9 @@ func (s *Service) finals(ctx context.Context) {
 func (s *Service) final(ctx context.Context, p store.PushSubscription, seq int64) {
 	log := s.log.With("subscription_id", p.ID, "service", p.Service)
 	defer func() {
-		if _, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0); err != nil {
+		gone, err := s.opts.Store.DestroyPushSubscription(ctx, p.ID, 0, store.PushEndSession)
+		s.destroyedFor(gone)
+		if err != nil {
 			log.Warn("push: destroying the subscription of an ended session failed; the sweep will", "error", err)
 		}
 	}()
@@ -205,6 +208,7 @@ func (s *Service) final(ctx context.Context, p store.PushSubscription, seq int64
 	body := marshal(muuNotice{Type: "MuuNotice", Kind: noticeSessionRevoked, Seq: seq})
 	for {
 		a := s.request(sending, t, body, s.opts.AlertTTL)
+		s.opts.Recorder.Sent(visible.String(), p.Service, a.result())
 		if a.accepted() {
 			return
 		}

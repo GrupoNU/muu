@@ -41,6 +41,7 @@ const (
 )
 
 type origin struct {
+	service  string // whose it is in the allow-list
 	failures int
 	refused  map[int64]bool // the subscriptions refused since the last success
 	pause    time.Duration
@@ -69,6 +70,26 @@ func (o *origins) get(host string) *origin {
 		o.list[host] = e
 	}
 	return e
+}
+
+// serves notes whose origin it is.
+func (o *origins) serves(host, service string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.get(host).service = service
+}
+
+// paused lists the services with an origin that is paused, or was and has taken
+// nothing since: between two pauses one request at a time finds out.
+func (o *origins) paused(now time.Time) (services []string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, e := range o.list {
+		if now.Before(e.until) || e.pause > 0 {
+			services = append(services, e.service)
+		}
+	}
+	return services
 }
 
 // admit lets one request to host go, and then done must follow; or says when to

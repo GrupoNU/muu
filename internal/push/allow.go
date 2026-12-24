@@ -114,6 +114,15 @@ func (a Allowlist) match(host, port string) (allowEntry, bool) {
 // in the startup log.
 func (a Allowlist) Hosts() []string { return a.hosts(true) }
 
+// Services are the names of the entries.
+func (a Allowlist) Services() []string {
+	out := make([]string, len(a))
+	for i, e := range a {
+		out[i] = e.service
+	}
+	return out
+}
+
 // publicHosts is Hosts without the ones inside the operator's network, whose
 // names are nobody else's business: this is what a phone is shown.
 func (a Allowlist) publicHosts() []string { return a.hosts(false) }

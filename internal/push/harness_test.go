@@ -214,8 +214,40 @@ type rig struct {
 	directory store.SessionDirectory
 	engine    *jmap.Engine
 	uid       int64
-	errors    int
+	recorder  recorder
 	passSize  int // of the next deliveries; 0 is one
+}
+
+// recorder is a Recorder that remembers each call as its words.
+type recorder struct {
+	mu  sync.Mutex
+	got map[string]int
+}
+
+func (r *recorder) note(words ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.got == nil {
+		r.got = map[string]int{}
+	}
+	r.got[strings.Join(words, " ")]++
+}
+
+func (r *recorder) CandidateError()                       { r.note("candidate error") }
+func (r *recorder) Sent(class, service, result string)    { r.note("sent", class, service, result) }
+func (r *recorder) Latency(class string, _ time.Duration) { r.note("latency", class) }
+func (r *recorder) Suppressed(reason string)              { r.note("suppressed", reason) }
+func (r *recorder) Dropped(reason string)                 { r.note("dropped", reason) }
+func (r *recorder) Verified(result string)                { r.note("verified", result) }
+func (r *recorder) Destroyed(reason string)               { r.note("destroyed", reason) }
+
+// take returns what was recorded since the last time.
+func (r *recorder) take() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.got
+	r.got = nil
+	return out
 }
 
 func newRig(t *testing.T, change ...func(*Options)) *rig {
@@ -248,10 +280,10 @@ func (r *rig) service(change ...func(*Options)) *Service {
 		Store: r.st, Keyring: r.keyring, Sessions: r.directory, Mail: adapter,
 		Allow: allow, Content: ContentSummary, AlertTTL: 48 * time.Hour, SilentTTL: 24 * time.Hour, SilentInterval: 5 * time.Minute, CatchUpMaxAge: 24 * time.Hour, FreshWindow: 10 * time.Minute, BulkThreshold: 20,
 		SendTimeout: 5 * time.Second, DeadAfter: 720 * time.Hour, Workers: 4, MaxPerAccount: 40,
-		Logger:         slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		CandidateError: func() { r.errors++ },
-		Now:            r.clock.now,
-		lookup:         thisMachine,
+		Logger:   slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Recorder: &r.recorder,
+		Now:      r.clock.now,
+		lookup:   thisMachine,
 	}
 	for _, f := range change {
 		f(&opts)

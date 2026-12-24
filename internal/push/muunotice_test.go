@@ -302,14 +302,14 @@ func TestClosingDoesNotLast(t *testing.T) {
 	q.subscribed(r.endpoint("two"))
 	q.revoke(session.ReasonUserRevoked, true)
 	r.exec(`DELETE FROM push_pending`)
-	if err := r.st.SweepClosingPush(t.Context(), r.clock.now().Add(-closingTime)); err != nil {
+	if _, err := r.st.SweepClosingPush(t.Context(), r.clock.now().Add(-closingTime)); err != nil {
 		t.Fatal(err)
 	}
 	if n := r.count(`SELECT count(*) FROM push_subscriptions`); n != 1 {
 		t.Error("swept before its time")
 	}
 	r.clock.advance(closingTime)
-	if err := r.st.SweepClosingPush(t.Context(), r.clock.now().Add(-closingTime)); err != nil {
+	if _, err := r.st.SweepClosingPush(t.Context(), r.clock.now().Add(-closingTime)); err != nil {
 		t.Fatal(err)
 	}
 	if n := r.count(`SELECT count(*) FROM push_subscriptions`); n != 0 {

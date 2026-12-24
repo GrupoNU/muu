@@ -52,7 +52,8 @@ const (
 	PushContentNone    = "none"
 )
 
-func loadPush() (PushConfig, error) {
+// LoadPush reads the MUU_PUSH_* variables, for muud and for "muuctl push test".
+func LoadPush() (PushConfig, error) {
 	p := PushConfig{
 		Allow:   envOr("MUU_PUSH_ALLOW", "@relay"),
 		Content: envOr("MUU_PUSH_CONTENT", PushContentSummary),

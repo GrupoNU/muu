@@ -523,8 +523,8 @@ func TestTheLogKeepsEveryoneSecret(t *testing.T) {
 			t.Errorf("%q is in the log:\n%s", secret, log)
 		}
 	}
-	if r.errors != 1 {
-		t.Errorf("%d candidate errors counted, want 1", r.errors)
+	if n := r.recorder.take()["candidate error"]; n != 1 {
+		t.Errorf("%d candidate errors counted, want 1", n)
 	}
 }
 

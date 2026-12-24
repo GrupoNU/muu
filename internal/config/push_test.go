@@ -11,7 +11,7 @@ func TestLoadPush(t *testing.T) {
 	for _, name := range names {
 		t.Setenv(name, "")
 	}
-	got, err := loadPush()
+	got, err := LoadPush()
 	want := PushConfig{Allow: "@relay", Content: "summary", AlertTTL: 48 * time.Hour, CatchUpMaxAge: 24 * time.Hour,
 		SilentTTL: 24 * time.Hour, SilentInterval: 5 * time.Minute,
 		FreshWindow: 10 * time.Minute, BulkThreshold: 20, SendTimeout: 10 * time.Second,
@@ -37,7 +37,7 @@ func TestLoadPush(t *testing.T) {
 	} {
 		for _, v := range bad {
 			t.Setenv(name, v)
-			if _, err := loadPush(); err == nil {
+			if _, err := LoadPush(); err == nil {
 				t.Errorf("%s=%s was accepted", name, v)
 			}
 		}

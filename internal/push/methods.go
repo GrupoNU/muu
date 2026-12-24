@@ -242,7 +242,10 @@ func (s *Service) set(ctx context.Context, args json.RawMessage, limits jmap.Lim
 	for _, id := range req.Destroy {
 		p, ok := lookup(created, subs, id)
 		if ok {
-			ok, err = s.opts.Store.DestroyPushSubscription(ctx, p.ID, info.SessionID)
+			var gone []string
+			gone, err = s.opts.Store.DestroyPushSubscription(ctx, p.ID, info.SessionID, store.PushEndClient)
+			s.destroyedFor(gone)
+			ok = len(gone) > 0
 		}
 		switch {
 		case err != nil:
@@ -576,13 +579,21 @@ func (s *Service) update(ctx context.Context, info *session.Info, p store.PushSu
 func (s *Service) checkCode(ctx context.Context, p store.PushSubscription, code string) *jmap.SetError {
 	hash := sha256.Sum256([]byte(code))
 	if subtle.ConstantTimeCompare(hash[:], p.VerificationHash) != 1 {
-		if _, err := s.opts.Store.CountPushVerifyFailure(ctx, p.ID, maxVerifyAttempts); err != nil {
+		s.opts.Recorder.Verified("wrong_code")
+		destroyed, err := s.opts.Store.CountPushVerifyFailure(ctx, p.ID, maxVerifyAttempts)
+		if err != nil {
 			return s.serverFail("counting a wrong code", err)
+		}
+		if destroyed {
+			s.destroyedFor([]string{store.PushEndVerifyFailed})
 		}
 		return invalid("verificationCode")
 	}
 	if err := s.opts.Store.ActivatePushSubscription(ctx, p.ID); err != nil {
 		return s.serverFail("activating a subscription", err)
+	}
+	if p.State == store.PushPending {
+		s.opts.Recorder.Verified("ok")
 	}
 	return nil
 }

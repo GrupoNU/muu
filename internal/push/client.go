@@ -157,7 +157,7 @@ func (a answer) word() string {
 	return strconv.Itoa(a.status)
 }
 
-func (s *Service) post(req *http.Request) answer {
+func (s *Service) post(service string, req *http.Request) answer {
 	var sent atomic.Bool
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 		WroteHeaderField: func(string, []string) { sent.Store(true) },
@@ -168,6 +168,7 @@ func (s *Service) post(req *http.Request) answer {
 		return answer{failure: failureWord(err), sent: sent.Load()}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	s.noteSunset(service, resp.Header)
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	a := answer{status: resp.StatusCode, sent: true, retryAfter: retryAfter(resp.Header, s.opts.Now())}
 	if !a.accepted() {

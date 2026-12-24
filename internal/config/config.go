@@ -257,7 +257,7 @@ func Load() (Config, error) {
 	}
 	c.Accounts = accounts
 
-	push, err := loadPush()
+	push, err := LoadPush()
 	if err != nil {
 		return Config{}, err
 	}
