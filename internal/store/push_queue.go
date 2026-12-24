@@ -314,6 +314,11 @@ func (s *Store) ReservePush(ctx context.Context, p *PushSubscription, ids []int6
 // queue and are remembered as told.
 func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int64, now time.Time) error {
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			SELECT 1 FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE id = ANY($1))
+			 ORDER BY id FOR KEY SHARE`, ids); err != nil { // as lockPushAccounts
+			return err
+		}
 		// Destroyed meanwhile: its queue went with it, and there is nothing to
 		// remember.
 		var id int64

@@ -504,6 +504,42 @@ func TestDeletingAnAccountTakesItsPushRows(t *testing.T) {
 	}
 }
 
+// The account is deleted while a notification about it is being written down.
+// Neither may fail the other.
+func TestAcceptPushDoesNotDeadlockWithADeletion(t *testing.T) {
+	f := newPushFixture(t)
+	ctx := t.Context()
+	sub := f.active(f.session())
+	f.ready(f.deliver(f.inbox, "a"))
+	f.evaluate()
+	queued, err := f.s.QueuedPushes(ctx, sub.ID, 1)
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("queued = %v, %v", queued, err)
+	}
+	deletion, err := f.s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deletion.Rollback(context.Background()) }()
+	if _, err := deletion.Exec(ctx, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, f.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan error, 1)
+	go func() { accepted <- f.s.AcceptPush(context.Background(), sub.ID, []int64{queued[0].ID}, f.now) }()
+	for f.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := deletion.Exec(ctx, `DELETE FROM push_pending WHERE account_id = $1`, f.account.ID); err != nil {
+		t.Errorf("the deletion failed: %v", err)
+	}
+	if err := deletion.Commit(ctx); err != nil {
+		t.Errorf("the deletion failed: %v", err)
+	}
+	if err := <-accepted; err != nil {
+		t.Errorf("accepting failed: %v", err)
+	}
+}
+
 func TestMigrationPushDownAndUp(t *testing.T) {
 	db, _, _ := atMigration17(t)
 	tables := func() (n int) {

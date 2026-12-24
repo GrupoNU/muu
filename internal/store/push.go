@@ -152,6 +152,15 @@ func (s *Store) CreatePushSubscription(
 	return p, nil
 }
 
+// lockPushAccounts takes the accounts before anything that hangs from them, as
+// deleting one does (DeleteAccount): the other way round the two could wait for
+// each other, and PostgreSQL would resolve it by failing one, perhaps the
+// deletion.
+func lockPushAccounts(ctx context.Context, tx pgx.Tx, ids []int64) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, ids)
+	return err
+}
+
 func setPushAccounts(ctx context.Context, tx pgx.Tx, p *PushSubscription) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM push_subscription_accounts WHERE subscription_id = $1`, p.ID); err != nil {
 		return err
@@ -185,6 +194,9 @@ func (s *Store) PushSubscriptionsOfSession(ctx context.Context, sessionID int64)
 // three maps. ErrNotFound when the row is gone or is another session's.
 func (s *Store) UpdatePushSubscription(ctx context.Context, p PushSubscription) error {
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockPushAccounts(ctx, tx, p.Accounts()); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE push_subscriptions SET expires_at = $3, email_push = $4, email_count = $5, notices = $6
 			 WHERE id = $1 AND session_id = $2 AND state <> 'closing'`,
