@@ -188,7 +188,7 @@ for a log.
 | 401 | `clockSkew` | "Check the date and time" |
 | 401 | `tokenExpired` | Refresh |
 | 401 | `tokenInvalid` | Not a token of this server, this host or this key. Refresh once. If that answers `invalid_grant`, sign in again; if it has no answer, a 429 or a 5xx, repeat it as in section 4 |
-| 401 | `sessionRevoked` | The session is over: section 8 |
+| 401 | `sessionRevoked` | The session is over: section 9 |
 | 403 | `suspended`, `disabled`, `notProvisioned`, `wrongHost` | Show the reason. Erase nothing |
 | 403 | none | The account is being deleted, or something newer than the app. Show a general message |
 | 403 | `insufficientScope` | Hide what asked for it |
@@ -216,7 +216,7 @@ Like any other request of the session, with its token and a proof.
 ```
 
 - `state` is `active`, `revoked`, `expired`, or something newer. The last two come with a
-  `reason` (section 8), and a revoked one with `revokedAt` and, if it was told to erase its mail,
+  `reason` (section 9), and a revoked one with `revokedAt` and, if it was told to erase its mail,
   `"wipe":true` and, once it connected and was told, `wipeSignaledAt`. `lastSeenAt` is `null` until
   the first use.
 - **`canManage: false`**: only this device is listed, and the others answer 403
@@ -231,7 +231,53 @@ Like any other request of the session, with its token and a proof.
 - To sign out of this device use `/oauth/revoke` (section 4), which works without a valid access
   token.
 
-## 8. When a session ends
+## 8. Adding an account with a QR code
+
+Another way in, where the metadata has `muu_pairing_endpoint`. The webmail shows a code, the app
+reads it, and the person types in the webmail a number that the app shows.
+
+The code says `https://mail.example.com/pair#v=1&c=9Qm2…`. Take it only if it is `https`, on port 443,
+with a host name, the path `/pair`, no query, and `v=1`. **Show the host and ask before going on**: the
+person may have been given somebody else's code. Then read the metadata of that host and register, as
+in section 1.
+
+```http
+POST /oauth/pairing/claim
+Content-Type: application/json
+DPoP: <proof for this address>
+
+{"code":"9Qm2…","client_id":"mc1_…","code_challenge":"E9Mel…","device_name":"Pixel","device_platform":"android"}
+```
+```json
+{"matchCode":"47","interval":2,"expiresIn":97}
+```
+
+Show `matchCode`, large, and say that it goes in the computer. It is two characters: keep the leading
+zero. The scopes are the ones registered. If the answer is lost, repeat with the same key and
+challenge: the number is the same. Then ask every `interval` seconds, until `expiresIn` runs out:
+
+```http
+POST /oauth/token
+DPoP: <proof>
+
+grant_type=https%3A%2F%2Fgithub.com%2FGrupoNU%2Fmuu%2Fns%2Fgrant%2Fpairing&code=9Qm2…&code_verifier=…&client_id=mc1_…
+```
+
+| `error` | `muu_code` | What to do |
+|---|---|---|
+| `authorization_pending` | — | Go on asking |
+| `slow_down` | — | Add five seconds to the interval, and go on |
+| `access_denied` | `pairing_denied` | The number was wrong, the person said no, or two phones read the code. Offer to scan another |
+| `expired_token` | `pairing_expired` | The two minutes are over. The same |
+| `invalid_grant` | `code_invalid` | Not a code of this host, or it is not this app's. The same |
+
+The first two are part of it, and not failures: do not count them as such. Anything else is as in
+section 5. A session comes as in section 1, and lasts and refreshes like any other. **Before keeping
+the account, show `muu_login` and ask**: somebody may have had the person scan a code of *another*
+mailbox, to have them write from it. If they say no, sign out (section 4). The code is a secret while
+it lasts: do not log it.
+
+## 9. When a session ends
 
 ```json
 {"type":"about:blank","status":401,"code":"sessionRevoked","reason":"user_revoked","wipe":true}

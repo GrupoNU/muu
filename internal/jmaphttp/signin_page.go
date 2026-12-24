@@ -356,11 +356,17 @@ func (s *Server) newSigninPage(r *http.Request) *signinPage {
 	}
 }
 
+// introducesItselfAsMuu is an app that answers at the address of Muu's own and calls
+// itself so. Any app on a phone can do both, so it is never said that it IS Muu's.
+func introducesItselfAsMuu(ownScheme bool, name string) bool {
+	return ownScheme && oauth.Confusable(name, oauth.OwnName)
+}
+
 func (p *signinPage) showForm(txn oauth.Transaction, sealed, address string) {
 	p.Form, p.Txn, p.formAction = true, sealed, txn.Request.RedirectURI
 	p.Address = oauth.CleanText(address, oauth.MaxAddressLen)
 	p.App, p.Device = txn.Request.ClientName, txn.Request.DeviceName
-	p.Expected = txn.Request.OwnScheme && oauth.Confusable(p.App, oauth.OwnName)
+	p.Expected = introducesItselfAsMuu(txn.Request.OwnScheme, p.App)
 	if p.Named = p.Device != ""; !p.Named {
 		p.Device = p.Text.thisDevice(txn.Request.DevicePlatform)
 	}

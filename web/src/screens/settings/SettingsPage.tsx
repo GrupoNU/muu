@@ -46,7 +46,7 @@ import {
   REPLY_BEHAVIOR_NOTES,
 } from "./optionLabels";
 import { InboxTypeThumb, ReadingPaneThumb } from "./QuickThumbnails";
-import type { DevicesClient } from "@muu/core/signin/devices";
+import type { WebDevices } from "../../auth/devicesClient";
 import { DevicesRow } from "./DevicesRow";
 import { useDevices } from "./useDevices";
 import { QuotaRow, type QuotaRowProps } from "./QuotaRow";
@@ -190,7 +190,7 @@ export interface SettingsPageProps {
    * The phones signed in to the mailbox. Absent for a portal's session, which is
    * not the owner's; the row also goes where no app signs in.
    */
-  readonly devices?: DevicesClient | undefined;
+  readonly devices?: WebDevices | undefined;
   /**
    * L2-brand-admin: the Marca tab, present ONLY for a brand administrator.
    *
@@ -1223,7 +1223,7 @@ function AccountSection({
   readonly showRow: (id: string) => boolean;
   readonly addresses: AddressSettings | undefined;
   readonly quota: QuotaRowProps | undefined;
-  readonly devices: DevicesClient | undefined;
+  readonly devices: WebDevices | undefined;
   /** prefs v2: the named signatures row lives in this section. */
   readonly prefs: PrefsApi;
 }): React.JSX.Element {
@@ -1233,7 +1233,7 @@ function AccountSection({
   const fieldId = useId();
   /** E11: replaces the `window.confirm` that guarded clearing the index. */
   const { confirm, dialog: confirmDialog } = useConfirm();
-  const devices = useDevices(devicesClient);
+  const devices = useDevices(devicesClient?.devices);
 
   // The identity arrives asynchronously; the textarea must adopt it when it
   // does, but must NOT stomp on what the user has typed since.
@@ -1392,7 +1392,7 @@ function AccountSection({
 
       {showRow("devices") && devices.state !== "absent" && (
         <SettingRow labelKey="devices.label" descriptionKey="devices.description">
-          <DevicesRow {...devices} />
+          <DevicesRow {...devices} pairing={devicesClient?.pairing} />
         </SettingRow>
       )}
 

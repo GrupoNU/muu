@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { DevicesClient } from "@muu/core/signin/devices";
+import { PairingClient } from "@muu/core/signin/pairing";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { DevicesRow } from "./DevicesRow";
@@ -14,6 +15,7 @@ class FakeServer {
   status = 200;
   canManage = true;
   canWipe = true;
+  canPair = false;
   sessions: Record<string, unknown>[] = [
     { id: "dv_pixel", state: "active", deviceName: "Pixel de Ana", clientName: "Muu", createdAt: "2026-12-01T10:00:00Z", lastSeenAt: "2026-12-02T10:00:00Z" },
     { id: "dv_iphone", state: "active", deviceName: "iPhone", clientName: "Muu", createdAt: "2026-12-01T10:00:00Z", lastSeenAt: null },
@@ -33,16 +35,18 @@ class FakeServer {
   });
 
   toJSON(): unknown {
-    return { sessions: this.sessions, canManage: this.canManage, canWipe: this.canWipe };
+    return { sessions: this.sessions, canManage: this.canManage, canWipe: this.canWipe, canPair: this.canPair };
   }
 }
 
 const answer = (status: number, body: string): Promise<{ status: number; text: () => Promise<string> }> =>
   Promise.resolve({ status, text: () => Promise.resolve(body) });
 
+const pairing = new PairingClient(() => answer(500, ""));
+
 function Harness({ client }: { readonly client: DevicesClient | undefined }): React.JSX.Element {
   const devices = useDevices(client);
-  return devices.state === "absent" ? <p>nothing here</p> : <DevicesRow {...devices} />;
+  return devices.state === "absent" ? <p>nothing here</p> : <DevicesRow {...devices} pairing={pairing} />;
 }
 
 function show(client: DevicesClient | undefined): void {
@@ -202,6 +206,19 @@ describe("your devices", () => {
     await waitFor(() => {
       expect(screen.getAllByText("nothing here")).toHaveLength(2);
     });
+  });
+
+  it("adds a phone only where the server says that it can", async () => {
+    const server = new FakeServer();
+    const user = userEvent.setup();
+    show(server.client);
+    await screen.findByRole("list", { name: "Tus dispositivos" });
+    expect(screen.queryByRole("button", { name: "Agregar un teléfono" })).toBeNull();
+    cleanup();
+    server.canPair = true;
+    show(server.client);
+    await user.click(await screen.findByRole("button", { name: "Agregar un teléfono" }));
+    expect(screen.getByRole("dialog", { name: "Agregar un teléfono" })).toBeInTheDocument();
   });
 
   it("offers to try again", async () => {

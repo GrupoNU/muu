@@ -166,13 +166,14 @@ func (s *Store) ExchangeOAuthCode(ctx context.Context, g DeviceGrant) (Session, 
 			    (public_id, kind, authn, token_hash, account_id, host, scopes, created_at, expires_at,
 			     idle_expires_at, absolute_expires_at, rt_key_sealed, dpop_jkt, client_hash,
 			     app_password_id, credentials_checked_at, pw_marker, device_name, device_platform,
-			     client_name, client_software_id, user_agent, created_ip, last_seen_ip, notice_state)
+			     client_name, client_software_id, user_agent, created_ip, last_seen_ip, notice_state, paired_by)
 			SELECT $2, $3, c.authn, $4, c.account_id, c.host, c.scopes, $5, $6,
 			       $7, $8, $9, c.dpop_jkt, c.client_hash,
 			       c.app_password_id, $5, c.pw_marker,
 			       c.device_name, c.device_platform,
 			       NULLIF($10::text, ''), NULLIF($11::text, ''), NULLIF($12::text, ''),
-			       NULLIF($13::text, '')::inet, NULLIF($13::text, '')::inet, 'pending'
+			       NULLIF($13::text, '')::inet, NULLIF($13::text, '')::inet, 'pending',
+			       CASE WHEN c.authn = 'pairing' THEN 'web' END
 			  FROM oauth_codes c WHERE c.code_hash = $1
 			RETURNING `+sessionColumns,
 			g.CodeHash, string(g.ID), session.KindDevice, g.TokenHash, g.CreatedAt, g.ExpiresAt,
@@ -213,4 +214,19 @@ func countLiveDevices(ctx context.Context, q rowQuerier, accountID int64, now ti
 		return 0, fmt.Errorf("counting the device sessions of account %d: %w", accountID, err)
 	}
 	return n, nil
+}
+
+// AuditPairing records that the owner of a mailbox let a phone in from the webmail,
+// or did not.
+func (s *Store) AuditPairing(ctx context.Context, accountID int64, approved bool, device string) error {
+	action, result := "pairing.deny", "refused"
+	if approved {
+		action, result = "pairing.approve", "ok"
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO account_audit (actor_id, action, address, result, note)
+		SELECT 'web', $2, email, $3, $4 FROM accounts WHERE id = $1`, accountID, action, result, device); err != nil {
+		return fmt.Errorf("auditing a pairing of account %d: %w", accountID, err)
+	}
+	return nil
 }

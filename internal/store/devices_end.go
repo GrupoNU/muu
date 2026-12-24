@@ -231,6 +231,8 @@ type DeviceNotice struct {
 	DeviceName string
 	ClientName string
 	CreatedAt  time.Time
+	// NewKind is that the owner was never told of a device of this app and platform.
+	NewKind bool
 }
 
 // PendingDeviceNotices lists what is owed, by session, after the given one. The
@@ -238,7 +240,11 @@ type DeviceNotice struct {
 func (s *Store) PendingDeviceNotices(ctx context.Context, afterID int64, limit int) ([]DeviceNotice, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT s.id, public_id, COALESCE(account_id, 0), COALESCE(a.email, ''), COALESCE(host, ''),
-		       COALESCE(device_name, ''), COALESCE(client_name, ''), s.created_at
+		       COALESCE(device_name, ''), COALESCE(client_name, ''), s.created_at,
+		       NOT EXISTS (SELECT 1 FROM sessions o
+		                    WHERE o.account_id = s.account_id AND o.notice_state = 'sent'
+		                      AND o.client_name IS NOT DISTINCT FROM s.client_name
+		                      AND o.device_platform IS NOT DISTINCT FROM s.device_platform)
 		  FROM sessions s LEFT JOIN accounts a ON a.id = s.account_id
 		 WHERE notice_state = 'pending' AND s.id > $1
 		 ORDER BY s.id LIMIT $2`, afterID, limit)

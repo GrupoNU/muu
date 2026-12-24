@@ -279,6 +279,35 @@ func TestSignInsAreGrouped(t *testing.T) {
 	}
 }
 
+// Audit of S9, b-5, mutation: the fourth device of the hour waits, whatever it is.
+func TestADeviceOfANewKindDoesNotWait(t *testing.T) {
+	t.Parallel()
+	b := newBench()
+	signIn := func(newKind bool) {
+		n := aNotice()
+		n.SessionID = int64(len(b.st.owed) + 1)
+		n.PublicID, n.NewKind = "dv_"+strconv.Itoa(len(b.st.owed)+1), newKind
+		b.st.owed = append(b.st.owed, n)
+		b.w.pass(t.Context())
+	}
+	for range 4 {
+		signIn(false)
+	}
+	if n := len(b.app.accounts); n != 3 {
+		t.Fatalf("%d messages, want 3", n)
+	}
+	signIn(true)
+	if n := len(b.app.accounts); n != 4 || len(b.st.settled) != 5 {
+		t.Errorf("%d messages about %d sign-ins: the new kind goes at once, with the one that waited", n, len(b.st.settled))
+	}
+	for range 30 { // whoever says to be something else each time
+		signIn(true)
+	}
+	if n := len(b.app.accounts); n != 10 {
+		t.Errorf("%d messages in an hour, want 10", n)
+	}
+}
+
 func TestWorkerSkips(t *testing.T) {
 	t.Parallel()
 	gone := aNotice()

@@ -26,6 +26,9 @@ const ALLOWED: Readonly<Partial<Record<StringKey, string>>> = {
   // no credit at all, and the licence obligation is not the customer's to
   // rebrand away.
   "legal.poweredBy": "attribution required by the licence; deliberately not branded",
+  // What an app calls itself, and the sentence of the sign-in page: under a host's
+  // own brand the app is still Muu's.
+  "pair.asMuu": "the name of the app that asks, not of this mail service",
 };
 
 /**

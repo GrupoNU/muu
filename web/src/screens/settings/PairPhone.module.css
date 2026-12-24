@@ -1,0 +1,59 @@
+.code {
+  display: block;
+  width: min(240px, 100%);
+  margin: 0 auto;
+  border-radius: var(--radius-md);
+}
+
+.left {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.numberForm {
+  display: flex;
+  justify-content: center;
+}
+
+.number {
+  width: 4.5rem;
+  padding: var(--space-2);
+  font-size: 2rem;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+  text-align: center;
+  letter-spacing: 0.25rem;
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.warning {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-default);
+  text-align: center;
+}
+
+.caution {
+  margin: 0;
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-strong);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-danger);
+  text-align: center;
+}

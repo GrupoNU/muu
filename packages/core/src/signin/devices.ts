@@ -35,6 +35,8 @@ export interface Devices {
   readonly canManage: boolean;
   /** It may also have them erase their mail. */
   readonly canWipe: boolean;
+  /** It may add a phone with a QR code. */
+  readonly canPair: boolean;
 }
 
 /** What became of closing one, or all the others. */
@@ -134,6 +136,7 @@ export function parseDevices(json: string): Devices {
     }),
     canManage: body.canManage === true,
     canWipe: body.canWipe === true,
+    canPair: body.canPair === true,
   };
 }
 
