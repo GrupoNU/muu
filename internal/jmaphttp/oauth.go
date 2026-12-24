@@ -19,10 +19,12 @@ import (
 	"github.com/GrupoNU/muu/internal/store"
 )
 
-// The authorization server for native apps (epic M1, slice S2;
-// docs/specs/L2-device-sessions.md §5.1 to §5.6): metadata per host, client
-// registration, the sign-in page (signin.go, signin_page.go) and the code it
-// ends in. The protocol rules live in internal/oauth; this is their HTTP.
+// The authorization server for native apps (epic M1;
+// docs/specs/L2-device-sessions.md §5.1 to §5.9): metadata per host, client
+// registration, the sign-in page (signin.go, signin_page.go), the code it ends
+// in, and the session an app gets for it (oauth_token.go), which it uses with a
+// proof for each request (device.go). The protocol rules live in
+// internal/oauth; this is their HTTP.
 //
 // # Where it exists
 //
@@ -61,13 +63,29 @@ type OAuthStore interface {
 	CreateOAuthCode(ctx context.Context, c store.OAuthCode) error
 	// CountLiveDevices is how many device sessions of an account are alive.
 	CountLiveDevices(ctx context.Context, accountID int64, now time.Time) (int, error)
+
+	// GetOAuthCode returns a code whatever its state, or store.ErrNotFound.
+	GetOAuthCode(ctx context.Context, hash []byte) (store.OAuthCode, error)
+	// ExchangeOAuthCode uses a code up for a session, or changes nothing.
+	ExchangeOAuthCode(ctx context.Context, g store.DeviceGrant) (store.Session, error)
+
+	// The two lookups return a device session whatever its state, and
+	// store.ErrNotFound for a session of another kind.
+	GetDeviceSession(ctx context.Context, tokenHash []byte) (store.Session, error)
+	GetDeviceSessionByID(ctx context.Context, id int64) (store.Session, error)
+	TouchSession(ctx context.Context, id int64, now time.Time) error
+	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)
 }
 
-// OAuthRecorder counts what the sign-in page did. Optional.
+// OAuthRecorder counts what the authorization server did. Optional.
 type OAuthRecorder interface {
 	// IncOAuthAuthorize counts one submitted or refused page; result is one of
 	// the OAuthResult constants.
 	IncOAuthAuthorize(result string)
+	// IncOAuthToken counts one token request, and IncDPoPProof one proof
+	// (oauth_token.go has their labels).
+	IncOAuthToken(grant, result string)
+	IncDPoPProof(where, result string)
 }
 
 // The closed label set of muu_oauth_authorize_total, pinned against
@@ -92,6 +110,12 @@ type OAuthConfig struct {
 	// Keyring.Derive(oauth.TransactionKeyLabel).
 	ClientKey      []byte
 	TransactionKey []byte
+
+	// Sealer seals what the refresh tokens of a session are derived from.
+	Sealer Sealer
+
+	// AccessTTL is how long an access token lasts; zero means DefaultAccessTTL.
+	AccessTTL time.Duration
 
 	// Hosts are issuers besides the ones a brand declares and the external
 	// URL's (MUU_OAUTH_HOSTS).
@@ -142,8 +166,20 @@ type oauthAPI struct {
 	brands       signinBrands
 	recorder     OAuthRecorder
 	branding     *brandingStore
-	log          *slog.Logger
-	now          func() time.Time
+
+	// The token endpoint and the DPoP scheme. Their nonces differ: one is only
+	// good where it was given (RFC 9449 §9).
+	sealer         Sealer
+	accessTTL      time.Duration
+	tokenRequests  *ipRateLimiter
+	unknownTokens  *ipRateLimiter
+	tokenNonces    *oauth.Nonces
+	resourceNonces *oauth.Nonces
+	tokenProofs    *oauth.Replays
+	resourceProofs *oauth.Replays
+
+	log *slog.Logger
+	now func() time.Time
 }
 
 func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oauthAPI, error) {
@@ -151,8 +187,8 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 	if c == nil {
 		return nil, nil //nolint:nilnil // "no such feature" is the default, not an error
 	}
-	if c.Store == nil {
-		return nil, errors.New("jmaphttp: OAuthConfig requires a Store")
+	if c.Store == nil || c.Sealer == nil {
+		return nil, errors.New("jmaphttp: OAuthConfig requires a Store and a Sealer")
 	}
 	if len(cfg.TrustedProxies) == 0 || auth.failureShare == nil {
 		return nil, errors.New("MUU_OAUTH=1 needs MUU_TRUSTED_PROXIES, the network of the reverse proxy in front " +
@@ -173,11 +209,32 @@ func newOAuthAPI(cfg *Config, auth *Authenticator, brands *brandingStore) (*oaut
 	if err != nil {
 		return nil, err
 	}
+	tokenNonces, err := oauth.NewNonces()
+	if err != nil {
+		return nil, err
+	}
+	resourceNonces, err := oauth.NewNonces()
+	if err != nil {
+		return nil, err
+	}
 	now := c.now
 	if now == nil {
 		now = time.Now
 	}
+	accessTTL := c.AccessTTL
+	if accessTTL <= 0 {
+		accessTTL = DefaultAccessTTL
+	}
 	o := &oauthAPI{
+		sealer:         c.Sealer,
+		accessTTL:      accessTTL,
+		tokenRequests:  newIPRateLimiter(tokenRequestsPerMinute, time.Minute, now),
+		unknownTokens:  newIPRateLimiter(unknownTokensPerMinute, time.Minute, now),
+		tokenNonces:    tokenNonces,
+		resourceNonces: resourceNonces,
+		tokenProofs:    oauth.NewReplays(),
+		resourceProofs: oauth.NewReplays(),
+
 		store:        c.Store,
 		clients:      clients,
 		transactions: transactions,
@@ -406,7 +463,15 @@ type challengeWriter struct {
 
 func (c *challengeWriter) WriteHeader(status int) {
 	if status == http.StatusUnauthorized {
-		c.Header().Add("WWW-Authenticate", c.challenge)
+		have := c.Header()["Www-Authenticate"]
+		if i := len(have) - 1; i >= 0 && strings.HasPrefix(have[i], "DPoP ") {
+			// An app was refused and told why (device.go). One challenge for each
+			// scheme: the rest of this one goes into it.
+			_, where, _ := strings.Cut(c.challenge, "resource_metadata=")
+			have[i] += ", resource_metadata=" + where
+		} else {
+			c.Header().Add("WWW-Authenticate", c.challenge)
+		}
 	}
 	c.ResponseWriter.WriteHeader(status)
 }

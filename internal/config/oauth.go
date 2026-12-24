@@ -11,9 +11,9 @@ import (
 // OAuthConfig is the sign-in for native apps
 // (docs/specs/L2-device-sessions.md §9).
 type OAuthConfig struct {
-	// Enabled turns it on (MUU_OAUTH). Off by default for as long as an app
-	// cannot exchange the code it is given: until then all the feature could do
-	// is ask for passwords.
+	// Enabled turns it on (MUU_OAUTH). Off by default for as long as a
+	// session cannot be renewed: an app signed in now is signed out within the
+	// hour.
 	Enabled bool
 
 	// Hosts are issuers besides the hosts a brand declares and the external
@@ -27,6 +27,10 @@ type OAuthConfig struct {
 
 	// DevicesPerAccount is MUU_DEVICE_SESSIONS_PER_ACCOUNT.
 	DevicesPerAccount int
+
+	// AccessTTL is how long an access token lasts (MUU_OAUTH_ACCESS_TTL). A
+	// session tied to an app password uses 15 minutes at most.
+	AccessTTL time.Duration
 
 	// FailureFloor is the least a failed sign-in takes, in the webmail too and
 	// whether or not Enabled (MUU_SIGNIN_FAILURE_FLOOR), so that how long it took
@@ -49,6 +53,12 @@ const (
 	defaultDevicesPerAccount = 20
 	maxDevicesPerAccount     = 1000
 
+	defaultOAuthAccessTTL = time.Hour
+	// The profile's own least (§6.5): an app has to be able to rely on a token
+	// it just got.
+	minOAuthAccessTTL = 10 * time.Minute
+	maxOAuthAccessTTL = 24 * time.Hour
+
 	defaultOAuthFailureFloor = 4 * time.Second
 	// Dovecot itself takes about two seconds to refuse a password: a floor
 	// under that would hide nothing.
@@ -57,7 +67,7 @@ const (
 )
 
 func loadOAuth() (OAuthConfig, error) {
-	o := OAuthConfig{DevicesPerAccount: defaultDevicesPerAccount, FailureFloor: defaultOAuthFailureFloor}
+	o := OAuthConfig{DevicesPerAccount: defaultDevicesPerAccount, AccessTTL: defaultOAuthAccessTTL, FailureFloor: defaultOAuthFailureFloor}
 	var err error
 	if o.Enabled, err = ParseBool("MUU_OAUTH", false); err != nil {
 		return OAuthConfig{}, err
@@ -90,6 +100,15 @@ func loadOAuth() (OAuthConfig, error) {
 		}
 		o.DevicesPerAccount = n
 	}
+	if os.Getenv("MUU_OAUTH_ACCESS_TTL") != "" {
+		if o.AccessTTL, err = envDuration("MUU_OAUTH_ACCESS_TTL"); err != nil {
+			return OAuthConfig{}, err
+		}
+		if o.AccessTTL < minOAuthAccessTTL || o.AccessTTL > maxOAuthAccessTTL {
+			return OAuthConfig{}, fmt.Errorf("MUU_OAUTH_ACCESS_TTL: %s must be from %s to %s",
+				o.AccessTTL, minOAuthAccessTTL, maxOAuthAccessTTL)
+		}
+	}
 	if os.Getenv("MUU_SIGNIN_FAILURE_FLOOR") != "" {
 		if o.FailureFloor, err = envDuration("MUU_SIGNIN_FAILURE_FLOOR"); err != nil {
 			return OAuthConfig{}, err
@@ -105,7 +124,7 @@ func loadOAuth() (OAuthConfig, error) {
 // String renders the settings for logging. Nothing here is a secret.
 func (o OAuthConfig) String() string {
 	return fmt.Sprintf("oauth=%t oauth_hosts=%s oauth_limit_unverified=%t oauth_devices_per_account=%d "+
-		"oauth_failure_floor=%s oauth_discovery=%t oauth_loopback=%t oauth_allow_http=%t",
+		"oauth_access_ttl=%s oauth_failure_floor=%s oauth_discovery=%t oauth_loopback=%t oauth_allow_http=%t",
 		o.Enabled, orUnset(strings.Join(o.Hosts, ",")), o.LimitUnverified, o.DevicesPerAccount,
-		o.FailureFloor, o.Discovery, o.AllowLoopback, o.AllowHTTP)
+		o.AccessTTL, o.FailureFloor, o.Discovery, o.AllowLoopback, o.AllowHTTP)
 }

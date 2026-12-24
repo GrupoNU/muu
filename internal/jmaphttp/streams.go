@@ -50,7 +50,7 @@ const (
 	StreamClosedSuspended = "suspended"
 	// StreamClosedTokenVoided is the stream's own push token being revoked.
 	StreamClosedTokenVoided = "token_voided"
-	// StreamClosedExpired is a delegated session that ran out by itself.
+	// StreamClosedExpired is a session that ran out by itself.
 	StreamClosedExpired = "expired"
 )
 
@@ -243,6 +243,20 @@ func (s *Server) streamStillAllowed(w http.ResponseWriter, r *http.Request, id *
 			return false
 		}
 	}
+	over, err := s.deviceOver(r.Context(), id.session)
+	switch {
+	case err != nil:
+		s.log.Error("jmaphttp: session lookup failed", "error", err)
+		writeGenericProblem(w, http.StatusServiceUnavailable, "session lookup failed")
+		return false
+	case over != "" && id.tokenID != "":
+		writeGenericProblem(w, http.StatusForbidden, "invalid, expired or revoked token")
+		return false
+	case over != "":
+		// The next request is told the reason.
+		invalidToken("this session is over").write(w)
+		return false
+	}
 	return true
 }
 
@@ -260,6 +274,11 @@ func (s *Server) streamOver(ctx context.Context, st *openStream) string {
 		if err == nil && !live {
 			return StreamClosedExpired
 		}
+	}
+	// A device's own access token running out does not count: the stream lasts
+	// as long as the session (§5.9).
+	if over, err := s.deviceOver(ctx, st.session); err == nil {
+		return over
 	}
 	return ""
 }

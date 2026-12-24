@@ -64,6 +64,9 @@ const (
 // satisfies it.
 type SecretExaminer interface {
 	Examine(ctx context.Context, who authn.Subject, secret string) (authn.Evidence, error)
+	// Holds reports whether an app password is still what it was. An error means
+	// that nobody could say.
+	Holds(ctx context.Context, who authn.Subject, appPasswordID int64) (bool, error)
 }
 
 // ReachabilityChecker is what a CredentialValidator may also offer: whether the

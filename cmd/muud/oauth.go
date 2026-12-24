@@ -36,6 +36,8 @@ func buildOAuthConfig(cfg config.OAuthConfig, st oauthStore, keyring *crypto.Key
 		Store:             st,
 		ClientKey:         clientKey,
 		TransactionKey:    transactionKey,
+		Sealer:            keyring,
+		AccessTTL:         cfg.AccessTTL,
 		Hosts:             cfg.Hosts,
 		LimitUnverified:   cfg.LimitUnverified,
 		DevicesPerAccount: cfg.DevicesPerAccount,
