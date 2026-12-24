@@ -14,6 +14,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/mailcow"
 	"github.com/GrupoNU/muu/internal/provision"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -413,12 +414,14 @@ func (p *fakeProvisioner) Reissue(_ context.Context, email string, opts provisio
 type fakeRevoker struct {
 	mu      sync.Mutex
 	revoked []int64
+	reasons []string
 	err     error
 }
 
-func (r *fakeRevoker) RevokeAccount(_ context.Context, id int64) error {
+func (r *fakeRevoker) RevokeAccount(_ context.Context, id int64, reason string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.reasons = append(r.reasons, reason)
 	r.revoked = append(r.revoked, id)
 	return r.err
 }
@@ -958,6 +961,9 @@ func TestM1f_SuspendRevokesEverySession(t *testing.T) {
 	if got := h.revoker.seen(); len(got) != 1 || got[0] != a.ID {
 		t.Errorf("revoked = %v, want exactly [%d]", got, a.ID)
 	}
+	if !slices.Equal(h.revoker.reasons, []string{session.ReasonAccountSuspended}) {
+		t.Errorf("reasons = %v", h.revoker.reasons)
+	}
 	// §2.3: the sync worker stops, which the resource reports as paused.
 	if acct.Sync.State != SyncPaused {
 		t.Errorf("sync.state = %q, want paused", acct.Sync.State)
@@ -1023,6 +1029,9 @@ func TestM1g_DeleteRevokesPurgesAndThenIsNotFound(t *testing.T) {
 	// whatever reconnected in between.
 	if got := h.revoker.seen(); !slices.Equal(got, []int64{a.ID, a.ID}) {
 		t.Errorf("revoked = %v, want [%d %d]", got, a.ID, a.ID)
+	}
+	if !slices.Equal(h.revoker.reasons, []string{session.ReasonAccountDeleted, session.ReasonAccountDeleted}) {
+		t.Errorf("reasons = %v", h.revoker.reasons)
 	}
 	h.mailcow.mu.Lock()
 	_, stillThere := h.mailcow.mailboxes[addr]

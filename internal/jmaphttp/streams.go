@@ -73,7 +73,7 @@ type sessionKey struct {
 	absolute int64 // AbsoluteExpiresAt, Unix microseconds: PostgreSQL's precision
 }
 
-func sessionKeyOf(sess store.DelegatedSession) sessionKey {
+func sessionKeyOf(sess store.Session) sessionKey {
 	return sessionKey{issuer: sess.Issuer, absolute: sess.AbsoluteExpiresAt.UnixMicro()}
 }
 

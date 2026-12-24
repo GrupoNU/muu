@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -176,7 +177,7 @@ func TestSuspendClosesEventSource(t *testing.T) {
 	}
 
 	fx.setAccount(func(a *store.Account) { a.Suspended = true })
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID); err != nil {
+	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	for _, st := range streams {
@@ -186,7 +187,7 @@ func TestSuspendClosesEventSource(t *testing.T) {
 		t.Errorf("counted %v, want three suspended", got)
 	}
 	// Idempotent, and another account is not concerned.
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID); err != nil {
+	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -198,7 +199,7 @@ func TestStreamsCloseWhenTheStoreFails(t *testing.T) {
 	fx := newStreamFixture(t)
 	st := fx.open(t, "basic", "", basicHeader())
 	fx.s.delegated.sessions = brokenRevokes{fx.store}
-	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID); err == nil {
+	if err := fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended); err == nil {
 		t.Fatal("the store failure was swallowed")
 	}
 	st.wantClosed(t)
@@ -209,7 +210,7 @@ func TestStreamsCloseWhenTheStoreFails(t *testing.T) {
 
 type brokenRevokes struct{ DelegatedSessionStore }
 
-func (brokenRevokes) RevokeDelegatedSessionsForAccount(context.Context, int64, time.Time) (int64, error) {
+func (brokenRevokes) RevokeSessions(context.Context, store.SessionFilter, string, bool, time.Time) (int64, error) {
 	return 0, errors.New("pg: connection reset")
 }
 
@@ -320,7 +321,7 @@ func TestRevocationRacingAnOpeningStream(t *testing.T) {
 			},
 			func(fx *streamFixture, _ string) {
 				fx.setAccount(func(a *store.Account) { a.Suspended = true })
-				_ = fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID)
+				_ = fx.s.RevokeDelegatedSessions(context.Background(), testAccount().ID, session.ReasonAccountSuspended)
 			},
 			http.StatusForbidden,
 		},

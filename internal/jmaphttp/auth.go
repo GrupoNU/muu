@@ -64,7 +64,7 @@ type Identity struct {
 	// (delegated.go), nil for Basic. It names HOW the caller authenticated;
 	// the two routes that act on the session itself (renew, logout) read it,
 	// nothing else does.
-	Delegated *store.DelegatedSession
+	Delegated *store.Session
 
 	// session and tokenID say which sign-in the credential belongs to, so an
 	// open stream can be ended with it (streams.go). session is zero for

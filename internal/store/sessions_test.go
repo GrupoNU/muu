@@ -1,0 +1,530 @@
+package store_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GrupoNU/muu/internal/session"
+	"github.com/GrupoNU/muu/internal/store"
+)
+
+// Tests for the session rows (migrations 0013 and 0018), against a real
+// PostgreSQL. Policy — TTLs, grace, skew — is the HTTP layer's and is tested
+// there against a fake store; here the questions are the SQL's: does a hash
+// find its row, does an issuer-scoped revoke leave the other issuer alone,
+// does the jti insert refuse a second presentation.
+
+func hashOf(t *testing.T) []byte {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return sum[:]
+}
+
+func TestDelegatedSessionRoundTrip(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	hash := hashOf(t)
+	created, err := s.CreateDelegatedSession(ctx, store.Session{
+		TokenHash:         hash,
+		AccountID:         acct.ID,
+		Issuer:            "https://id.example.test",
+		CreatedAt:         now,
+		ExpiresAt:         now.Add(12 * time.Hour),
+		AbsoluteExpiresAt: now.Add(168 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("CreateDelegatedSession: %v", err)
+	}
+	if created.ID == 0 || created.AccountID != acct.ID || created.RevokedAt != nil {
+		t.Fatalf("created = %+v", created)
+	}
+
+	got, err := s.GetDelegatedSession(ctx, hash)
+	if err != nil {
+		t.Fatalf("GetDelegatedSession: %v", err)
+	}
+	if got.ID != created.ID || !got.ExpiresAt.Equal(now.Add(12*time.Hour)) {
+		t.Fatalf("got = %+v, want id %d", got, created.ID)
+	}
+
+	if _, err := s.GetDelegatedSession(ctx, hashOf(t)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("unknown hash: err = %v, want ErrNotFound", err)
+	}
+
+	// The sliding expiry moves (renewal grace) and last-seen records use.
+	if err := s.SetDelegatedSessionExpiry(ctx, created.ID, now.Add(time.Minute)); err != nil {
+		t.Fatalf("SetDelegatedSessionExpiry: %v", err)
+	}
+	if err := s.TouchSession(ctx, created.ID, now); err != nil {
+		t.Fatalf("TouchSession: %v", err)
+	}
+	got, _ = s.GetDelegatedSession(ctx, hash)
+	if !got.ExpiresAt.Equal(now.Add(time.Minute)) || got.LastSeenAt == nil {
+		t.Fatalf("after expiry+touch = %+v", got)
+	}
+
+	// Revocation is idempotent.
+	for range 2 {
+		if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: created.ID}, session.ReasonUserSignedOut, false, now); err != nil {
+			t.Fatalf("RevokeSessions: %v", err)
+		}
+	}
+	got, _ = s.GetDelegatedSession(ctx, hash)
+	if got.RevokedAt == nil {
+		t.Fatal("session not revoked")
+	}
+	// A revoked session's expiry can no longer be moved (a renewal that
+	// raced a revoke must lose).
+	if err := s.SetDelegatedSessionExpiry(ctx, created.ID, now.Add(time.Hour)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expiry on revoked session: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDelegatedSessionRevokeByIssuerLeavesOtherIssuerAlone(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	other := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	mk := func(accountID int64, issuer string) {
+		t.Helper()
+		_, err := s.CreateDelegatedSession(ctx, store.Session{
+			TokenHash: hashOf(t), AccountID: accountID, Issuer: issuer,
+			CreatedAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(2 * time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(acct.ID, "https://a.example.test")
+	mk(acct.ID, "https://a.example.test")
+	mk(acct.ID, "https://b.example.test")
+	mk(other.ID, "https://a.example.test")
+
+	before, err := s.CountActiveDelegatedSessions(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	viaA := store.SessionFilter{AccountID: acct.ID, Issuer: "https://a.example.test"}
+	n, err := s.RevokeSessions(ctx, viaA, session.ReasonUserSignedOut, false, now)
+	if err != nil {
+		t.Fatalf("RevokeSessions: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("revoked %d sessions, want 2 (issuer a of this account only)", n)
+	}
+	// Idempotent: nothing left to revoke for that pair.
+	if n, _ := s.RevokeSessions(ctx, viaA, session.ReasonUserSignedOut, false, now); n != 0 {
+		t.Fatalf("second revoke = %d, want 0", n)
+	}
+
+	after, _ := s.CountActiveDelegatedSessions(ctx, now)
+	if before-after != 2 {
+		t.Fatalf("active count moved by %d, want 2", before-after)
+	}
+
+	// The account-wide revoke takes the remaining one of THIS account, not the
+	// other account's.
+	if n, _ := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID}, session.ReasonAccountSuspended, false, now); n != 1 {
+		t.Fatalf("account-wide revoke = %d, want 1", n)
+	}
+	if n, _ := s.RevokeSessions(ctx, store.SessionFilter{AccountID: other.ID}, session.ReasonAccountSuspended, false, now); n != 1 {
+		t.Fatalf("other account still had %d live sessions, want 1", n)
+	}
+}
+
+func TestDelegatedJTIRefusesReplayAndSweepsExpired(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	issuer := "https://id.example.test/" + sanitizeName(t.Name())
+	// A jti is a PRINTABLE token id — a UUIDv4 in the wild, never raw bytes.
+	// Slicing the hash and calling string() on it produced an invalid UTF-8
+	// sequence that PostgreSQL refused outright (SQLSTATE 22021), so the test
+	// failed before it could test anything. Hex is what the column holds.
+	id := hex.EncodeToString(hashOf(t)[:16])
+
+	fresh, err := s.ConsumeDelegatedJTI(ctx, issuer, id, now.Add(5*time.Minute), now)
+	if err != nil || !fresh {
+		t.Fatalf("first presentation: fresh=%v err=%v", fresh, err)
+	}
+	fresh, err = s.ConsumeDelegatedJTI(ctx, issuer, id, now.Add(5*time.Minute), now)
+	if err != nil || fresh {
+		t.Fatalf("replay: fresh=%v err=%v, want false", fresh, err)
+	}
+	// The same jti under ANOTHER issuer is a different token: ids are only
+	// unique within the issuer that minted them.
+	if fresh, _ := s.ConsumeDelegatedJTI(ctx, issuer+"-other", id, now.Add(5*time.Minute), now); !fresh {
+		t.Fatal("the same jti from another issuer was refused")
+	}
+
+	// Once its retention deadline passes the row is swept by the next
+	// consume, and the id becomes presentable again — which is correct only
+	// because the caller passes a deadline covering every instant its
+	// verifier still admits the token (exp + skew, AUTH-3); the HTTP layer's
+	// TestDelegatedReplayIsRefusedInsideTheSkewAfterExp pins that side.
+	later := now.Add(10 * time.Minute)
+	if fresh, _ := s.ConsumeDelegatedJTI(ctx, issuer, id, later.Add(5*time.Minute), later); !fresh {
+		t.Fatal("expired jti row was not swept")
+	}
+}
+
+// insertDevice writes a live device session, as the token exchange will.
+func insertDevice(t *testing.T, s *store.Store, accountID int64, now time.Time) (id int64, hash []byte) {
+	t.Helper()
+	hash = hashOf(t)
+	err := s.Pool().QueryRow(context.Background(), `
+		INSERT INTO sessions (public_id, kind, authn, token_hash, account_id, host, scopes,
+		    created_at, expires_at, idle_expires_at, rt_key_sealed, dpop_jkt, client_hash, device_platform)
+		VALUES ('dv_' || encode($1, 'hex'), 'device', 'mailbox_password', $1, $2, 'mail.example.test',
+		    $3, $4, $4::timestamptz + interval '1 hour', $4::timestamptz + interval '90 days',
+		    $1, 'jkt', $1, 'ios')
+		RETURNING id`, hash, accountID, []string{session.ScopeMail, session.ScopePush}, now).Scan(&id)
+	if err != nil {
+		t.Fatalf("inserting a device session: %v", err)
+	}
+	return id, hash
+}
+
+func insertDelegated(t *testing.T, s *store.Store, accountID int64, now time.Time) store.Session {
+	t.Helper()
+	sess, err := s.CreateDelegatedSession(context.Background(), store.Session{
+		TokenHash: hashOf(t), AccountID: accountID, Host: "mail.example.test", Issuer: "https://id.example.test",
+		Scopes: []string{session.ScopeMail}, CreatedAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(2 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+// tombstone reads what is left of a session, whatever its kind.
+func tombstone(t *testing.T, s *store.Store, id int64) (accountID *int64, reason string, wipe, revoked bool) {
+	t.Helper()
+	err := s.Pool().QueryRow(context.Background(), `
+		SELECT account_id, COALESCE(revoked_reason, ''), wipe, revoked_at IS NOT NULL FROM sessions WHERE id = $1`,
+		id).Scan(&accountID, &reason, &wipe, &revoked)
+	if err != nil {
+		t.Fatalf("session %d: %v", id, err)
+	}
+	return accountID, reason, wipe, revoked
+}
+
+func TestDelegatedSessionCarriesTheModel(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	a, b := insertDelegated(t, s, acct.ID, now), insertDelegated(t, s, acct.ID, now)
+	if a.Kind != session.KindDelegated || a.Authn != store.AuthnDelegated || a.Host != "mail.example.test" ||
+		!slices.Equal(a.Scopes, []string{session.ScopeMail}) {
+		t.Errorf("session = %+v", a)
+	}
+	if !strings.HasPrefix(a.PublicID, "ss_") || len(a.PublicID) != 25 || a.PublicID == b.PublicID {
+		t.Errorf("public ids %q and %q, want two different ss_ + 22 characters", a.PublicID, b.PublicID)
+	}
+	// Nothing granted is nothing, not a default.
+	none, err := s.CreateDelegatedSession(context.Background(), store.Session{
+		TokenHash: hashOf(t), AccountID: acct.ID, Issuer: "https://id.example.test",
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil || len(none.Scopes) != 0 || none.Host != "" {
+		t.Errorf("session without scopes = %+v, %v", none, err)
+	}
+}
+
+// Each credential scheme resolves one kind. The delegated path reads
+// AbsoluteExpiresAt and Issuer, which a device row does not have.
+func TestDelegatedLookupIgnoresOtherKinds(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	before, err := s.CountActiveDelegatedSessions(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, hash := insertDevice(t, s, acct.ID, now)
+	if _, err := s.GetDelegatedSession(ctx, hash); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a device token resolved as a delegated session: %v", err)
+	}
+	if err := s.SetDelegatedSessionExpiry(ctx, id, now); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a delegated renewal moved a device's expiry: %v", err)
+	}
+	if after, _ := s.CountActiveDelegatedSessions(ctx, now); after != before {
+		t.Errorf("a device session is counted as delegated: %d, was %d", after, before)
+	}
+}
+
+func TestRevokeSessionsRecordsWhy(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	portal := insertDelegated(t, s, acct.ID, now)
+	phone, _ := insertDevice(t, s, acct.ID, now)
+
+	// A day later the portal's session is over by itself. The phone's is not,
+	// although its access token expired long ago.
+	later := now.Add(24 * time.Hour)
+	n, err := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID}, session.ReasonAdminRevoked, true, later)
+	if err != nil || n != 1 {
+		t.Fatalf("revoked %d, %v; want the phone alone", n, err)
+	}
+	if _, reason, wipe, revoked := tombstone(t, s, phone); !revoked || reason != session.ReasonAdminRevoked || !wipe {
+		t.Errorf("phone: revoked=%v reason=%q wipe=%v", revoked, reason, wipe)
+	}
+	if _, _, _, revoked := tombstone(t, s, portal.ID); revoked {
+		t.Error("an expired delegated session was revoked again")
+	}
+	// The first reason stays.
+	if n, err := s.RevokeSessions(ctx, store.SessionFilter{ID: phone}, session.ReasonUserRevoked, false, later); err != nil || n != 0 {
+		t.Errorf("second revocation = %d, %v", n, err)
+	}
+	if _, reason, wipe, _ := tombstone(t, s, phone); reason != session.ReasonAdminRevoked || !wipe {
+		t.Errorf("the reason was overwritten: %q wipe=%v", reason, wipe)
+	}
+	// Every field narrows, and none may be the whole table by omission.
+	third := insertDelegated(t, s, acct.ID, now)
+	if n, _ := s.RevokeSessions(ctx, store.SessionFilter{AccountID: acct.ID, Kind: session.KindDevice}, session.ReasonUserRevoked, false, now); n != 0 {
+		t.Errorf("a filter by kind revoked %d sessions of another", n)
+	}
+	for _, f := range []store.SessionFilter{{}, {Kind: session.KindDelegated}, {Issuer: "https://id.example.test"}} {
+		if _, err := s.RevokeSessions(ctx, f, session.ReasonUserRevoked, false, now); err == nil {
+			t.Errorf("%+v was accepted", f)
+		}
+	}
+	if _, _, _, revoked := tombstone(t, s, third.ID); revoked {
+		t.Error("a refused filter revoked something")
+	}
+}
+
+// The revoked row outlives the account: it is what tells a phone that was
+// offline.
+func TestTombstoneSurvivesAccountDelete(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	id, _ := insertDevice(t, s, acct.ID, now)
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: id}, session.ReasonUserRevoked, true, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	account, reason, wipe, revoked := tombstone(t, s, id)
+	if account != nil || !revoked || reason != session.ReasonUserRevoked || !wipe {
+		t.Errorf("tombstone: account=%v revoked=%v reason=%q wipe=%v", account, revoked, reason, wipe)
+	}
+}
+
+// Deleting an account does not depend on an earlier revocation having worked,
+// and either everything happens or nothing does.
+func TestAccountDeleteWithLiveSession(t *testing.T) {
+	s := freshStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	portal := insertDelegated(t, s, acct.ID, now)
+	phone, _ := insertDevice(t, s, acct.ID, now)
+	// Over by itself but never revoked: still a row the constraint would refuse.
+	stale := insertDelegated(t, s, acct.ID, now.Add(-48*time.Hour))
+
+	// While something keeps the account from being deleted, its sessions live.
+	if _, err := s.Pool().Exec(ctx, `CREATE TABLE holds (account_id bigint REFERENCES accounts(id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, `INSERT INTO holds VALUES ($1)`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAccount(ctx, acct.ID); err == nil {
+		t.Fatal("the held account was deleted")
+	}
+	for _, id := range []int64{portal.ID, phone, stale.ID} {
+		if account, _, _, revoked := tombstone(t, s, id); account == nil || revoked {
+			t.Errorf("session %d was revoked by a deletion that did not happen", id)
+		}
+	}
+	if _, err := s.Pool().Exec(ctx, `DROP TABLE holds`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.DeleteAccount(ctx, acct.ID); err != nil {
+		t.Fatalf("deleting an account with live sessions: %v", err)
+	}
+	for id, wantWipe := range map[int64]bool{portal.ID: false, phone: true, stale.ID: false} {
+		account, reason, wipe, revoked := tombstone(t, s, id)
+		if account != nil || !revoked || reason != session.ReasonAccountDeleted || wipe != wantWipe {
+			t.Errorf("session %d: account=%v revoked=%v reason=%q wipe=%v", id, account, revoked, reason, wipe)
+		}
+	}
+	// The browser's token finds a session that is over, not one with no account.
+	got, err := s.GetDelegatedSession(ctx, portal.TokenHash)
+	if err != nil || got.RevokedAt == nil || got.AccountID != 0 {
+		t.Errorf("the portal session after the deletion = %+v, %v", got, err)
+	}
+	if err := s.DeleteAccount(ctx, acct.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("second deletion: %v, want ErrNotFound", err)
+	}
+}
+
+// A session created while its account is being deleted must not make the
+// deletion fail, nor survive it alive.
+func TestAccountDeleteWaitsForASessionBeingCreated(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var id int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO sessions (public_id, kind, authn, token_hash, account_id, issuer, scopes, created_at, expires_at, absolute_expires_at)
+		VALUES (encode($1, 'hex'), 'delegated', 'delegated', $1, $2, 'https://id.example.test', '{}', $3, $3, $3) RETURNING id`,
+		hashOf(t), acct.ID, now).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- s.DeleteAccount(ctx, acct.ID) }()
+	select {
+	case err := <-deleted:
+		t.Fatalf("the deletion did not wait: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("deleting: %v", err)
+	}
+	if _, reason, _, revoked := tombstone(t, s, id); !revoked || reason != session.ReasonAccountDeleted {
+		t.Errorf("the late session: revoked=%v reason=%q", revoked, reason)
+	}
+}
+
+// The rules the table itself holds, whatever the code does.
+func TestSessionConstraints(t *testing.T) {
+	s := testStore(t)
+	acct := newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	portal := insertDelegated(t, s, acct.ID, now)
+	phone, _ := insertDevice(t, s, acct.ID, now)
+	for name, stmt := range map[string]string{
+		"live without an account":        `UPDATE sessions SET account_id = NULL WHERE id = $1 AND kind = 'delegated'`,
+		"unknown kind":                   `UPDATE sessions SET kind = 'robot' WHERE id = $1 AND kind = 'delegated'`,
+		"delegated without an issuer":    `UPDATE sessions SET issuer = NULL WHERE id = $1 AND kind = 'delegated'`,
+		"delegated without a ceiling":    `UPDATE sessions SET absolute_expires_at = NULL WHERE id = $1 AND kind = 'delegated'`,
+		"device without its key":         `UPDATE sessions SET dpop_jkt = NULL WHERE id = $1 AND kind = 'device'`,
+		"device without a host":          `UPDATE sessions SET host = NULL WHERE id = $1 AND kind = 'device'`,
+		"device without a refresh key":   `UPDATE sessions SET rt_key_sealed = NULL WHERE id = $1 AND kind = 'device'`,
+		"device without its client":      `UPDATE sessions SET client_hash = NULL WHERE id = $1 AND kind = 'device'`,
+		"a delegated row made a device":  `UPDATE sessions SET kind = 'device' WHERE id = $1 AND kind = 'delegated'`,
+		"an unknown state of the notice": `UPDATE sessions SET notice_state = 'lost' WHERE id = $1`,
+	} {
+		id := portal.ID
+		if strings.HasPrefix(name, "device") {
+			id = phone
+		}
+		if tag, err := s.Pool().Exec(ctx, stmt, id); err == nil {
+			t.Errorf("%s: accepted (%d rows)", name, tag.RowsAffected())
+		}
+	}
+	// No default says what a session is or may do.
+	for _, col := range []string{"public_id", "kind", "scopes", "authn"} {
+		var hasDefault bool
+		if err := s.Pool().QueryRow(ctx, `
+			SELECT column_default IS NOT NULL OR is_nullable = 'YES' FROM information_schema.columns
+			 WHERE table_name = 'sessions' AND column_name = $1`, col).Scan(&hasDefault); err != nil || hasDefault {
+			t.Errorf("sessions.%s can be omitted (%v)", col, err)
+		}
+	}
+}
+
+func TestSessionDirectory(t *testing.T) {
+	s := testStore(t)
+	acct, other := newAccount(t, s), newAccount(t, s)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	portal := insertDelegated(t, s, acct.ID, now)
+	first, _ := insertDevice(t, s, acct.ID, now)
+	second, _ := insertDevice(t, s, acct.ID, now)
+	foreign, _ := insertDevice(t, s, other.ID, now)
+
+	at := now
+	dir := store.SessionDirectory{Store: s, Now: func() time.Time { return at }}
+	alive := func(id int64) bool {
+		t.Helper()
+		ok, err := dir.ActiveDevice(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	list := func() []int64 {
+		t.Helper()
+		infos, err := dir.DevicesOfAccount(ctx, acct.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := []int64{}
+		for _, i := range infos {
+			ids = append(ids, i.SessionID)
+		}
+		return ids
+	}
+	if !alive(first) || !alive(foreign) || alive(portal.ID) || alive(0) {
+		t.Error("only device sessions are devices")
+	}
+	infos, err := dir.DevicesOfAccount(ctx, acct.ID)
+	if err != nil || !slices.Equal(list(), []int64{first, second}) {
+		t.Fatalf("devices = %v, %v", list(), err)
+	}
+	i := infos[0]
+	if i.Kind != session.KindDevice || !strings.HasPrefix(string(i.ID), "dv_") || i.PrincipalAccountID != acct.ID ||
+		i.Host != "mail.example.test" || i.Platform != "ios" || !i.HasScope(session.ScopePush) || i.HasScope(session.ScopeDevices) {
+		t.Errorf("info = %+v", i)
+	}
+
+	// A week later the access token is long expired and the session is not.
+	at = now.Add(7 * 24 * time.Hour)
+	if !alive(first) {
+		t.Error("liveness follows the access token's expiry")
+	}
+	if _, err := s.Pool().Exec(ctx, `UPDATE sessions SET absolute_expires_at = $2 WHERE id = $1`, second, now.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if alive(second) || !slices.Equal(list(), []int64{first}) {
+		t.Error("a session past its ceiling is alive")
+	}
+	at = now.Add(91 * 24 * time.Hour)
+	if alive(first) || len(list()) != 0 {
+		t.Error("a session past its inactivity limit is alive")
+	}
+	at = now
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: first}, session.ReasonUserRevoked, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if alive(first) {
+		t.Error("a revoked session is alive")
+	}
+}

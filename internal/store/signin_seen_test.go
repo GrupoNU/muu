@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -119,7 +120,7 @@ func TestDelegatedSignInLive(t *testing.T) {
 	absolute := now.Add(24 * time.Hour)
 	var ids []int64
 	for _, expires := range []time.Duration{time.Minute, time.Hour} { // the renewed row, then its renewal
-		sess, err := s.CreateDelegatedSession(ctx, store.DelegatedSession{
+		sess, err := s.CreateDelegatedSession(ctx, store.Session{
 			TokenHash: hashOf(t), AccountID: acct.ID, Issuer: issuer, CreatedAt: now,
 			ExpiresAt: now.Add(expires), AbsoluteExpiresAt: absolute,
 		})
@@ -141,7 +142,7 @@ func TestDelegatedSignInLive(t *testing.T) {
 	if live(issuer, absolute, now.Add(2*time.Hour)) || live("https://other.example.test", absolute, now) || live(issuer, absolute.Add(time.Second), now) {
 		t.Error("a sign-in that expired, or is another one, reads as live")
 	}
-	if err := s.RevokeDelegatedSession(ctx, ids[1], now); err != nil {
+	if _, err := s.RevokeSessions(ctx, store.SessionFilter{ID: ids[1]}, session.ReasonUserSignedOut, false, now); err != nil {
 		t.Fatal(err)
 	}
 	if live(issuer, absolute, now.Add(30*time.Minute)) {

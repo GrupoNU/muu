@@ -73,7 +73,7 @@ type recordingRevoker struct {
 	ids []int64
 }
 
-func (r *recordingRevoker) RevokeAccount(_ context.Context, id int64) error {
+func (r *recordingRevoker) RevokeAccount(_ context.Context, id int64, _ string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ids = append(r.ids, id)

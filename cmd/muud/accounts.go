@@ -335,7 +335,7 @@ func newServerRevoker(auth *jmaphttp.Authenticator, st *store.Store) (accounts.S
 // until the cache TTL. The error is still returned, so the caller can log and
 // retry; and the per-request store check in jmaphttp refuses a suspended
 // account regardless, so a partial failure here is never a live session.
-func (r serverRevoker) RevokeAccount(ctx context.Context, accountID int64) error {
+func (r serverRevoker) RevokeAccount(ctx context.Context, accountID int64, reason string) error {
 	var errs []error
 	if r.server != nil {
 		if srv := r.server.Load(); srv != nil {
@@ -344,7 +344,7 @@ func (r serverRevoker) RevokeAccount(ctx context.Context, accountID int64) error
 			// sign-in is off — it then only does the token half — so the call
 			// is unconditional and suspend cannot silently leave a portal
 			// session alive on an installation that configured an issuer.
-			if err := srv.RevokeDelegatedSessions(ctx, accountID); err != nil {
+			if err := srv.RevokeDelegatedSessions(ctx, accountID, reason); err != nil {
 				errs = append(errs, fmt.Errorf("revoking delegated sessions: %w", err))
 			}
 		}

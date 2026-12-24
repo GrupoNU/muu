@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmaphttp"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -50,23 +51,20 @@ func (d oneAccountDirectory) GetAccount(_ context.Context, id int64) (store.Acco
 }
 
 // failingSessions is a delegated session store whose bulk revoke fails.
-type failingSessions struct{}
+type failingSessions struct{ reason string }
 
-func (*failingSessions) CreateDelegatedSession(context.Context, store.DelegatedSession) (store.DelegatedSession, error) {
-	return store.DelegatedSession{}, errors.New("unused")
+func (*failingSessions) CreateDelegatedSession(context.Context, store.Session) (store.Session, error) {
+	return store.Session{}, errors.New("unused")
 }
-func (*failingSessions) GetDelegatedSession(context.Context, []byte) (store.DelegatedSession, error) {
-	return store.DelegatedSession{}, store.ErrNotFound
+func (*failingSessions) GetDelegatedSession(context.Context, []byte) (store.Session, error) {
+	return store.Session{}, store.ErrNotFound
 }
-func (*failingSessions) TouchDelegatedSession(context.Context, int64, time.Time) error { return nil }
+func (*failingSessions) TouchSession(context.Context, int64, time.Time) error { return nil }
 func (*failingSessions) SetDelegatedSessionExpiry(context.Context, int64, time.Time) error {
 	return nil
 }
-func (*failingSessions) RevokeDelegatedSession(context.Context, int64, time.Time) error { return nil }
-func (*failingSessions) RevokeDelegatedSessionsByIssuer(context.Context, int64, string, time.Time) (int64, error) {
-	return 0, nil
-}
-func (*failingSessions) RevokeDelegatedSessionsForAccount(context.Context, int64, time.Time) (int64, error) {
+func (f *failingSessions) RevokeSessions(_ context.Context, _ store.SessionFilter, reason string, _ bool, _ time.Time) (int64, error) {
+	f.reason = reason
 	return 0, errors.New("pg: connection reset")
 }
 func (*failingSessions) DelegatedSignInLive(context.Context, int64, string, time.Time, time.Time) (bool, error) {
@@ -85,12 +83,13 @@ func TestSuspendEvictsBasicCredentialsEvenWhenDelegatedRevokeFails(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sessions := &failingSessions{}
 	srv, err := jmaphttp.New(jmaphttp.Config{Delegated: &jmaphttp.DelegatedConfig{
 		Issuers: []jmaphttp.DelegatedIssuer{{
 			Host: "mail.example.test", Issuer: "https://id.example.test",
 			JWKSURL: "https://id.example.test/jwks", Domains: []string{"example.com"},
 		}},
-		Sessions: &failingSessions{},
+		Sessions: sessions,
 	}}, auth)
 	if err != nil {
 		t.Fatal(err)
@@ -113,8 +112,11 @@ func TestSuspendEvictsBasicCredentialsEvenWhenDelegatedRevokeFails(t *testing.T)
 	p := &atomic.Pointer[jmaphttp.Server]{}
 	p.Store(srv)
 	r := serverRevoker{server: p, auth: auth, store: dir}
-	if err := r.RevokeAccount(context.Background(), acct.ID); err == nil {
+	if err := r.RevokeAccount(context.Background(), acct.ID, session.ReasonAccountSuspended); err == nil {
 		t.Fatal("the delegated revoke failure was swallowed; the caller must see it to log and retry")
+	}
+	if sessions.reason != session.ReasonAccountSuspended {
+		t.Errorf("the sessions were ended because of %q, not of what the caller said", sessions.reason)
 	}
 
 	// The credential cache was evicted regardless: the next login has to go
@@ -166,7 +168,7 @@ func TestRevokeAccountEndsOpenEventStreams(t *testing.T) {
 	}()
 	p := &atomic.Pointer[jmaphttp.Server]{}
 	p.Store(srv)
-	if err := (serverRevoker{server: p, auth: auth, store: dir}).RevokeAccount(context.Background(), acct.ID); err != nil {
+	if err := (serverRevoker{server: p, auth: auth, store: dir}).RevokeAccount(context.Background(), acct.ID, session.ReasonAccountSuspended); err != nil {
 		t.Fatal(err)
 	}
 	select {

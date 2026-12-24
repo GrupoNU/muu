@@ -7,6 +7,7 @@ import (
 
 	"github.com/GrupoNU/muu/internal/mailcow"
 	"github.com/GrupoNU/muu/internal/provision"
+	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -373,7 +374,7 @@ func (s *Service) Suspend(ctx context.Context, c Call, address string) (acct Acc
 	}
 	// Then the live sessions: the browser's next request fails (§2.4, gate
 	// criterion "well under 60 s" - this is immediate).
-	if err := s.revoker.RevokeAccount(ctx, a.ID); err != nil {
+	if err := s.revoker.RevokeAccount(ctx, a.ID, session.ReasonAccountSuspended); err != nil {
 		// The mailbox is already inactive in Mailcow, so the account cannot
 		// reach Dovecot whatever a cached credential says. Report it, do not
 		// fail the transition.
@@ -451,7 +452,7 @@ func (s *Service) ReadOnly(ctx context.Context, c Call, address string) (acct Ac
 	// The cached credential in the authenticator is the OLD app password,
 	// which no longer exists: without this the account would fail to
 	// authenticate until the cache expired rather than continue reading.
-	if err := s.revoker.RevokeAccount(ctx, a.ID); err != nil {
+	if err := s.revoker.RevokeAccount(ctx, a.ID, session.ReasonAdminRevoked); err != nil {
 		s.log.Error("accounts: revoking cached credentials after the read-only lock failed",
 			"address", address, "request_id", c.RequestID, "error", err)
 	}
@@ -520,7 +521,7 @@ func (s *Service) Delete(ctx context.Context, c Call, address string) (acct Acco
 
 	// Sessions first: a delete that fails half-way must not leave a live
 	// session on a mailbox the caller has asked to destroy.
-	if err := s.revoker.RevokeAccount(ctx, a.ID); err != nil {
+	if err := s.revoker.RevokeAccount(ctx, a.ID, session.ReasonAccountDeleted); err != nil {
 		s.log.Error("accounts: revoking sessions before a deletion failed",
 			"address", address, "request_id", c.RequestID, "error", err)
 	}
@@ -540,7 +541,7 @@ func (s *Service) Delete(ctx context.Context, c Call, address string) (acct Acco
 	// Again, now that the row says so. Between the first revocation and this
 	// line the mailbox still existed, so a browser that reconnected on its own
 	// got back in; what it opened would outlive the account it names.
-	if err := s.revoker.RevokeAccount(ctx, a.ID); err != nil {
+	if err := s.revoker.RevokeAccount(ctx, a.ID, session.ReasonAccountDeleted); err != nil {
 		s.log.Error("accounts: revoking sessions after a deletion failed",
 			"address", address, "request_id", c.RequestID, "error", err)
 	}

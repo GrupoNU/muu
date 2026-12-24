@@ -77,7 +77,8 @@ type SessionRevoker interface {
 	// RevokeAccount invalidates every credential, token and session of the
 	// account. It is called on suspend and on delete, and must be idempotent:
 	// revoking an account with no live session is a no-op, not an error.
-	RevokeAccount(ctx context.Context, accountID int64) error
+	// reason is a session.Reason code; the ended sessions keep it.
+	RevokeAccount(ctx context.Context, accountID int64, reason string) error
 }
 
 // SyncNudger asks the sync engine to look for new accounts now.
