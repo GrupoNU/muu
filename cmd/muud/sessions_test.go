@@ -135,16 +135,22 @@ func TestSweepSoon(t *testing.T) {
 	st := &lockedSweepStore{}
 	s := newSessionSweeper(st, hook, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.soon = make(sweepSignal, 1)
-	go s.run(t.Context())
+	told := func(when string) {
+		t.Helper()
+		select {
+		case <-hook:
+		case <-time.After(5 * time.Second):
+			t.Fatal(when)
+		}
+	}
 	st.add(session.DeviceRevoked{SessionID: 1, Kind: session.KindDevice})
+	go s.run(t.Context())
+	told("the sweep at the start did not come") // and has read all there was
+	st.add(session.DeviceRevoked{SessionID: 2, Kind: session.KindDevice})
 	for range 3 {
 		s.soon.now() // never blocks
 	}
-	select {
-	case <-hook:
-	case <-time.After(5 * time.Second):
-		t.Fatal("it waits for the next sweep")
-	}
+	told("a session ended by this process waits for the next sweep")
 }
 
 type chanHook chan session.DeviceRevoked
