@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/imap"
+	"github.com/GrupoNU/muu/internal/oauth"
 )
 
 // tries sends one attempt each way in, from one address, and says how it was
@@ -289,6 +290,13 @@ func TestWaitingRoomIsBounded(t *testing.T) {
 	if fx.dovecot.logins() != 0 {
 		t.Error("a LOGIN was made")
 	}
+	// Our clients wait by themselves for up to ten seconds, and past that show an
+	// error (packages/core/src/api/patience.ts).
+	r := httptest.NewRequest(http.MethodGet, PathWellKnown, nil)
+	r.SetBasicAuth(oaAna, oaRight)
+	if w := fx.do(r); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "5" {
+		t.Errorf("%d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+	}
 }
 
 // Whatever breaks, the places and the tokens come back.
@@ -304,6 +312,118 @@ func TestAPanicSettlesTheAttempt(t *testing.T) {
 		}
 		if got := way.send(t, fx, oaAna, oaRight); got != "ok" {
 			t.Errorf("%s: afterwards %s", way.name, got)
+		}
+	}
+}
+
+// Over IPv6 a client has as many addresses as it wants, all in one /64. Every
+// limit per address counts them as one.
+func TestIPv6CountsByItsNetwork(t *testing.T) {
+	t.Parallel()
+	inside := func(i int) string { return fmt.Sprintf("2001:db8:7:7::%x", i+1) }
+	const neighbor = "2001:db8:7:8::1"
+	basic := func(fx *oauthFixture, address, password, ip string) int {
+		r := httptest.NewRequest(http.MethodGet, PathWellKnown, nil)
+		r.Host = oaHost
+		r.SetBasicAuth(address, password)
+		return fx.do(fromIP(r, ip)).Code
+	}
+
+	// The share of the failures.
+	fx := newOAuthFixture(t, nil)
+	for i := range DefaultPerIPFailureBudget {
+		if code := basic(fx, fmt.Sprintf("g%d@example.test", i), "x", inside(i)); code != http.StatusUnauthorized {
+			t.Fatalf("guess %d: %d", i, code)
+		}
+	}
+	if code := basic(fx, "more@example.test", "x", inside(99)); code != http.StatusTooManyRequests {
+		t.Errorf("the share: a new address of the same network gets %d", code)
+	}
+	if code := basic(fx, "more@example.test", "x", neighbor); code != http.StatusUnauthorized {
+		t.Errorf("the share: another network gets %d", code)
+	}
+
+	// The lockout.
+	fx = newOAuthFixture(t, func(_ *Config, a *AuthConfig) { a.LockoutBase = time.Hour })
+	basic(fx, oaAna, "x", inside(0))
+	if code := basic(fx, oaAna, oaRight, inside(1)); code != http.StatusTooManyRequests {
+		t.Errorf("the lockout: a new address of the same network gets %d", code)
+	}
+	if code := basic(fx, oaAna, oaRight, neighbor); code != http.StatusOK {
+		t.Errorf("the lockout: another network gets %d", code)
+	}
+
+	// The room.
+	fx = newOAuthFixture(t, nil)
+	for i := range maxAttemptsPerIP {
+		if _, ok := fx.srv.auth.room.enter(networkOf(inside(i)), maxAttemptsPerIP); !ok {
+			t.Fatal("full too soon")
+		}
+	}
+	if code := basic(fx, oaAna, oaRight, inside(200)); code != http.StatusTooManyRequests {
+		t.Errorf("the room: a new address of the same network gets %d", code)
+	}
+	if code := basic(fx, oaAna, oaRight, neighbor); code != http.StatusOK {
+		t.Errorf("the room: another network gets %d", code)
+	}
+	// The page counts in the same room.
+	for ip, want := range map[string]int{inside(200): http.StatusTooManyRequests, neighbor: http.StatusSeeOther} {
+		if w := fx.do(fromIP(submission(fx.open(t), oaAna, oaRight), ip)); w.Code != want {
+			t.Errorf("the room, from the page at %s: %d", ip, w.Code)
+		}
+	}
+
+	// A portal's exchange, and its sessions that are refused.
+	dx := newDelegatedFixture(t, nil)
+	from := func(ip string) { dx.ip = "[" + ip + "]:5555" }
+	exchange := func() int { return dx.exchange("garbage").Code }
+	session := func() int {
+		return dx.do(http.MethodGet, PathWellKnown, "", bearer("mds1_"+strings.Repeat("B", 43))).Code
+	}
+	for name, tc := range map[string]struct {
+		ask   func() int
+		limit int
+	}{"the exchange": {exchange, delegatedExchangeRate}, "a refused session": {session, delegatedBearerFailureRate}} {
+		for i := range tc.limit {
+			from(inside(i))
+			if code := tc.ask(); code != http.StatusUnauthorized {
+				t.Fatalf("%s %d: %d", name, i, code)
+			}
+		}
+		from(inside(200))
+		if code := tc.ask(); code != http.StatusTooManyRequests {
+			t.Errorf("%s: a new address of the same network gets %d", name, code)
+		}
+		from(neighbor)
+		if code := tc.ask(); code != http.StatusUnauthorized {
+			t.Errorf("%s: another network gets %d", name, code)
+		}
+	}
+
+	// Registering an app, and opening the page.
+	fx = newOAuthFixture(t, nil)
+	register := func(ip string) int {
+		r := httptest.NewRequest(http.MethodPost, oauth.PathRegister, strings.NewReader("{}"))
+		r.Host = oaHost
+		r.Header.Set("Content-Type", "application/json")
+		return fx.do(fromIP(r, ip)).Code
+	}
+	page := func(ip string) int {
+		r := httptest.NewRequest(http.MethodGet, oauth.PathAuthorize, nil)
+		r.Host = oaHost
+		return fx.do(fromIP(r, ip)).Code
+	}
+	for name, ask := range map[string]func(string) int{"registration": register, "the page": page} {
+		for i := range registrationsPerMinute {
+			if code := ask(inside(i)); code != http.StatusBadRequest {
+				t.Fatalf("%s %d: %d", name, i, code)
+			}
+		}
+		if code := ask(inside(200)); code != http.StatusTooManyRequests {
+			t.Errorf("%s: a new address of the same network gets %d", name, code)
+		}
+		if code := ask(neighbor); code != http.StatusBadRequest {
+			t.Errorf("%s: another network gets %d", name, code)
 		}
 	}
 }

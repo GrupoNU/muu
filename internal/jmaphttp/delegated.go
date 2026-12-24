@@ -532,7 +532,7 @@ func (s *Server) authenticateBearer(w http.ResponseWriter, r *http.Request) (*Id
 			writeGenericProblem(w, http.StatusServiceUnavailable, "session lookup failed")
 			return nil, false
 		}
-		if ok, wait := d.bearerLimiter.take(ip); !ok {
+		if ok, wait := d.bearerLimiter.take(networkOf(ip)); !ok {
 			writeTooMany(w, wait, "too many failed authentication attempts; retry later")
 			return nil, false
 		}
@@ -706,7 +706,7 @@ func (s *Server) verifyPresented(w http.ResponseWriter, r *http.Request, purpose
 		return nil, delegatedClaims{}, false
 	}
 	ip := clientIP(r)
-	if ok, wait := d.exchangeLimiter.take(ip); !ok {
+	if ok, wait := d.exchangeLimiter.take(networkOf(ip)); !ok {
 		writeTooMany(w, wait, "too many requests")
 		return nil, delegatedClaims{}, false
 	}

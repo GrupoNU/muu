@@ -1745,7 +1745,11 @@ matters:
   clear), which are held only by the two limits per address.
 - **All of these are taken before an attempt is made**, and given back if it was
   not a failure. No more than 32 attempts from one address, and 256 in all, are
-  under way at a time; one more gets `429` at once.
+  under way at a time; one more gets `429` at once. A large office behind one
+  address meets this after muud restarts: the webmail waits and tries again by
+  itself, without asking for the password.
+- **An IPv6 address counts by its /64** in every limit per address: one line
+  holds that many addresses. Logs keep the whole address.
 - **Every refused password takes at least 4 seconds**, whether or not the mailbox
   exists (`MUU_SIGNIN_FAILURE_FLOOR`). It has to be more than Dovecot takes, which
   `muu_signin_refusal_seconds` measures: after a few weeks, set it above the 99th

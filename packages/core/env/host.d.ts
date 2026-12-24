@@ -35,9 +35,11 @@ interface URL {
 }
 declare const URL: new (url: string, base?: string) => URL;
 
-/** Opaque: the package passes signals along and never reads one. */
+/** Passed along, and listened to only while waiting (src/api/patience.ts). */
 interface AbortSignal {
   readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void): void;
+  removeEventListener(type: "abort", listener: () => void): void;
 }
 
 /** Opaque: the package hands a downloaded blob to its caller untouched. */
