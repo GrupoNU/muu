@@ -28,7 +28,7 @@ beforeEach(() => {
   jest.replaceProperty(Platform, "OS", "android");
   jest
     .spyOn(AppState, "addEventListener")
-    .mockImplementation((_type, listener) => mockListen(mockStates, listener as (state: AppStateStatus) => void) as never);
+    .mockImplementation((_type, listener) => mockListen(mockStates, listener as (state: AppStateStatus) => void));
   AppState.currentState = "active";
   mockOpen.mockReset().mockResolvedValue({ type: "opened" });
 });
