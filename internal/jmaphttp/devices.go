@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"time"
@@ -111,7 +112,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDeviceRevoke serves POST /oauth/sessions/{id}/revoke. Closing one that is
-// closed already is a success. One of another mailbox is the same 404 as one that
+// closed already is a success, and the order to erase reaches it all the same: who
+// was robbed changes the password first, and that closed it. One of another mailbox is the same 404 as one that
 // never was.
 //
 // The answer has a body only when it is less than what was asked for.
@@ -147,9 +149,11 @@ func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 		s.devicesFailed(w, id, err)
 		return
 	}
-	if len(ended) == 0 {
-		// It was over already, with the order it ended with.
-		granted = lines[i].Wipe
+	if len(ended) == 0 && granted {
+		if granted, err = s.oauth.store.OrderWipe(r.Context(), id.Account.ID, session.DeviceID(target), id.actor(), now); err != nil {
+			s.devicesFailed(w, id, err)
+			return
+		}
 	}
 	if wipe && !granted {
 		writeJSON(w, http.StatusOK, map[string]bool{"wipe": false})
@@ -195,8 +199,13 @@ func (s *Server) devicesFailed(w http.ResponseWriter, id *Identity, err error) {
 	writeGenericProblem(w, http.StatusServiceUnavailable, "the devices could not be read or closed; retry later")
 }
 
-// readWipe reads {"wipe": bool}. No body is no.
+// readWipe reads {"wipe": bool}. No body is no. The type is required even so: a form
+// of another site cannot send it.
 func readWipe(w http.ResponseWriter, r *http.Request) (wipe, ok bool) {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		writeGenericProblem(w, http.StatusUnsupportedMediaType, "the Content-Type must be application/json")
+		return false, false
+	}
 	var body struct {
 		Wipe bool `json:"wipe"`
 	}
@@ -253,8 +262,19 @@ const (
 
 // deviceRoute puts a route of the devices behind the mailbox authenticator, on the
 // hosts that are issuers. Anywhere else it does not exist, for anybody.
+//
+// It refuses what another site has a browser send. The webmail sets its credential
+// itself, but a browser where somebody once typed the password in its own dialog
+// adds it to any request, whoever wrote it.
 func (s *Server) deviceRoute(h http.HandlerFunc) http.HandlerFunc {
-	return s.oauthRoute(func(w http.ResponseWriter, r *http.Request, _ string) { h(w, r) })
+	return s.oauthRoute(func(w http.ResponseWriter, r *http.Request, issuer string) {
+		origin, site := r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site")
+		if (origin != "" && origin != issuer) || (site != "" && site != "same-origin" && site != "none") {
+			writeGenericProblem(w, http.StatusForbidden, "this request comes from another site")
+			return
+		}
+		h(w, r)
+	})
 }
 
 // The routes. They are not in the metadata: no standard has a name for them.

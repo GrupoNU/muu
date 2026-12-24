@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/store"
@@ -20,6 +22,13 @@ const (
 	keepTrying = 3 * 24 * time.Hour
 	// attemptTimeout bounds one message.
 	attemptTimeout = time.Minute
+
+	// atOnce is how many messages a mailbox gets in groupFor. What comes after that
+	// waits for the hour to pass and goes in one: whoever has the password can sign
+	// in again and again, and must not be able to fill the mailbox, or bury the
+	// first message.
+	atOnce   = 3
+	groupFor = time.Hour
 
 	firstRetry = time.Minute
 	lastRetry  = time.Hour
@@ -60,9 +69,8 @@ type Config struct {
 	// (MUU_NEW_DEVICE_NOTICE=0), so that turning it on again does not tell of
 	// what is long past.
 	Off bool
-	// Brand is the name a host goes by, and ListURL where its "Your devices" is.
-	Brand   func(host string) string
-	ListURL func(host string) string
+	// Brand is the name a host goes by.
+	Brand func(host string) string
 	// Count is told each result. Optional.
 	Count func(result string)
 	Log   *slog.Logger
@@ -73,9 +81,11 @@ type Worker struct {
 	cfg  Config
 	wake chan struct{}
 	now  func() time.Time
-	// retries is when each that failed is tried again. In memory: after a restart
-	// all are tried at once, and one that did arrive is recognized.
+	// retries is when each mailbox that failed is tried again, and written when the
+	// latest messages to each were. In memory: after a restart all are tried at
+	// once, and one that did arrive is recognized.
 	retries map[int64]retry
+	written map[int64][]time.Time
 }
 
 type retry struct {
@@ -85,7 +95,7 @@ type retry struct {
 
 // New makes a Worker.
 func New(cfg Config) *Worker {
-	return &Worker{cfg: cfg, wake: make(chan struct{}, 1), now: time.Now, retries: map[int64]retry{}}
+	return &Worker{cfg: cfg, wake: make(chan struct{}, 1), now: time.Now, retries: map[int64]retry{}, written: map[int64][]time.Time{}}
 }
 
 // Wake has it look now. It never blocks.
@@ -111,10 +121,19 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 }
 
-// pass goes once over everything that is owed. One that fails does not hold up the
-// others.
+// pass goes once over everything that is owed. A mailbox that fails does not hold up
+// the others.
 func (w *Worker) pass(ctx context.Context) {
+	w.forget()
 	var after int64
+	owedTo := map[int64][]store.DeviceNotice{}
+	defer func() {
+		for _, accountID := range slices.Sorted(maps.Keys(owedTo)) {
+			if ctx.Err() == nil {
+				w.write(ctx, accountID, owedTo[accountID])
+			}
+		}
+	}()
 	for ctx.Err() == nil {
 		owed, err := w.cfg.Store.PendingDeviceNotices(ctx, after, page)
 		if err != nil {
@@ -123,7 +142,9 @@ func (w *Worker) pass(ctx context.Context) {
 		}
 		for _, n := range owed {
 			after = n.SessionID
-			w.one(ctx, n)
+			if w.stillOwed(ctx, n) {
+				owedTo[n.AccountID] = append(owedTo[n.AccountID], n)
+			}
 		}
 		if len(owed) < page {
 			return
@@ -131,56 +152,84 @@ func (w *Worker) pass(ctx context.Context) {
 	}
 }
 
-func (w *Worker) one(ctx context.Context, n store.DeviceNotice) {
-	now := w.now()
+// stillOwed settles what is not to be written, and reports the rest.
+//
+// It is also about a session that is over by now: whoever took everything and left
+// is who this is for.
+func (w *Worker) stillOwed(ctx context.Context, n store.DeviceNotice) bool {
 	if w.cfg.Off || n.AccountID == 0 {
 		w.settle(ctx, n, Skipped)
-		return
+		return false
 	}
-	if r, ok := w.retries[n.SessionID]; ok && now.Before(r.at) {
-		return
-	}
-	// Also about a session that is over by now: whoever took everything and left
-	// is who this is for.
-	if now.Sub(n.CreatedAt) > keepTrying {
-		w.cfg.Log.Error("notice: a mailbox could not be told of a new device, and will not be", "account_id", n.AccountID, "device", n.PublicID)
+	if w.now().Sub(n.CreatedAt) > keepTrying {
+		w.cfg.Log.Error("notice: a mailbox could not be told of a new device, and will not be. Is it full?",
+			"account_id", n.AccountID, "device", n.PublicID)
 		w.settle(ctx, n, Failed)
+		return false
+	}
+	return true
+}
+
+// write puts one message about everything a mailbox is owed, if it is time.
+func (w *Worker) write(ctx context.Context, accountID int64, owed []store.DeviceNotice) {
+	now := w.now()
+	if r, ok := w.retries[accountID]; ok && now.Before(r.at) {
+		return
+	}
+	if len(w.written[accountID]) >= atOnce {
 		return
 	}
 	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	if err := w.write(attempt, n, now); err != nil {
-		r := w.retries[n.SessionID]
+	if err := w.put(attempt, accountID, owed, now); err != nil {
+		r := w.retries[accountID]
 		r.wait = min(max(2*r.wait, firstRetry), lastRetry)
 		r.at = now.Add(r.wait)
-		w.retries[n.SessionID] = r
-		w.warn(ctx, "a mailbox could not be told of a new device; it will be tried again", err, "account_id", n.AccountID, "device", n.PublicID)
+		w.retries[accountID] = r
+		w.warn(ctx, "a mailbox could not be told of a new device; it will be tried again", err, "account_id", accountID)
 		return
 	}
-	w.settle(ctx, n, Sent)
+	delete(w.retries, accountID)
+	w.written[accountID] = append(w.written[accountID], now)
+	for _, n := range owed {
+		w.settle(ctx, n, Sent)
+	}
 }
 
-func (w *Worker) write(ctx context.Context, n store.DeviceNotice, now time.Time) error {
-	inbox, err := w.cfg.Store.GetMailboxByRole(ctx, n.AccountID, store.RoleInbox)
+// forget drops what was written longer than groupFor ago, and the retries long due:
+// those of a mailbox that is owed nothing any more.
+func (w *Worker) forget() {
+	now := w.now()
+	for accountID, at := range w.written {
+		if at = slices.DeleteFunc(at, func(t time.Time) bool { return now.Sub(t) >= groupFor }); len(at) == 0 {
+			delete(w.written, accountID)
+		} else {
+			w.written[accountID] = at
+		}
+	}
+	maps.DeleteFunc(w.retries, func(_ int64, r retry) bool { return now.Sub(r.at) > keepTrying })
+}
+
+func (w *Worker) put(ctx context.Context, accountID int64, owed []store.DeviceNotice, now time.Time) error {
+	inbox, err := w.cfg.Store.GetMailboxByRole(ctx, accountID, store.RoleInbox)
 	if err != nil {
 		return fmt.Errorf("finding the inbox: %w", err)
 	}
-	if there, err := w.cfg.Store.MailboxContainsMessageID(ctx, inbox.ID, messageID(n)); err != nil || there {
+	if there, err := w.cfg.Store.MailboxContainsMessageID(ctx, inbox.ID, messageID(owed)); err != nil || there {
 		return err
 	}
 	lang := ""
-	switch p, err := w.cfg.Store.GetPrefs(ctx, n.AccountID); {
+	switch p, err := w.cfg.Store.GetPrefs(ctx, accountID); {
 	case err == nil:
 		lang = p.Prefs.Language
 	case !errors.Is(err, store.ErrPrefsUnknownVersion):
 		return err
 	}
-	_, err = w.cfg.Appender.ApplyAppend(ctx, n.AccountID, inbox.ID, message(n, lang, w.cfg.Brand(n.Host), w.cfg.ListURL(n.Host), now), nil)
+	_, err = w.cfg.Appender.ApplyAppend(ctx, accountID, inbox.ID, message(owed, lang, w.cfg.Brand(owed[len(owed)-1].Host), now), nil)
 	return err
 }
 
 func (w *Worker) settle(ctx context.Context, n store.DeviceNotice, state string) {
-	delete(w.retries, n.SessionID)
 	if err := w.cfg.Store.SettleDeviceNotice(ctx, n.SessionID, state); err != nil {
 		w.warn(ctx, "recording a notice failed", err, "device", n.PublicID)
 		return

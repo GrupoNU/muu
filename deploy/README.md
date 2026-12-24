@@ -1357,6 +1357,7 @@ validated with `promtool check rules`. Adjust thresholds to your installation.
 | `MuuCredentialNeedsAction` | `sum by (state) (muu_account_credential_state{state=~"revoked\|needs-scope\|mailbox-inactive"}) > 0` | An account whose credential Mailcow refuses; the log names the account and the command (needs the write key) |
 | `MuuExportQueueStuck` | `muu_pending_exports > 0` for 1 h | The export runner is not draining (accounts API) |
 | `MuuMailcowSilentForPhones` | `muu_session_credential_check_total` counts `unknown` and nothing else for 2 h | Mailcow's API does not answer muud. After a day of it phones stop (section 4.8) |
+| `MuuNewDeviceNoticeFailed` | `increase(muu_new_device_notice_total{result="failed"}[1h]) > 0` | A mailbox was not told of a new device, for three days. It may be full; the log has the account |
 | `MuuPushRefused`, `MuuPushServiceDown`, `MuuPushStuck`, `MuuPushNotRecorded`, `MuuPushServiceRetiring` | see the file | Phone notifications (section 4.9). Silent while they are off |
 
 #### The catalogue
@@ -1421,9 +1422,22 @@ That takes the mailbox password: signed in with an app password they see no list
 and without the Mailcow key (section 4.3) nobody can have another phone erased. When
 a new phone signs in, Muu puts a message in the Inbox about it
 (`MUU_NEW_DEVICE_NOTICE=0` turns that off). It is not sent, so it says nothing to a
-spam filter and works in a read-only mailbox; one that cannot be written is tried
-again for three days, and then the log says so
-(`muu_new_device_notice_total{result="failed"}`).
+spam filter and works in a read-only mailbox. After three in an hour, the rest of
+that hour's go in one. A message that cannot be written, **as in a full mailbox**, is
+tried again for three days and then given up, with an error in the log and the alert
+`MuuNewDeviceNoticeFailed`: tell the person yourself.
+
+**Publish SPF and DMARC for the webmail's own name.** The message comes from
+`no-reply@` that name, which never sends mail. Without these records anybody can send
+people one that looks the same, with a link of their own:
+
+```
+webmail.example.com.         TXT  "v=spf1 -all"
+_dmarc.webmail.example.com.  TXT  "v=DMARC1; p=reject"
+```
+
+The real one has no links, and says so. Its `X-Muu-Notice` header is for the person's
+filters: a message from outside can carry it too, so it proves nothing.
 
 #### The first time for real
 
@@ -1457,6 +1471,9 @@ Before a person's own mailbox goes through it:
    `muu_oauth_refresh_reuse_total`. The last one above zero with a phone nobody
    touched is a very bad network or a defect of the app, and signs that phone out:
    please report it.
+9. **Tell people what to do if they lose a phone**: sign it out from *Your devices*,
+   with the box ticked, and then change the password. If they changed it first, the
+   phone is under *Closed* there, and can still be told to erase its mail.
 
 #### Who is signed in, and ending it
 
@@ -1466,6 +1483,9 @@ docker compose exec muud muuctl session revoke -id dv_...            # one phone
 docker compose exec muud muuctl session revoke -account user@example.com  # all of them
 docker compose exec muud muuctl session revoke -id dv_... -wipe      # and erase its mail
 ```
+
+The last one also works on a session that is over, which is what a changed password
+leaves behind: `session list -all` shows its id.
 
 `-wipe` asks before doing it; in a script, add `-yes` and take `-T` for `exec`.
 

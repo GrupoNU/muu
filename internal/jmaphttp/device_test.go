@@ -1155,6 +1155,18 @@ func (f *fakeOAuthStore) ListDevices(_ context.Context, accountID int64, now tim
 	return out, f.err
 }
 
+func (f *fakeOAuthStore) OrderWipe(_ context.Context, accountID int64, id session.DeviceID, _ string, _ time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.sessions {
+		if s := &f.sessions[i]; s.AccountID == accountID && s.PublicID == string(id) && s.RevokedAt != nil {
+			s.Wipe = true
+			return true, f.err
+		}
+	}
+	return false, f.err
+}
+
 func (f *fakeOAuthStore) DevicePasswordMarkers(_ context.Context, accountID int64) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

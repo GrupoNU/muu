@@ -86,6 +86,9 @@ type OAuthStore interface {
 	ListDevices(ctx context.Context, accountID int64, now time.Time) ([]store.SessionLine, error)
 	// DevicePasswordMarkers lists the markers its live sessions were born under.
 	DevicePasswordMarkers(ctx context.Context, accountID int64) ([]string, error)
+	// OrderWipe has a device whose session is over erase its mail, and reports
+	// whether it is there and has the order.
+	OrderWipe(ctx context.Context, accountID int64, id session.DeviceID, actor string, now time.Time) (bool, error)
 	// MarkWipeSignaled records the first time a device was told to erase.
 	MarkWipeSignaled(ctx context.Context, sessionID int64, now time.Time) error
 	RevokeSessions(ctx context.Context, f store.SessionFilter, reason string, wipe bool, now time.Time) (int64, error)

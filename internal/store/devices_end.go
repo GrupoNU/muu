@@ -100,6 +100,34 @@ const auditEnded = `
 			       concat('device ', e.public_id, CASE WHEN $9::boolean THEN ', told to erase its mail' END)
 			  FROM ended e JOIN accounts a ON a.id = e.account_id)`
 
+// OrderWipe has a device whose session is over erase its mail, if it was not told
+// to already, and reports whether there is such a session and it has the order.
+// accountID 0 is any mailbox's.
+//
+// It matters after a theft: whoever loses a phone changes the password first, which
+// ends every session and orders nothing. Why and when the session ended stay as
+// they were. The row is kept for the device to come and ask, as long as for any
+// other order (PurgeSessions).
+func (s *Store) OrderWipe(ctx context.Context, accountID int64, id session.DeviceID, actor string, now time.Time) (bool, error) {
+	var there bool
+	err := s.pool.QueryRow(ctx, `
+		WITH ordered AS (
+			UPDATE sessions SET wipe = true
+			 WHERE public_id = $1 AND kind = 'device' AND ($2::bigint = 0 OR account_id = $2) AND revoked_at IS NOT NULL AND NOT wipe
+			RETURNING public_id, account_id),
+		audited AS (
+			INSERT INTO account_audit (at, actor_id, action, address, result, note)
+			SELECT $4, $3, 'session.wipe', a.email, 'ok', concat('device ', o.public_id, ', told to erase its mail after its session ended')
+			  FROM ordered o JOIN accounts a ON a.id = o.account_id)
+		SELECT EXISTS (SELECT 1 FROM ordered) OR EXISTS (
+			SELECT 1 FROM sessions WHERE public_id = $1 AND kind = 'device' AND ($2::bigint = 0 OR account_id = $2) AND revoked_at IS NOT NULL AND wipe)`,
+		string(id), accountID, actor, now).Scan(&there)
+	if err != nil {
+		return false, fmt.Errorf("ordering a device to erase its mail: %w", err)
+	}
+	return there, nil
+}
+
 // MarkWipeSignaled records that a device was told to erase its mail, the first
 // time it was.
 func (s *Store) MarkWipeSignaled(ctx context.Context, sessionID int64, now time.Time) error {

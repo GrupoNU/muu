@@ -50,8 +50,9 @@ What a device and an app are called is what they said, and nobody checked it.
 revoke ends one phone, or every phone of a mailbox. The person can sign in again
 with their password: if somebody else has it, change it first. -wipe also asks
 the phone to erase the mail it keeps, which it does the next time it connects;
-messages it had not sent yet are lost. It asks first; -yes is for scripts. The
-webmail and portals are not touched.
+messages it had not sent yet are lost. It asks first; -yes is for scripts. With
+-id it also works on a session that is over, as one is after the password changed.
+The webmail and portals are not touched.
 `
 
 // sessionStore is what the commands need of the store.
@@ -59,6 +60,7 @@ type sessionStore interface {
 	GetAccountByEmailFold(ctx context.Context, email string) (store.Account, error)
 	ListSessions(ctx context.Context, accountID int64, now time.Time) ([]store.SessionLine, error)
 	EndDevices(ctx context.Context, f store.DeviceFilter, reason string, wipe bool, actor string, now time.Time) ([]int64, error)
+	OrderWipe(ctx context.Context, accountID int64, id session.DeviceID, actor string, now time.Time) (bool, error)
 }
 
 func sessionList(ctx context.Context, e *env, args []string) error {
@@ -199,6 +201,19 @@ func runSessionRevoke(ctx context.Context, e *env, st sessionStore, id, account 
 		return err
 	}
 	if len(ended) == 0 {
+		if id != "" && wipe {
+			// Also one that is over: a phone is often reported after the password
+			// was changed, which closed it.
+			there, err := st.OrderWipe(ctx, 0, session.DeviceID(id), "muuctl", now)
+			if err != nil {
+				return err
+			}
+			if there {
+				outln(e.stdout, "That session was over already. The phone is told to erase its mail the next time it asks.")
+				return nil
+			}
+			return fmt.Errorf("there is no session %s", id)
+		}
 		if id != "" {
 			return fmt.Errorf("no session %s is alive", id)
 		}

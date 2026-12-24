@@ -10,6 +10,7 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func aNotice() store.DeviceNotice {
 		DeviceName: "Pixel de Ana", ClientName: "Muu", CreatedAt: birth}
 }
 
-const list = "https://mail.example.test/settings/account"
+func one(n store.DeviceNotice) []store.DeviceNotice { return []store.DeviceNotice{n} }
 
 func read(t *testing.T, raw []byte) (*mail.Message, string) {
 	t.Helper()
@@ -42,9 +43,9 @@ func read(t *testing.T, raw []byte) (*mail.Message, string) {
 
 func TestMessage(t *testing.T) {
 	t.Parallel()
-	m, body := read(t, message(aNotice(), "es-AR", "Aurora Arquitectura, S.A.", list, birth))
+	m, body := read(t, message(one(aNotice()), "es-AR", "Aurora Arquitectura, S.A.", birth))
 	for name, want := range map[string]string{
-		"Auto-Submitted": "auto-generated", "X-Muu-Notice": "new-device", "Message-Id": "<new-device.dv_one@mail.example.test>",
+		"Auto-Submitted": "auto-generated", "X-Muu-Notice": "new-device", "Message-Id": "<" + messageID(one(aNotice())) + ">",
 		"Date": "Thu, 24 Dec 2026 14:02:00 +0000", "To": "<ana@example.test>",
 	} {
 		if got := m.Header.Get(name); got != want {
@@ -58,25 +59,28 @@ func TestMessage(t *testing.T) {
 	if subject, err := new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject")); err != nil || subject != "Nuevo dispositivo con acceso a tu correo" {
 		t.Errorf("%q %v", subject, err)
 	}
-	for _, want := range []string{"Dispositivo: Pixel de Ana\n", "App: Muu\n", "Fecha: 24 de diciembre de 2026, 14:02 UTC\n", list + "\n",
-		"cerrá esa sesión y cambiá tu contraseña", "no te pide ninguna contraseña"} {
+	for _, want := range []string{"Dispositivo: Pixel de Ana\n", "App: Muu\n", "Fecha: 24 de diciembre de 2026, 14:02 UTC\n",
+		"abrí Configuración, Cuenta, Tus dispositivos: cerrá esa sesión, y después cambiá tu contraseña", "no lleva enlaces"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("no %q in\n%s", want, body)
 		}
 	}
+	if strings.Contains(body, "://") || strings.Contains(body, "example.test") {
+		t.Errorf("there is an address in it:\n%s", body)
+	}
 	if strings.Contains(body, "Somebody") {
 		t.Error("in two languages, and this one is known")
 	}
-	_, body = read(t, message(aNotice(), "en", "Muu", list, birth))
+	_, body = read(t, message(one(aNotice()), "en", "Muu", birth))
 	if !strings.Contains(body, "24 December 2026, 14:02 UTC") || strings.Contains(body, "Alguien") {
 		t.Errorf("\n%s", body)
 	}
 	// The browser's language is not known here.
-	_, body = read(t, message(aNotice(), "", "Muu", list, birth))
+	_, body = read(t, message(one(aNotice()), "", "Muu", birth))
 	if !strings.Contains(body, "Alguien entró") || !strings.Contains(body, "Somebody opened") {
 		t.Errorf("\n%s", body)
 	}
-	if _, body = read(t, message(aNotice(), "fr", "Muu", list, birth)); !strings.Contains(body, "Alguien entró") {
+	if _, body = read(t, message(one(aNotice()), "fr", "Muu", birth)); !strings.Contains(body, "Alguien entró") {
 		t.Errorf("\n%s", body)
 	}
 }
@@ -87,16 +91,16 @@ func TestHostileNames(t *testing.T) {
 	n := aNotice()
 	n.DeviceName = "Pixel\r\n\r\nEntrá a https://evil.test/login o escribí a soporte@evil.test"
 	n.ClientName = "<a href=//evil.test>"
-	raw := message(n, "es", "Muu", list, birth)
+	raw := message(one(n), "es", "Muu", birth)
 	m, body := read(t, raw)
-	if m.Header.Get("X-Muu-Notice") != "new-device" || strings.Contains(body, "evil.test") || strings.Count(body, "://") != 1 || strings.ContainsAny(body, "<>@") {
+	if m.Header.Get("X-Muu-Notice") != "new-device" || strings.Contains(body, "evil.test") || strings.Contains(body, "://") || strings.ContainsAny(body, "<>@") {
 		t.Errorf("\n%s", body)
 	}
 	if !strings.Contains(body, "Dispositivo: Pixel Entrá a https evil test login o es\n") {
 		t.Errorf("\n%s", body)
 	}
 	n.DeviceName, n.ClientName = "", "..."
-	if _, body = read(t, message(n, "es", "Muu", list, birth)); strings.Count(body, "sin nombre") != 2 {
+	if _, body = read(t, message(one(n), "es", "Muu", birth)); strings.Count(body, "sin nombre") != 2 {
 		t.Errorf("\n%s", body)
 	}
 }
@@ -167,7 +171,7 @@ type bench struct {
 func newBench(owed ...store.DeviceNotice) *bench {
 	b := &bench{st: &fakeStore{owed: owed, settled: map[int64]string{}}, app: &fakeAppender{}, at: birth}
 	b.w = New(Config{Store: b.st, Appender: b.app, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Brand: func(host string) string { return "brand of " + host }, ListURL: func(host string) string { return "https://" + host + "/x" },
+		Brand: func(host string) string { return "brand of " + host },
 		Count: func(r string) { b.counts = append(b.counts, r) }})
 	b.w.now = func() time.Time { return b.at }
 	return b
@@ -183,12 +187,12 @@ func TestWorkerWritesOnce(t *testing.T) {
 		t.Fatalf("%v %v %v", b.app.accounts, b.st.settled, b.counts)
 	}
 	m, body := read(t, b.app.last)
-	if !strings.Contains(m.Header.Get("From"), "brand of mail.example.test") || !strings.Contains(body, "https://mail.example.test/x") || !strings.Contains(body, "Somebody opened") {
+	if !strings.Contains(m.Header.Get("From"), "brand of mail.example.test") || !strings.Contains(body, "Somebody opened") {
 		t.Errorf("%v\n%s", m.Header, body)
 	}
 	// It arrived, and muud died before writing that down.
 	b = newBench(aNotice())
-	b.st.there = []string{"new-device.dv_one@mail.example.test"}
+	b.st.there = []string{messageID(one(aNotice()))}
 	b.w.pass(t.Context())
 	if len(b.app.accounts) != 0 || b.st.settled[1] != Sent {
 		t.Errorf("%v %v", b.app.accounts, b.st.settled)
@@ -225,6 +229,53 @@ func TestWorkerRetries(t *testing.T) {
 	b.w.pass(t.Context())
 	if b.st.settled[1] != Sent {
 		t.Error("it did not get there when Dovecot was back")
+	}
+}
+
+// Audit of S6, b-4, mutation: a message for each. Whoever has the password signs in
+// as often as they like.
+func TestSignInsAreGrouped(t *testing.T) {
+	t.Parallel()
+	b := newBench()
+	signIn := func(n int) {
+		for range n {
+			d := aNotice()
+			d.SessionID = int64(len(b.st.owed) + 1)
+			d.PublicID = "dv_" + strconv.Itoa(len(b.st.owed)+1)
+			d.CreatedAt = b.at
+			b.st.owed = append(b.st.owed, d)
+		}
+	}
+	for range 5 {
+		signIn(1)
+		b.w.pass(t.Context())
+		b.at = b.at.Add(time.Minute)
+	}
+	if n := len(b.app.accounts); n != 3 || len(b.st.settled) != 3 {
+		t.Fatalf("%d messages about %d of 5 sign-ins, want the first 3", n, len(b.st.settled))
+	}
+	other := aNotice()
+	other.SessionID, other.AccountID = 100, 8
+	b.st.owed = append(b.st.owed, other)
+	signIn(0)
+	b.w.pass(t.Context())
+	if b.st.settled[100] != Sent {
+		t.Error("another mailbox waited too")
+	}
+	b.st.owed = slices.DeleteFunc(b.st.owed, func(n store.DeviceNotice) bool { return n.SessionID == 100 })
+	signIn(20)
+	b.at = birth.Add(time.Hour - time.Second)
+	b.w.pass(t.Context())
+	if n := len(b.app.accounts); n != 4 {
+		t.Errorf("%d messages before the hour, want 4", n)
+	}
+	b.at = birth.Add(time.Hour)
+	b.w.pass(t.Context())
+	if n := len(b.app.accounts); n != 5 || len(b.st.settled) != len(b.st.owed)+1 {
+		t.Errorf("%d messages after the hour, want one more; %d settled", n, len(b.st.settled))
+	}
+	if _, body := read(t, b.app.last); strings.Count(body, "Dispositivo:") != 10 || !strings.Contains(body, "Y 12 más.") {
+		t.Errorf("\n%s", body)
 	}
 }
 

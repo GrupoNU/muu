@@ -71,14 +71,8 @@ func buildOAuthConfig(cfg config.OAuthConfig, st oauthStore, keyring *crypto.Key
 
 // newDeviceNotices is what writes to a mailbox about each new device.
 func newDeviceNotices(cfg config.OAuthConfig, st notice.Store, writer notice.Appender, brand func(host string) string, m *metrics.Metrics, logger *slog.Logger) *notice.Worker {
-	scheme := "https://"
-	if cfg.AllowHTTP {
-		scheme = "http://"
-	}
 	out := notice.Config{
 		Store: st, Appender: writer, Off: !cfg.NewDeviceNotice, Log: logger, Brand: brand,
-		// Where the web app shows them (web/src/router/routes.ts).
-		ListURL: func(host string) string { return scheme + host + "/settings/account" },
 	}
 	if m != nil {
 		out.Count = m.IncNewDeviceNotice

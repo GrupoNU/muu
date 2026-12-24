@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   DevicesClient,
   DevicesError,
+  closedDevices,
   openDevices,
   parseDevices,
   wipedDevices,
@@ -29,7 +30,8 @@ const LIST = JSON.stringify({
     { id: "dv_b", state: "active", current: true, lastSeenAt: "2026-12-23T18:40:00Z" },
     { id: "dv_c", state: "revoked", wipe: true, wipeSignaledAt: null },
     { id: "dv_d", state: "revoked", wipe: true, wipeSignaledAt: "2026-12-24T10:00:00Z" },
-    { id: "dv_e", state: "revoked" },
+    { id: "dv_e", state: "revoked", reason: "password_changed", revokedAt: "2026-12-24T09:00:00Z" },
+    { id: "dv_h", state: "revoked", reason: "user_signed_out" },
     { id: "dv_f", state: "expired" },
     { id: "dv_g", state: "dreaming", deviceName: 7 },
     { state: "active" },
@@ -49,11 +51,16 @@ describe("the list of devices", () => {
       "dv_c revoked",
       "dv_d revoked",
       "dv_e revoked",
+      "dv_h revoked",
       "dv_f expired",
       "dv_g unknown",
     ]);
     expect(got.sessions[0]).toMatchObject({ deviceName: "Pixel", lastSeenAt: undefined, current: false });
     expect(openDevices(got).map((s) => s.id)).toEqual(["dv_b", "dv_a"]);
+    expect(closedDevices(got).map((s) => [s.id, s.revokedAt])).toEqual([
+      ["dv_e", "2026-12-24T09:00:00Z"],
+      ["dv_f", undefined],
+    ]);
     expect(wipedDevices(got).map((s) => [s.id, s.wipeSignaledAt])).toEqual([
       ["dv_c", undefined],
       ["dv_d", "2026-12-24T10:00:00Z"],

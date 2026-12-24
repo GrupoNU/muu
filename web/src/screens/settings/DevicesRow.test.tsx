@@ -26,7 +26,7 @@ class FakeServer {
     const wipe = this.canWipe && body === '{"wipe":true}';
     const all = path.endsWith("/revoke-others");
     for (const s of this.sessions) {
-      if (s.state === "active" && (all || path.includes(String(s.id)))) Object.assign(s, { state: "revoked", wipe });
+      if (all ? s.state === "active" : path.includes(String(s.id))) Object.assign(s, { state: "revoked", wipe });
     }
     if (all) return answer(200, JSON.stringify({ revoked: 2, wipe }));
     return body === '{"wipe":true}' && !wipe ? answer(200, '{"wipe":false}') : answer(204, "");
@@ -118,6 +118,36 @@ describe("your devices", () => {
     expect(list).toHaveTextContent(/Tableta.*Señal de borrado entregada el .*2026/);
     expect(list).not.toHaveTextContent("Otro");
     expect(document.body).not.toHaveTextContent(/verificado|borrado con éxito/i);
+  });
+
+  it("erases the mail of a phone that the new password has closed", async () => {
+    const server = new FakeServer();
+    server.sessions = [
+      { id: "dv_stolen", state: "revoked", reason: "password_changed", deviceName: "Pixel", revokedAt: "2026-12-24T09:00:00Z" },
+      { id: "dv_left", state: "revoked", reason: "user_signed_out", deviceName: "Moto" },
+    ];
+    const user = userEvent.setup();
+    show(server.client);
+    const list = await screen.findByRole("list", { name: "Cerrados" });
+    expect(list).toHaveTextContent(/Pixel.*Cerrada: /);
+    expect(list).not.toHaveTextContent("Moto");
+    await user.click(within(list).getByRole("button", { name: "Borrar el correo guardado en Pixel" }));
+    const dialog = screen.getByRole("dialog", { name: "¿Borrar el correo guardado en Pixel?" });
+    await user.click(within(dialog).getByRole("button", { name: "Borrar su correo" }));
+    expect(await screen.findByText("Le vamos a avisar al dispositivo apenas se conecte.")).toBeInTheDocument();
+    expect(server.asked).toContain('POST /oauth/sessions/dv_stolen/revoke {"wipe":true}');
+    expect(screen.queryByRole("list", { name: "Cerrados" })).toBeNull();
+    expect(screen.getByRole("list", { name: "Con orden de borrar su correo" })).toHaveTextContent("Pixel");
+  });
+
+  it("does not offer to erase a closed one either, if the server will not", async () => {
+    const server = new FakeServer();
+    server.canWipe = false;
+    server.sessions = [{ id: "dv_x", state: "expired", reason: "idle_expired", deviceName: "Pixel" }];
+    show(server.client);
+    const list = await screen.findByRole("list", { name: "Cerrados" });
+    expect(list).toHaveTextContent("Cerrada");
+    expect(within(list).queryByRole("button")).toBeNull();
   });
 
   it("does not offer to erase what the server will not", async () => {

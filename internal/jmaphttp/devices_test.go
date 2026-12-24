@@ -39,6 +39,9 @@ func (fx *oauthFixture) web(method, path, body string) *httptest.ResponseRecorde
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.Host = oaHost
 	r.SetBasicAuth(oaAna, oaRight)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", oaIssuer)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	return fx.do(r)
 }
 
@@ -68,6 +71,9 @@ func closing(id string) string { return PathDevices + "/" + id + "/revoke" }
 
 func (a *testApp) post(path, body string) answer {
 	a.t.Helper()
+	if body == "" {
+		body = "{}"
+	}
 	return a.call(http.MethodPost, a.issuer+path, body)
 }
 
@@ -150,16 +156,95 @@ func TestDeviceIsClosedFromTheWeb(t *testing.T) {
 	if w := fx.web(http.MethodPost, closing(b.tokens.DeviceID), ""); w.Code != http.StatusNoContent || fx.store.session(2).Wipe {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
-	// It is over, and was not told to erase: saying "done" would not be true.
-	if w := fx.web(http.MethodPost, closing(b.tokens.DeviceID), `{"wipe":true}`); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"wipe":false}` {
-		t.Errorf("%d %s", w.Code, w.Body)
-	}
 	if w := fx.web(http.MethodPost, closing(b.tokens.DeviceID), `{"wipe":`); w.Code != http.StatusBadRequest {
 		t.Errorf("a broken body: %d", w.Code)
 	}
 	fx.store.err = errors.New("down")
 	if w := fx.web(http.MethodPost, closing(b.tokens.DeviceID), ""); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("without a store: %d", w.Code)
+	}
+}
+
+// Audit of S6, M-1, mutation: leaving a session that is over with the order it ended
+// with. The owner of a stolen phone changes the password first. The phone hears of
+// the order the next time it asks, weeks later and by either way, with the last
+// tokens it had.
+func TestOrderToEraseAfterTheSessionEnded(t *testing.T) {
+	t.Parallel()
+	for name, tell := range map[string]func(*testApp) answer{
+		"on a resource": func(a *testApp) answer { return a.get(PathWellKnown) },
+		"on a refresh":  (*testApp).refresh,
+	} {
+		fx := newDevicesFixture(t, byPassword, nil)
+		a := fx.signedIn(t)
+		wantServed(t, name+": in use", a.get(PathWellKnown))
+		fx.store.change(1, func(s *store.Session) {
+			at := fx.clock.Now()
+			s.RevokedAt, s.RevokedReason = &at, session.ReasonPasswordChanged
+		})
+		if got := tell(a).json(t); got["wipe"] == true || got["muu_wipe"] == true {
+			t.Errorf("%s, before: %v", name, got)
+		}
+		if w := fx.web(http.MethodPost, closing(a.tokens.DeviceID), `{"wipe":true}`); w.Code != http.StatusNoContent {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if s := fx.store.session(1); !s.Wipe || s.RevokedReason != session.ReasonPasswordChanged {
+			t.Errorf("%s: %+v", name, s)
+		}
+		fx.clock.Advance(20 * 24 * time.Hour)
+		if got := tell(a).json(t); got["wipe"] != true && got["muu_wipe"] != true {
+			t.Errorf("%s, after: %v", name, got)
+		}
+		if n := len(fx.store.tokens[1].signaled); n != 1 {
+			t.Errorf("%s: recorded %d times", name, n)
+		}
+	}
+	// It takes the same as any other order.
+	fx := newDevicesFixture(t, byWhoKnows, nil)
+	a := fx.signedIn(t)
+	fx.web(http.MethodPost, closing(a.tokens.DeviceID), "")
+	if w := fx.web(http.MethodPost, closing(a.tokens.DeviceID), `{"wipe":true}`); strings.TrimSpace(w.Body.String()) != `{"wipe":false}` || fx.store.session(1).Wipe {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
+// Audit of S6, M-2, mutation: taking a request whoever wrote it. A browser adds the
+// password it was once given to what another site sends.
+func TestDevicesRefuseOtherSites(t *testing.T) {
+	t.Parallel()
+	fx := newDevicesFixture(t, byPassword, nil)
+	a := fx.signedIn(t)
+	for _, rt := range fx.srv.routes() {
+		if rt.public || !isOAuthPath(rt.pattern) {
+			continue
+		}
+		path := strings.Replace(rt.pattern, "{id}", a.tokens.DeviceID, 1)
+		for name, tc := range map[string]struct {
+			header, value string
+			want          int
+		}{
+			"another site":          {"Sec-Fetch-Site", "cross-site", http.StatusForbidden},
+			"a neighbor":            {"Sec-Fetch-Site", "same-site", http.StatusForbidden},
+			"an old browser":        {"Origin", "https://evil.test", http.StatusForbidden},
+			"a page without a name": {"Origin", "null", http.StatusForbidden},
+			"a form":                {"Content-Type", "text/plain", http.StatusUnsupportedMediaType},
+			"nothing said":          {"Content-Type", "", http.StatusUnsupportedMediaType},
+		} {
+			if tc.header == "Content-Type" && rt.method == http.MethodGet {
+				continue
+			}
+			r := httptest.NewRequest(rt.method, path, strings.NewReader(`{"wipe":true}`))
+			r.Host = oaHost
+			r.SetBasicAuth(oaAna, oaRight)
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(tc.header, tc.value)
+			if w := fx.do(r); w.Code != tc.want {
+				t.Errorf("%s %s, %s: %d, want %d", rt.method, rt.pattern, name, w.Code, tc.want)
+			}
+		}
+	}
+	if fx.store.session(1).RevokedAt != nil {
+		t.Error("another site closed it")
 	}
 }
 

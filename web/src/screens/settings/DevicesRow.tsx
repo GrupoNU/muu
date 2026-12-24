@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 
 import { formatFullDate, formatListDate, machineDate } from "@muu/core/mail/format";
-import { openDevices, wipedDevices, type DeviceSession } from "@muu/core/signin/devices";
+import { closedDevices, openDevices, wipedDevices, type DeviceSession } from "@muu/core/signin/devices";
 
 import { ConfirmDialog } from "../../components/ModalDialog";
 import { useTranslation } from "../../i18n/I18nProvider";
@@ -23,9 +23,16 @@ export function DevicesRow({ state, devices, reload, close }: DevicesState): Rea
   /** What is being asked about: one device, or all of them. */
   const [asking, setAsking] = useState<DeviceSession | "all" | undefined>(undefined);
   const [wipe, setWipe] = useState(true);
+  /** A closed device that is about to be told to erase its mail. */
+  const [erasing, setErasing] = useState<DeviceSession | undefined>(undefined);
   const [isBusy, setIsBusy] = useState(false);
   const [outcome, setOutcome] = useState<
-    "devices.closed" | "devices.closedNotWiped" | "devices.closeFailed" | undefined
+    | "devices.closed"
+    | "devices.closedNotWiped"
+    | "devices.closeFailed"
+    | "devices.ordered"
+    | "devices.eraseFailed"
+    | undefined
   >(undefined);
 
   if (state === "failed") {
@@ -45,6 +52,7 @@ export function DevicesRow({ state, devices, reload, close }: DevicesState): Rea
 
   const open = openDevices(devices);
   const wiped = wipedDevices(devices);
+  const closed = closedDevices(devices);
   const nameOf = (d: DeviceSession): string => d.deviceName || t("devices.unnamed");
   const when = (iso: string): string => formatListDate(iso, locale);
 
@@ -61,19 +69,46 @@ export function DevicesRow({ state, devices, reload, close }: DevicesState): Rea
     const asked = wipe && devices.canWipe;
     setAsking(undefined);
     setIsBusy(true);
-    const closed = await close(asking === "all" ? undefined : asking.id, asked);
+    const done = await close(asking === "all" ? undefined : asking.id, asked);
     setIsBusy(false);
     setOutcome(
-      closed === undefined
+      done === undefined
         ? "devices.closeFailed"
-        : asked && !closed.wipe
+        : asked && !done.wipe
           ? "devices.closedNotWiped"
           : "devices.closed",
     );
   };
 
+  const erase = async (): Promise<void> => {
+    if (erasing === undefined || isBusy) return;
+    setErasing(undefined);
+    setIsBusy(true);
+    const done = await close(erasing.id, true);
+    setIsBusy(false);
+    setOutcome(done?.wipe === true ? "devices.ordered" : "devices.eraseFailed");
+  };
+
   return (
     <div className={styles.wrap}>
+      {erasing !== undefined && (
+        <ConfirmDialog
+          isOpen
+          destructive
+          title={format("devices.eraseTitle", nameOf(erasing))}
+          message={t("devices.eraseMessage")}
+          confirmLabel={t("devices.erase")}
+          onConfirm={() => {
+            void erase();
+          }}
+          onCancel={() => {
+            setErasing(undefined);
+          }}
+        >
+          <p className={styles.hint}>{t("devices.wipeNote")}</p>
+        </ConfirmDialog>
+      )}
+
       {asking !== undefined && (
         <ConfirmDialog
           isOpen
@@ -166,9 +201,53 @@ export function DevicesRow({ state, devices, reload, close }: DevicesState): Rea
       )}
 
       {/* Always there, so that a screen reader hears it change. */}
-      <p className={outcome === "devices.closeFailed" ? styles.error : styles.hint} role="status">
+      <p
+        className={
+          outcome === "devices.closeFailed" || outcome === "devices.eraseFailed" ? styles.error : styles.hint
+        }
+        role="status"
+      >
         {outcome !== undefined && t(outcome)}
       </p>
+
+      {/*
+        Whoever loses a phone changes the password first, and that closes every
+        session without erasing anything: the phone is here by then.
+      */}
+      {closed.length > 0 && (
+        <>
+          <h4 className={styles.subtitle}>{t("devices.closedList")}</h4>
+          <ul className={styles.list} aria-label={t("devices.closedList")}>
+            {closed.map((d) => (
+              <li key={d.id} className={styles.item}>
+                <PhoneIcon />
+                <div className={styles.text}>
+                  <span className={styles.name}>{nameOf(d)}</span>
+                  <span className={styles.hint}>
+                    {d.revokedAt === undefined
+                      ? t("devices.closedSome")
+                      : format("devices.closedOn", when(d.revokedAt))}
+                  </span>
+                </div>
+                {devices.canWipe && (
+                  <button
+                    type="button"
+                    className={styles.button}
+                    disabled={isBusy}
+                    aria-label={format("devices.eraseNamed", nameOf(d))}
+                    onClick={() => {
+                      setOutcome(undefined);
+                      setErasing(d);
+                    }}
+                  >
+                    {t("devices.erase")}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
 
       {wiped.length > 0 && (
         <>

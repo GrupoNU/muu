@@ -253,7 +253,8 @@ func TestResealDeviceKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, err := s.SealedDeviceKeys(ctx, one.ID-1, 100)
-	if err != nil || len(keys) != 2 || keys[0].PublicID != one.PublicID || string(keys[0].Sealed) != "sealed" || keys[1].SessionID != two.ID {
+	if err != nil || len(keys) != 3 || keys[0].PublicID != one.PublicID || string(keys[0].Sealed) != "sealed" || keys[1].SessionID != two.ID ||
+		keys[2].SessionID != over.ID { // which may still have to be told to erase its mail
 		t.Fatalf("%+v %v", keys, err)
 	}
 	if page, err := s.SealedDeviceKeys(ctx, one.ID, 1); err != nil || len(page) != 1 || page[0].SessionID != two.ID {

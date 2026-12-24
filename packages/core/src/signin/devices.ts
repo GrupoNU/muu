@@ -18,6 +18,9 @@ export interface DeviceSession {
   readonly deviceName: string;
   readonly platform: string;
   readonly createdAt: string;
+  /** Why and when it ended. */
+  readonly reason: string;
+  readonly revokedAt: string | undefined;
   /** Undefined for one that was never used. */
   readonly lastSeenAt: string | undefined;
   /** It was told, or will be, to erase the mail it keeps. */
@@ -70,7 +73,10 @@ export class DevicesClient {
     return parseDevices(await answer.text());
   }
 
-  /** Closes one. Closing one that is closed already is no error. */
+  /**
+   * Closes one. Closing one that is closed already is no error, and it is how a
+   * device that lost its session is told to erase its mail.
+   */
   async close(id: string, wipe: boolean): Promise<DevicesClosed> {
     const answer = await this.request(
       "POST",
@@ -118,6 +124,8 @@ export function parseDevices(json: string): Devices {
           deviceName: text(s.deviceName),
           platform: text(s.platform),
           createdAt: text(s.createdAt),
+          reason: text(s.reason),
+          revokedAt: text(s.revokedAt) || undefined,
           lastSeenAt: text(s.lastSeenAt) || undefined,
           wipe: s.wipe === true,
           wipeSignaledAt: text(s.wipeSignaledAt) || undefined,
@@ -135,6 +143,17 @@ export function parseDevices(json: string): Devices {
  */
 export function wipedDevices(devices: Devices): readonly DeviceSession[] {
   return devices.sessions.filter((s) => s.state === "revoked" && s.wipe);
+}
+
+/**
+ * The closed devices that may still keep mail: nobody has told them to erase it, and
+ * they did not sign out by themselves, which erases it. After a theft this is where
+ * the phone is, because changing the password closed it.
+ */
+export function closedDevices(devices: Devices): readonly DeviceSession[] {
+  return devices.sessions.filter(
+    (s) => (s.state === "revoked" || s.state === "expired") && !s.wipe && s.reason !== "user_signed_out",
+  );
 }
 
 /** The ones that are open: the one that asks first. */

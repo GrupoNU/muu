@@ -219,7 +219,9 @@ it. Your Mailcow is never modified.
 - **"Your devices", in Settings → Account**: the phones that have the mailbox open,
   signing out of one or all of them, and asking a phone to erase the mail it keeps.
   A message in the Inbox tells of each new device (`MUU_NEW_DEVICE_NOTICE`,
-  `muu_new_device_notice_total{result}`).
+  `muu_new_device_notice_total{result}`, and an alert rule for the ones that could not
+  be written). A phone whose session a new password closed can still be told to erase
+  its mail. The guide asks for SPF and DMARC records for the webmail's name.
 - **The edge dials muud by a name of its own installation**,
   `muud-<project name>`: with two Muus on one host, the plain `muud` could resolve to
   the other one. If you keep a compose file of your own, copy the alias and

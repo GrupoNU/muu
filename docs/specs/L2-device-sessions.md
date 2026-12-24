@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.9, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5 y S6 (registro de cambios al final).
+> **Estado:** v2.10, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5 y S6 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -559,7 +559,7 @@ GET /oauth/sessions
 ### 5.16 Avisos de nuevo dispositivo
 
 Al crear una sesión de dispositivo:
-1. En la **misma transacción**, `notice_state = 'pending'`: un trabajador agrega a Recibidos, por IMAP APPEND (`internal/imap/append.go:34`), "Nuevo dispositivo con acceso a tu correo": equipo y app que se informaron, fecha, enlace a "Tus dispositivos", "Si no fuiste vos, cerrá esa sesión y cambiá tu contraseña". Idioma de la cuenta (`store/prefs.go:178`). Headers `Auto-Submitted: auto-generated` y `X-Muu-Notice: new-device`. Nunca pide la contraseña ni enlaza a un formulario. Reintentos con backoff; un fallo no impide el ingreso. Funciona en casillas de solo lectura.
+1. En la **misma transacción**, `notice_state = 'pending'`: un trabajador agrega a Recibidos, por IMAP APPEND (`internal/imap/append.go:34`), "Nuevo dispositivo con acceso a tu correo": equipo y app que se informaron, fecha, dónde está "Tus dispositivos" (sin enlace), "Si no fuiste vos, cerrá esa sesión y cambiá tu contraseña". Idioma de la cuenta (`store/prefs.go:178`). Headers `Auto-Submitted: auto-generated` y `X-Muu-Notice: new-device`. No lleva ningún enlace, y lo dice. Reintentos con backoff; un fallo no impide el ingreso. Funciona en casillas de solo lectura.
 2. **`device.added` para las demás sesiones de dispositivo del ingreso**, por `session.NoticeSink.Enqueue(ctx, accountID, exceptSessionID, kind, data)`, que M2 implementa. M1 la llama **después** del commit de la sesión; es de mejor esfuerzo y su error se registra y no afecta al ingreso. El aviso por correo sí nace en la transacción (`notice_state = 'pending'`). No depende del correo: la sesión nueva tiene alcance `mail` y puede borrar el mensaje antes de que nadie lo vea (T17). M2 reserva el `kind` `device.added` en `noticeKinds`; su contenido lo define la spec de push.
 
 El registro durable es la lista de dispositivos. `MUU_NEW_DEVICE_NOTICE=1` (D-S4).
@@ -736,6 +736,7 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 8. La consulta SRV necesita un módulo nativo o DNS sobre HTTPS (que le revela el dominio a un tercero). Recomendado: un módulo propio chico sobre el resolver del sistema; opciones en `packages/core/README.md`. M5 decide.
 9. **Tras 90 días sin un contacto exitoso con el servidor, bloquear lo local de ese ingreso hasta volver a ingresar.** Cubre al teléfono que estuvo apagado más que la lápida.
 10. Mostrar `muu_login` antes de guardar una cuenta agregada por QR (§5.17).
+11. **Una sesión que terminó sin `wipe` no es el final.** Dejar de mostrar el correo, guardar sus últimos tokens y su clave, y volver a preguntar con ellos cada vez que se abre la app, mientras quede correo de esa cuenta: la orden de borrar puede llegar después (contrato §8).
 
 ### 5.21 El ingreso Basic de la web tiene hoy el mismo problema
 
@@ -1378,6 +1379,20 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | Remitente | `no-reply@` el host, con el nombre de la marca. No se envía nada: es un APPEND | §5.16 |
 | `device.added` | `{"deviceId":"dv_…"}`, después del commit, con 2 s como mucho. Conectado a M2 (`cmd/muud/push.go`, `notices`) | §5.16, §7-6 |
 | Sin probar | El APPEND contra un Dovecot real, y la pantalla en un navegador real | S8 |
+
+### De la v2.9 a la v2.10 (auditoría de S6)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| M-1 · Orden de borrar a una sesión ya cerrada | Se puede, mientras exista la lápida y con la contraseña de la casilla probada: quien pierde el teléfono cambia primero la contraseña, y eso cierra sin ordenar nada. No cambian la razón ni la fecha del cierre; queda en la auditoría como `session.wipe`. También con `muuctl session revoke -id … -wipe` | §5.14, §5.15 |
+| Cómo se entera el teléfono | **La app sigue preguntando** cada vez que se abre, con los últimos tokens de la sesión y una prueba, mientras guarde correo de esa cuenta. El servidor contesta la lápida antes de mirar si el access token venció, y también por el refresco. `muuctl key rotate` re-sella además las claves de las sesiones cerradas, para que ese camino no se corte al rotar | §5.14, §5.20, contrato §8 |
+| La pantalla | "Cerrados": los que no recibieron la orden, salvo los que se fueron solos (`user_signed_out`), que ya borraron | §5.15 |
+| M-2 · Pedidos armados desde otro sitio | Las tres rutas rechazan (`403`) un `Origin` que no sea el propio y un `Sec-Fetch-Site` que no sea `same-origin` o `none`; las dos que cambian algo exigen `application/json` (`415`). Vale sobre todo para el navegador que guardó la contraseña de su propio diálogo y la agrega sola | §5.15 |
+| b-1 · SPF y DMARC | En la guía, para el nombre del webmail | — |
+| b-2 · `X-Muu-Notice` | Sirve para los filtros de la persona. **No prueba nada**: un correo de afuera puede traerlo, y ningún cliente debe mostrar el mensaje como auténtico por él | §5.16 |
+| b-3 · Enlace del aviso | Se saca. Dice dónde mirar, y que un mensaje parecido con un enlace no es de Muu | §5.16 |
+| b-4 · Muchos ingresos seguidos | Tres mensajes por hora y por casilla; lo que sigue espera a que pase la hora y va en uno, que nombra hasta diez. El primero sale siempre en el acto | §5.16 |
+| b-5 · Casilla llena | El aviso se abandona a los tres días. Error en el registro y regla de alerta; la persona lo ve igual en la lista | §5.16 |
 
 ### Construir S7
 

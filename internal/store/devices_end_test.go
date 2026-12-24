@@ -147,6 +147,59 @@ func TestDevicesOfOneMailbox(t *testing.T) {
 	}
 }
 
+// Audit of S6, M-1: the order comes after the end, and the row waits for the phone.
+func TestWipeOrderedAfterTheEnd(t *testing.T) {
+	s := freshStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	acct, other := newAccount(t, s), newAccount(t, s)
+	sess, _ := newDevice(t, s, acct.ID, now)
+	id := session.DeviceID(sess.PublicID)
+	order := func(accountID int64) bool {
+		t.Helper()
+		there, err := s.OrderWipe(ctx, accountID, id, "web", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return there
+	}
+	if order(acct.ID) {
+		t.Error("ordered to one that is alive, without ending it")
+	}
+	if _, err := s.EndDevices(ctx, store.DeviceFilter{AccountID: acct.ID}, session.ReasonPasswordChanged, false, "muud", now); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := s.PendingRevocations(ctx, 0, 10)
+	if len(evs) != 1 {
+		t.Fatalf("%+v", evs)
+	}
+	if err := s.AcknowledgeRevocation(ctx, evs[0], now); err != nil {
+		t.Fatal(err)
+	}
+	if order(other.ID) {
+		t.Error("ordered by another mailbox")
+	}
+	if !order(acct.ID) || !order(acct.ID) {
+		t.Error("the order was not taken")
+	}
+	if _, reason, wipe, _ := tombstone(t, s, sess.ID); reason != session.ReasonPasswordChanged || !wipe {
+		t.Errorf("%q %t", reason, wipe)
+	}
+	audit, err := s.ListAudit(ctx, acct.Email, 10)
+	n := 0
+	for _, a := range audit {
+		if a.Action == "session.wipe" && a.ActorID == "web" && strings.Contains(a.Note, sess.PublicID) {
+			n++
+		}
+	}
+	if err != nil || n != 1 {
+		t.Errorf("%d lines in the audit (%v)", n, err)
+	}
+	if n, _ := s.PurgeSessions(ctx, now.Add(40*24*time.Hour), retention); n != 0 {
+		t.Error("purged before the phone could be told")
+	}
+}
+
 func TestWipeIsDatedOnce(t *testing.T) {
 	s := testStore(t)
 	acct := newAccount(t, s)

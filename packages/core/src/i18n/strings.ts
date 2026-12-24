@@ -727,12 +727,22 @@ export const en = {
     "The mail kept there is not erased: this server could not check that you signed in here with your mailbox password.",
   "devices.closed": "Session closed.",
   "devices.closedNotWiped": "Session closed. The mail kept on the device is not erased.",
-  "devices.erasing": "Asked to erase its mail",
+  "devices.erasing": "Asked to erase their mail",
+  "devices.closedList": "Closed",
+  "devices.closedOn": (when: string): string => `Closed: ${when}`,
+  "devices.closedSome": "Closed",
+  "devices.erase": "Erase its mail",
+  "devices.eraseNamed": (device: string): string => `Erase the mail kept on ${device}`,
+  "devices.eraseTitle": (device: string): string => `Erase the mail kept on ${device}?`,
+  "devices.eraseMessage":
+    "Its session is closed already. Its mail is erased as soon as it connects, and everything stays in your account.",
+  "devices.ordered": "The device will be told as soon as it connects.",
+  "devices.eraseFailed": "The order could not be given. Try again.",
   "devices.wipeSignaled": (when: string): string => `Erase order delivered on ${when}`,
   "devices.wipePending": "Pending: that device has not connected yet",
   "devices.lost": "Lost a phone?",
   "devices.lostBody":
-    "Sign it out here. Your mail is erased from it as soon as it connects, and everything stays in your account.",
+    "Sign it out here first, and then change your password. Your mail is erased from it as soon as it connects, and everything stays in your account.",
 
   "settings.offline.soon": "Offline mode is on its way",
   "settings.offline.soonBody":
@@ -2392,11 +2402,21 @@ export const es: Strings = {
   "devices.closed": "Se cerró la sesión.",
   "devices.closedNotWiped": "Se cerró la sesión. El correo guardado en el dispositivo no se borra.",
   "devices.erasing": "Con orden de borrar su correo",
+  "devices.closedList": "Cerrados",
+  "devices.closedOn": (when: string): string => `Cerrada: ${when}`,
+  "devices.closedSome": "Cerrada",
+  "devices.erase": "Borrar su correo",
+  "devices.eraseNamed": (device: string): string => `Borrar el correo guardado en ${device}`,
+  "devices.eraseTitle": (device: string): string => `¿Borrar el correo guardado en ${device}?`,
+  "devices.eraseMessage":
+    "Su sesión ya está cerrada. El correo se borra de ese dispositivo apenas se conecte, y en tu cuenta queda todo.",
+  "devices.ordered": "Le vamos a avisar al dispositivo apenas se conecte.",
+  "devices.eraseFailed": "No se pudo dar la orden. Probá de nuevo.",
   "devices.wipeSignaled": (when: string): string => `Señal de borrado entregada el ${when}`,
   "devices.wipePending": "Pendiente: ese dispositivo todavía no se conectó",
   "devices.lost": "¿Perdiste un teléfono?",
   "devices.lostBody":
-    "Cerrá su sesión desde acá. Tu correo se borra de ese teléfono apenas se conecte, y en tu cuenta queda todo.",
+    "Cerrá su sesión desde acá, y después cambiá tu contraseña. Tu correo se borra de ese teléfono apenas se conecte, y en tu cuenta queda todo.",
 
   "settings.offline.soon": "El modo sin conexión está en camino",
   "settings.offline.soonBody":

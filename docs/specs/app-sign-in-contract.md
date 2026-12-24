@@ -225,6 +225,8 @@ Like any other request of the session, with its token and a proof.
   or from the webmail.
 - **An app cannot have another device erase its mail.** Do not offer it. A body `{"wipe":true}`
   closes the session and answers `200 {"wipe":false}`: closed, and nothing is erased.
+- The two POSTs need `Content-Type: application/json`, also with an empty object for a body, or
+  answer 415. Send no `Origin`: any but the server's own is a 403.
 - Names are what each app said about itself. Show them as text, and never as a proof of anything.
 - To sign out of this device use `/oauth/revoke` (section 4), which works without a valid access
   token.
@@ -240,8 +242,19 @@ proves the key of the session.
 
 - **`wipe: true`**, received over valid TLS from the host of the sign-in: erase what the phone
   keeps of that sign-in — database, keys, attachments — and only then say so. Missing means `false`.
-- Otherwise keep everything and ask the person to sign in again. When they do, it is a new
-  session: what was waiting to be sent goes out with it.
+- Otherwise keep everything, stop showing the mail, and ask the person to sign in again. When they
+  do, it is a new session: what was waiting to be sent goes out with it, and what follows does not
+  apply any more to the old one.
+- **Go on asking.** Keep the last access token, the refresh token and the key of a session that ended
+  without `wipe: true`, for as long as the phone keeps mail of that account. Each time the app is
+  opened, and at most once an hour while it stays open, repeat `GET /.well-known/jmap` with that
+  token and a new proof. The person may have changed their password first, which ends the session, and
+  told the phone to erase its mail afterwards: then this answer comes with `"wipe": true`, and is
+  obeyed like any other. An expired access token does not matter here.
+  - `sessionRevoked` with `"wipe": false`: nothing new. Ask again the next time.
+  - `tokenInvalid`: ask once at `/oauth/token`, with the refresh token, and obey `muu_wipe`. If that
+    says `token_invalid` too, the server has forgotten the session. Stop asking and keep the mail locked.
+  - No answer, 429 or 5xx: ask again the next time.
 - `reason` is for the screen: `user_revoked`, `user_signed_out`, `admin_revoked`,
   `account_suspended`, `account_deleted`, `account_disabled`, `credential_revoked`,
   `password_changed`, `app_password_revoked`, `refresh_reuse`, `code_reuse`, `idle_expired`,

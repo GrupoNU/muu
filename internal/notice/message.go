@@ -8,6 +8,8 @@ package notice
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"mime"
 	"mime/quotedprintable"
@@ -22,11 +24,15 @@ import (
 // language is what a message says in one language.
 type language struct {
 	subject string
-	// body takes the device, the app, the date and the address of the list.
-	body   string
-	device string // when it did not say its name
-	app    string
-	date   func(time.Time) string
+	// opening goes before the devices, each of which is a device line with its
+	// name, app and date; more takes how many are not shown.
+	opening, line, more string
+	// closing says what to do. No address in it: whoever writes a message like this
+	// one from outside has one to offer.
+	closing string
+	device  string // when it did not say its name
+	app     string
+	date    func(time.Time) string
 }
 
 var months = []string{"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"}
@@ -34,11 +40,12 @@ var months = []string{"enero", "febrero", "marzo", "abril", "mayo", "junio", "ju
 var languages = map[string]language{
 	"es": {
 		subject: "Nuevo dispositivo con acceso a tu correo",
-		body: "Alguien entró a tu correo desde un dispositivo nuevo.\n\n" +
-			"Dispositivo: %s\nApp: %s\nFecha: %s\n\n" +
-			"Si fuiste vos, no tenés que hacer nada.\n\n" +
-			"Si no fuiste vos, cerrá esa sesión y cambiá tu contraseña. En \"Tus dispositivos\" ves quién tiene abierto tu correo:\n%s\n\n" +
-			"Los nombres los informa el dispositivo, y nadie los comprobó. Este mensaje no te pide ninguna contraseña.\n",
+		opening: "Alguien entró a tu correo desde un dispositivo nuevo.\n\n",
+		line:    "Dispositivo: %s\nApp: %s\nFecha: %s\n\n",
+		more:    "Y %d más.\n\n",
+		closing: "Si fuiste vos, no tenés que hacer nada.\n\n" +
+			"Si no fuiste vos, entrá al webmail como siempre y abrí Configuración, Cuenta, Tus dispositivos: cerrá esa sesión, y después cambiá tu contraseña.\n\n" +
+			"Los nombres los informa el dispositivo, y nadie los comprobó. Este mensaje no lleva enlaces: si uno parecido te trae uno, no lo abras.\n",
 		device: "sin nombre", app: "sin nombre",
 		date: func(t time.Time) string {
 			return fmt.Sprintf("%d de %s de %d, %s UTC", t.Day(), months[t.Month()-1], t.Year(), t.Format("15:04"))
@@ -46,11 +53,12 @@ var languages = map[string]language{
 	},
 	"en": {
 		subject: "A new device can open your mail",
-		body: "Somebody opened your mail on a new device.\n\n" +
-			"Device: %s\nApp: %s\nDate: %s\n\n" +
-			"If it was you, there is nothing to do.\n\n" +
-			"If it was not you, sign that device out and change your password. \"Your devices\" shows who has your mail open:\n%s\n\n" +
-			"The names are what the device says, and nobody checked them. This message does not ask you for any password.\n",
+		opening: "Somebody opened your mail on a new device.\n\n",
+		line:    "Device: %s\nApp: %s\nDate: %s\n\n",
+		more:    "And %d more.\n\n",
+		closing: "If it was you, there is nothing to do.\n\n" +
+			"If it was not you, open the webmail as you always do and go to Settings, Account, Your devices: sign that device out, and then change your password.\n\n" +
+			"The names are what the device says, and nobody checked them. This message has no links: if one like it does, do not open them.\n",
 		device: "unnamed", app: "unnamed",
 		date: func(t time.Time) string { return t.Format("2 January 2006, 15:04 UTC") },
 	},
@@ -62,15 +70,20 @@ const defaultLanguage = "es"
 // maxShownName is how much of a name is shown.
 const maxShownName = 40
 
-// header is what programs recognize the message by.
+// maxShownDevices is how many devices one message names.
+const maxShownDevices = 10
+
+// header is what a filter of the person's may recognize the message by. It proves
+// nothing: a message from outside can carry it too.
 const (
 	headerName  = "X-Muu-Notice"
 	headerValue = "new-device"
 )
 
-// message builds the notice about n in a language ("" is not knowing which, and is
-// written in all of them), under a brand's name.
-func message(n store.DeviceNotice, lang, brand, listURL string, now time.Time) []byte {
+// message builds the notice about some sign-ins to one mailbox, in a language (""
+// is not knowing which, and is written in all of them) and under a brand's name.
+func message(owed []store.DeviceNotice, lang, brand string, now time.Time) []byte {
+	last := owed[len(owed)-1]
 	primary, _, _ := strings.Cut(strings.ToLower(lang), "-")
 	in := []string{primary}
 	if _, ok := languages[primary]; !ok {
@@ -82,16 +95,23 @@ func message(n store.DeviceNotice, lang, brand, listURL string, now time.Time) [
 	var text []string
 	for _, l := range in {
 		w := languages[l]
-		text = append(text, fmt.Sprintf(w.body, shown(n.DeviceName, w.device), shown(n.ClientName, w.app), w.date(n.CreatedAt.UTC()), listURL))
+		body := w.opening
+		for _, n := range owed[:min(len(owed), maxShownDevices)] {
+			body += fmt.Sprintf(w.line, shown(n.DeviceName, w.device), shown(n.ClientName, w.app), w.date(n.CreatedAt.UTC()))
+		}
+		if more := len(owed) - maxShownDevices; more > 0 {
+			body += fmt.Sprintf(w.more, more)
+		}
+		text = append(text, body+w.closing)
 	}
 
 	var b bytes.Buffer
 	for _, h := range [][2]string{
-		{"From", (&mail.Address{Name: brand, Address: "no-reply@" + n.Host}).String()},
-		{"To", (&mail.Address{Address: n.Email}).String()},
+		{"From", (&mail.Address{Name: brand, Address: "no-reply@" + last.Host}).String()},
+		{"To", (&mail.Address{Address: last.Email}).String()},
 		{"Subject", mime.QEncoding.Encode("utf-8", languages[in[0]].subject)},
 		{"Date", now.UTC().Format(time.RFC1123Z)},
-		{"Message-ID", "<" + messageID(n) + ">"},
+		{"Message-ID", "<" + messageID(owed) + ">"},
 		{"Auto-Submitted", "auto-generated"},
 		{headerName, headerValue},
 		{"MIME-Version", "1.0"},
@@ -110,7 +130,13 @@ func message(n store.DeviceNotice, lang, brand, listURL string, now time.Time) [
 
 // messageID is the same however often the message is tried, so that one that did
 // arrive is recognized.
-func messageID(n store.DeviceNotice) string { return "new-device." + n.PublicID + "@" + n.Host }
+func messageID(owed []store.DeviceNotice) string {
+	h := sha256.New()
+	for _, n := range owed {
+		h.Write([]byte(n.PublicID + "\n"))
+	}
+	return "new-device." + hex.EncodeToString(h.Sum(nil)[:16]) + "@" + owed[len(owed)-1].Host
+}
 
 // shown is a name as it may appear in a message people trust. Mail programs turn
 // anything like an address into a link, and the one who chose this name may be the
