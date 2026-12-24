@@ -7,6 +7,7 @@ import { demoServers } from "../demo/data";
 import { DemoServer, type DemoServerData } from "../demo/server";
 import type { HeldKey } from "../device/keys";
 import { addressOf } from "../net/fetchAdapter";
+import { MemoryFiles } from "./files";
 
 const APP: AppIdentity = {
   clientName: "Test build",
@@ -26,6 +27,7 @@ export class TestPhone implements Phone {
   /** The person at the page: what the browser comes back with. */
   person: (url: string) => Promise<string | undefined> = () => Promise.resolve(undefined);
   readonly pages: string[] = [];
+  readonly files = new MemoryFiles();
   online = true;
   private readonly servers: readonly FakeMuu[];
 

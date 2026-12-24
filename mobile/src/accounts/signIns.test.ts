@@ -1,5 +1,6 @@
 import type { FakeMuu } from "@muu/core/testing/fakeMuu";
 
+import { safe } from "../reader/files";
 import { MailStore } from "../state/mailStore";
 import { companyMuu, TestPhone } from "../test/phone";
 import { isInsecure, problemOf, SignIns, type SignInOutcome } from "./signIns";
@@ -242,6 +243,34 @@ describe("a session that ended", () => {
     expect(phone.held.size).toBe(0);
     expect([...phone.stored.keys()].some((name) => name.startsWith("tokens."))).toBe(false);
     store.close();
+  });
+
+  it("erases the files of its mail with the rest, and does not say so if they are still there", async () => {
+    await enter();
+    const store = await openMail();
+    const { id } = signIns.getState().signIns[0]!;
+    const mine = `${safe(id)}/blob/planta.pdf`;
+    const other = "another/blob/a.pdf";
+    for (const path of [mine, other]) await phone.files.write(path, new Uint8Array(3), false);
+    phone.files.stuck = true;
+    aurora.endSessions("user_revoked", true);
+    await store.refresh();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(signIns.getState().signIns[0]?.ended?.erased).toBe(false);
+
+    phone.files.stuck = false;
+    await signIns.end(id, { reason: "user_revoked", wipe: true });
+    expect(signIns.getState().signIns[0]?.ended?.erased).toBe(true);
+    expect(phone.files.paths()).toEqual([other]);
+    // A download that was on its way does not bring them back.
+    await expect(phone.files.write(mine, new Uint8Array(3), true)).rejects.toThrow();
+    store.close();
+  });
+
+  it("starts without the files of the last time", async () => {
+    await phone.files.write("s1/blob/planta.pdf", new Uint8Array(3), false);
+    await new SignIns(phone).load();
+    expect(phone.files.paths()).toEqual([]);
   });
 
   it("finishes at the next start an erasure that could not be done", async () => {
