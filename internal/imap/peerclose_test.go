@@ -26,6 +26,7 @@ func dialThenHangUp(t *testing.T) *imapclient.Client {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 
+	greeted := make(chan struct{})
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -36,6 +37,14 @@ func dialThenHangUp(t *testing.T) *imapclient.Client {
 		bw := bufio.NewWriter(conn)
 		_, _ = bw.WriteString("* OK [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC IDLE NOTIFY METADATA] fake\r\n")
 		_ = bw.Flush()
+		// Not before the client has seen the greeting. go-imap waits for "the
+		// greeting or the end", and with both there it picks either: hanging up at
+		// once made this fail now and then with "connection closed before
+		// greeting".
+		select {
+		case <-greeted:
+		case <-time.After(5 * time.Second):
+		}
 		// Then hang up, as Dovecot does to a connection that has sat idle past
 		// its inactivity timeout (30 min) without being in IDLE.
 	}()
@@ -49,6 +58,7 @@ func dialThenHangUp(t *testing.T) *imapclient.Client {
 	if err := gc.WaitGreeting(); err != nil {
 		t.Fatalf("greeting: %v", err)
 	}
+	close(greeted)
 
 	select {
 	case <-gc.Closed():
@@ -99,5 +109,15 @@ func TestServerHangUpBeforeSelect(t *testing.T) {
 	_, err := cl.SelectQResync(context.Background(), "INBOX", 0, 0)
 	if !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("SELECT on a connection the server closed: err = %v, want ErrNotConnected", err)
+	}
+}
+
+// A connection lost between the login and the capabilities is that, and not a
+// server without the extensions Muu needs, which is what provisioning would tell
+// the operator.
+func TestServerHangUpIsNotAMissingCapability(t *testing.T) {
+	_, err := capsAfterLogin(dialThenHangUp(t))
+	if !errors.Is(err, ErrNotConnected) || errors.Is(err, ErrMissingCapability) {
+		t.Fatalf("err = %v, want ErrNotConnected", err)
 	}
 }
