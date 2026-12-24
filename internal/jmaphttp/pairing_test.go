@@ -116,7 +116,8 @@ func TestPhoneIsPaired(t *testing.T) {
 	t.Parallel()
 	fx, audit := newPairingFixture(t, byPassword)
 	a := fx.app(t)
-	if doc := a.discover(); doc["muu_pairing_endpoint"] != oaIssuer+oauth.PathPairingClaim || !slices.Contains(doc["grant_types_supported"].([]any), any(oauth.GrantPairing)) {
+	doc := a.discover()
+	if grants, _ := doc["grant_types_supported"].([]any); doc["muu_pairing_endpoint"] != oaIssuer+oauth.PathPairingClaim || !slices.Contains(grants, any(oauth.GrantPairing)) {
 		t.Errorf("%v", doc)
 	}
 	a.register()
@@ -266,8 +267,16 @@ func TestDelegatedCannotPair(t *testing.T) {
 	portal := caller(session.ScopeMail)
 	portal.Session = &session.Info{Kind: session.KindDelegated, SessionID: 5}
 	portal.mailboxPassword = true // whatever else goes wrong
+	portal.Account = anaAccount()
+	one := fx.newPairing(t) // its own mailbox's
 	for name, h := range map[string]http.HandlerFunc{"making one": fx.srv.handlePairingCreate, "looking": fx.srv.handlePairingGet, "approving": fx.srv.handlePairingApprove} {
-		if w := as(portal, h, http.MethodPost, "{}"); w.Code != http.StatusNotFound {
+		ask := func(w http.ResponseWriter, r *http.Request) {
+			r.Host = oaHost
+			r.SetBasicAuth(oaAna, oaRight)
+			r.SetPathValue("id", one.ID)
+			h(w, r)
+		}
+		if w := as(portal, ask, http.MethodPost, "{}"); w.Code != http.StatusNotFound {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
 	}

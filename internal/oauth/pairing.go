@@ -157,8 +157,9 @@ func (p *Pairings) find(e *pairing, now time.Time) error {
 		return ErrPairingDenied
 	case PairingExpired:
 		return ErrPairingLate
+	default:
+		return nil
 	}
-	return nil
 }
 
 // Claim records the phone that read a code on a host, and returns the number it has
