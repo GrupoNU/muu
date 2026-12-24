@@ -54,11 +54,14 @@ interface RequestInit {
   readonly body?: string;
   readonly signal?: AbortSignal | null;
   readonly credentials?: "omit";
+  readonly redirect?: "manual";
 }
 
 interface Response {
   readonly ok: boolean;
   readonly status: number;
+  /** Where the answer came from; "" when the runtime does not say. */
+  readonly url: string;
   readonly headers: { get(name: string): string | null };
   json(): Promise<unknown>;
   blob(): Promise<Blob>;
