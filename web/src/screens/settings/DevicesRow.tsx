@@ -2,10 +2,12 @@ import { useId, useState } from "react";
 
 import { formatFullDate, formatListDate, machineDate } from "@muu/core/mail/format";
 import { closedDevices, openDevices, wipedDevices, type DeviceSession } from "@muu/core/signin/devices";
+import type { PairingClient } from "@muu/core/signin/pairing";
 
 import { ConfirmDialog } from "../../components/ModalDialog";
 import { useTranslation } from "../../i18n/I18nProvider";
 import styles from "./DevicesRow.module.css";
+import { PairPhone } from "./PairPhone";
 import type { DevicesState } from "./useDevices";
 
 /**
@@ -17,7 +19,12 @@ import type { DevicesState } from "./useDevices";
  * Of an order to erase, this says that it was delivered, or that the device has
  * not connected yet. Never that the mail was erased: nobody here can know.
  */
-export function DevicesRow({ state, devices, reload, close }: DevicesState): React.JSX.Element {
+export interface DevicesRowProps extends DevicesState {
+  /** For adding a phone. The button is there if the server says that it can. */
+  readonly pairing?: PairingClient | undefined;
+}
+
+export function DevicesRow({ state, devices, reload, close, pairing }: DevicesRowProps): React.JSX.Element {
   const { t, format, locale } = useTranslation();
   const wipeId = useId();
   /** What is being asked about: one device, or all of them. */
@@ -26,6 +33,7 @@ export function DevicesRow({ state, devices, reload, close }: DevicesState): Rea
   /** A closed device that is about to be told to erase its mail. */
   const [erasing, setErasing] = useState<DeviceSession | undefined>(undefined);
   const [isBusy, setIsBusy] = useState(false);
+  const [isPairing, setIsPairing] = useState(false);
   const [outcome, setOutcome] = useState<
     | "devices.closed"
     | "devices.closedNotWiped"
@@ -148,6 +156,16 @@ export function DevicesRow({ state, devices, reload, close }: DevicesState): Rea
         </ConfirmDialog>
       )}
 
+      {isPairing && pairing !== undefined && (
+        <PairPhone
+          client={pairing}
+          onClose={(paired) => {
+            setIsPairing(false);
+            if (paired) reload();
+          }}
+        />
+      )}
+
       {open.length === 0 ? (
         <p className={styles.hint}>{t("devices.none")}</p>
       ) : (
@@ -185,6 +203,19 @@ export function DevicesRow({ state, devices, reload, close }: DevicesState): Rea
             </li>
           ))}
         </ul>
+      )}
+
+      {devices.canPair && pairing !== undefined && (
+        <button
+          type="button"
+          className={styles.button}
+          onClick={() => {
+            setOutcome(undefined);
+            setIsPairing(true);
+          }}
+        >
+          {t("pair.add")}
+        </button>
       )}
 
       {open.length > 1 && (

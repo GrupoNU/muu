@@ -181,6 +181,9 @@ type Metrics struct {
 	// SessionsRevoked counts sessions that ended, by kind and reason, whichever
 	// process ended them.
 	SessionsRevoked *Counter
+	// Pairings counts the steps of adding a phone by QR ("created", "claimed",
+	// "approved", "denied").
+	Pairings *Counter
 	// NewDeviceNotices counts the messages to a mailbox about a new device, by
 	// result ("sent", "failed", "skipped").
 	NewDeviceNotices *Counter
@@ -430,7 +433,7 @@ func NewWithRegistry(r *Registry) *Metrics {
 		OAuthAuthorize: r.Counter("muu_oauth_authorize_total",
 			"Sign-ins on the page for apps, by result (ok, invalid_credentials, rate_limited, account, app_password, unverifiable, client_invalid, backend)."),
 		OAuthToken: r.Counter("muu_oauth_token_total",
-			"Requests to the token endpoint for apps, by grant (code, refresh, other) and result (ok, retry, invalid, account, reuse, revoked, dpop, rate_limited, backend)."),
+			"Requests to the token endpoint for apps, by grant (code, refresh, pairing, other) and result (ok, retry, invalid, account, reuse, revoked, dpop, rate_limited, backend)."),
 		OAuthRefreshReuse: r.Counter("muu_oauth_refresh_reuse_total",
 			"Device sessions ended because their refresh tokens were copied, by the rule that noticed (r4, r6)."),
 		SessionsActive: r.Gauge("muu_sessions_active",
@@ -439,6 +442,8 @@ func NewWithRegistry(r *Registry) *Metrics {
 			"Sessions that ended and whose end has not been acted on yet."),
 		SessionsRevoked: r.Counter("muu_sessions_revoked_total",
 			"Sessions that ended, by kind and reason."),
+		Pairings: r.Counter("muu_pairing_total",
+			"Phones added by QR, by step (created, claimed, approved, denied)."),
 		NewDeviceNotices: r.Counter("muu_new_device_notice_total",
 			"Messages to a mailbox about a new device, by result (sent, failed, skipped)."),
 		SessionCredentialChecks: r.Counter("muu_session_credential_check_total",
@@ -703,6 +708,9 @@ func (m *Metrics) IncOAuthToken(grant, result string) {
 
 // IncOAuthRefreshReuse counts one session ended for copied tokens.
 func (m *Metrics) IncOAuthRefreshReuse(rule string) { m.OAuthRefreshReuse.Inc(Labels{"rule": rule}) }
+
+// IncPairing counts one step of adding a phone by QR.
+func (m *Metrics) IncPairing(result string) { m.Pairings.Inc(Labels{"result": result}) }
 
 // IncNewDeviceNotice counts what became of one message about a new device.
 func (m *Metrics) IncNewDeviceNotice(result string) { m.NewDeviceNotices.Inc(Labels{"result": result}) }

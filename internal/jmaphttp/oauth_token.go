@@ -203,8 +203,11 @@ func (s *Server) answerToken(w http.ResponseWriter, r *http.Request, issuer stri
 		return OAuthGrantRefresh, answer, result, refused
 	}
 	grant = OAuthGrantOther
-	if form.Get("grant_type") == oauth.GrantAuthorizationCode {
+	switch form.Get("grant_type") {
+	case oauth.GrantAuthorizationCode:
 		grant = OAuthGrantCode
+	case oauth.GrantPairing:
+		grant = OAuthGrantPairing
 	}
 	answer, refused = s.exchange(r, issuer, form)
 	return grant, answer, OAuthResultOK, refused
@@ -215,7 +218,7 @@ func (s *Server) answerToken(w http.ResponseWriter, r *http.Request, issuer stri
 func (s *Server) exchange(r *http.Request, issuer string, form url.Values) (tokenResponse, *refusal) {
 	o := s.oauth
 	none := tokenResponse{}
-	req, err := oauth.ParseExchange(form, oauth.Resource(issuer), o.clients)
+	req, err := s.parseExchange(issuer, form)
 	if wrong := (*oauth.TokenError)(nil); errors.As(err, &wrong) {
 		return none, refuse(wrong.Code, wrong.MuuCode, wrong.Description, OAuthResultInvalid)
 	}
@@ -228,6 +231,12 @@ func (s *Server) exchange(r *http.Request, issuer string, form url.Values) (toke
 	proof, err := oauth.CheckProof(r.Header.Values("DPoP"), http.MethodPost, issuer+oauth.PathToken, o.tokenNonces, now)
 	if err != nil {
 		return none, o.refuseProof(err)
+	}
+
+	if form.Get("grant_type") == oauth.GrantPairing {
+		if refused := s.waitForPairing(r, req, proof, now); refused != nil {
+			return none, refused
+		}
 	}
 
 	// Not cancelable from here on: an app that hangs up must not leave a session

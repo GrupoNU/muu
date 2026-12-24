@@ -1,6 +1,6 @@
 # Spec L2 — Sesiones de dispositivo, ingreso de la app nativa y descubrimiento (épica M1)
 
-> **Estado:** v2.10, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5 y S6 (registro de cambios al final).
+> **Estado:** v2.13, **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas cuyas correcciones están incorporadas, y con lo que mostró construir E1, E2, S1, S2, S3, S4, S5, S6, S8 y S9 (registro de cambios al final).
 > **Autor:** mantenedores de Muu · **Nivel:** L2, revisión reforzada (plan móvil §4)
 > **Base:** [plan móvil L3](L3-mobile-app-plan.md) §2, §3 (A-M2, A-M7…A-M10), M1/M2/M5, §7 · [ADR-001](../adr/ADR-001-arquitectura.md) §4-§5 · [ciclo de credenciales](L2-credential-lifecycle.md) §7 · [contrato de sesiones delegadas](L2-accounts-api-contract.md) §3 · [push](L2-push.md) §12 · el código de `internal/jmaphttp`, `internal/store`, `internal/crypto`, `internal/mailcow`, `web/src/auth` y `deploy/Caddyfile`.
 > **Solo especificación.** Las decisiones que necesitan a los mantenedores están en §12; lo demás está decidido acá, con su razón y la opción descartada (§4).
@@ -736,7 +736,7 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 8. La consulta SRV necesita un módulo nativo o DNS sobre HTTPS (que le revela el dominio a un tercero). Recomendado: un módulo propio chico sobre el resolver del sistema; opciones en `packages/core/README.md`. M5 decide.
 9. **Tras 90 días sin un contacto exitoso con el servidor, bloquear lo local de ese ingreso hasta volver a ingresar.** Cubre al teléfono que estuvo apagado más que la lápida.
 10. Mostrar `muu_login` antes de guardar una cuenta agregada por QR (§5.17).
-11. **Una sesión que terminó sin `wipe` no es el final.** Dejar de mostrar el correo, guardar sus últimos tokens y su clave, y volver a preguntar con ellos cada vez que se abre la app, mientras quede correo de esa cuenta: la orden de borrar puede llegar después (contrato §8).
+11. **Una sesión que terminó sin `wipe` no es el final.** Dejar de mostrar el correo, guardar sus últimos tokens y su clave, y volver a preguntar con ellos cada vez que se abre la app, mientras quede correo de esa cuenta: la orden de borrar puede llegar después (contrato §9).
 
 ### 5.21 El ingreso Basic de la web tiene hoy el mismo problema
 
@@ -972,7 +972,8 @@ Sin dependencias nuevas. Etiquetas de conjunto cerrado; constantes pinneadas por
 | `muu_session_credential_check_total` | `what` = password, app_password · `result` = unchanged, changed, unknown |
 | `muu_new_device_notice_total` | `result` = sent, failed, skipped |
 | `muu_eventsource_closed_total` | `reason` = revoked, suspended, token_voided, expired |
-| `muu_pairing_total`, `muu_discovery_total` | `result` / `status` |
+| `muu_pairing_total` | `result` = created, claimed, approved, denied |
+| `muu_discovery_total` | `status` |
 
 **Auditoría** (`account_audit`): `session.create` (kind, authn, id público, app), `session.revoke` (razón, wipe, actor), `session.reuse_detected`, `signin.app_password_refused`, `pairing.approve`, `pairing.deny`. Nunca tokens, códigos, contraseñas, hashes ni pruebas. Logs: nunca la query (`middleware.go:97-99`), nunca el cuerpo de `/oauth/*`.
 
@@ -1385,7 +1386,7 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | Punto | Resolución | Dónde |
 |---|---|---|
 | M-1 · Orden de borrar a una sesión ya cerrada | Se puede, mientras exista la lápida y con la contraseña de la casilla probada: quien pierde el teléfono cambia primero la contraseña, y eso cierra sin ordenar nada. No cambian la razón ni la fecha del cierre; queda en la auditoría como `session.wipe`. También con `muuctl session revoke -id … -wipe` | §5.14, §5.15 |
-| Cómo se entera el teléfono | **La app sigue preguntando** cada vez que se abre, con los últimos tokens de la sesión y una prueba, mientras guarde correo de esa cuenta. El servidor contesta la lápida antes de mirar si el access token venció, y también por el refresco. `muuctl key rotate` re-sella además las claves de las sesiones cerradas, para que ese camino no se corte al rotar | §5.14, §5.20, contrato §8 |
+| Cómo se entera el teléfono | **La app sigue preguntando** cada vez que se abre, con los últimos tokens de la sesión y una prueba, mientras guarde correo de esa cuenta. El servidor contesta la lápida antes de mirar si el access token venció, y también por el refresco. `muuctl key rotate` re-sella además las claves de las sesiones cerradas, para que ese camino no se corte al rotar | §5.14, §5.20, contrato §9 |
 | La pantalla | "Cerrados": los que no recibieron la orden, salvo los que se fueron solos (`user_signed_out`), que ya borraron | §5.15 |
 | M-2 · Pedidos armados desde otro sitio | Las tres rutas rechazan (`403`) un `Origin` que no sea el propio y un `Sec-Fetch-Site` que no sea `same-origin` o `none`; las dos que cambian algo exigen `application/json` (`415`). Vale sobre todo para el navegador que guardó la contraseña de su propio diálogo y la agrega sola | §5.15 |
 | b-1 · SPF y DMARC | En la guía, para el nombre del webmail | — |
@@ -1393,6 +1394,45 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | b-3 · Enlace del aviso | Se saca. Dice dónde mirar, y que un mensaje parecido con un enlace no es de Muu | §5.16 |
 | b-4 · Muchos ingresos seguidos | Tres mensajes por hora y por casilla; lo que sigue espera a que pase la hora y va en uno, que nombra hasta diez. El primero sale siempre en el acto | §5.16 |
 | b-5 · Casilla llena | El aviso se abandona a los tres días. Error en el registro y regla de alerta; la persona lo ve igual en la lista | §5.16 |
+
+### De la v2.10 a la v2.11 (construir S9)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| Dónde vive un emparejamiento | En memoria: dura dos minutos y `muud` es un solo proceso. Tras un reinicio la persona crea otro código. Lo aprobado sí es una fila de `oauth_codes`, y el canje es el mismo de siempre: PKCE, clave, un uso, tope de dispositivos, aviso, y sesión cerrada si alguien lo canjea dos veces | §5.17 |
+| Un código por casilla | Crear otro anula el anterior | §5.17 |
+| "Un segundo reclamo anula" | Salvo que sea el mismo teléfono, con la misma clave y el mismo desafío: perdió la respuesta y recibe el mismo número | §5.17 |
+| Reclamo después de aprobado | Se rechaza y no anula: el número que escribió la persona ya dijo cuál era el suyo | §5.17 |
+| Qué se exige al aprobar | Lo mismo que la página de ingreso antes de una sesión completa (§5.19): dos LOGIN con una respuesta fresca de Mailcow en el medio. Contraseña cambiada hace menos de 7 días ⇒ no se empareja (`recent_password`); la pantalla dice que entre escribiéndola. También se mira al crear, para no mostrar un código que no va a servir | §5.17, §5.19 |
+| Número correcto y Mailcow que no contesta | El emparejamiento sigue y el número se puede volver a mandar. El único intento es para el número equivocado | §5.17 |
+| Cancelar | Es aprobar sin número: anula | §5.17 |
+| `authorization_pending` | No gasta el presupuesto de su dirección; `slow_down` sí | §5.17 |
+| Alcances | Los que la app registró. No hay pantalla que los pida, y son los mismos para todos | §5.17 |
+| `canPair` | En `GET /oauth/sessions`: la web muestra "Agregar un teléfono" solo donde se puede | §5.15 |
+| El dibujo del QR | Propio, en `packages/core`: lo que dibuja un secreto no viene de afuera. La prueba lo compara con códigos hechos por otro programa | — |
+
+### De la v2.11 a la v2.12 (auditoría de S9)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| M-1 · Qué app pide entrar | El paso del número lo dice con las frases y el cuidado de la página de ingreso: "una app que se presenta como Muu", o "una app que este correo no conoce, que dice llamarse «X»" y la advertencia. La regla es una sola en el servidor (`asMuu`) | §5.5, §5.17 |
+| b-1 · `/pair` abierto en un navegador | Una página que dice que se escanea desde la app. Saca el código de la dirección antes de dibujar nada, no lo lee ni lo manda, y no muestra el formulario de ingreso | §5.17 |
+| b-2 · Host que no entra en el QR | Un mensaje: entrar en el teléfono con la contraseña | §5.17 |
+| b-3 · Un caso por tamaño | Ya estaba: las versiones 1 a 10, cada una con otra máscara; ahora la prueba lo exige | — |
+| b-4 · Lector de QR ajeno | Un lector que no es la app puede mandar lo leído a su servidor. Quien lo reciba puede reclamar el código, y con eso **anula** el emparejamiento; no gana acceso, porque la persona escribe el número de su propio teléfono | §5.17 |
+| b-5 · El cuarto dispositivo de la hora | No espera si es de una app o un sistema del que nunca se avisó a esa casilla. Como esos nombres los pone el dispositivo, hay un techo de diez mensajes por hora | §5.16 |
+
+### De la v2.12 a la v2.13 (construir S8)
+
+| Punto | Resolución | Dónde |
+|---|---|---|
+| Contra qué corre el gate | Un Mailcow **real** hecho para eso y descartado: su API, su base, Dovecot y Postfix, con `muud`, `muuctl` y el borde que se publican. `tools/livegate`; los escenarios, en `docs/runbooks/device-session-live-check.md` | §11 S8 |
+| Conformidad | `TestProfileConformance`: el perfil -08 y RFC 9449, cada requisito al servidor con sus pruebas, o por qué no es de este servidor, o la desviación y dónde se decidió. Falla si una prueba nombrada deja de existir | §11 S8 |
+| V-1 · `passwd_update` | Confirmado en el Mailcow de diciembre de 2026 por dos de los tres caminos: administración (API) y la página de la propia persona. El tercero, la recuperación por correo, escribe el mismo campo en su código y no se ejercitó | §5.13, §13 |
+| V-4b · Clave de solo lectura | Confirmado: recibe los hashes, y alcanza para clasificar | §5.19 |
+| La contraseña anterior | Confirmado: Dovecot la sigue aceptando después del cambio, y Mailcow no vacía esa caché. Lo que da es una sesión limitada, de una semana | §5.19 |
+| Cambio en el primer minuto de una casilla | Pasa por su primera contraseña (`creationSlack`) y no limita las sesiones. Conocido y aceptado | §5.19 |
+| Lo que ninguna máquina prueba | Teléfonos, navegadores del sistema, 2FA, un proveedor de identidad y el consumo real de pruebas: la segunda mitad del runbook | — |
 
 ### Construir S7
 

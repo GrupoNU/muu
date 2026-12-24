@@ -61,6 +61,10 @@ type OAuthConfig struct {
 	// says nothing.
 	FailureFloor time.Duration
 
+	// Pairing lets a phone be added from the webmail with a QR code (MUU_PAIRING). On
+	// by default; it needs the Mailcow key.
+	Pairing bool
+
 	// NewDeviceNotice writes to a mailbox about each new device
 	// (MUU_NEW_DEVICE_NOTICE). On by default.
 	NewDeviceNotice bool
@@ -127,6 +131,9 @@ func loadOAuth() (OAuthConfig, error) {
 	if o.NewDeviceNotice, err = ParseBool("MUU_NEW_DEVICE_NOTICE", true); err != nil {
 		return OAuthConfig{}, err
 	}
+	if o.Pairing, err = ParseBool("MUU_PAIRING", true); err != nil {
+		return OAuthConfig{}, err
+	}
 	for _, h := range strings.Split(os.Getenv("MUU_OAUTH_HOSTS"), ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			o.Hosts = append(o.Hosts, h)
@@ -191,8 +198,8 @@ func (o OAuthConfig) String() string {
 	return fmt.Sprintf("oauth=%t oauth_hosts=%s oauth_limit_unverified=%t oauth_devices_per_account=%d "+
 		"oauth_access_ttl=%s oauth_failure_floor=%s oauth_discovery=%t oauth_loopback=%t oauth_allow_http=%t "+
 		"device_session_idle=%s device_session_max=%s session_tombstone=%s sessions_revoke_on_password_change=%t "+
-		"app_password_check_grace=%s sessions_record_ip=%t new_device_notice=%t",
+		"app_password_check_grace=%s sessions_record_ip=%t new_device_notice=%t pairing=%t",
 		o.Enabled, orUnset(strings.Join(o.Hosts, ",")), o.LimitUnverified, o.DevicesPerAccount,
 		o.AccessTTL, o.FailureFloor, o.Discovery, o.AllowLoopback, o.AllowHTTP,
-		o.DeviceIdle, o.DeviceMax, o.Tombstone, !o.KeepOnPasswordChange, o.AppPasswordGrace, o.RecordIP, o.NewDeviceNotice)
+		o.DeviceIdle, o.DeviceMax, o.Tombstone, !o.KeepOnPasswordChange, o.AppPasswordGrace, o.RecordIP, o.NewDeviceNotice, o.Pairing)
 }

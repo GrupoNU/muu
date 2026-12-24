@@ -16,6 +16,7 @@ import (
 	"github.com/GrupoNU/muu/internal/branding"
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/jmap/mail"
+	"github.com/GrupoNU/muu/internal/oauth"
 	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -141,6 +142,10 @@ func TestEveryRouteDeclaresItsScope(t *testing.T) {
 		"GET " + PathDevices:               session.ScopeMail,
 		"POST " + PathDeviceRevoke:         session.ScopeMail,
 		"POST " + PathDevicesOthers:        session.ScopeMail,
+
+		"POST " + oauth.PathPairing:                   session.ScopeMail,
+		"GET " + oauth.PathPairing + "/{id}":          session.ScopeMail,
+		"POST " + oauth.PathPairing + "/{id}/approve": session.ScopeMail,
 	}
 	s, _, _, _ := newTestServer(t, nil)
 	got := map[string]string{}

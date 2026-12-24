@@ -157,6 +157,9 @@ them.
 
 ## `runbooks/` — what an operator runs by hand
 
+- **[Device sessions live check](runbooks/device-session-live-check.md)** — The gate of
+  the sign-in for apps: what `tools/livegate` proves against a Mailcow made for it, and
+  the list for a person with a phone.
 - **[Credential live check](runbooks/credential-live-check.md)** — Rotation,
   retirement and refusal against a real Mailcow, with a dedicated test mailbox.
   Run after deploying and after every Mailcow upgrade.

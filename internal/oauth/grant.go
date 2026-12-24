@@ -93,8 +93,13 @@ func ParseExchange(form url.Values, resource string, clients *Clients) (Exchange
 	if problem := checkResource(form, resource); problem != nil {
 		return Exchange{}, problem
 	}
+	return e.of(form.Get("client_id"), clients)
+}
+
+// of adds the app that asks.
+func (e Exchange) of(clientID string, clients *Clients) (Exchange, error) {
 	var err error
-	if e.Client, err = clients.Open(form.Get("client_id")); err != nil {
+	if e.Client, err = clients.Open(clientID); err != nil {
 		return Exchange{}, unknownClient()
 	}
 	if e.clientHash, err = e.Client.Hash(); err != nil {

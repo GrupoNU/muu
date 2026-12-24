@@ -1233,6 +1233,8 @@ func (c *oauthCounter) IncOAuthRefreshReuse(rule string) {
 	c.reuses = append(c.reuses, rule)
 }
 
+func (c *oauthCounter) IncPairing(result string) { c.pairings = append(c.pairings, result) }
+
 func (c *oauthCounter) IncSessionCredentialCheck(what, result string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

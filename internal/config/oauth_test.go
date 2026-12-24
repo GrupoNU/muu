@@ -50,18 +50,18 @@ func TestDeviceSessionConfiguration(t *testing.T) {
 		return cfg.JMAP.OAuth
 	}
 	if o := load(); o.DeviceIdle != 2160*time.Hour || o.DeviceMax != 0 || o.Tombstone != 720*time.Hour ||
-		o.AppPasswordGrace != 6*time.Hour || o.KeepOnPasswordChange || o.RecordIP || !o.NewDeviceNotice {
+		o.AppPasswordGrace != 6*time.Hour || o.KeepOnPasswordChange || o.RecordIP || !o.NewDeviceNotice || !o.Pairing {
 		t.Errorf("%+v", o)
 	}
 	for name, value := range map[string]string{
 		"MUU_DEVICE_SESSION_IDLE": "720h", "MUU_DEVICE_SESSION_MAX": "4320h", "MUU_SESSION_TOMBSTONE": "240h",
 		"MUU_APP_PASSWORD_CHECK_GRACE": "2h", "MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE": "0", "MUU_SESSIONS_RECORD_IP": "1",
-		"MUU_NEW_DEVICE_NOTICE": "0",
+		"MUU_NEW_DEVICE_NOTICE": "0", "MUU_PAIRING": "0",
 	} {
 		t.Setenv(name, value)
 	}
 	if o := load(); o.DeviceIdle != 720*time.Hour || o.DeviceMax != 4320*time.Hour || o.Tombstone != 240*time.Hour ||
-		o.AppPasswordGrace != 2*time.Hour || !o.KeepOnPasswordChange || !o.RecordIP || o.NewDeviceNotice {
+		o.AppPasswordGrace != 2*time.Hour || !o.KeepOnPasswordChange || !o.RecordIP || o.NewDeviceNotice || o.Pairing {
 		t.Errorf("%+v", o)
 	}
 	t.Setenv("MUU_DEVICE_SESSION_MAX", "0")
@@ -86,6 +86,7 @@ func TestOAuthRefusesBadValues(t *testing.T) {
 		"MUU_APP_PASSWORD_CHECK_GRACE":           "10m",
 		"MUU_SESSIONS_RECORD_IP":                 "maybe",
 		"MUU_NEW_DEVICE_NOTICE":                  "maybe",
+		"MUU_PAIRING":                            "maybe",
 		"MUU_SESSIONS_REVOKE_ON_PASSWORD_CHANGE": "maybe",
 		"MUU_SIGNIN_FAILURE_FLOOR":               "100ms",
 	} {

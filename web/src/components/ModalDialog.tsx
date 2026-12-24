@@ -102,7 +102,11 @@ function useModalDialog(
 }
 
 export interface ConfirmDialogProps extends BaseProps {
-  readonly onConfirm: () => void;
+  /** Absent when there is nothing to confirm: only the way out is shown. */
+  readonly onConfirm?: (() => void) | undefined;
+  readonly confirmDisabled?: boolean;
+  /** For a dialog that only tells something, whose one button closes it. */
+  readonly hidesCancel?: boolean;
   /** The confirming button's label; defaults to a generic "Confirm". */
   readonly confirmLabel?: string | undefined;
   /**
@@ -121,6 +125,8 @@ export function ConfirmDialog({
   message,
   title,
   confirmLabel,
+  confirmDisabled = false,
+  hidesCancel = false,
   destructive = false,
   children,
   onConfirm,
@@ -139,9 +145,11 @@ export function ConfirmDialog({
         <p className={styles.message}>{message}</p>
         {children}
         <div className={styles.actions}>
-          <button type="button" className={styles.secondary} onClick={onCancel}>
-            {t("dialog.cancel")}
-          </button>
+          {!hidesCancel && (
+            <button type="button" className={styles.secondary} onClick={onCancel}>
+              {t("dialog.cancel")}
+            </button>
+          )}
           {/*
             The confirming button is autofocused: the user asked for this
             action and the dialog is a checkpoint, so Enter should complete it.
@@ -149,15 +157,18 @@ export function ConfirmDialog({
             the lint rule's concern is focus stolen on page load, which a modal
             opened by an explicit user action is not.
           */}
-          <button
-            type="button"
-            className={destructive ? styles.destructive : styles.primary}
-            onClick={onConfirm}
-            // eslint-disable-next-line jsx-a11y/no-autofocus
-            autoFocus
-          >
-            {confirmLabel ?? t("dialog.confirm")}
-          </button>
+          {onConfirm !== undefined && (
+            <button
+              type="button"
+              className={destructive ? styles.destructive : styles.primary}
+              onClick={onConfirm}
+              disabled={confirmDisabled}
+              // eslint-disable-next-line jsx-a11y/no-autofocus
+              autoFocus
+            >
+              {confirmLabel ?? t("dialog.confirm")}
+            </button>
+          )}
         </div>
       </div>
     </dialog>

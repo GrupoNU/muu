@@ -443,6 +443,28 @@ func (s *Syncer) commitBatch(
 		}
 	}
 
+	// After a change of UIDVALIDITY most of what is fetched is here already,
+	// waiting for its number. Those are not new: no row, no blob reference, no
+	// thread, no mute and nobody to tell.
+	if mb.row.BackfillState != store.BackfillComplete {
+		found, err := s.store.ReattachMessages(ctx, mb.row.ID, rows)
+		if err != nil {
+			return 0, 0, err
+		}
+		left := 0
+		for i := range rows {
+			if found[i] {
+				stored++
+				continue
+			}
+			rows[left], batch[left] = rows[i], batch[i]
+			left++
+		}
+		if rows, batch = rows[:left], batch[:left]; left == 0 {
+			return stored, failed, nil
+		}
+	}
+
 	ids, err := s.insertWithRetry(ctx, rows, mb, hooks)
 	if err != nil {
 		// The batch failed as a unit. If the cause is a per-row DATA error, one
@@ -487,7 +509,7 @@ func (s *Syncer) commitBatch(
 	if len(hooks) > 0 {
 		s.opts.Arrivals.Ready(ids)
 	}
-	return countInserted(ids), failed, nil
+	return stored + countInserted(ids), failed, nil
 }
 
 // applyMutes runs the mute archiver over a freshly committed batch, when one

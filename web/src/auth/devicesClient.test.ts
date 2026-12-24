@@ -1,12 +1,14 @@
 import { expect, it, vi } from "vitest";
 
-import { webDevicesClient } from "./devicesClient";
+import { webDevices } from "./devicesClient";
 
 it("asks its own server, with its credential and nothing else", async () => {
   const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(new Response('{"sessions":[]}')));
-  const client = webDevicesClient("Basic x", fetchImpl);
-  await client.list();
-  await client.closeOthers(true);
+  const { devices, pairing } = webDevices("Basic x", fetchImpl);
+  await devices.list();
+  await devices.closeOthers(true);
+  await expect(pairing.create()).rejects.toThrow();
+  expect(fetchImpl.mock.calls.pop()?.[0]).toBe("/oauth/pairing");
   expect(fetchImpl.mock.calls).toEqual([
     [
       "/oauth/sessions",

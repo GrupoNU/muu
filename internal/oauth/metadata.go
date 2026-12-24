@@ -13,6 +13,8 @@ const (
 	PathRevoke           = "/oauth/revoke"
 	PathToken            = "/oauth/token" // #nosec G101 -- a route, not a credential; secret-guard:allow
 	PathDiscovery        = "/oauth/discovery"
+	PathPairing          = "/oauth/pairing"
+	PathPairingClaim     = PathPairing + "/claim"
 )
 
 // dpopAlgorithms: Secure Enclave and StrongBox are both P-256 (spec A-S4).
@@ -37,6 +39,9 @@ type ServerMetadata struct {
 	DPoPRequired          bool     `json:"muu_dpop_required"`
 	// DiscoveryEndpoint is absent where the operator turned discovery off.
 	DiscoveryEndpoint string `json:"muu_discovery_endpoint,omitempty"`
+	// PairingEndpoint is where a phone claims a QR code. Absent where there is no
+	// pairing.
+	PairingEndpoint string `json:"muu_pairing_endpoint,omitempty"`
 }
 
 // NewServerMetadata describes issuer.

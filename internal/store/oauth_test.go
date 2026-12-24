@@ -229,6 +229,34 @@ func TestExchangeCreatesTheSessionOfItsCode(t *testing.T) {
 	}
 }
 
+func TestPairedDeviceIsMarkedAndAudited(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	acct := newAccount(t, s)
+	now := time.Now().UTC()
+	code := issuedCode(t, s, acct.ID, now, func(c *store.OAuthCode) { c.Authn = store.AuthnPairing })
+	sess, err := s.ExchangeOAuthCode(ctx, grantFor(t, code, now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := newDevice(t, s, acct.ID, now)
+	for id, want := range map[int64]string{sess.ID: "web", plain.ID: ""} {
+		var by string
+		if err := s.Pool().QueryRow(ctx, `SELECT COALESCE(paired_by, '') FROM sessions WHERE id = $1`, id).Scan(&by); err != nil || by != want {
+			t.Errorf("paired by %q, want %q (%v)", by, want, err)
+		}
+	}
+	for _, approved := range []bool{false, true} {
+		if err := s.AuditPairing(ctx, acct.ID, approved, "Pixel"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	audit, err := s.ListAudit(ctx, acct.Email, 2)
+	if err != nil || len(audit) != 2 || audit[0].Action != "pairing.approve" || audit[0].ActorID != "web" || audit[1].Action != "pairing.deny" || audit[1].Note != "Pixel" {
+		t.Errorf("%+v %v", audit, err)
+	}
+}
+
 // AC 4, mutation: a session that is born without owing the notice. And settling it
 // is once.
 func TestNewDeviceMailNoticeIsTransactional(t *testing.T) {
@@ -256,7 +284,7 @@ func TestNewDeviceMailNoticeIsTransactional(t *testing.T) {
 	}
 	got := owed()
 	if len(got) != 1 || got[0] != (store.DeviceNotice{SessionID: sess.ID, PublicID: sess.PublicID, AccountID: acct.ID, Email: acct.Email,
-		Host: sess.Host, DeviceName: "Pixel", ClientName: "Cliente", CreatedAt: got[0].CreatedAt}) || !got[0].CreatedAt.Equal(now) {
+		Host: sess.Host, DeviceName: "Pixel", ClientName: "Cliente", CreatedAt: got[0].CreatedAt, NewKind: true}) || !got[0].CreatedAt.Equal(now) {
 		t.Fatalf("%+v", got)
 	}
 	for _, state := range []string{"sent", "failed"} {
@@ -267,6 +295,21 @@ func TestNewDeviceMailNoticeIsTransactional(t *testing.T) {
 	var state string
 	if err := s.Pool().QueryRow(ctx, `SELECT notice_state FROM sessions WHERE id = $1`, sess.ID).Scan(&state); err != nil || state != "sent" || len(owed()) != 0 {
 		t.Errorf("%q %v %+v", state, err, owed())
+	}
+	// The owner knows of that app on that platform now, and of no other.
+	for client, isNew := range map[string]bool{"Cliente": false, "Otra": true} {
+		g := grantFor(t, issuedCode(t, s, acct.ID, now, nil), now)
+		g.ClientName = client
+		next, err := s.ExchangeOAuthCode(ctx, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := owed(); len(got) != 1 || got[0].NewKind != isNew {
+			t.Errorf("%s: %+v", client, got)
+		}
+		if err := s.SettleDeviceNotice(ctx, next.ID, "skipped"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

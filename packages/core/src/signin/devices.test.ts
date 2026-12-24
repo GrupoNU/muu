@@ -69,7 +69,7 @@ describe("the list of devices", () => {
 
   it("grants nothing that was not said", () => {
     for (const body of ["", "[]", "null", "{}", '{"canWipe":"yes","canManage":1}']) {
-      expect(parseDevices(body), body).toEqual({ sessions: [], canManage: false, canWipe: false });
+      expect(parseDevices(body), body).toEqual({ sessions: [], canManage: false, canWipe: false, canPair: false });
     }
   });
 

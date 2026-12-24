@@ -60,6 +60,8 @@ type devicesJSON struct {
 	// CanWipe whether it may also have them erase their mail.
 	CanManage bool `json:"canManage"`
 	CanWipe   bool `json:"canWipe"`
+	// CanPair is whether it may add a phone with a QR code.
+	CanPair bool `json:"canPair"`
 }
 
 func (id *Identity) managesDevices() bool { return id.HasScope(session.ScopeDevices) }
@@ -83,7 +85,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out := devicesJSON{Sessions: []deviceJSON{}, CanManage: id.managesDevices(), CanWipe: id.wipesDevices()}
+	out := devicesJSON{Sessions: []deviceJSON{}, CanManage: id.managesDevices(), CanWipe: id.wipesDevices(), CanPair: s.pairs(id)}
 	for _, l := range lines {
 		current := l.PublicID == id.device()
 		if !current && !out.CanManage {

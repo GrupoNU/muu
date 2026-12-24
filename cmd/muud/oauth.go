@@ -17,6 +17,7 @@ import (
 type oauthStore interface {
 	jmaphttp.OAuthStore
 	jmaphttp.DomainDirectory
+	jmaphttp.PairingAuditor
 }
 
 // buildOAuthConfig assembles the sign-in for native apps
@@ -56,6 +57,7 @@ func buildOAuthConfig(cfg config.OAuthConfig, st oauthStore, keyring *crypto.Key
 	// Never a typed nil inside an interface: nil must keep meaning "none".
 	if classifier != nil {
 		out.Classifier, out.Standing = classifier, classifier
+		out.Pairing, out.PairingAudit = cfg.Pairing, st
 	}
 	if cfg.Discovery {
 		out.Discovery = &jmaphttp.DiscoveryConfig{Directory: st}

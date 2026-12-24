@@ -206,6 +206,12 @@ func (s *Server) routes() []route {
 		{method: http.MethodGet, pattern: PathDevices, handler: s.handleDevices, scope: session.ScopeMail, sameOrigin: true},
 		{method: http.MethodPost, pattern: PathDeviceRevoke, handler: s.handleDeviceRevoke, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
 		{method: http.MethodPost, pattern: PathDevicesOthers, handler: s.handleDevicesRevokeOthers, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
+
+		// Adding a phone by QR (pairing.go). The phone's half authenticates itself.
+		{method: http.MethodPost, pattern: oauth.PathPairing, handler: s.handlePairingCreate, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
+		{method: http.MethodGet, pattern: oauth.PathPairing + "/{id}", handler: s.handlePairingGet, scope: session.ScopeMail, sameOrigin: true},
+		{method: http.MethodPost, pattern: oauth.PathPairing + "/{id}/approve", handler: s.handlePairingApprove, scope: session.ScopeMail, sameOrigin: true, body: bodyJSON},
+		{method: http.MethodPost, pattern: oauth.PathPairingClaim, handler: s.oauthRoute(s.handlePairingClaim), public: true, sameOrigin: true},
 	}
 }
 
