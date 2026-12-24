@@ -419,6 +419,7 @@ internal/accounts/  The accounts API (experimental)
 internal/branding/  Per-domain branding: validation and the single writer
 internal/metrics/   Prometheus exporter, no third-party dependency
 packages/core/      Client logic without a browser, shared by the PWA and the mobile app
+mobile/             The Android and iOS app (Expo); today a demonstration
 web/                The PWA — React + TypeScript (see web/README.md)
 deploy/             Deployment: compose stack, Caddy edge (see deploy/README.md)
 docs/               ADR, specifications, research, spikes (see docs/README.md)

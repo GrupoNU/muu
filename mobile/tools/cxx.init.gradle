@@ -1,0 +1,31 @@
+// Two settings for the C++ build that the generated native projects cannot
+// carry. Used by tools/build-apk.mjs.
+//
+// MUU_CXX_JOBS  How many compilers run at once. Ninja starts one per processor,
+//               and each takes over half a gigabyte.
+// MUU_CXX_DIR   A folder with a short name for the output. Windows refuses paths
+//               over 260 characters, and this build nests the full path of every
+//               source inside its own output folder. CMake is told to replace
+//               the long part of those names with a hash as well, which it only
+//               does by itself when building FOR Windows. A smaller limit than
+//               this leaves it no room for the hash, and it gives up silently.
+def jobs = System.getenv("MUU_CXX_JOBS")
+def dir = System.getenv("MUU_CXX_DIR")
+
+allprojects { project ->
+  ["com.android.application", "com.android.library"].each { id ->
+    project.plugins.withId(id) {
+      if (dir) {
+        project.android.externalNativeBuild.cmake.buildStagingDirectory = new File(dir, project.name)
+        project.android.defaultConfig.externalNativeBuild.cmake.arguments("-DCMAKE_OBJECT_PATH_MAX=250")
+      }
+      if (jobs) {
+        project.android.defaultConfig.externalNativeBuild.cmake.arguments(
+          "-DCMAKE_JOB_POOLS=limited=${jobs}",
+          "-DCMAKE_JOB_POOL_COMPILE=limited",
+          "-DCMAKE_JOB_POOL_LINK=limited"
+        )
+      }
+    }
+  }
+}

@@ -58,6 +58,13 @@ export interface Branding {
    * pixels.
    */
   readonly logoDarkUrl: string;
+  /**
+   * The brand's square mark, or "" when it has none apart from the logo. The
+   * phone app draws the company as a square and only needs to know whether there
+   * is a picture: it asks for the server's own rendering of it, which already
+   * has a ground the mark can be seen on (/branding/icons/).
+   */
+  readonly iconUrl?: string;
   readonly splashUrl: string;
   /**
    * Whether the login panel draws the name, the tagline and the logo OVER the
@@ -256,6 +263,7 @@ export function mergeBranding(raw: unknown): Branding {
       : deriveShortName(name),
     logoUrl: isSafeAssetUrl(doc.logoUrl) ? doc.logoUrl : defaults.logoUrl,
     logoDarkUrl: isSafeAssetUrl(doc.logoDarkUrl) ? doc.logoDarkUrl : defaults.logoDarkUrl,
+    ...(isSafeAssetUrl(doc.iconUrl) ? { iconUrl: doc.iconUrl } : {}),
     splashUrl: isSafeAssetUrl(doc.splashUrl) ? doc.splashUrl : defaults.splashUrl,
     // Only an explicit `false` turns it off. Absent, null, a string, a number
     // — anything that is not the boolean false — leaves the text on, which is

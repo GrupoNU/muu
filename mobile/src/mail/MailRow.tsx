@@ -1,0 +1,254 @@
+import type { Label } from "@muu/core/mail/labelStore";
+import { labelColor } from "@muu/core/mail/labelPalette";
+import type { MailboxRole } from "@muu/core/mail/types";
+import { memo } from "react";
+import { Pressable, StyleSheet, View, type AccessibilityActionEvent } from "react-native";
+
+import type { Translator } from "../i18n/useStrings";
+import type { Account } from "../state/accounts";
+import type { RowAction } from "../state/mailStore";
+import { isRowStarred, isRowUnread, rowLabels, rowText, type Row } from "../state/rows";
+import { useTheme } from "../theme/ThemeProvider";
+import { MARGIN, TOUCH } from "../theme/tokens";
+import { Avatar } from "../ui/Avatar";
+import { CompanyLogo } from "../ui/CompanyLogo";
+import { Icon } from "../ui/Icon";
+import type { IconName } from "../ui/iconPaths";
+import { Text } from "../ui/Text";
+import type { Colors } from "../theme/tokens";
+import { SwipeRow } from "./SwipeRow";
+
+export interface MailRowProps {
+  readonly row: Row;
+  readonly account: Account;
+  /** Shown with every inbox together: which account this one belongs to. */
+  readonly showAccount: boolean;
+  readonly labels: readonly Label[];
+  /** The folder on screen, which decides whose name the row shows. */
+  readonly role: MailboxRole | null | undefined;
+  readonly selected: boolean;
+  /** Other rows are selected: a tap selects instead of opening. */
+  readonly selecting: boolean;
+  readonly canArchive: boolean;
+  readonly strings: Translator;
+  readonly onOpen: (row: Row) => void;
+  readonly onSelect: (row: Row) => void;
+  readonly onAction: (action: RowAction, row: Row) => void;
+}
+
+export const MailRow = memo(function MailRow({
+  row,
+  account,
+  showAccount,
+  labels,
+  role,
+  selected,
+  selecting,
+  canArchive,
+  strings,
+  onOpen,
+  onSelect,
+  onAction,
+}: MailRowProps) {
+  const { colors, scheme, largeText } = useTheme();
+  const { t, format, region, rowWords } = strings;
+  const text = rowText(row, account, rowWords, { locale: region, now: new Date(), role });
+  const unread = isRowUnread(row);
+  const starred = isRowStarred(row);
+  const worn = rowLabels(row, labels);
+  const withFile = row.messages.some((email) => email.hasAttachment === true);
+  const file = unread && !largeText ? row.latest.attachments?.[0] : undefined;
+  const strong = { weight: unread ? "bold" : "regular", color: unread ? "strong" : "text" } as const;
+
+  const muted = selected ? "pillMuted" : "muted";
+
+  const spoken = [
+    unread ? t("list.unread") : undefined,
+    text.sender,
+    text.count === undefined ? undefined : format("list.threadSize", text.count),
+    text.subject,
+    text.preview,
+    text.date,
+    starred ? t("list.flagged") : undefined,
+    withFile ? t("list.attachment") : undefined,
+    worn.length > 0 ? format("phone.labelled", worn.map((label) => label.name).join(", ")) : undefined,
+    showAccount ? format("phone.inAccount", account.name) : undefined,
+  ].filter((part) => part !== undefined);
+
+  const actions = [
+    ...(canArchive ? [{ name: "archive", label: t("action.archive") }] : []),
+    { name: "delete", label: t("phone.delete") },
+    unread
+      ? { name: "markRead", label: t("action.markRead") }
+      : { name: "markUnread", label: t("action.markUnread") },
+    starred
+      ? { name: "unstar", label: t("action.unflag") }
+      : { name: "star", label: t("action.flag") },
+    { name: "select", label: t("action.selectRow") },
+  ];
+  const onAccessibilityAction = ({ nativeEvent }: AccessibilityActionEvent): void => {
+    if (nativeEvent.actionName === "select") onSelect(row);
+    else onAction(nativeEvent.actionName as RowAction, row);
+  };
+
+  return (
+    <SwipeRow
+      rowKey={row.key}
+      enabled={canArchive && !selecting}
+      icon="archive"
+      label={t("action.archive")}
+      onSwipe={() => {
+        onAction("archive", row);
+      }}
+    >
+      <Pressable
+        testID="mail-row"
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={spoken.join(", ")}
+        accessibilityHint={selecting ? undefined : t("phone.openConversation")}
+        accessibilityState={{ selected }}
+        accessibilityActions={actions}
+        onAccessibilityAction={onAccessibilityAction}
+        android_ripple={{ color: colors.line }}
+        onPress={() => {
+          if (selecting) onSelect(row);
+          else onOpen(row);
+        }}
+        onLongPress={() => {
+          onSelect(row);
+        }}
+        style={[styles.row, selected && { backgroundColor: colors.pill }]}
+      >
+        <Pressable
+          testID="mail-row-avatar"
+          // The row says and does all of this for a screen reader.
+          importantForAccessibility="no"
+          accessible={false}
+          onPress={() => {
+            onSelect(row);
+          }}
+          hitSlop={{ left: MARGIN, right: 7, top: 10, bottom: 24 }}
+          style={styles.avatar}
+        >
+          <Avatar name={text.avatar} selected={selected} />
+          {showAccount && !selected && (
+            <View style={[styles.badge, { backgroundColor: colors.background }]}>
+              <CompanyLogo account={account} size={17} />
+            </View>
+          )}
+        </Pressable>
+        <View style={styles.body}>
+          <View style={styles.line}>
+            <Text {...strong} lines={1} style={styles.fill}>
+              {text.sender}
+              {text.count !== undefined && (
+                <Text size="note" color={muted}>
+                  {`  ${text.count}`}
+                </Text>
+              )}
+            </Text>
+            {withFile && file === undefined && <Icon name="attach_file" size={16} color={muted} />}
+            <Text {...strong} color={unread ? "strong" : muted} size="time">
+              {text.date}
+            </Text>
+          </View>
+          <View style={styles.lower}>
+            <View style={styles.fill}>
+              <Text {...strong} size="subject" lines={largeText ? 2 : 1}>
+                {text.subject}
+              </Text>
+              <View style={styles.preview}>
+                {!largeText &&
+                  worn.map((label) => {
+                    const chip = labelColor(label.colorId);
+                    return (
+                      <Text
+                        key={label.keyword}
+                        size="time"
+                        weight="medium"
+                        lines={1}
+                        style={{
+                          ...styles.label,
+                          backgroundColor: scheme === "dark" ? chip.dark : chip.light,
+                          color: scheme === "dark" ? chip.darkText : chip.lightText,
+                        }}
+                      >
+                        {label.name}
+                      </Text>
+                    );
+                  })}
+                <Text size="small" color={muted} lines={1} style={styles.fill}>
+                  {text.preview}
+                </Text>
+              </View>
+              {file !== undefined && (
+                <View style={[styles.file, { borderColor: colors.outline }]}>
+                  <FileIcon type={file.type} size={17} />
+                  <Text size="section" lines={1} style={styles.fileName}>
+                    {file.name}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Pressable
+              testID="mail-row-star"
+              importantForAccessibility="no"
+              accessible={false}
+              onPress={() => {
+                onAction(starred ? "unstar" : "star", row);
+              }}
+              style={styles.star}
+            >
+              <Icon name={starred ? "star_fill" : "star"} color={starred ? "star" : muted} />
+            </Pressable>
+          </View>
+        </View>
+      </Pressable>
+    </SwipeRow>
+  );
+});
+
+export function FileIcon({ type, size }: { readonly type: string; readonly size: number }) {
+  const [name, color]: readonly [IconName, keyof Colors] = type.includes("pdf")
+    ? ["picture_as_pdf", "danger"]
+    : type.includes("sheet") || type.includes("csv")
+      ? ["table_chart", "sheet"]
+      : type.startsWith("image/")
+        ? ["image", "image"]
+        : ["draft", "muted"];
+  return <Icon name={name} size={size} color={color} />;
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: "row", gap: 14, paddingVertical: 10, paddingLeft: MARGIN },
+  avatar: { marginTop: 4, alignSelf: "flex-start" },
+  badge: { position: "absolute", right: -8, bottom: -7, padding: 2, borderRadius: 7 },
+  body: { flex: 1, minWidth: 0 },
+  fill: { flex: 1, minWidth: 0 },
+  line: { flexDirection: "row", alignItems: "center", gap: 8, paddingRight: MARGIN },
+  lower: { flexDirection: "row" },
+  preview: { flexDirection: "row", alignItems: "center", gap: 6 },
+  label: { paddingHorizontal: 7, borderRadius: 5, overflow: "hidden", lineHeight: 18, maxWidth: 120 },
+  file: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    minHeight: 30,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingLeft: 9,
+    paddingRight: 12,
+    marginTop: 6,
+  },
+  fileName: { flexShrink: 1 },
+  star: {
+    width: TOUCH,
+    height: TOUCH,
+    marginTop: -4,
+    marginBottom: -8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+});

@@ -144,6 +144,22 @@ After a change there, run the `web/` checks too. What may go in the package, and
 what a consumer has to provide, is in
 [`packages/core/README.md`](packages/core/README.md).
 
+### The phone app
+
+`mobile/` is an Expo app that also compiles `packages/core` from source, so its
+checks run after a change there too:
+
+```sh
+cd mobile
+npm install
+npm run typecheck
+npm run lint
+npm run test
+```
+
+[`mobile/README.md`](mobile/README.md) says how to build it and what its rules
+are.
+
 The `spikes/` directory holds separate Go modules — exploratory code kept for
 the record, deliberately outside the main module and not held to the product's
 standards. Do not add product code there.

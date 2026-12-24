@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["MuuDeviceModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.muudevice.MuuDeviceModule"]
+  }
+}
