@@ -71,6 +71,22 @@ export const en = {
   "login.passwordShown": "Password is showing",
   "login.passwordHidden": "Password is hidden",
   "login.needHelp": "Need help?",
+  // Data kept after a refused app password. It does not say whose: the next
+  // person at a shared computer reads this too.
+  "login.kept.text": "This browser still holds mail from the last session.",
+  "login.kept.notMe": "Not me",
+  "login.kept.title": "Erase what this browser holds?",
+  "login.kept.confirm": (unsent: number): string =>
+    unsent === 0
+      ? "The mail stored here is erased. It stays in the mailbox."
+      : unsent === 1
+        ? "The mail stored here is erased, and with it 1 message that has not been sent. That message is not saved anywhere else."
+        : `The mail stored here is erased, and with it ${unsent} messages that have not been sent. Those messages are not saved anywhere else.`,
+  "login.kept.confirmUnknown":
+    "The mail stored here is erased, and with it any message that has not been sent. We could not count them.",
+  "login.kept.erase": "Erase",
+  "login.kept.erased": "Done. This browser no longer holds that mail.",
+  "login.kept.failed": "It could not be erased. Close the other mail tabs and try again.",
   "login.contactAdministrator": "Contact your administrator",
 
   // Client-side validation. These fire before any request, so they must be
@@ -102,6 +118,14 @@ export const en = {
   "error.wrongHost.titleUnknown": "Your account signs in at a different address",
   "error.wrongHost.bodyUnknown":
     "Your email and password are fine, but your mail does not open at this address. Ask your administrator which address to use.",
+
+  // The secret matches an app password that cannot send or manage filters. It
+  // may ALSO be the mailbox password, when both have the same text: the server
+  // cannot tell, so the copy must not claim it is not, and must give that
+  // person a way out they can take alone.
+  "error.appPasswordScope.title": "Sign in with a different password",
+  "error.appPasswordScope.body":
+    "This password matches an app password that does not give full access. Use the password of your mailbox. If that is the one you typed, change it for one you do not use as an app password and sign in again. An app password with access to mail, sending and filters also works.",
 
   // --- delegated sign-in (M2, contract §3.7) ---
   //
@@ -1807,6 +1831,20 @@ export const es: Strings = {
   "login.passwordShown": "La contraseña está visible",
   "login.passwordHidden": "La contraseña está oculta",
   "login.needHelp": "¿Necesitás ayuda?",
+  "login.kept.text": "Este navegador todavía guarda correo de la última sesión.",
+  "login.kept.notMe": "No soy yo",
+  "login.kept.title": "¿Borrar lo que guarda este navegador?",
+  "login.kept.confirm": (unsent: number): string =>
+    unsent === 0
+      ? "Se borra el correo guardado acá. En el buzón sigue estando."
+      : unsent === 1
+        ? "Se borra el correo guardado acá y, con él, 1 mensaje que todavía no se envió. Ese mensaje no está guardado en ningún otro lado."
+        : `Se borra el correo guardado acá y, con él, ${unsent} mensajes que todavía no se enviaron. Esos mensajes no están guardados en ningún otro lado.`,
+  "login.kept.confirmUnknown":
+    "Se borra el correo guardado acá y, con él, cualquier mensaje que todavía no se haya enviado. No pudimos contarlos.",
+  "login.kept.erase": "Borrar",
+  "login.kept.erased": "Listo. Este navegador ya no guarda ese correo.",
+  "login.kept.failed": "No se pudo borrar. Cerrá las otras pestañas del correo y probá de nuevo.",
   "login.contactAdministrator": "Contactá a tu administrador",
 
   "login.error.emailRequired": "Ingresá tu dirección de correo.",
@@ -1829,6 +1867,10 @@ export const es: Strings = {
   "error.wrongHost.titleUnknown": "Tu cuenta entra por otra dirección",
   "error.wrongHost.bodyUnknown":
     "Tu correo y tu contraseña están bien, pero tu correo no se abre en esta dirección. Preguntale a tu administrador cuál tenés que usar.",
+
+  "error.appPasswordScope.title": "Entrá con otra contraseña",
+  "error.appPasswordScope.body":
+    "Esta contraseña coincide con una contraseña de aplicación que no da acceso completo. Usá la contraseña de tu buzón. Si es la que escribiste, cambiala por una que no uses como contraseña de aplicación y volvé a entrar. También sirve una contraseña de aplicación con acceso a correo, envío y filtros.",
 
   "delegated.expired.title": "El enlace expiró o no es válido",
   "delegated.expired.body":

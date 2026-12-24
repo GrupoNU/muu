@@ -318,6 +318,27 @@
   color: var(--text-muted);
 }
 
+/* What this browser still holds, and the way to erase it. */
+.kept {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.keptButton {
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--color-accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .helpLink {
   color: var(--text-muted);
   text-decoration: underline;

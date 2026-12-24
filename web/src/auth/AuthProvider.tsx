@@ -16,6 +16,12 @@ import {
   type BasicCredentials,
   type JmapSession,
 } from "@muu/core/api/jmap";
+import {
+  expireKeptData,
+  keepDataFor,
+  KEPT_CHECK_INTERVAL_MS,
+  settleKeptData,
+} from "../offline/keptData";
 import { wipeAccountData } from "../offline/wipe";
 import {
   DELEGATED_ROUTE,
@@ -125,6 +131,8 @@ interface AuthContextValue {
    * an automatic redirect.
    */
   readonly onWrongHost: (error: ApiError) => void;
+  /** The app password behind this session is refused; see `JmapClientOptions`. */
+  readonly onAppPasswordRefused: (error: ApiError) => void;
   /** The credential the HTTP layer should send, or undefined when signed out. */
   readonly credential: AuthCredential | undefined;
   /** True when the account is in its read-only retention phase (§2.4). */
@@ -156,7 +164,7 @@ export interface AuthProviderProps {
    * Erases the account's data from the device when a session ends. Injected
    * by tests; production uses `offline/wipe.ts`.
    */
-  readonly wipeImpl?: () => Promise<void>;
+  readonly wipeImpl?: () => Promise<unknown>;
 }
 
 /** The exchange response, as this module stores it. */
@@ -172,6 +180,11 @@ function toStoredBearer(response: DelegatedSessionResponse): StoredBearerSession
     readOnly: response.readOnly === true,
     ...(typeof name === "string" && name !== "" ? { displayName: name } : {}),
   };
+}
+
+/** The account whose rows the offline database files under this session. */
+function mailAccountId(session: JmapSession): string {
+  return session.primaryAccounts["urn:ietf:params:jmap:mail"] ?? "";
 }
 
 /** Maps a non-ok outcome onto the failure the dead-link screen renders. */
@@ -205,7 +218,7 @@ export function AuthProvider({
    *
    * In a ref so the long-lived callbacks below always see the current one.
    */
-  const wipeRef = useRef<() => Promise<void>>(wipeImpl ?? (() => wipeAccountData()));
+  const wipeRef = useRef<() => Promise<unknown>>(wipeImpl ?? (() => wipeAccountData()));
   wipeRef.current = wipeImpl ?? (() => wipeAccountData());
   const [state, setState] = useState<AuthState>(() =>
     skipRestore ? { status: "anonymous" } : { status: "restoring" },
@@ -235,6 +248,29 @@ export function AuthProvider({
   }, []);
 
   /**
+   * The one ending that wipes nothing: the server refuses the app password the
+   * session was opened with. The person is asked for another password on the
+   * spot, and the Outbox may hold mail they already sent as far as they know.
+   * Whoever signs in next is settled first, and if nobody does it expires
+   * (`offline/keptData.ts`).
+   */
+  const endSessionKeepingData = useCallback(
+    (error: ApiError): void => {
+      const username = loadSession(storageRef.current)?.username;
+      const next: AuthState = { status: "anonymous", error };
+      if (username === undefined || !keepDataFor(username)) {
+        // Nobody to keep it for, or no way to say so: the safe ending.
+        endSession(next);
+        return;
+      }
+      bearerRef.current = undefined;
+      clearSession(storageRef.current);
+      setState(next);
+    },
+    [endSession],
+  );
+
+  /**
    * Adopts a delegated session: persists it, remembers it, and fetches the
    * JMAP Session with it.
    *
@@ -247,6 +283,7 @@ export function AuthProvider({
     async (stored: StoredBearerSession, signal?: AbortSignal): Promise<boolean> => {
       try {
         const { session } = await authenticateImpl({ token: stored.token }, {}, signal);
+        await settleKeptData(stored.username, mailAccountId(session));
         bearerRef.current = stored;
         saveBearerSession(stored, storageRef.current);
         setState({
@@ -391,6 +428,7 @@ export function AuthProvider({
        */
       try {
         const { session } = await authenticateImpl(stored, {}, controller.signal);
+        await settleKeptData(stored.username, mailAccountId(session));
         if (!cancelled) {
           setState({ status: "authenticated", session, username: stored.username });
         }
@@ -413,6 +451,10 @@ export function AuthProvider({
          * type anything, but without the message they would type the same
          * correct password into this form forever.
          */
+        if (apiError.kind === "app-password-scope") {
+          endSessionKeepingData(apiError);
+          return;
+        }
         if (apiError.kind === "wrong-host") {
           endSession({ status: "anonymous", error: apiError });
           return;
@@ -429,7 +471,7 @@ export function AuthProvider({
       cancelled = true;
       controller.abort();
     };
-  }, [adoptBearer, authenticateImpl, endSession, fetchImpl, skipRestore]);
+  }, [adoptBearer, authenticateImpl, endSession, endSessionKeepingData, fetchImpl, skipRestore]);
 
   /**
    * Renewal (§3.5): when `renewAfter` passes, and on wake-up.
@@ -501,11 +543,28 @@ export function AuthProvider({
     };
   }, [renewIfDue, state]);
 
+  /*
+   * Data kept after a refused app password expires while nobody is signed in:
+   * checked when the app loads into a signed-out screen, and every hour for a
+   * sign-in form left open on a shared computer.
+   */
+  const signedOut = state.status === "anonymous" || state.status === "link-dead";
+  useEffect(() => {
+    if (!signedOut || typeof window === "undefined") return undefined;
+    const check = (): void => void expireKeptData();
+    check();
+    const id = window.setInterval(check, KEPT_CHECK_INTERVAL_MS);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [signedOut]);
+
   const signIn = useCallback(
     async (credentials: BasicCredentials): Promise<void> => {
       setState({ status: "authenticating" });
       try {
         const { session } = await authenticateImpl(credentials);
+        await settleKeptData(credentials.username, mailAccountId(session));
         saveSession(credentials, storageRef.current);
         bearerRef.current = undefined;
         setState({
@@ -619,6 +678,7 @@ export function AuthProvider({
       signOut,
       onUnauthorized,
       onWrongHost,
+      onAppPasswordRefused: endSessionKeepingData,
       credential,
       readOnly: state.status === "authenticated" && state.delegated?.readOnly === true,
       confirmDelegated,
@@ -630,6 +690,7 @@ export function AuthProvider({
       signOut,
       onUnauthorized,
       onWrongHost,
+      endSessionKeepingData,
       credential,
       confirmDelegated,
       declineDelegated,
