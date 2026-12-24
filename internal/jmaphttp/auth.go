@@ -212,6 +212,13 @@ type Authenticator struct {
 	// secret and keeps varying it past what the caches recognize (bcrypt reads
 	// 72 bytes, so everything after them is free).
 	classifyLimiter *ipRateLimiter
+	// chargeUnprovisioned makes a guess at a mailbox Muu does not serve cost the
+	// global budget what a wrong password does. If it costs nothing the budget
+	// itself says which mailboxes exist: drain it to the last token, try an
+	// address, and see whether the next attempt is still admitted. The sign-in
+	// page for apps promises not to say it, and shares the budget, so the page
+	// turns this on (newAppSignin) for Basic as well.
+	chargeUnprovisioned bool
 
 	// inflight coalesces concurrent validations of the SAME credential pair
 	// into one upstream LOGIN: a burst of parallel requests from one client
@@ -368,6 +375,10 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 	acct, err := a.directory.GetAccountByEmail(r.Context(), userKey)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		if a.chargeUnprovisioned && !a.lockout.reserveBudget() {
+			a.budgetSpent(w)
+			return nil, false
+		}
 		lock := a.recordFailure(r, lockKey)
 		a.log.Info("jmaphttp: authentication failed", "user", userKey,
 			"reason", "not provisioned", "lockout", lock.String())
@@ -383,7 +394,7 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*I
 	switch {
 	case errors.Is(err, errBudgetExhausted):
 		a.log.Warn("jmaphttp: auth refused by global failure budget", "user", userKey)
-		a.tooMany(w, 30*time.Second, "authentication is temporarily rate-limited; retry later")
+		a.budgetSpent(w)
 		return nil, false
 	case errors.Is(err, errClassifyLimited):
 		a.log.Warn("jmaphttp: sign-in refused: too many different secrets", "user", userKey)
@@ -555,21 +566,34 @@ func (a *Authenticator) classify(ctx context.Context, acct store.Account, lockKe
 			return grantRefused, err
 		}
 	}
-	if a.recorder != nil {
-		a.recorder.IncSigninClassification(signinWhereBasic, c.Result())
-	}
+	a.countClassification(signinWhereBasic, c.Result())
 	g := grantOf(c)
 	if g == grantRefused {
-		a.log.Warn("jmaphttp: sign-in refused: this app password lacks IMAP, SMTP or Sieve, no longer exists, or is Muu's own",
-			"account_id", acct.ID, "app_password_id", c.AppPasswordID, "remembered", c.Remembered, "own", c.Own)
-		if a.auditor != nil {
-			if ok, _ := a.auditLimiter.take(lockKey + "|" + strconv.FormatInt(c.AppPasswordID, 10)); ok {
-				a.auditor.AppPasswordRefused(context.WithoutCancel(ctx), acct.Email, c.AppPasswordID)
-			}
-		}
+		a.reportRefusedAppPassword(ctx, acct, lockKey, c)
 	}
 	return g, nil
 }
+
+func (a *Authenticator) countClassification(where, result string) {
+	if a.recorder != nil {
+		a.recorder.IncSigninClassification(where, result)
+	}
+}
+
+// reportRefusedAppPassword tells the operator, in the log and in the audit.
+func (a *Authenticator) reportRefusedAppPassword(ctx context.Context, acct store.Account, lockKey string, c authn.Classification) {
+	a.log.Warn("jmaphttp: sign-in refused: this app password lacks IMAP, SMTP or Sieve, no longer exists, or is Muu's own",
+		"account_id", acct.ID, "app_password_id", c.AppPasswordID, "remembered", c.Remembered, "own", c.Own)
+	if a.auditor == nil {
+		return
+	}
+	if ok, _ := a.auditLimiter.take(lockKey + "|" + accountKey(c.AppPasswordID)); ok {
+		a.auditor.AppPasswordRefused(context.WithoutCancel(ctx), acct.Email, c.AppPasswordID)
+	}
+}
+
+// accountKey renders an id as a limiter key.
+func accountKey(id int64) string { return strconv.FormatInt(id, 10) }
 
 // validateUpstream is the single path to the validator, with the global
 // failure budget checked before Dovecot is touched and charged after a
@@ -595,6 +619,12 @@ func (a *Authenticator) challenge(w http.ResponseWriter, detail string) {
 	w.Header().Set("WWW-Authenticate",
 		fmt.Sprintf("Basic realm=%q, charset=\"UTF-8\"", a.realm))
 	writeGenericProblem(w, http.StatusUnauthorized, detail)
+}
+
+// budgetSpent writes the refusal of an attempt the global failure budget has no
+// room for.
+func (a *Authenticator) budgetSpent(w http.ResponseWriter) {
+	a.tooMany(w, budgetWait, "authentication is temporarily rate-limited; retry later")
 }
 
 // tooMany writes the 429 with a Retry-After.

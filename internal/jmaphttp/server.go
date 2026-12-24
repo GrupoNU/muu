@@ -202,6 +202,10 @@ type Config struct {
 	// everywhere, so an installation that never configures an issuer has no
 	// second authentication path at all.
 	Delegated *DelegatedConfig
+	// OAuth is the authorization server native apps sign in through (epic M1,
+	// oauth.go). nil, the default, leaves its routes answering the generic 404
+	// and everything else exactly as it is without it.
+	OAuth *OAuthConfig
 	// TrustedProxies are the networks of the reverse proxies in front of
 	// this server (MUU_TRUSTED_PROXIES). Only a request whose TCP peer is in
 	// one of them has its client address taken from X-Forwarded-For — the
@@ -324,6 +328,8 @@ type Server struct {
 	accountsAPI *accountsAPI
 	// Delegated sign-in (M2). nil when not configured. See delegated.go.
 	delegated *delegatedAPI
+	// The authorization server for apps. nil when not configured.
+	oauth *oauthAPI
 }
 
 // New builds a Server over an Authenticator.
@@ -396,6 +402,11 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		}
 	}
 
+	oauthServer, err := newOAuthAPI(&cfg, auth, brandingStore)
+	if err != nil {
+		return nil, err
+	}
+
 	var ipResolver *clientIPResolver
 	if len(cfg.TrustedProxies) > 0 {
 		ipResolver = newClientIPResolver(cfg.TrustedProxies)
@@ -424,6 +435,7 @@ func New(cfg Config, auth *Authenticator) (*Server, error) {
 		tokens:           tokens,
 		accountsAPI:      newAccountsAPI(cfg.Accounts),
 		delegated:        delegated,
+		oauth:            oauthServer,
 	}, nil
 }
 

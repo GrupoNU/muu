@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/GrupoNU/muu/internal/accounts"
+	"github.com/GrupoNU/muu/internal/oauth"
 	"github.com/GrupoNU/muu/internal/session"
 )
 
@@ -52,6 +53,10 @@ type route struct {
 	// live behind the credentials the login screen exists to collect. A test
 	// pins the public set so another one cannot appear unnoticed.
 	public bool
+
+	// sameOrigin leaves the route out of the CORS policy: no preflight answer,
+	// so OPTIONS on it is the generic 404 (oauth.go).
+	sameOrigin bool
 
 	// scope is what the caller must have been granted (scopes.go). Required on
 	// every route behind the mailbox authenticator: with the zero value nobody
@@ -177,6 +182,17 @@ func (s *Server) routes() []route {
 		{method: http.MethodPost, pattern: PathDelegatedLogout, handler: s.handleDelegatedLogout, public: true},
 		{method: http.MethodPost, pattern: PathDelegatedRevoke, handler: s.handleDelegatedRevoke, public: true},
 		// --- end delegated sign-in ------------------------------------------------
+
+		// The authorization server for native apps (M1, oauth.go). Public: they
+		// are what an app and a person use before there is any credential. The
+		// sign-in page authenticates by itself, and each is the generic 404 on
+		// a host that is not an issuer.
+		{method: http.MethodGet, pattern: oauth.PathServerMetadata, handler: s.oauthRoute(s.handleOAuthServerMetadata), public: true, sameOrigin: true},
+		{method: http.MethodGet, pattern: oauth.PathResourceMetadata, handler: s.oauthRoute(s.handleOAuthResourceMetadata), public: true, sameOrigin: true},
+		{method: http.MethodPost, pattern: oauth.PathRegister, handler: s.oauthRoute(s.handleOAuthRegister), public: true, sameOrigin: true},
+		{method: http.MethodGet, pattern: oauth.PathAuthorize, handler: s.oauthRoute(s.handleAuthorizePage), public: true, sameOrigin: true},
+		{method: http.MethodPost, pattern: oauth.PathAuthorize, handler: s.oauthRoute(s.handleAuthorizeSubmit), public: true, sameOrigin: true},
+		{method: http.MethodGet, pattern: PathOAuthStylesheet, handler: s.oauthRoute(s.handleSigninStylesheet), public: true, sameOrigin: true},
 	}
 }
 
@@ -217,6 +233,9 @@ func (s *Server) Handler() http.Handler {
 			h = s.mailboxRoute(rt)
 		}
 		mux.Handle(rt.method+" "+rt.pattern, h)
+		if rt.sameOrigin {
+			continue
+		}
 		methodsByPattern[rt.pattern] = append(methodsByPattern[rt.pattern], rt.method)
 	}
 
@@ -259,8 +278,11 @@ func (s *Server) Handler() http.Handler {
 // scope: who is calling, and only then what they may do.
 func (s *Server) mailboxRoute(rt route) http.HandlerFunc {
 	h := requireScope(rt.scope, rt.handler)
-	if rt.tokenScope != "" {
+	switch {
+	case rt.tokenScope != "":
 		return s.requireAuthOrToken(rt.tokenScope, h)
+	case rt.pattern == PathWellKnown:
+		return s.resourceChallenge(s.requireAuth(h))
 	}
 	return s.requireAuth(h)
 }

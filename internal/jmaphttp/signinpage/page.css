@@ -1,0 +1,95 @@
+/*
+ * The sign-in page. The colors above come from the host's brand
+ * (signin_brand.go), each pair already readable.
+ *
+ * Sizes are in rem, so a larger text setting grows everything; nothing has a
+ * fixed height, so nothing is cut at 200%.
+ */
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--surface);color:var(--text);font:1rem/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.card{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}
+main{flex:1;padding:1.5rem;overflow-wrap:anywhere}
+h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25;color:var(--text)}
+p{margin:0 0 1rem}
+a,summary{color:var(--accent);font-weight:600}
+a{text-underline-offset:.2em}
+bdi{unicode-bidi:isolate}
+
+/* --- Brand --- */
+.hero{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.75rem;padding:2rem 1.5rem;background:var(--hero-from);background-image:linear-gradient(135deg,var(--hero-from),var(--hero-to));color:var(--hero-ink);text-align:center;overflow-wrap:anywhere}
+.name{font-size:1.25rem;font-weight:700;line-height:1.3}
+.logo{display:flex;align-items:center;justify-content:center;width:4rem;height:4rem;flex:none;border-radius:1rem}
+.logo img{display:block;max-width:100%;max-height:100%}
+.logo.wide{width:auto;max-width:100%;height:auto;border-radius:.75rem}
+.logo.wide img{max-height:3.5rem;max-width:14rem}
+.plate-light{background:#fff;padding:.625rem}
+.plate-tint{background:rgb(255 255 255/.16);padding:.625rem}
+.cow{width:4rem;height:4rem;flex:none}
+.hidden{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* --- Form --- */
+.where,.then{color:var(--muted)}
+.where strong{color:var(--text)}
+.field{margin:0 0 .75rem;padding:.5rem 1rem;border:1px solid var(--border);border-radius:.875rem;background:var(--surface)}
+.field label{display:block;font-size:.8125rem;line-height:1.4;color:var(--muted)}
+/* 1rem or more: iOS zooms the page into any field with smaller text. */
+.field input{display:block;width:100%;margin:0;padding:.125rem 0;border:0;background:transparent;color:var(--text);font:inherit;line-height:1.5}
+.field input:focus{outline:0}
+.field:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.field.wrong{border-color:var(--error);box-shadow:0 0 0 1px var(--error)}
+.field.wrong:focus-within{box-shadow:0 0 0 2px var(--error)}
+/* Browsers paint autofilled fields in a color of their own. */
+.field input:-webkit-autofill{-webkit-text-fill-color:var(--text);box-shadow:0 0 0 100vmax var(--surface) inset;caret-color:var(--text)}
+.problem{display:flex;gap:.625rem;margin:.25rem 0 1rem}
+.problem svg{width:1.5rem;height:1.5rem;flex:none;color:var(--error)}
+button,.button{display:block;width:100%;min-height:3.25rem;margin:1.25rem 0 0;padding:.75rem 1.5rem;border:0;border-radius:1rem;background:var(--button);color:var(--on-button);font:inherit;font-weight:700;text-align:center;text-decoration:none;cursor:pointer}
+button:hover,.button:hover{filter:brightness(1.08)}
+:is(button,a,summary):focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.5rem}
+:is(button,.button):focus-visible{border-radius:1rem}
+details{margin-top:.75rem}
+summary{display:block;min-height:3rem;padding:.75rem;text-align:center;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.support{margin-top:1.5rem;text-align:center}
+footer{padding:1rem 1.5rem 1.5rem;color:var(--muted);font-size:.8125rem;text-align:center}
+
+/* --- With the phone's keyboard open ---
+ *
+ * Nothing tells a page that the keyboard is open, so on a touch screen focus
+ * inside the page stands for it. The header becomes one line and the greeting
+ * goes, which leaves "Entrar" in view.
+ *
+ * Coming back waits, all of it: a tap takes the focus from the field before it
+ * lands, and a page that grew at that instant would move what was tapped from
+ * under the finger. The text is folded, not hidden, so a screen reader keeps it.
+ */
+:is(.hero,.hero *,main,main *){transition:all 0s linear .4s;transition-behavior:allow-discrete}
+.greeting{max-height:20rem;overflow:hidden}
+@media (pointer:coarse) and (max-width:40rem){
+body:has(main :focus) :is(.hero,.hero *,main,main *){transition-delay:0s}
+body:has(main :focus) .hero{flex-direction:row;justify-content:flex-start;padding:.625rem 1.5rem;text-align:start}
+body:has(main :focus) .hero :is(.logo:not(.wide),.cow){width:2.25rem;height:2.25rem;border-radius:.625rem}
+body:has(main :focus) .hero .logo:not(.wide){padding:.375rem}
+body:has(main :focus) .hero .logo.wide img{max-height:2.25rem}
+body:has(main :focus) .name{font-size:1.0625rem}
+body:has(main :focus) .greeting{max-height:0;margin:0}
+body:has(main :focus) .not-you{font-size:0}
+body:has(main :focus) main{padding-top:1rem}
+body:has(main :focus) button{margin-top:.75rem}
+}
+
+/* --- A window lower than it is wide: a phone on its side --- */
+@media (max-height:30rem){
+.hero{flex-direction:row;padding:.625rem 1.5rem}
+.hero :is(.logo:not(.wide),.cow){width:2.25rem;height:2.25rem}
+}
+
+/* --- A computer --- */
+@media (min-width:40rem) and (min-height:30rem){
+body{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:2rem;background:var(--canvas)}
+.card{width:100%;max-width:26.5rem;min-height:0;border-radius:1.5rem;overflow:hidden;background:var(--surface);box-shadow:0 0 0 1px rgb(127 127 140/.25),0 1rem 3rem rgb(0 0 0/.12)}
+main{padding:2rem 2rem 1rem}
+}
+@media (forced-colors:active){
+.field,button,.button{border:1px solid}
+}

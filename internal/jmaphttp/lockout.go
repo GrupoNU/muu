@@ -144,6 +144,26 @@ func (t *lockoutTable) consumeBudget() {
 	}
 }
 
+// reserveBudget spends one token if there is one, for an attempt whose outcome
+// is not known yet; refundBudget returns it when it was not a failure.
+func (t *lockoutTable) reserveBudget() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refill()
+	if t.tokens < 1 {
+		return false
+	}
+	t.tokens--
+	return true
+}
+
+func (t *lockoutTable) refundBudget() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refill()
+	t.tokens = min(t.tokens+1, t.budgetCapacity)
+}
+
 // refill tops the bucket up for the time elapsed. Callers hold t.mu.
 func (t *lockoutTable) refill() {
 	nowT := t.now()

@@ -60,6 +60,12 @@ func (p *corsPolicy) allows(origin string) (string, bool) {
 // network error in the client.
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The authorization server is not for web pages (oauth.go). Where it is
+		// off its paths are unknown ones, and answer like any other.
+		if isOAuthPath(r.URL.Path) && s.oauth.issuer(r) != "" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		// Vary: Origin unconditionally when a policy exists: the response
 		// depends on the Origin header, and a shared cache must know that
 		// even for a disallowed origin's (header-less) response.

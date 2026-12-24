@@ -3,7 +3,10 @@ package jmaphttp
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/GrupoNU/muu/internal/imap"
@@ -78,6 +81,31 @@ func (v *IMAPLoginValidator) Validate(ctx context.Context, username, password st
 	// must surface as 503, never as 401 (a client told 401 during an outage
 	// may discard its stored password).
 	return false, err
+}
+
+var _ ReachabilityChecker = (*IMAPLoginValidator)(nil)
+
+// Reachable reports whether Dovecot answers, without trying anybody's
+// password: it connects, reads the greeting and leaves.
+func (v *IMAPLoginValidator) Reachable(ctx context.Context) error {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(v.Host, strconv.Itoa(v.Port)))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	greeting := make([]byte, len("* OK"))
+	if _, err := io.ReadFull(conn, greeting); err != nil {
+		return err
+	}
+	if string(greeting) != "* OK" {
+		return errors.New("jmaphttp: Dovecot did not greet")
+	}
+	return nil
 }
 
 // isLoginRejection reports whether err is Dovecot refusing the credentials,

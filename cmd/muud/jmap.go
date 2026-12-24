@@ -284,6 +284,14 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, err
 	}
 
+	oauthCfg, err := buildOAuthConfig(cfg.JMAP.OAuth, st, keyring, classifier, m)
+	if err != nil {
+		accountsComp.shutdown(context.Background())
+		writer.Close()
+		st.Close()
+		return nil, err
+	}
+
 	srv, err := jmaphttp.New(jmaphttp.Config{
 		BaseURL:        cfg.JMAP.ExternalURL,
 		AllowedOrigins: cfg.JMAP.CORSOrigins,
@@ -323,6 +331,9 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// /auth/delegated/* route answering the generic 404 and the Bearer
 		// scheme refused everywhere.
 		Delegated: delegatedCfg,
+		// M1: nil when MUU_OAUTH is off, which leaves the routes of the app
+		// sign-in answering the generic 404.
+		OAuth: oauthCfg,
 		// AUTH-2: the proxy networks whose X-Forwarded-For is believed, so
 		// the per-IP limiters see real clients instead of one Caddy address.
 		TrustedProxies: cfg.JMAP.TrustedProxies,
