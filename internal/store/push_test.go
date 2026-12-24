@@ -593,8 +593,16 @@ func TestDeletingAnAccountWhilePushWorks(t *testing.T) {
 // A long deletion must not stop the notifications of everybody else.
 func TestEvaluationDoesNotWaitForADeletion(t *testing.T) {
 	f := newPushFixture(t)
-	f.active(f.session())
-	f.ready(f.deliver(f.inbox, "a"))
+	// One subscription about two accounts, of which one is going away.
+	sub, staying := f.active(f.session()), f.account
+	f.ready(f.deliver(f.inbox, "stays"))
+	f.account = newAccount(t, f.s)
+	f.inbox = f.mailbox("INBOX", store.RoleInbox)
+	sub.EmailPush[f.account.ID] = json.RawMessage(`{}`)
+	if err := f.s.UpdatePushSubscription(t.Context(), sub); err != nil {
+		t.Fatal(err)
+	}
+	f.ready(f.deliver(f.inbox, "goes"))
 	deletion, err := f.s.Pool().Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -605,8 +613,12 @@ func TestEvaluationDoesNotWaitForADeletion(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if n, err := f.s.EvaluatePushCandidates(ctx, 10, f.now, always); err != nil || n != 1 {
+	if n, err := f.s.EvaluatePushCandidates(ctx, 10, f.now, always); err != nil || n != 2 {
 		t.Errorf("evaluated %d, %v", n, err)
+	}
+	if n := f.count(`SELECT count(*) FROM push_pending WHERE account_id = $1`, staying.ID); n != 1 ||
+		f.count(`SELECT count(*) FROM push_pending`) != 1 {
+		t.Error("the queue is not that of the account that stays")
 	}
 }
 

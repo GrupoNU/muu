@@ -199,6 +199,80 @@ func TestTheBreaker(t *testing.T) {
 	}
 }
 
+// The relay blocks this installation, or its key: nobody's mail is given up for
+// that.
+func TestARefusedInstallationLosesNothing(t *testing.T) {
+	r := newRig(t)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"))
+	r.push.answer(answers(403, "relay.key_blocked"))
+	r.deliver(r.inbox, "Blocked")
+	for i := range 10 {
+		if got := r.round(); len(got) != 2 {
+			t.Errorf("try %d: %d requests, want one and its repetition", i, len(got))
+		}
+		r.clock.advance(80 * time.Minute)
+	}
+	if got := p.states(); !slices.Equal(got, []string{"active"}) {
+		t.Errorf("states = %v", got)
+	}
+	r.push.answer(nil)
+	p.summary("once it is allowed", "Blocked", 0)
+}
+
+func TestOriginsPauseLongerEachTime(t *testing.T) {
+	t.Parallel()
+	o, now := newOrigins(4), time.Now()
+	fail := func() bool {
+		if ok, _ := o.admit("x", now); !ok {
+			t.Fatal("not admitted")
+		}
+		return o.done("x", originFails, 0, now)
+	}
+	for i := range breakerThreshold {
+		if opened := fail(); opened != (i == breakerThreshold-1) {
+			t.Errorf("failure %d: opened %v", i+1, opened)
+		}
+	}
+	for _, pause := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
+		if ok, again := o.admit("x", now.Add(pause-time.Second)); ok || !again.Equal(now.Add(pause)) {
+			t.Errorf("admitted %v before %s; again in %s", ok, pause, again.Sub(now))
+		}
+		if ok, _ := o.admit("y", now); !ok {
+			t.Error("another origin pays for it")
+		}
+		o.done("y", originWorks, 0, now)
+		now = now.Add(pause)
+		if !fail() {
+			t.Error("the probe failed and it stayed open")
+		}
+	}
+	// It works again: one at a time, then two, up to four.
+	now = now.Add(breakerMaxPause)
+	for want := 1; want <= 5; want++ {
+		admitted := 0
+		for range 6 {
+			if ok, _ := o.admit("x", now); ok {
+				admitted++
+			}
+		}
+		if admitted != min(want, 4) {
+			t.Errorf("after %d successes %d go at once, want %d", want-1, admitted, min(want, 4))
+		}
+		for i := range admitted {
+			v := aboutOthers
+			if i == 0 {
+				v = originWorks
+			}
+			o.done("x", v, 0, now)
+		}
+	}
+	o.sweep(now)
+	if len(o.list) != 0 {
+		t.Errorf("%d origins remembered for nothing", len(o.list))
+	}
+}
+
 // The two things a user can cause at will never move the breaker.
 func TestKeyMismatchAndVerificationsNeverMoveTheBreaker(t *testing.T) {
 	r := newRig(t)
