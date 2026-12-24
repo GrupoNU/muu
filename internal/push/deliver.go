@@ -18,9 +18,8 @@ import (
 // From a stored mail to a request (L2-push §7, §8).
 
 const (
-	// leaseTime is how long a claimed subscription is one sender's. It covers
-	// the slowest request there can be (Options.SendTimeout) with room to write
-	// down what came of it.
+	// leaseMargin is what a claim lasts beyond the slowest request there can be
+	// (Options.SendTimeout): time to write down what came of it.
 	leaseMargin = 5 * time.Second
 	// maxPerRound is how many notifications one account may cause at once.
 	maxPerRound = 3

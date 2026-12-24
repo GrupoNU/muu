@@ -49,8 +49,8 @@ func marshal(v any) []byte {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
-		// Nothing here can fail to encode; an empty body would be refused by
-		// Encrypt's callers' tests, not by a phone.
+		// Unreachable: these are maps, strings and numbers. If it were not, the
+		// loop contains the panic, and nothing half-written is sent.
 		panic(err)
 	}
 	return bytes.TrimRight(b.Bytes(), "\n")
