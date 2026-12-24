@@ -456,3 +456,19 @@ func TestSigninClassificationMetric(t *testing.T) {
 		t.Errorf("exposition is missing %q; got:\n%s", want, got)
 	}
 }
+
+func TestOAuthAuthorizeMetrics(t *testing.T) {
+	m := metrics.New()
+	m.IncOAuthAuthorize(metrics.OAuthInvalidCredentials)
+	m.IncOAuthFloorExceeded()
+
+	got := render(t, m.Registry())
+	for _, want := range []string{
+		`muu_oauth_authorize_total{result="invalid_credentials"} 1`,
+		"muu_oauth_authorize_floor_exceeded_total 1",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("exposition is missing %q; got:\n%s", want, got)
+		}
+	}
+}

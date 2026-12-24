@@ -153,11 +153,21 @@ type Metrics struct {
 	WrongHostRefusals *Counter
 
 	// SigninClassifications counts what the secrets of new sign-ins turned out
-	// to be, by where they were typed ("basic") and result
+	// to be, by where they were typed ("basic", "authorize") and result
 	// ("mailbox_password", "app_password", "app_password_scope" — refused —,
 	// "remembered", "unverifiable"). A rising "unverifiable" is Mailcow's API
 	// not answering, and with it the protection being off.
 	SigninClassifications *Counter
+
+	// OAuthAuthorize counts what the sign-in page for apps did, by result (the
+	// OAuth* constants).
+	OAuthAuthorize *Counter
+
+	// OAuthFloorExceeded counts failed sign-ins of that page that took longer
+	// than MUU_OAUTH_FAILURE_FLOOR. Each is one whose duration could say
+	// whether the mailbox exists; a steady rate means the floor is too low for
+	// this Dovecot.
+	OAuthFloorExceeded *Counter
 
 	// --- Triage (L3 epic E4)
 
@@ -378,7 +388,11 @@ func NewWithRegistry(r *Registry) *Metrics {
 		WrongHostRefusals: r.Counter("muu_auth_wrong_host_total",
 			"Authenticated requests refused because the mailbox signs in through another host, by reason (other_host, unbound, conflict)."),
 		SigninClassifications: r.Counter("muu_signin_classification_total",
-			"Kinds of secret presented at new sign-ins, by where and result (mailbox_password, app_password, app_password_scope, remembered, unverifiable)."),
+			"Kinds of secret presented at new sign-ins, by where and result (mailbox_password, app_password, app_password_scope, remembered, unverifiable, rate_limited)."),
+		OAuthAuthorize: r.Counter("muu_oauth_authorize_total",
+			"Sign-ins on the page for apps, by result (ok, invalid_credentials, rate_limited, account, app_password, unverifiable, client_invalid, backend)."),
+		OAuthFloorExceeded: r.Counter("muu_oauth_authorize_floor_exceeded_total",
+			"Failed sign-ins on the page for apps that took longer than the floor meant to hide how long they take."),
 
 		SnoozesWoken: r.Counter("muu_snoozes_woken_total",
 			"Snoozed messages returned to their origin folder by the waker."),
@@ -569,6 +583,26 @@ func (m *Metrics) SetDelegatedSessionsActive(n int64) {
 func (m *Metrics) IncWrongHost(reason string) {
 	m.WrongHostRefusals.Inc(Labels{"reason": reason})
 }
+
+// The results of muu_oauth_authorize_total. cmd/muud pins them against the
+// ones internal/jmaphttp uses.
+const (
+	OAuthOK                 = "ok"
+	OAuthInvalidCredentials = "invalid_credentials" // #nosec G101 -- a metric label, not a credential
+	OAuthRateLimited        = "rate_limited"
+	OAuthAccount            = "account"
+	OAuthAppPassword        = "app_password"
+	OAuthUnverifiable       = "unverifiable"
+	OAuthClientInvalid      = "client_invalid"
+	OAuthBackend            = "backend"
+)
+
+// IncOAuthAuthorize counts one outcome of the sign-in page for apps. With
+// IncOAuthFloorExceeded it satisfies jmaphttp.OAuthRecorder.
+func (m *Metrics) IncOAuthAuthorize(result string) { m.OAuthAuthorize.Inc(Labels{"result": result}) }
+
+// IncOAuthFloorExceeded counts one failure slower than the floor.
+func (m *Metrics) IncOAuthFloorExceeded() { m.OAuthFloorExceeded.Inc(nil) }
 
 // IncSigninClassification counts one classified sign-in. It satisfies
 // jmaphttp.SigninRecorder.
