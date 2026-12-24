@@ -87,7 +87,7 @@ func newLiveMuu(t *testing.T) *liveMuu {
 	var events []string
 	auth, err := NewAuthenticator(AuthConfig{
 		Validator: &scriptedDovecot{events: &events}, Directory: st, Logger: discardLogger(),
-		PerIPFailureBudget: DefaultPerIPFailureBudget,
+		PerIPFailureBudget: DefaultPerIPFailureBudget, Classifier: &fakeClassifier{c: byPassword},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +103,7 @@ func newLiveMuu(t *testing.T) *liveMuu {
 		OAuth: &OAuthConfig{
 			Store: st, Sealer: keyring, ClientKey: bytes.Repeat([]byte{1}, 32), TransactionKey: bytes.Repeat([]byte{2}, 32),
 			Recorder: counter, Hosts: []string{oaHost}, ownSchemes: []string{"com.example.muu"},
+			Pairing: true, PairingAudit: st,
 			Classifier: &fakeExaminer{events: &events, ev: authn.Evidence{Classification: authn.Classification{Kind: authn.MailboxPassword}}},
 		},
 	}, auth)
@@ -220,6 +221,71 @@ func deliver(t *testing.T, st *store.Store, blobs *blob.Store, accountID int64) 
 	}
 	if err := blobs.AddRefTx(ctx, h, accountID, blob.OwnerMessage, ids[0]); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// S9, over TLS and against a real PostgreSQL: the webmail shows a code, the phone gets
+// in with it, and from the same screen it is signed out with its mail erased.
+func TestAnAppIsPairedAndErased(t *testing.T) {
+	live := newLiveMuu(t)
+	client := clientOf(t, live.ts)
+	app := newTestApp(t, client, oaIssuer, time.Now)
+	app.discover()
+	app.register()
+	web := func(method, path, body string, into any) int {
+		t.Helper()
+		r := app.request(method, oaIssuer+path, "application/json", strings.NewReader(body))
+		r.SetBasicAuth(live.acct.Email, oaRight)
+		r.Header.Set("Origin", oaIssuer)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		got := app.send(r)
+		if into != nil {
+			mustJSON(t, got.body, into)
+		}
+		return got.status
+	}
+
+	var shown shownPairing
+	if status := web(http.MethodPost, oauth.PathPairing, "{}", &shown); status != http.StatusCreated {
+		t.Fatalf("no code: %d", status)
+	}
+	number, _ := app.scan(shown.QR)
+	wantRefusal(t, "before the number", app.askToBeLetIn(), http.StatusBadRequest, "authorization_pending", "")
+	var p pairingJSON
+	web(http.MethodPost, oauth.PathPairing+"/"+shown.ID+"/approve", `{"matchCode":"`+number+`"}`, &p)
+	if p.State != oauth.PairingApproved {
+		t.Fatalf("%+v", p)
+	}
+	got := app.askToBeLetIn()
+	if got.status != http.StatusOK {
+		t.Fatalf("%d %s", got.status, got.body)
+	}
+	app.keep(got)
+	wantServed(t, "in use", app.get(PathWellKnown))
+	wantServed(t, "and refreshed", app.refresh())
+
+	var list devicesJSON
+	web(http.MethodGet, PathDevices, "", &list)
+	if len(list.Sessions) != 1 || list.Sessions[0].ID != app.tokens.DeviceID || list.Sessions[0].Authn != store.AuthnPairing || list.Sessions[0].Limited || !list.CanPair {
+		t.Errorf("%+v", list)
+	}
+	// Closed by a new password first, and told to erase afterwards.
+	ctx := context.Background()
+	if _, err := live.st.EndDevices(ctx, store.DeviceFilter{AccountID: live.acct.ID}, session.ReasonPasswordChanged, false, "muud", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if m := app.refresh().json(t); m["muu_wipe"] != false {
+		t.Errorf("%v", m)
+	}
+	if status := web(http.MethodPost, closing(app.tokens.DeviceID), `{"wipe":true}`, nil); status != http.StatusNoContent {
+		t.Errorf("the order: %d", status)
+	}
+	if m := app.get(PathWellKnown).json(t); m["wipe"] != true || m["reason"] != session.ReasonPasswordChanged {
+		t.Errorf("%v", m)
+	}
+	web(http.MethodGet, PathDevices, "", &list)
+	if list.Sessions[0].WipeSignaledAt == nil {
+		t.Error("nobody wrote down that it was told")
 	}
 }
 
