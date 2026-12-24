@@ -105,6 +105,13 @@ const BYPASS_PREFIXES = [
    */
   "/admin/",
   "/auth/delegated/",
+  /*
+   * The sign-in for native apps. Its page is a NAVIGATION to HTML that is not
+   * the shell: caught here, a phone would be shown the webmail instead of the
+   * form.
+   */
+  "/oauth/",
+  "/.well-known/oauth-",
 ];
 
 function isBypassed(url) {

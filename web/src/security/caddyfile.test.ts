@@ -89,7 +89,8 @@ describe.each(CADDYFILES)("%s site-wide headers", (path) => {
     expect(lines).toContain(`Strict-Transport-Security "max-age=63072000; includeSubDomains"`);
     expect(lines).toContain(`X-Frame-Options "DENY"`);
     expect(lines).toContain(`X-Content-Type-Options "nosniff"`);
-    expect(lines).toContain(`Referrer-Policy "strict-origin-when-cross-origin"`);
+    // A default, so that the stricter policy of the sign-in page survives.
+    expect(lines).toContain(`?Referrer-Policy "strict-origin-when-cross-origin"`);
     expect(lines).toContain(
       `Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"`,
     );
@@ -144,6 +145,11 @@ describe("the generic Caddyfile (muu-web release image)", () => {
     // itself is a PWA route (see the comment in the Caddyfile).
     expect(jmapPaths(generic)).toContain("/auth/delegated/*");
     expect(jmapPaths(generic)).not.toContain("/auth/delegated*");
+  });
+
+  it("hands muud the sign-in for native apps", () => {
+    expect(jmapPaths(generic)).toContain("/oauth/*");
+    expect(jmapPaths(generic)).toContain("/.well-known/oauth-*");
   });
 
   it("is configured only through the documented environment variables", () => {

@@ -18,6 +18,20 @@ var queryCapabilities = map[string]string{
 	"token":         "forwarding-verification token (forwarding.go)", // secret-guard:allow — describes a query parameter, not a secret
 }
 
+// queryPersonal is every query parameter that says who somebody is. No access
+// is lost if it is read, but a log is not the place for it.
+var queryPersonal = map[string]string{
+	"login_hint":  "the address of whoever is signing in (oauth.go)",
+	"device_name": "the name of their phone (oauth.go)",
+}
+
+// headersNeverLogged are the fields of the log entry the edge drops, spelled as
+// Caddy spells them: Go's canonical header names.
+var headersNeverLogged = map[string]string{
+	"resp_headers>Location": "the redirect of an app's sign-in carries the authorization code",
+	"request>headers>Dpop":  "a proof of possession, good for as long as its nonce",
+}
+
 // caddyfiles are the edge configurations that write an access log: the
 // generic one baked into the muu-web release image, plus any private
 // deployment overlay in the checkout (deploy/<name>/Caddyfile*; those
@@ -52,9 +66,16 @@ func TestCaddyAccessLogRedactsEveryQueryCapability(t *testing.T) {
 			for _, m := range regexp.MustCompile(`(?m)^\s*replace\s+(\S+)\s+REDACTED\s*$`).FindAllStringSubmatch(block[1], -1) {
 				redacted[m[1]] = true
 			}
-			for param, what := range queryCapabilities {
-				if !redacted[param] {
-					t.Errorf("query parameter %q (%s) reaches the access log unredacted", param, what)
+			for _, params := range []map[string]string{queryCapabilities, queryPersonal} {
+				for param, what := range params {
+					if !redacted[param] {
+						t.Errorf("query parameter %q (%s) reaches the access log unredacted", param, what)
+					}
+				}
+			}
+			for field, what := range headersNeverLogged {
+				if !regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(field) + ` delete$`).MatchString(text) {
+					t.Errorf("%s reaches the access log: %s", field, what)
 				}
 			}
 		})

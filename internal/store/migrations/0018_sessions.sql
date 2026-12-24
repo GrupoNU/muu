@@ -169,6 +169,21 @@ CREATE INDEX oauth_codes_expires ON oauth_codes (expires_at);
 COMMENT ON TABLE oauth_codes IS
     'Authorization codes of the native app sign-in, by SHA-256. Ten minutes, one use.';
 
+-- Where each mailbox signed in from, so that a person at their usual address is
+-- not kept out by failures strangers caused (jmaphttp, knownAddress). The
+-- address is an HMAC under a key derived from the master key.
+CREATE TABLE signin_addresses (
+    account_id   bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address_mac  bytea NOT NULL,
+    last_seen_at timestamptz NOT NULL,
+    PRIMARY KEY (account_id, address_mac)
+);
+
+CREATE INDEX signin_addresses_last_seen ON signin_addresses (last_seen_at);
+
+COMMENT ON TABLE signin_addresses IS
+    'Addresses a mailbox signed in from in the last thirty days, by HMAC.';
+
 -- +goose StatementEnd
 
 -- +goose Down
@@ -177,7 +192,7 @@ COMMENT ON TABLE oauth_codes IS
 -- Phones sign in again; the portal's sessions stay. A tombstone whose account
 -- is gone has no place in the old table, which required one: the old schema
 -- would have deleted it with the account.
-DROP TABLE oauth_codes;
+DROP TABLE oauth_codes, signin_addresses;
 
 DROP INDEX sessions_ended, sessions_hook_pending;
 

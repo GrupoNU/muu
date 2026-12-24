@@ -80,7 +80,7 @@ file and this table equal.
 | Global | Used by | Expo SDK 58 (React Native 0.88, Hermes) |
 |---|---|---|
 | `AbortController` | The branding request's timeout | React Native |
-| `AbortSignal` | Passed through to `fetch` | React Native |
+| `AbortSignal` | Passed through to `fetch`; `abort` cuts a wait short (`src/api/patience.ts`) | React Native |
 | `Blob` | `JmapClient.downloadBlob` | React Native. The bytes pass through base64; stream attachments to a file instead |
 | `RequestInit` | Type only | — |
 | `Response` | `api/` | Expo |

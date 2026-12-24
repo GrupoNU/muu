@@ -40,6 +40,8 @@ type lockoutTable struct {
 	budgetCapacity float64
 	refillPerSec   float64
 	lastRefill     time.Time
+	// held are the tokens of attempts that have not ended.
+	held int
 }
 
 type lockoutEntry struct {
@@ -123,25 +125,36 @@ func (t *lockoutTable) recordSuccess(key string) {
 	delete(t.entries, key)
 }
 
-// budgetAvailable reports whether the global failure budget still admits a
-// validation attempt that might fail upstream.
-func (t *lockoutTable) budgetAvailable() bool {
+// reserveBudget takes one token, if there is one, for an attempt that may fail
+// upstream; releaseBudget ends that.
+func (t *lockoutTable) reserveBudget() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.refill()
-	return t.tokens >= 1
+	if t.tokens < 1 {
+		return false
+	}
+	t.tokens--
+	t.held++
+	return true
 }
 
-// consumeBudget spends one token for an upstream login failure.
-func (t *lockoutTable) consumeBudget() {
+// releaseBudget settles a reserved token: given back, or spent on a failure.
+func (t *lockoutTable) releaseBudget(back bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.refill()
-	if t.tokens >= 1 {
-		t.tokens--
-	} else {
-		t.tokens = 0
+	t.held--
+	if back {
+		t.refill()
+		t.tokens = min(t.tokens+1, t.budgetCapacity)
 	}
+}
+
+// budgetHeld reports whether some token may still come back.
+func (t *lockoutTable) budgetHeld() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.held > 0
 }
 
 // refill tops the bucket up for the time elapsed. Callers hold t.mu.

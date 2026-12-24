@@ -123,12 +123,16 @@ func (c Classification) Result() string {
 type Subject struct {
 	AccountID int64
 	Mailbox   string
+	// Since is when Muu began to serve the mailbox, for Examine. Zero is
+	// unknown.
+	Since time.Time
 }
 
 // Mailcow is the slice of the API client the classifier needs.
 // *mailcow.Client satisfies it.
 type Mailcow interface {
 	ListAppPasswords(ctx context.Context, mailbox string) ([]mailcow.AppPassword, error)
+	GetMailbox(ctx context.Context, mailbox string) (mailcow.Mailbox, error)
 }
 
 // OwnCredential is the credential Muu itself runs an account on.
