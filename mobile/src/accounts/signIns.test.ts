@@ -1,4 +1,3 @@
-import { EXPIRED_HERE } from "@muu/core/signin/deviceFetch";
 import type { FakeMuu } from "@muu/core/testing/fakeMuu";
 
 import { MailStore } from "../state/mailStore";
@@ -159,18 +158,21 @@ describe("a session that ended", () => {
     store.close();
   });
 
-  it("after its hour asks to enter again, erasing nothing it was not told to", async () => {
+  it("asks to enter again when the server ended it, and erases nothing it was not told to", async () => {
     await enter();
     const store = await openMail();
-    aurora.now += 3_601_000;
+    aurora.endSessions("idle_expired", false);
     await store.refresh();
     const [ended] = signIns.getState().signIns;
     expect(ended).toMatchObject({ login: ANA, ended: { reason: "idle_expired", wipe: false, erased: false } });
     expect(ended?.accounts).toHaveLength(1);
+    expect(phone.held.size).toBe(1);
+    expect(phone.stored.has(`tokens.${ended?.id ?? ""}`)).toBe(true);
 
     // Entering again takes its place, with a new key, and leaves nothing of the old.
     const before = ended?.id ?? "";
     expect(await enter()).toMatchObject({ kind: "done" });
+    await signIns.sayGoodbye();
     const now = signIns.getState().signIns;
     expect(now).toHaveLength(1);
     expect(now[0]?.ended).toBeUndefined();
@@ -212,20 +214,6 @@ describe("a session that ended", () => {
     store.close();
   });
 
-  it("can be renewed by whatever takes the place of entering again", async () => {
-    await enter();
-    const renewing = new SignIns(phone, () => Promise.resolve(undefined));
-    await renewing.load();
-    const [item] = renewing.getState().signIns;
-    aurora.interrupt.push({
-      path: "/.well-known/jmap",
-      answer: () => new Response(JSON.stringify({ code: "tokenExpired" }), { status: 401 }),
-    });
-    const { fetchImpl } = renewing.connection(item!, quiet);
-    await expect(fetchImpl("https://correo.aurora.example.com/.well-known/jmap")).rejects.toThrow();
-    expect(renewing.getState().signIns[0]?.ended).toMatchObject({ reason: EXPIRED_HERE, wipe: false });
-  });
-
   it("a suspended mailbox is not an ended session", async () => {
     await enter();
     aurora.blocked = "suspended";
@@ -244,12 +232,138 @@ describe("a session that ended", () => {
   });
 });
 
+describe("renewing a session", () => {
+  // And a little, because the two clocks did not start together.
+  const HOUR = 3_601_000;
+  const refreshes = (): number =>
+    aurora.log.filter(({ path, body }) => path === "/oauth/token" && body.includes("grant_type=refresh_token")).length;
+  const now = (at: () => number): SignIns => new SignIns(Object.assign(Object.create(phone) as TestPhone, { now: at }));
+  const tokensOf = (id: string): string => phone.stored.get(`tokens.${id}`) ?? "";
+
+  /** Signed in, with both clocks in the test's hands. */
+  async function atWork(): Promise<{ at: SignIns; store: MailStore; id: string }> {
+    await enter();
+    const at = now(() => aurora.now);
+    await at.load();
+    const store = await openMail(at);
+    return { at, store, id: at.getState().signIns[0]?.id ?? "" };
+  }
+
+  it("goes on for days without anybody entering again, one renewal at a time", async () => {
+    const { at, store, id } = await atWork();
+    for (let hour = 1; hour <= 5; hour += 1) {
+      aurora.now += HOUR;
+      const before = tokensOf(id);
+      await Promise.all([store.refresh(), store.refresh(), store.show({ kind: "starred" }, true)]);
+      expect(tokensOf(id)).not.toBe(before);
+      expect(store.getState().list.error).toBeUndefined();
+    }
+    // One accepted for each hour, and the nonce asked for before it.
+    expect(refreshes()).toBe(10);
+    expect(at.getState().signIns[0]?.ended).toBeUndefined();
+    store.close();
+  });
+
+  it("does not renew what nobody uses, and does it a little early when in use", async () => {
+    const { store } = await atWork();
+    aurora.now += HOUR / 2;
+    await store.refresh();
+    expect(refreshes()).toBe(0);
+    aurora.now += HOUR / 2 - 60_000;
+    expect(refreshes()).toBe(0);
+    await store.refresh();
+    expect(refreshes()).toBe(2);
+    store.close();
+  });
+
+  it("stores the new tokens before using them, and does not use what it could not store", async () => {
+    const { at, store, id } = await atWork();
+    aurora.now += HOUR;
+    const before = tokensOf(id);
+    const set = jest.spyOn(phone.vault, "set").mockRejectedValue(new Error("full"));
+    aurora.log.length = 0;
+    await store.refresh();
+    expect(aurora.log.some(({ path }) => path === "/jmap/api")).toBe(false);
+    expect(tokensOf(id)).toBe(before);
+    set.mockRestore();
+    // The same refresh token again: the server takes it for the lost answer it was.
+    await store.refresh();
+    expect(at.getState().signIns[0]?.ended).toBeUndefined();
+    expect(store.getState().list.error).toBeUndefined();
+    store.close();
+  });
+
+  it.each([
+    ["no network", () => Promise.reject(new TypeError("offline"))],
+    ["503", () => new Response("{}", { status: 503 })],
+    ["429", () => new Response("{}", { status: 429, headers: { "Retry-After": "600" } })],
+    ["500", () => new Response("oops", { status: 500 })],
+    ["dpop_invalid, again and again", () => new Response(JSON.stringify({ error: "invalid_dpop_proof", muu_code: "dpop_invalid" }), { status: 400 })],
+    ["something new", () => new Response(JSON.stringify({ error: "a_new_one" }), { status: 400 })],
+  ])("keeps the session, its key and its tokens on %s", async (_name, answer) => {
+    const { at, store, id } = await atWork();
+    aurora.now += HOUR;
+    const before = tokensOf(id);
+    for (let i = 0; i < 40; i += 1) aurora.interrupt.push({ path: "/oauth/token", answer });
+    await store.refresh();
+    expect(store.getState().list.error).toBeDefined();
+    expect(at.getState().signIns[0]?.ended).toBeUndefined();
+    expect(phone.held.has(id)).toBe(true);
+    expect(tokensOf(id)).toBe(before);
+    aurora.interrupt.length = 0;
+    await store.refresh();
+    expect(store.getState().list.error).toBeUndefined();
+    store.close();
+  });
+
+  it("uses the token there is while it lasts, when renewing early did not work", async () => {
+    const { store } = await atWork();
+    aurora.now += HOUR - 60_000;
+    for (let i = 0; i < 40; i += 1) aurora.interrupt.push({ path: "/oauth/token", answer: () => new Response("{}", { status: 503 }) });
+    await store.refresh();
+    expect(store.getState().list.error).toBeUndefined();
+    store.close();
+  });
+
+  it("ends the session on invalid_grant, and erases if that answer says so", async () => {
+    const { at, store, id } = await atWork();
+    aurora.now += HOUR;
+    aurora.endSessions("user_revoked", true);
+    await store.refresh();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(at.getState().signIns[0]?.ended).toEqual({ reason: "user_revoked", wipe: true, erased: true });
+    expect(phone.held.has(id)).toBe(false);
+    store.close();
+  });
+
+  it("takes a suspended mailbox for what it is", async () => {
+    const { at, store } = await atWork();
+    aurora.now += HOUR;
+    aurora.blocked = "suspended";
+    await store.refresh();
+    expect(quiet.blocked).toHaveBeenCalledWith("suspended");
+    expect(at.getState().signIns[0]?.ended).toBeUndefined();
+    store.close();
+  });
+
+  it("registers again when the server forgot the app, and the session goes on", async () => {
+    const { at, store } = await atWork();
+    aurora.now += HOUR;
+    aurora.forgetClients();
+    await store.refresh();
+    expect(store.getState().list.error).toBeUndefined();
+    expect(at.getState().signIns[0]?.ended).toBeUndefined();
+    store.close();
+  });
+});
+
 describe("removing an account from this phone", () => {
   it("leaves nothing of it, and the others as they were", async () => {
     await enter();
     await enter("ana@litoral.example.com", litoral);
     const [first, second] = signIns.getState().signIns;
     expect(await signIns.remove(first!.id)).toBe(true);
+    await signIns.sayGoodbye();
     expect(signIns.getState().signIns).toEqual([second]);
     expect([...phone.held.keys()]).toEqual([second!.id]);
     const kept = JSON.stringify([...phone.stored]);
@@ -263,11 +377,19 @@ describe("removing an account from this phone", () => {
     expect(await signIns.remove(signIns.getState().signIns[0]!.id)).toBe(false);
   });
 
-  it("works without a connection", async () => {
+  it("works without a connection, and tells the server when there is one", async () => {
     await enter();
     phone.online = false;
     expect(await signIns.remove(signIns.getState().signIns[0]!.id)).toBe(true);
     expect(phone.held.size).toBe(0);
+    expect([...aurora.sessions.values()][0]?.over).toBeUndefined();
+
+    phone.online = true;
+    const later = new SignIns(phone);
+    await later.load();
+    await later.sayGoodbye();
+    expect([...aurora.sessions.values()][0]?.over).toEqual({ reason: "user_signed_out", wipe: false });
+    expect([...phone.stored.keys()]).toEqual(["client.correo.aurora.example.com", "signins"]);
   });
 });
 

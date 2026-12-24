@@ -7,7 +7,7 @@
  * announced once:
  *
  *   - a nonce asked for: the request is repeated with it, once;
- *   - an expired token: renewed, if the app can ({@link TokenSource}), once;
+ *   - an expired token: renewed ({@link TokenSource}), once;
  *   - a session that is over: {@link DeviceFetchOptions.onOver}, with the reason
  *     and whether this phone was told to erase;
  *   - a mailbox that cannot be used now (suspended, disabled…): `onBlocked`.
@@ -23,11 +23,11 @@ import { createProof, type DeviceCrypto, type DeviceKey } from "./proof";
 export interface TokenSource {
   current(): Promise<string>;
   /**
-   * A new token to use instead of `refused`, or undefined when there is no way
-   * to get one: then the person has to sign in again. Throws an ApiError when it
-   * could not be asked, which ends nothing.
+   * A new token to use instead of `refused`. When there is none it throws, with
+   * an ApiError: whoever renews knows whether that ended the session, and an
+   * answer that did not come never does.
    */
-  renew(refused: string): Promise<string | undefined>;
+  renew(refused: string): Promise<string>;
 }
 
 /** A session that ended. `reason` is the server's code; new ones may appear. */
@@ -36,9 +36,6 @@ export interface SessionOver {
   /** Erase everything this sign-in left on the phone. Only ever true when the server said so. */
   readonly wipe: boolean;
 }
-
-/** The reason when the token died of old age and could not be renewed. The server never sends it. */
-export const EXPIRED_HERE = "expired";
 
 export interface DeviceFetchOptions {
   /** `https://<host>`: the server that gave the token, and the only one that ever gets it. */
@@ -129,10 +126,11 @@ export function deviceFetch(options: DeviceFetchOptions): typeof fetch {
           options.onClockSkew?.();
           throw new ApiError("unknown", "This phone's clock is wrong.", { status });
         default: {
-          // Expired, unrecognized, or a code this app does not know.
-          const next = renewed ? undefined : await tokens.renew(token);
-          if (next === undefined) throw over({ reason: EXPIRED_HERE, wipe: false });
-          token = next;
+          // Expired, unrecognized, or a code this app does not know. A token
+          // just renewed and refused again is the server's contradiction, and
+          // not for the person to pay for with their session.
+          if (renewed) throw new ApiError("server-error", `The server does not take its own token: ${code}`, { status });
+          token = await tokens.renew(token);
           renewed = true;
           repeated.clear();
         }

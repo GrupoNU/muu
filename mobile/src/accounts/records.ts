@@ -14,6 +14,7 @@ import type { Account } from "../state/accounts";
  *                 answers.
  *   tokens.<id>   what opens it, useless without the key of the same id.
  *   client.<host> the app's registration at that server. Nobody's in particular.
+ *   farewells     sessions left here whose servers do not know it yet.
  *   pending       a sign-in waiting for the browser. On a phone with little
  *                 memory the system closes the app behind the page.
  */
@@ -45,7 +46,15 @@ export interface PendingRecord {
   readonly request: PendingSignIn;
 }
 
+/** A session this phone left without being able to say so. It opens nothing here: its key is gone. */
+export interface Farewell {
+  readonly server: MuuServer;
+  readonly client: ClientRegistration;
+  readonly refreshToken: string;
+}
+
 const LIST = "signins";
+const FAREWELLS = "farewells";
 const PENDING = "pending";
 const record = (id: string): string => `signin.${id}`;
 const tokens = (id: string): string => `tokens.${id}`;
@@ -83,8 +92,21 @@ export class Records {
     return isObject(value) && typeof value.accessToken === "string" ? (value as unknown as DeviceTokens) : undefined;
   }
 
-  saveTokens(id: string, granted: DeviceTokens): Promise<void> {
-    return this.vault.set(tokens(id), JSON.stringify(granted));
+  /** Resolves only when they can be read back: an old refresh token used later ends the session. */
+  async saveTokens(id: string, granted: DeviceTokens): Promise<void> {
+    const value = JSON.stringify(granted);
+    await this.vault.set(tokens(id), value);
+    if ((await this.vault.get(tokens(id))) !== value) throw new Error("the tokens could not be stored");
+  }
+
+  async farewells(): Promise<readonly Farewell[]> {
+    const value = await readJson(this.vault, FAREWELLS);
+    return Array.isArray(value) ? (value as Farewell[]) : [];
+  }
+
+  async saveFarewells(items: readonly Farewell[]): Promise<void> {
+    if (items.length === 0) await this.vault.erase(FAREWELLS);
+    else await this.vault.set(FAREWELLS, JSON.stringify(items));
   }
 
   eraseTokens(id: string): Promise<void> {

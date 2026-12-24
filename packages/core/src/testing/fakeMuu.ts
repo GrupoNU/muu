@@ -22,6 +22,11 @@ interface Session {
   readonly jkt: string;
   expiresAt: number;
   over?: { reason: string; wipe: boolean } | undefined;
+  readonly id: number;
+  generation: number;
+  /** The next one was seen in use, so this one is dead for good. */
+  confirmed: boolean;
+  access: string;
 }
 
 export interface Exchange {
@@ -41,6 +46,7 @@ export class FakeMuu {
   readonly log: Exchange[] = [];
   /** Answers to give before looking at a request to this path; each is used once. */
   readonly interrupt: { path: string; answer: () => Response | Promise<Response> }[] = [];
+  /** By access token. A refreshed session is under each of its tokens that still works. */
   readonly sessions = new Map<string, Session>();
   blocked: string | undefined;
   ttlSeconds = 3600;
@@ -116,11 +122,17 @@ export class FakeMuu {
           authorization_endpoint: `${this.issuer}/oauth/authorize`,
           token_endpoint: `${this.issuer}/oauth/token`,
           registration_endpoint: `${this.issuer}/oauth/register`,
+          revocation_endpoint: `${this.issuer}/oauth/revoke`,
         });
       case "/oauth/register":
         return this.register(request);
       case "/oauth/token":
         return this.token(request);
+      case "/oauth/revoke": {
+        const session = this.byRefresh(readForm(request.body).get("token") ?? "")?.session;
+        if (session) session.over ??= { reason: "user_signed_out", wipe: false };
+        return new Response(null, { status: 200 });
+      }
       case "/branding":
         return (await this.options.resource?.(url, init)) ?? json(404, {});
       default:
@@ -151,14 +163,61 @@ export class FakeMuu {
     return json(201, { client_id: clientId, scope: asked.scope });
   }
 
+  private byRefresh(token: string): { session: Session; generation: number } | undefined {
+    const [prefix, id, generation] = token.split("_");
+    const session = [...this.sessions.values()].find((one) => String(one.id) === id);
+    return prefix === "mrt1" && session ? { session, generation: Number(generation) } : undefined;
+  }
+
+  /** Rules R0 to R5 of docs/specs/L2-device-sessions.md §5.8, without the clock. */
+  private refresh(
+    form: Map<string, string>,
+    jkt: string,
+    refuse: (error: string, muuCode?: string, more?: Json) => Response,
+  ): Response {
+    const found = this.byRefresh(form.get("refresh_token") ?? "");
+    if (found === undefined || found.generation > found.session.generation) {
+      return refuse("invalid_grant", "token_invalid");
+    }
+    const { session, generation } = found;
+    if (session.jkt !== jkt) return refuse("invalid_dpop_proof", "dpop_key_mismatch");
+    if (session.over !== undefined) {
+      const { reason, wipe } = session.over;
+      return refuse("invalid_grant", "session_revoked", { muu_reason: reason, muu_wipe: wipe });
+    }
+    if (this.blocked !== undefined) return refuse("invalid_grant", "account_unavailable", { muu_reason: this.blocked });
+    const lost = generation === session.generation - 1 && !session.confirmed;
+    if (generation < session.generation && !lost) {
+      session.over = { reason: "refresh_reuse", wipe: false };
+      return refuse("invalid_grant", "refresh_reuse");
+    }
+    // A repeated request gets the same refresh token and annuls the access
+    // token whose answer was lost.
+    if (lost) this.sessions.delete(session.access);
+    else {
+      session.generation += 1;
+      session.confirmed = false;
+    }
+    session.access = `mat1_${++this.count}`;
+    session.expiresAt = this.now + this.ttlSeconds * 1000;
+    this.sessions.set(session.access, session);
+    return json(200, {
+      token_type: "DPoP",
+      access_token: session.access,
+      expires_in: this.ttlSeconds,
+      refresh_token: `mrt1_${session.id}_${session.generation}`,
+      scope: "",
+    });
+  }
+
   private token(request: Exchange): Response {
-    const refuse = (error: string, muuCode?: string): Response =>
-      json(400, { error, ...(muuCode === undefined ? {} : { muu_code: muuCode }) }, { "DPoP-Nonce": this.nonce("t") });
+    const refuse = (error: string, muuCode?: string, more: Json = {}): Response =>
+      json(400, { error, ...(muuCode === undefined ? {} : { muu_code: muuCode }), ...more }, { "DPoP-Nonce": this.nonce("t") });
     const form = readForm(request.body);
-    if (form.get("grant_type") !== "authorization_code") return refuse("unsupported_grant_type");
     if (!this.clients.has(form.get("client_id") ?? "")) return refuse("invalid_client", "client_unknown");
     const proof = this.check(request, this.nonce("t"));
     if (typeof proof === "string") return refuse(proof === "nonce" ? "use_dpop_nonce" : "invalid_dpop_proof");
+    if (form.get("grant_type") === "refresh_token") return this.refresh(form, proof.jkt, refuse);
     const known = this.codes.get(form.get("code") ?? "");
     if (
       known?.query.get("code_challenge") !== sha256(form.get("code_verifier") ?? "") ||
@@ -173,18 +232,23 @@ export class FakeMuu {
       if (session) session.over = { reason: "code_reuse", wipe: false };
       return refuse("invalid_grant", "code_invalid");
     }
-    const access = `mat1_${++this.count}`;
+    const id = ++this.count;
+    const access = `mat1_${id}`;
     known.used = access;
     this.sessions.set(access, {
       login: known.login,
       jkt: proof.jkt,
       expiresAt: this.now + this.ttlSeconds * 1000,
+      id,
+      generation: 0,
+      confirmed: true,
+      access,
     });
     return json(200, {
       token_type: "DPoP",
       access_token: access,
       expires_in: this.ttlSeconds,
-      refresh_token: `mrt1_${this.count}`,
+      refresh_token: `mrt1_${id}_0`,
       scope: known.query.get("scope"),
       muu_device_id: `dv_${this.count}`,
       muu_login: known.login,
@@ -200,14 +264,13 @@ export class FakeMuu {
     const session = this.sessions.get(token);
     if (scheme !== "DPoP" || session === undefined) return refuse(401, { code: "tokenInvalid" });
     if (session.over !== undefined) return refuse(401, { code: "sessionRevoked", ...session.over });
-    if (session.expiresAt <= this.now) {
-      return refuse(401, { code: "sessionRevoked", reason: "idle_expired", wipe: false });
-    }
+    if (session.expiresAt <= this.now) return refuse(401, { code: "tokenExpired" });
     const proof = this.check(request, this.nonce("r"), token);
     if (proof === "nonce") return refuse(401, { code: "dpopNonce" });
     if (typeof proof === "string") return refuse(401, { code: "dpopInvalid", detail: proof });
     if (proof.jkt !== session.jkt) return refuse(401, { code: "tokenInvalid" });
     if (this.blocked !== undefined) return refuse(403, { code: this.blocked });
+    if (token === session.access) session.confirmed = true;
     return (await this.options.resource?.(url, init)) ?? json(200, {}, { "DPoP-Nonce": this.nonce("r") });
   }
 

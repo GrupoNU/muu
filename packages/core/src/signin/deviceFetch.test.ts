@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "../api/errors";
 import { JmapClient } from "../api/jmap";
 import { FakeMuu } from "../testing/fakeMuu";
 import { nodeCrypto, softwareKey } from "../testing/softwareKey";
 import { beginSignIn, exchangeCode, readCallback, registerClient } from "./authorization";
-import { deviceFetch, EXPIRED_HERE, type DeviceFetchOptions } from "./deviceFetch";
+import { deviceFetch, type DeviceFetchOptions } from "./deviceFetch";
 import type { MuuServer } from "./discovery";
 
 const HOST = "https://mail.example.com";
@@ -21,7 +22,7 @@ let muu: FakeMuu;
 let options: DeviceFetchOptions;
 let request: typeof fetch;
 const events = { onOver: vi.fn(), onBlocked: vi.fn(), onClockSkew: vi.fn(), onAccepted: vi.fn() };
-const renew = vi.fn<(refused: string) => Promise<string | undefined>>();
+const renew = vi.fn<(refused: string) => Promise<string>>();
 
 /** Signs in for real against the fake, with a key of its own. */
 async function session(key = softwareKey()): Promise<string> {
@@ -150,16 +151,15 @@ describe("an access token that expired", () => {
     expect(renew).toHaveBeenCalledTimes(1);
   });
 
-  it("ends the session when there is no way to renew it, or it did not help", async () => {
-    renew.mockResolvedValue(undefined);
-    muu.interrupt.push(expired());
-    await expect(get()).rejects.toMatchObject({ kind: "invalid-credentials" });
-    expect(events.onOver).toHaveBeenCalledWith({ reason: EXPIRED_HERE, wipe: false });
-
+  it("is not asked for forever, and does not end the session by itself", async () => {
     renew.mockResolvedValue("mat1_nobody");
     muu.interrupt.push(expired());
+    await expect(get()).rejects.toMatchObject({ kind: "server-error" });
+    expect(renew).toHaveBeenCalledTimes(1);
+    renew.mockRejectedValue(new ApiError("invalid-credentials", "ended elsewhere"));
+    muu.interrupt.push(expired());
     await expect(get()).rejects.toMatchObject({ kind: "invalid-credentials" });
-    expect(events.onOver).toHaveBeenCalledTimes(2);
+    expect(events.onOver).not.toHaveBeenCalled();
   });
 
   it("ends nothing when the server could not be asked", async () => {

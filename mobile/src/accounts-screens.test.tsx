@@ -200,12 +200,12 @@ describe("an account in trouble", () => {
     });
   };
 
-  it("asks kindly to enter again after its hour, and goes on where it was", async () => {
+  it("asks kindly to enter again after a while without use, and goes on where it was", async () => {
     await enter();
-    aurora.now += 3_601_000;
+    aurora.endSessions("idle_expired", false);
     await refresh();
     await title("Entrá de nuevo");
-    expect(screen.getByText(/cada ingreso dura una hora/)).toBeTruthy();
+    expect(screen.getByText(/Pasó un tiempo sin uso/)).toBeTruthy();
     expect(screen.queryByText(/ya no está en este teléfono/)).toBeNull();
     expect(screen.queryByRole("button", { name: PLANS })).toBeNull();
     expect(screen.getByText(`En ${HOST}`)).toBeTruthy();

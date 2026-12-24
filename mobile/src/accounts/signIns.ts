@@ -4,15 +4,16 @@ import {
   beginSignIn,
   exchangeCode,
   readCallback,
+  refreshSession,
   registerClient,
   revokeSession,
   SignInError,
   type AppIdentity,
+  type DeviceTokens,
   type SignInTransport,
 } from "@muu/core/signin/authorization";
 import {
   deviceFetch,
-  EXPIRED_HERE,
   type SessionOver,
   type TokenSource,
 } from "@muu/core/signin/deviceFetch";
@@ -25,7 +26,7 @@ import type { Vault } from "../device/vault";
 import { addressOf } from "../net/fetchAdapter";
 import { accountKey, type Account } from "../state/accounts";
 import type { Connection } from "../state/mailStore";
-import { Records, type Ended, type SignInRecord } from "./records";
+import { Records, type Ended, type Farewell, type SignInRecord } from "./records";
 
 /** The parts of the phone a sign-in needs. Tests bring their own. */
 export interface Phone {
@@ -66,17 +67,8 @@ export interface SignInsState {
   readonly signIns: readonly SignInRecord[];
 }
 
-/**
- * How a token is renewed. The one piece that waits for refresh tokens (slice S4
- * of docs/specs/L2-device-sessions.md): until then nothing can be, a session
- * lasts an hour, and the person enters again.
- *
- * What replaces it must save the new tokens BEFORE returning the new access
- * token, run one renewal at a time per sign-in, and give up a token only when
- * the server says it is no good (§5.20-1).
- */
-export type Renewal = (record: SignInRecord, refused: string) => Promise<string | undefined>;
-export const noRenewal: Renewal = () => Promise.resolve(undefined);
+/** Renewed this long before it expires, or halfway when it lasts less. */
+const EARLY_MS = 5 * 60_000;
 
 /** A code is good for ten minutes; so is waiting for one. */
 const PENDING_MS = 10 * 60_000;
@@ -96,10 +88,14 @@ export class SignIns {
   private readonly ending = new Set<string>();
   private opened: { readonly state: string; readonly resolve: (url: string) => void } | undefined;
 
-  constructor(
-    private readonly phone: Phone,
-    private readonly renewal: Renewal = noRenewal,
-  ) {
+  /** The tokens in use, and the one renewal that may be under way for each sign-in. */
+  private readonly tokens = new Map<string, DeviceTokens>();
+  private readonly renewals = new Map<string, Promise<DeviceTokens>>();
+  /** What the mail store wants to know about each one. */
+  private readonly watchers = new Map<string, Watcher>();
+  private farewell: Promise<void> | undefined;
+
+  constructor(private readonly phone: Phone) {
     this.records = new Records(phone.vault);
   }
 
@@ -131,6 +127,7 @@ export class SignIns {
       if (item.ended?.wipe === true && !item.ended.erased) await this.end(item.id, item.ended);
     }
     await this.sweep();
+    void this.sayGoodbye();
   }
 
   /** Keys that belong to nobody: a sign-in that never finished, a phone restored from another. */
@@ -294,7 +291,11 @@ export class SignIns {
         ? [...this.state.signIns, item]
         : this.state.signIns.map((other) => (other === same ? item : other)),
     );
-    if (same !== undefined) await this.erase(same.id);
+    if (same !== undefined) {
+      await this.leaveBehind(same);
+      await this.erase(same.id);
+      void this.sayGoodbye();
+    }
     return { kind: "done", id };
   }
 
@@ -309,30 +310,33 @@ export class SignIns {
   }
 
   /** How the mail store reaches the server of a sign-in. */
-  connection(item: SignInRecord, on: { readonly blocked: (code: string) => void; readonly clock: () => void }): Connection {
+  connection(item: SignInRecord, on: Watcher): Connection {
     const { id, server } = item;
-    const { fetchImpl, crypto, keys } = this.phone;
+    const { fetchImpl, crypto } = this.phone;
+    this.watchers.set(id, on);
     let made: Promise<typeof fetch> | undefined;
-    let token: Promise<string> | undefined; // secret-guard:allow
-    const lost = (): ApiError => {
-      void this.end(id, { reason: "key_lost", wipe: false });
-      return new ApiError("invalid-credentials", "The key of this session is not on this phone.");
-    };
     const tokens: TokenSource = {
-      current: () =>
-        (token ??= this.records.tokens(id).then((held) => {
-          if (held === undefined) throw lost();
-          return held.accessToken;
-        })),
+      current: async () => {
+        const held = await this.held(id);
+        if (this.now() < held.expiresAt - EARLY_MS) return held.accessToken;
+        // Only because somebody is using it: this runs with a request in hand.
+        try {
+          return (await this.renew(id, held)).accessToken;
+        } catch (error) {
+          // It did not work this time, and the one there is may still do.
+          if (this.find(id)?.ended === undefined && this.now() < held.expiresAt) return held.accessToken;
+          throw error;
+        }
+      },
       renew: async (refused) => {
-        const next = await this.renewal(item, refused);
-        if (next !== undefined) token = Promise.resolve(next);
-        return next;
+        const held = await this.held(id);
+        // Another request got here first.
+        if (held.accessToken !== refused) return held.accessToken;
+        return (await this.renew(id, held)).accessToken;
       },
     };
     const make = async (): Promise<typeof fetch> => {
-      const key: HeldKey | undefined = await keys.open(id);
-      if (key === undefined) throw lost();
+      const key = await this.key(id);
       return deviceFetch({
         issuer: server.issuer,
         key,
@@ -363,13 +367,101 @@ export class SignIns {
     };
   }
 
+  private lost(id: string): ApiError {
+    void this.end(id, { reason: "key_lost", wipe: false });
+    return new ApiError("invalid-credentials", "The key of this session is not on this phone.");
+  }
+
+  private async key(id: string): Promise<HeldKey> {
+    const key = await this.phone.keys.open(id);
+    if (key === undefined) throw this.lost(id);
+    return key;
+  }
+
+  private async held(id: string): Promise<DeviceTokens> {
+    const held = this.tokens.get(id) ?? (await this.records.tokens(id));
+    if (held === undefined) throw this.lost(id);
+    // Not over one that a renewal put there meanwhile.
+    if (!this.tokens.has(id)) this.tokens.set(id, held);
+    return this.tokens.get(id) ?? held;
+  }
+
+  /**
+   * One at a time for each sign-in, in the whole app: everybody waits for the
+   * same one. A renewal is one series of attempts, each after the one before
+   * failed, so no late answer can come after a newer one.
+   */
+  private renew(id: string, held: DeviceTokens): Promise<DeviceTokens> {
+    const running = this.renewals.get(id);
+    if (running !== undefined) return running;
+    // Somebody may have finished one between reading the token and getting here.
+    const latest = this.tokens.get(id);
+    if (latest !== undefined && latest !== held) return Promise.resolve(latest);
+    const renewal = this.renewOnce(id, held).finally(() => this.renewals.delete(id));
+    this.renewals.set(id, renewal);
+    return renewal;
+  }
+
+  private async renewOnce(id: string, held: DeviceTokens): Promise<DeviceTokens> {
+    const item = this.find(id);
+    if (item === undefined) throw new ApiError("invalid-credentials", "The account is not on this phone any more.");
+    const key = await this.key(id);
+    let next: DeviceTokens;
+    try {
+      next = await refreshSession(item.server, item.client, held, key, this.transport);
+    } catch (error) {
+      if (!(error instanceof SignInError) || error.code !== "client_unknown") throw this.verdict(id, error);
+      try {
+        // The server changed its master key. The same metadata, registered
+        // again, opens the same session.
+        const client = await registerClient(item.server, this.phone.app, this.transport);
+        await this.records.saveClient(item.server.host, client);
+        await this.change(id, { client });
+        next = await refreshSession(item.server, client, held, key, this.transport);
+      } catch (again) {
+        throw this.verdict(id, again);
+      }
+    }
+    // On the phone before it is used for anything. If that fails, this answer is
+    // dropped and the next renewal gets the same one again.
+    await this.records.saveTokens(id, next);
+    this.tokens.set(id, next);
+    return next;
+  }
+
+  /**
+   * What an answer to a renewal means. Only `invalid_grant` ends a session, and
+   * not even that when it is the mailbox that cannot be used. No answer, a busy
+   * server or a proof it did not take end nothing.
+   */
+  private verdict(id: string, error: unknown): Error {
+    if (!(error instanceof SignInError)) return apiErrorFromThrown(error);
+    const { code, reason, wipe } = error;
+    if (error.error === "invalid_grant") {
+      if (code === "account_unavailable") {
+        this.watchers.get(id)?.blocked(reason ?? "unknown");
+        return new ApiError("not-provisioned", error.message, { status: 403 });
+      }
+      void this.end(id, { reason: reason ?? code, wipe });
+      return new ApiError("invalid-credentials", error.message, { status: 401 });
+    }
+    if (code === "clock_skew") this.watchers.get(id)?.clock();
+    return new ApiError("server-error", error.message, { status: 400 });
+  }
+
+  private async change(id: string, change: Partial<SignInRecord>): Promise<void> {
+    const item = this.find(id);
+    if (item === undefined) return;
+    const next = { ...item, ...change };
+    this.replace(next);
+    await this.records.save(next).catch(() => undefined);
+  }
+
   /** Keeps names, colours and addresses, to draw the account at once next time. */
   private async remember(id: string, accounts: readonly Account[]): Promise<void> {
     const item = this.find(id);
     if (item === undefined || JSON.stringify(item.accounts) === JSON.stringify(accounts)) return;
-    const next = { ...item, accounts };
-    this.replace(next);
-    await this.records.save(next).catch(() => undefined);
+    await this.change(id, { accounts });
   }
 
   /**
@@ -390,19 +482,16 @@ export class SignIns {
   }
 
   private async endOnce(id: string, over: SessionOver): Promise<void> {
-    const publish = async (ended: Ended): Promise<void> => {
-      const current = this.find(id);
-      if (current === undefined) return;
-      const next = { ...current, ended };
-      this.replace(next);
-      await this.records.save(next).catch(() => undefined);
-    };
+    const publish = (ended: Ended): Promise<void> => this.change(id, { ended });
     await publish({ reason: over.reason, wipe: over.wipe, erased: false });
     if (over.wipe && (await this.eraseSecrets(id))) await publish({ reason: over.reason, wipe: over.wipe, erased: true });
   }
 
   private async eraseSecrets(id: string): Promise<boolean> {
     try {
+      // A renewal under way would write tokens where they were just erased.
+      await this.renewals.get(id)?.catch(() => undefined);
+      this.tokens.delete(id);
       await this.phone.keys.erase(id);
       await this.records.eraseTokens(id);
       return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
@@ -423,24 +512,61 @@ export class SignIns {
   }
 
   /**
-   * "Remove from this phone". The server is told first, while there is something
-   * to tell it with; it need not answer. True when nothing is left here.
+   * "Remove from this phone". True when nothing is left here. The server is told
+   * as soon as it can be, now or another day.
    */
   async remove(id: string): Promise<boolean> {
     const item = this.find(id);
     if (item === undefined) return true;
-    if (item.ended === undefined) {
-      const held = await this.records.tokens(id).catch(() => undefined);
-      if (held?.refreshToken !== undefined) {
-        // Once, without waiting for a busy server: the person is.
-        const transport = { ...this.transport, pauseImpl: () => Promise.reject(new Error("not now")) };
-        await revokeSession(item.server, item.client, held.refreshToken, transport);
-      }
-    }
+    await this.renewals.get(id)?.catch(() => undefined);
+    await this.leaveBehind(item);
     const gone = await this.erase(id);
-    if (gone) this.publish(this.state.signIns.filter((other) => other.id !== id));
+    if (gone) {
+      this.watchers.delete(id);
+      this.publish(this.state.signIns.filter((other) => other.id !== id));
+    }
+    void this.sayGoodbye();
     return gone;
   }
+
+  /** Writes down what is needed to tell the server, before erasing the rest. */
+  private async leaveBehind({ id, server, client }: SignInRecord): Promise<void> {
+    if (server.revocationEndpoint === undefined) return;
+    const held = await this.records.tokens(id).catch(() => undefined);
+    if (held?.refreshToken === undefined) return;
+    const item: Farewell = { server, client, refreshToken: held.refreshToken };
+    await this.records.saveFarewells([...(await this.records.farewells()), item]);
+  }
+
+  /**
+   * Tells the servers of the sessions that were left here, until each one says
+   * yes. It runs at every start, and when the app has a reason to think there is
+   * a network again.
+   */
+  sayGoodbye(): Promise<void> {
+    this.farewell ??= this.sayGoodbyeOnce().finally(() => {
+      this.farewell = undefined;
+    });
+    return this.farewell;
+  }
+
+  private async sayGoodbyeOnce(): Promise<void> {
+    try {
+      for (const item of await this.records.farewells()) {
+        if (!(await revokeSession(item.server, item.client, item.refreshToken, this.transport))) continue;
+        const left = await this.records.farewells();
+        await this.records.saveFarewells(left.filter(({ refreshToken }) => refreshToken !== item.refreshToken));
+      }
+    } catch {
+      // The vault did not answer. Next time.
+    }
+  }
+}
+
+/** Told what keeps a mailbox from being used though its session is good. */
+export interface Watcher {
+  readonly blocked: (code: string) => void;
+  readonly clock: () => void;
 }
 
 function rekey(account: Account, signInId: string): Account {
@@ -487,5 +613,3 @@ export function problemOf(error: unknown): SignInProblem {
       return { code: (error as { readonly code?: unknown }).code === NO_BROWSER ? NO_BROWSER : "unknown" };
   }
 }
-
-export { EXPIRED_HERE };

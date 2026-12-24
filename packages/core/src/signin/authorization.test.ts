@@ -6,10 +6,13 @@ import {
   beginSignIn,
   exchangeCode,
   readCallback,
+  refreshSession,
   registerClient,
   revokeSession,
   SignInError,
   type AppIdentity,
+  type ClientRegistration,
+  type DeviceTokens,
   type PendingSignIn,
   type SignInTransport,
 } from "./authorization";
@@ -217,14 +220,64 @@ describe("a server that is busy", () => {
   });
 });
 
+describe("refreshing a session", () => {
+  async function signedIn(): Promise<{ tokens: DeviceTokens; key: ReturnType<typeof softwareKey>; client: ClientRegistration }> {
+    const { url, pending, key } = await toThePage();
+    const back = readCallback(muu.signInAt(url, ANA), pending);
+    if (back.kind !== "code") throw new Error(back.kind);
+    return { tokens: await exchangeCode(pending, back.code, key, transport), key, client: pending.client };
+  }
+
+  it("changes both tokens and nothing else", async () => {
+    const { tokens, key, client } = await signedIn();
+    muu.now += 3_600_000;
+    const next = await refreshSession(server, client, tokens, key, transport);
+    expect(next.accessToken).not.toBe(tokens.accessToken);
+    expect(next.refreshToken).not.toBe(tokens.refreshToken);
+    expect(next).toMatchObject({ login: ANA, deviceId: tokens.deviceId, expiresAt: muu.now + 3_600_000 });
+  });
+
+  it("asks again with the same token when the answer was lost", async () => {
+    const { tokens, key, client } = await signedIn();
+    let lost = 0;
+    const flaky: typeof fetch = async (input, init) => {
+      const answer = await muu.fetch(input, init);
+      // The server did its part, and nobody heard.
+      if (answer.status === 200 && lost++ < 2) throw new TypeError("offline");
+      return answer;
+    };
+    const next = await refreshSession(server, client, tokens, key, { ...transport, fetchImpl: flaky });
+    expect(muu.sessions.get(next.accessToken)?.over).toBeUndefined();
+    expect(waits).toHaveLength(2);
+  });
+
+  it("tells the end of a session from a mailbox that is suspended", async () => {
+    const { tokens, key, client } = await signedIn();
+    muu.blocked = "suspended";
+    await expect(refreshSession(server, client, tokens, key, transport)).rejects.toMatchObject({
+      error: "invalid_grant",
+      code: "account_unavailable",
+      reason: "suspended",
+      wipe: false,
+    });
+    muu.blocked = undefined;
+    muu.endSessions("user_revoked", true);
+    await expect(refreshSession(server, client, tokens, key, transport)).rejects.toMatchObject({
+      error: "invalid_grant",
+      code: "session_revoked",
+      reason: "user_revoked",
+      wipe: true,
+    });
+  });
+});
+
 describe("leaving", () => {
   it("tells the server when there is somebody to tell, and never fails", async () => {
     const client = await registerClient(server, APP, transport);
-    expect(await revokeSession(server, client, "mrt1_x", transport)).toBe(false);
-    const offering = { ...server, revocationEndpoint: "https://mail.example.com/oauth/revoke" };
-    muu.interrupt.push({ path: "/oauth/revoke", answer: () => new Response(null, { status: 200 }) });
-    expect(await revokeSession(offering, client, "mrt1_x", transport)).toBe(true);
+    const { revocationEndpoint: _none, ...silent } = server;
+    expect(await revokeSession(silent, client, "mrt1_x", transport)).toBe(false);
+    expect(await revokeSession(server, client, "mrt1_x", transport)).toBe(true);
     const offline = { ...transport, fetchImpl: () => Promise.reject(new TypeError("offline")) };
-    expect(await revokeSession(offering, client, "mrt1_x", offline)).toBe(false);
+    expect(await revokeSession(server, client, "mrt1_x", offline)).toBe(false);
   });
 });

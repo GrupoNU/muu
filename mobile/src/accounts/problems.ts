@@ -74,4 +74,4 @@ export function closedWords(reason: string): MobilePlainKey {
 
 /** Nobody ended it: its time was up. */
 export const isOldAge = (reason: string): boolean =>
-  reason === "expired" || reason === "idle_expired" || reason === "max_lifetime";
+  reason === "session_expired" || reason === "idle_expired" || reason === "max_lifetime";

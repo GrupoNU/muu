@@ -102,7 +102,7 @@ export function MailProvider({ children, signIns, store: given }: MailProviderPr
     if (signIns === undefined && given === undefined) reset();
   }, [signIns, given, reset]);
 
-  useLive(store, signIns !== undefined && !demoOn);
+  useLive(store, signIns, signIns !== undefined && !demoOn);
 
   const enter = useCallback(() => {
     mailroom?.leave();
@@ -136,7 +136,7 @@ export function MailProvider({ children, signIns, store: given }: MailProviderPr
 }
 
 /** Listens to the servers while the app is in front, and again when the network is back. */
-function useLive(store: MailStore, on: boolean): void {
+function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): void {
   const { isConnected } = useNetworkState();
   useEffect(() => {
     if (!on) return undefined;
@@ -152,8 +152,10 @@ function useLive(store: MailStore, on: boolean): void {
     };
   }, [store, on]);
   useEffect(() => {
-    if (on && isConnected === true) void store.reopen();
-  }, [store, on, isConnected]);
+    if (!on || isConnected !== true) return;
+    void store.reopen();
+    void signIns?.sayGoodbye();
+  }, [store, signIns, on, isConnected]);
 }
 
 function useMailContext(): MailContextValue {

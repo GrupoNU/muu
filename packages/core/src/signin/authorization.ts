@@ -10,6 +10,7 @@
  *      address, so only the answer to this very question, from this very
  *      server, counts.
  *   4. {@link exchangeCode}: the code for a session.
+ *   5. {@link refreshSession}: the next hour of it, and {@link revokeSession}.
  *
  * What the server refuses arrives as a {@link SignInError} with its code. An
  * installed app will meet codes newer than itself: read them with a default.
@@ -70,8 +71,12 @@ export interface DeviceTokens {
 export class SignInError extends Error {
   constructor(
     readonly code: string,
-    /** Why this mailbox cannot, with `account_unavailable`. */
+    /** Why this mailbox cannot, or why the session ended. */
     readonly reason?: string,
+    /** The standard's own error. Only `invalid_grant` says anything final about a session. */
+    readonly error: string = code,
+    /** The server orders this phone to erase what it keeps of the session. */
+    readonly wipe = false,
   ) {
     super(reason === undefined ? code : `${code} (${reason})`);
     this.name = "SignInError";
@@ -151,8 +156,10 @@ const text = (json: Json, name: string): string | undefined => {
   return typeof value === "string" && value !== "" ? value : undefined;
 };
 
-const refusal = (json: Json): SignInError =>
-  new SignInError(text(json, "muu_code") ?? text(json, "error") ?? "unknown", text(json, "muu_reason"));
+function refusal(json: Json): SignInError {
+  const error = text(json, "error") ?? "unknown";
+  return new SignInError(text(json, "muu_code") ?? error, text(json, "muu_reason"), error, json.muu_wipe === true);
+}
 
 /** RFC 7591. Open: a server has no list of apps it knows. */
 export async function registerClient(
@@ -255,23 +262,20 @@ export function readCallback(url: string, pending: PendingSignIn): Callback {
   return { kind: "refused", error: new SignInError(fields.get("error") ?? "unknown") };
 }
 
-/** The code for a session. The first request is told to repeat with a nonce: that is not an error. */
-export async function exchangeCode(
-  pending: PendingSignIn,
-  code: string,
+/**
+ * One request to the token endpoint, with its proofs. The first is told to
+ * repeat with a nonce: that is not an error.
+ */
+async function askToken(
+  server: MuuServer,
+  fields: Readonly<Record<string, string>>,
   key: DeviceKey,
   transport: SignInTransport,
-): Promise<DeviceTokens> {
+  /** What it carries can be presented twice. */
+  repeatable: boolean,
+): Promise<Json> {
   const { crypto, now = Date.now } = transport;
-  const { server, client } = pending;
-  const body = encodeForm({
-    grant_type: "authorization_code",
-    code,
-    code_verifier: pending.verifier,
-    client_id: client.clientId,
-    redirect_uri: pending.redirectUri,
-    resource: server.jmapSessionUrl,
-  });
+  const body = encodeForm(fields);
   let nonce: string | undefined;
   const repeated = new Set<string>();
   for (;;) {
@@ -284,10 +288,8 @@ export async function exchangeCode(
         DPoP: await createProof(key, crypto, { method: "POST", url: server.tokenEndpoint, nonce, now: now() }),
       }),
       transport,
-      // Without a nonce the server does not look at the code yet. With one, the
-      // code may be spent though the answer was lost, and presenting it twice
-      // ends the session of the first time: the person starts again instead.
-      nonce === undefined,
+      // Without a nonce the server does not look at what it carries yet.
+      repeatable || nonce === undefined,
     );
     nonce = reply.nonce ?? nonce;
     // Each may happen once, and neither is a failure: a nonce to repeat with,
@@ -298,8 +300,59 @@ export async function exchangeCode(
       continue;
     }
     if (reply.status !== 200) throw refusal(reply.json);
-    return readTokens(reply.json, now());
+    return reply.json;
   }
+}
+
+/**
+ * The code for a session. If its answer is lost the person starts again: the
+ * code may be spent, and presenting it twice ends the session of the first time.
+ */
+export async function exchangeCode(
+  pending: PendingSignIn,
+  code: string,
+  key: DeviceKey,
+  transport: SignInTransport,
+): Promise<DeviceTokens> {
+  const { server, client } = pending;
+  const fields = {
+    grant_type: "authorization_code",
+    code,
+    code_verifier: pending.verifier,
+    client_id: client.clientId,
+    redirect_uri: pending.redirectUri,
+    resource: server.jmapSessionUrl,
+  };
+  return readTokens(await askToken(server, fields, key, transport, false), (transport.now ?? Date.now)());
+}
+
+/**
+ * The next access token of a session, and the refresh token that goes with it.
+ *
+ * When there is no answer, the same refresh token is sent again, as many times
+ * as it takes: the server gives the same answer. What comes back has to be
+ * stored BEFORE its access token is used for anything, and only one of these may
+ * be under way for a session: the server takes an old refresh token that turns
+ * up later for a thief's (contract §4).
+ */
+export async function refreshSession(
+  server: MuuServer,
+  client: ClientRegistration,
+  held: DeviceTokens,
+  key: DeviceKey,
+  transport: SignInTransport,
+): Promise<DeviceTokens> {
+  if (held.refreshToken === undefined) throw new SignInError("no_refresh_token");
+  const fields = { grant_type: "refresh_token", refresh_token: held.refreshToken, client_id: client.clientId };
+  const next = readTokens(await askToken(server, fields, key, transport, true), (transport.now ?? Date.now)());
+  // Only the tokens change; an answer without a refresh token leaves the one there is.
+  return {
+    ...held,
+    accessToken: next.accessToken,
+    expiresAt: next.expiresAt,
+    refreshToken: next.refreshToken ?? held.refreshToken,
+    scope: next.scope || held.scope,
+  };
 }
 
 /** A successful answer of the token endpoint. */
@@ -322,9 +375,9 @@ export function readTokens(json: Json, now: number): DeviceTokens {
 }
 
 /**
- * Tells the server the app is leaving (RFC 7009). A courtesy: what is on the
- * phone is erased whatever comes of it. False when the server does not offer it
- * or could not be told.
+ * Tells the server the app is leaving (RFC 7009). It needs no key, so it can be
+ * said after everything else was erased, and again until the answer is yes.
+ * False when the server does not offer it or has not taken it yet.
  */
 export async function revokeSession(
   server: MuuServer,

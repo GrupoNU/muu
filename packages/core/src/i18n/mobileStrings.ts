@@ -112,7 +112,7 @@ const en = {
 
   // --- when signing in did not work ---
   "phone.problem.lostTitle": "The connection was cut",
-  "phone.problem.lostBody": "You are not in yet. Open the page again when you have a connection.",
+  "phone.problem.lostBody": "The connection dropped just as you were signing in. Please do it once more.",
   "phone.problem.busyTitle": "The server is busy",
   "phone.problem.busyBody": "It could not finish now. Nothing is wrong with your password. Try again in a while.",
   "phone.problem.clockTitle": "Check the date and time",
@@ -139,7 +139,7 @@ const en = {
   "phone.closed.admin_revoked": "The person who runs your mail signed it out.",
   "phone.closed.password_changed": "Your password changed. Sign in with the new one.",
   "phone.closed.expired":
-    "For now each sign-in lasts an hour. Sign in again and you go on where you were.",
+    "It was a while without use. Sign in again and you go on where you were.",
   "phone.closed.security": "We signed it out for safety. Sign in again.",
   "phone.closed.account_deleted":
     "This mailbox does not exist any more. If that looks wrong, talk to whoever runs it.",
@@ -346,7 +346,7 @@ const es: MobileStrings = {
   "phone.sendDetail": "Mandarle el detalle",
 
   "phone.problem.lostTitle": "Se cortó la conexión",
-  "phone.problem.lostBody": "Todavía no entraste. Abrí la página de nuevo cuando tengas conexión.",
+  "phone.problem.lostBody": "La conexión se cortó justo cuando estabas entrando. Hacelo una vez más, por favor.",
   "phone.problem.busyTitle": "El servidor está ocupado",
   "phone.problem.busyBody": "No pudo terminar ahora. Tu contraseña no tiene nada malo. Probá de nuevo en un rato.",
   "phone.problem.clockTitle": "Revisá la fecha y la hora",
@@ -372,7 +372,7 @@ const es: MobileStrings = {
   "phone.closed.user_revoked": "La cerraste desde otro dispositivo.",
   "phone.closed.admin_revoked": "La cerró la persona que administra tu correo.",
   "phone.closed.password_changed": "Cambió tu contraseña. Entrá con la nueva.",
-  "phone.closed.expired": "Por ahora cada ingreso dura una hora. Entrá de nuevo y seguís donde estabas.",
+  "phone.closed.expired": "Pasó un tiempo sin uso. Entrá de nuevo y seguís donde estabas.",
   "phone.closed.security": "La cerramos por seguridad. Entrá de nuevo.",
   "phone.closed.account_deleted":
     "Esta casilla ya no existe. Si te parece un error, hablá con quien la administra.",
