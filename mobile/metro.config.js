@@ -13,4 +13,13 @@ config.resolver.nodeModulesPaths = [path.resolve(__dirname, "node_modules")];
 // is building the native side at the same time (tools/build-apk.mjs).
 if (process.env.MUU_METRO_WORKERS) config.maxWorkers = Number(process.env.MUU_METRO_WORKERS);
 
+// A test build reaches a server without a public name (tools/test-tunnel).
+if (process.env.EXPO_PUBLIC_MUU_TEST_TUNNEL) {
+  const tunnel = path.resolve(__dirname, "tools/test-tunnel/wire.ts");
+  config.resolver.resolveRequest = (context, name, platform) =>
+    /\/wire$/.test(name) && !context.originModulePath.includes("node_modules")
+      ? { type: "sourceFile", filePath: tunnel }
+      : context.resolveRequest(context, name, platform);
+}
+
 module.exports = config;

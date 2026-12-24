@@ -2,6 +2,7 @@ import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import { AppState, Platform } from "react-native";
 
+import { pageAddress } from "../net/wire";
 import { NO_BROWSER } from "./signIns";
 
 /** The address that brings the browser back may come a moment after the app does. */
@@ -14,7 +15,8 @@ const GRACE_MS = 1500;
  * On iOS the sheet is private: it needs no cookies, and it spares the person a
  * system question. On Android the page is a Custom Tab, or the browser itself.
  */
-export async function openPage(url: string, redirectUri: string): Promise<string | undefined> {
+export async function openPage(address: string, redirectUri: string): Promise<string | undefined> {
+  const url = pageAddress(address);
   if (Platform.OS === "ios") {
     const result = await WebBrowser.openAuthSessionAsync(url, redirectUri, { preferEphemeralSession: true });
     return result.type === "success" ? result.url : undefined;

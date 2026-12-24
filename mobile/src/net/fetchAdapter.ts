@@ -1,4 +1,4 @@
-import { fetch as expoFetch } from "expo/fetch";
+import { wire } from "./wire";
 
 type Fetch = typeof fetch;
 
@@ -30,4 +30,4 @@ export function standardErrors(fetchImpl: Fetch): Fetch {
   };
 }
 
-export const platformFetch: Fetch = standardErrors(expoFetch);
+export const platformFetch: Fetch = standardErrors(wire);
