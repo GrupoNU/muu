@@ -67,7 +67,7 @@ export interface SignInsState {
   readonly signIns: readonly SignInRecord[];
 }
 
-/** Renewed this long before it expires, or halfway when it lasts less. */
+/** Renewed this long before it expires, when it is in use. */
 const EARLY_MS = 5 * 60_000;
 
 /** A code is good for ten minutes; so is waiting for one. */
@@ -318,15 +318,12 @@ export class SignIns {
     const tokens: TokenSource = {
       current: async () => {
         const held = await this.held(id);
-        if (this.now() < held.expiresAt - EARLY_MS) return held.accessToken;
-        // Only because somebody is using it: this runs with a request in hand.
-        try {
-          return (await this.renew(id, held)).accessToken;
-        } catch (error) {
-          // It did not work this time, and the one there is may still do.
-          if (this.find(id)?.ended === undefined && this.now() < held.expiresAt) return held.accessToken;
-          throw error;
-        }
+        const left = held.expiresAt - this.now();
+        if (left <= 0) return (await this.renew(id, held)).accessToken;
+        // Only because somebody is using it: this runs with a request in hand,
+        // which does not wait. The token it has is good until it expires.
+        if (left < EARLY_MS) this.renew(id, held).catch(() => undefined);
+        return held.accessToken;
       },
       renew: async (refused) => {
         const held = await this.held(id);

@@ -272,6 +272,7 @@ describe("renewing a session", () => {
     aurora.now += HOUR / 2 - 60_000;
     expect(refreshes()).toBe(0);
     await store.refresh();
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(refreshes()).toBe(2);
     store.close();
   });
