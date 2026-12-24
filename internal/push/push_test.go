@@ -120,6 +120,9 @@ func TestTheClientConnectsOnlyWhereAllowed(t *testing.T) {
 	if hits != 0 {
 		t.Errorf("%d requests got through", hits)
 	}
+	if a := try("a=other.example.test:"+port, "relay.example.test", "93.184.216.34"); a.failure != "not_allowed" {
+		t.Errorf("a public host outside the list was not refused for that: %+v", a)
+	}
 }
 
 func TestFilters(t *testing.T) {

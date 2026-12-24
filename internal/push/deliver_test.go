@@ -162,6 +162,18 @@ func TestNothingIsSentOnceTheSessionIsOver(t *testing.T) {
 	}
 }
 
+// The client's own limit holds from the instant it names, swept or not.
+func TestNothingIsSentPastTheClientsExpiry(t *testing.T) {
+	r := newRig(t)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"), func(o map[string]any) {
+		o["expires"] = r.clock.now().Add(time.Hour).Truncate(time.Second).Format(time.RFC3339)
+	})
+	expect(t, "before", tellSubject(p, r, r.inbox, "In time"), "In time")
+	r.clock.advance(time.Hour)
+	expect(t, "after", tellSubject(p, r, r.inbox, "Too late"))
+}
+
 // §12, C-6: the hook destroys the subscriptions itself. The cascade would not:
 // a revoked session's row stays.
 func TestRevocationHookDestroysSubscriptions(t *testing.T) {

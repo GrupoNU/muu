@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +85,42 @@ func TestWrongCodesDestroyTheSubscription(t *testing.T) {
 	}
 	if refused := p.update(id, map[string]any{"verificationCode": "guess"}); refused["type"] != "notFound" {
 		t.Errorf("after five: %v", refused)
+	}
+}
+
+// A comparison that stops at the first wrong byte tells a patient client how
+// many it has right. No timing a test can take shows it, so the source is read.
+func TestTheCodeIsComparedInConstantTime(t *testing.T) {
+	t.Parallel()
+	file, err := parser.ParseFile(token.NewFileSet(), "methods.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	constant := false
+	for _, d := range file.Decls {
+		f, ok := d.(*ast.FuncDecl)
+		if !ok || f.Name.Name != "checkCode" {
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.SelectorExpr:
+				constant = constant || n.Sel.Name == "ConstantTimeCompare"
+				if n.Sel.Name == "Equal" || n.Sel.Name == "Compare" {
+					t.Errorf("checkCode uses %s", n.Sel.Name)
+				}
+			case *ast.BinaryExpr:
+				if x, ok := n.X.(*ast.CallExpr); ok && n.Op == token.EQL {
+					if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "string" {
+						t.Error("checkCode compares strings")
+					}
+				}
+			}
+			return true
+		})
+	}
+	if !constant {
+		t.Error("checkCode does not use crypto/subtle")
 	}
 }
 
