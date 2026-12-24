@@ -85,6 +85,13 @@ type Options struct {
 	// write executor gets — the archive is a MOVE, so mute cannot work
 	// read-only, and pretending otherwise would be a control that does nothing.
 	Mutes *MuteArchiver
+
+	// Arrivals, when set, is told about the mail an incremental pass stores, so
+	// that phones can be. It rides here because the commit step is where a
+	// message and what must be remembered about it can be written together.
+	//
+	// nil is a daemon without server push: nothing is written or asked.
+	Arrivals ArrivalRecorder
 }
 
 // Defaults for Options.
