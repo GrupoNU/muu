@@ -61,6 +61,21 @@ export default function SettingsScreen() {
       )}
 
       <GroupTitle>{t("phone.demo")}</GroupTitle>
+      {!demo.on && (
+        <Card>
+          <SettingRow
+            first
+            icon="inbox"
+            title={t("phone.seeDemo")}
+            end={arrow}
+            onPress={() => {
+              demo.enter();
+              router.dismissAll();
+            }}
+          />
+        </Card>
+      )}
+      {demo.on && (
       <Card>
         <SettingRow
           first
@@ -85,8 +100,17 @@ export default function SettingsScreen() {
             router.dismissAll();
           }}
         />
+        <SettingRow
+          icon="logout"
+          title={t("phone.demoLeave")}
+          onPress={() => {
+            demo.leave();
+            router.dismissAll();
+          }}
+        />
       </Card>
-      <GroupNote>{t("phone.demoBody")}</GroupNote>
+      )}
+      {demo.on && <GroupNote>{t("phone.demoBody")}</GroupNote>}
 
       <GroupTitle>{t("phone.thisAccount")}</GroupTitle>
       <Card>

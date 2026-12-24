@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useStrings } from "../i18n/useStrings";
 import { useMail, useMailStore, useOffline } from "../mail/MailProvider";
-import { Empty, OfflineBanner } from "../mail/notices";
+import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import { MessageView } from "../reader/MessageView";
 import { MoreSheet } from "../reader/MoreSheet";
 import { useConversation } from "../reader/useConversation";
@@ -172,6 +172,9 @@ export default function ConversationScreen() {
         ))}
       </ScrollView>
       {notice !== undefined && <Notice text={notice} onClose={() => { setNotice(undefined); }} />}
+      {owner.readOnly ? (
+        <ReadOnlyBanner bottom={insets.bottom + 10} />
+      ) : (
       <View
         style={[
           styles.foot,
@@ -182,6 +185,7 @@ export default function ConversationScreen() {
         <FootButton icon="reply_all" onPress={() => { reply("replyAll"); }} label={t("phone.toAll")} spoken={t("action.replyAll")} />
         <FootButton icon="forward" onPress={() => { reply("forward"); }} label={t("action.forward")} />
       </View>
+      )}
       <MoreSheet
         open={more}
         title={displaySubject(latest.subject) ?? ""}

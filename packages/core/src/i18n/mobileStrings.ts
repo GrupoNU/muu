@@ -55,14 +55,130 @@ const en = {
   "phone.manageAccounts": "Accounts on this phone",
   "phone.activeAccount": "Current account",
   "phone.addTitle": "Add your account and you are set",
-  "phone.addNotConnected": "Not connected yet",
-  "phone.addNotConnectedBody":
-    "This preview cannot add accounts. When it can, you will write your address here and sign in on your company's own page. The app never sees your password.",
-  "phone.addScan": "Scan a code",
   "phone.addressPlaceholder": "name@yourcompany.com",
   "phone.continue": "Continue",
   "phone.accountSource": "Invented account, for the demonstration",
-  "phone.accountCode": (code: string): string => `Status: ${code}`,
+
+  // --- adding an account ---
+  "phone.addBody": "Write your email address.",
+  "phone.addressLabel": "Your email address",
+  "phone.addressInvalid": "Check the address. It looks like name@yourcompany.com",
+  "phone.looking": "Looking for your mail",
+  "phone.opening": "Opening the page",
+  "phone.seeDemo": "See the demonstration",
+  "phone.noInternet": "No internet right now",
+  "phone.noInternetBody": "Your address stays written. You go on from here as soon as it is back.",
+  "phone.tryAgain": "Try again",
+  "phone.otherAddress": "Use another address",
+  "phone.foundTitle": "We found your mail",
+  "phone.foundBody": (domain: string): string =>
+    `You will sign in on the page of ${domain}. You write your password there: the app does not see it.`,
+  "phone.foundBody2": "Write your password on that page. You come back here by yourself.",
+  "phone.pageAt": "The page is at",
+  "phone.openPage": "Open the page",
+  "phone.notMine": "If you do not recognize this address, do not go on.",
+  "phone.confirmTitle": "Is this where your mail is?",
+  "phone.confirmDelegated": (domain: string): string =>
+    `${domain} says its mail is with somebody else. That is usual when a provider runs it. Go on only if you recognize the address below.`,
+  "phone.confirmUnverifiedTitle": "We could not check this page",
+  "phone.confirmUnverified": (domain: string): string =>
+    `Nobody could prove that this page belongs to ${domain}. Do not write your password there unless whoever runs your mail gave you this address.`,
+  "phone.confirmGuessed": (domain: string): string =>
+    `We tried an address of ${domain} and there is mail there, but nobody told us that it is yours.`,
+  "phone.confirmYes": "Yes, open the page",
+  "phone.confirmNo": "No, use another address",
+  "phone.noneTitle": (app: string): string => `Your company can join ${app}`,
+  "phone.noneBody": (domain: string, app: string): string =>
+    `The mail of ${domain} is not on ${app} yet. The person who runs it can turn it on.`,
+  "phone.noneBody2":
+    "We wrote the message for you: send it, and when it is ready you sign in with this same address.",
+  "phone.sendMessage": "Send the message",
+  "phone.inviteSubject": (app: string): string => `Could we add our email to ${app}?`,
+  "phone.inviteBody": (domain: string, app: string, source: string): string =>
+    `Hi! I'd like to use ${app} to read my ${domain} email on my phone. It's an open source mail app for mailcow servers, and it runs on our own server.\n\nCould you take a look? Here is how to install it: ${source}\n\nOnce it's ready, I'll sign in with my usual address. Thank you!`,
+  "phone.notServedTitle": "Your mail is not here yet",
+  "phone.notServedBody": (host: string, domain: string): string =>
+    `${host} works, but it does not have the mail of ${domain}. The person who runs it can add it.`,
+  "phone.silentTitle": "Your company's mail is not answering",
+  "phone.silentBody": (host: string): string =>
+    `${host} does not answer right now. It is not your address. Try again in a while.`,
+  "phone.insecureTitle": "We stopped to protect your password",
+  "phone.insecureBody": (domain: string): string =>
+    `We could not check that this page really belongs to ${domain}. We sent nothing.`,
+  "phone.insecureBody2": "The person who runs the mail can fix it. The detail is ready to send.",
+  "phone.forAdmin": "For whoever runs it",
+  "phone.insecureDetail": "The certificate of this server is not valid",
+  "phone.sendDetail": "Send the detail",
+
+  // --- when signing in did not work ---
+  "phone.problem.lostTitle": "The connection was cut",
+  "phone.problem.lostBody": "You are not in yet. Open the page again when you have a connection.",
+  "phone.problem.busyTitle": "The server is busy",
+  "phone.problem.busyBody": "It could not finish now. Nothing is wrong with your password. Try again in a while.",
+  "phone.problem.clockTitle": "Check the date and time",
+  "phone.problem.clockBody":
+    "This phone's clock is wrong, and the server cannot trust it. Put it on automatic in the system's settings and try again.",
+  "phone.problem.againTitle": "Let us start again",
+  "phone.problem.againBody": "The sign-in expired before it finished. Your password was not kept anywhere.",
+  "phone.problem.devicesTitle": "Too many devices",
+  "phone.problem.devicesBody":
+    "Your mailbox is open on as many devices as it can be. Ask whoever runs your mail to close one you do not use.",
+  "phone.problem.elsewhereTitle": "Your mail opens at another address",
+  "phone.problem.elsewhereBody": "Ask whoever runs your mail which one is yours.",
+  "phone.problem.appTitle": "This server does not take this app",
+  "phone.problem.appBody": "It is not about you. Tell whoever runs your mail, with the code below.",
+  "phone.problem.browserTitle": "You need a browser",
+  "phone.problem.browserBody": "The page of your company opens in the phone's browser, and there is none turned on.",
+  "phone.problem.unknownTitle": "We could not sign you in",
+  "phone.problem.unknownBody": "Try again. If it goes on, tell whoever runs your mail, with the code below.",
+  "phone.code": (code: string): string => `Code: ${code}`,
+
+  // --- an account that cannot be used now ---
+  "phone.closedTitle": "You are signed out on this phone",
+  "phone.closed.user_revoked": "You signed it out from another device.",
+  "phone.closed.admin_revoked": "The person who runs your mail signed it out.",
+  "phone.closed.password_changed": "Your password changed. Sign in with the new one.",
+  "phone.closed.expired":
+    "For now each sign-in lasts an hour. Sign in again and you go on where you were.",
+  "phone.closed.security": "We signed it out for safety. Sign in again.",
+  "phone.closed.account_deleted":
+    "This mailbox does not exist any more. If that looks wrong, talk to whoever runs it.",
+  "phone.closed.other": "Your session ended. Sign in again.",
+  "phone.closedErased": (name: string): string =>
+    `The mail of ${name} is not on this phone any more. In your account everything is still there.`,
+  "phone.closedNotYou": "Was it not you? Tell whoever runs your mail.",
+  "phone.againTitle": "Sign in again",
+  "phone.signInAgain": "Sign in again",
+  "phone.goingTo": (host: string): string => `At ${host}`,
+  "phone.goToAccount": (name: string): string => `Go to ${name}`,
+  "phone.suspendedTitle": "Your mailbox is suspended",
+  "phone.suspendedBody": (name: string): string =>
+    `The person who runs the mail of ${name} suspended it. Your mail is still there.`,
+  "phone.suspendedBody2": "When it is back, you get in as always: you do not have to do anything else.",
+  "phone.askToReactivate": "Ask them to turn it on",
+  "phone.blockedTitle": "Your mailbox cannot be used now",
+  "phone.blockedBody": "Nothing was erased. Talk to whoever runs your mail.",
+  "phone.accountSilentTitle": (name: string): string => `The mail of ${name} is not answering`,
+  "phone.accountSilentBody": "We keep trying by ourselves. Your mail is safe on the server.",
+  "phone.accountNeedsYou": (name: string): string => `${name}: open it to see what happened`,
+  "phone.offlineLive": "You see what had already arrived. New mail comes in when the connection is back.",
+  "phone.notUpdated": "Could not update",
+  "phone.notUpdatedBody": "You see what had already arrived. Pull down to try again.",
+  "phone.readOnly": "This mailbox is read-only",
+  "phone.readOnlyBody": "You can read, search and tidy your mail.",
+  "phone.storageFailed": "We could not read your accounts",
+  "phone.storageFailedBody": "The phone did not give them to us. Nothing was erased. Restart the phone and open the app again.",
+
+  // --- taking an account off this phone ---
+  "phone.remove": "Remove",
+  "phone.removeNamed": (address: string): string => `Remove ${address} from this phone`,
+  "phone.removeTitle": "Remove this account?",
+  "phone.removeBody": (addresses: string): string =>
+    `${addresses} goes away from this phone. In your account everything stays.`,
+  "phone.removing": "Erasing",
+  "phone.cancel": "Cancel",
+  "phone.removed": (address: string): string => `Nothing of ${address} is left on this phone.`,
+  "phone.removeFailed": "We could not erase everything. Try again.",
 
   // --- the reader ---
   "phone.back": "Back",
@@ -70,11 +186,11 @@ const en = {
     count === 1 ? "earlier message" : "earlier messages",
   "phone.expandMessage": "Shows the whole message",
   "phone.collapseMessage": "Shows only the first line",
-  "phone.htmlLater": "This message has formatting this preview does not show yet.",
-  "phone.attachmentLater": "Attachments cannot be opened in this preview",
+  "phone.htmlLater": "This message has a design the app does not show yet.",
+  "phone.attachmentLater": "Attachments cannot be opened yet",
   "phone.conversationGone": "This conversation is no longer here",
   "phone.toAll": "Reply all",
-  "phone.verbLater": (verb: string): string => `“${verb}” is not available in this preview`,
+  "phone.verbLater": (verb: string): string => `“${verb}” is not available yet`,
   "phone.close": "Close",
   "phone.blockSender": (name: string): string => `Block ${name}`,
 
@@ -89,10 +205,10 @@ const en = {
   "phone.attach": "Attach a file",
   "phone.searchHint": "Write a name, a subject or a word.",
   "phone.searchSample": "Filters and suggestions arrive later. The search itself already works.",
-  "phone.scheduledSample": "This preview does not list scheduled messages yet.",
+  "phone.scheduledSample": "The app does not list scheduled messages yet.",
   "phone.notificationsSample": "This is how a notification will look",
   "phone.notificationsSampleBody":
-    "Only the sender and the subject, never the text. This preview does not send any.",
+    "Only the sender and the subject, never the text. The app does not send any yet.",
 
   // --- settings ---
   "phone.settings": "Settings",
@@ -116,10 +232,11 @@ const en = {
   // --- the demonstration ---
   "phone.demo": "Demonstration mode",
   "phone.demoBody":
-    "The mail in this app is invented and lives in this phone's memory. Closing the app puts everything back.",
+    "This mail is invented and lives in this phone's memory. Closing the app puts everything back.",
   "phone.demoOffline": "Pretend there is no connection",
   "phone.demoEmpty": "Empty the inbox",
   "phone.demoReset": "Put the invented mail back",
+  "phone.demoLeave": "Leave the demonstration",
 
   // --- about ---
   "phone.about": "About",
@@ -131,7 +248,7 @@ const en = {
   "phone.about.thirdPartyBody": "Their authors and licenses",
   "phone.about.privacyBody": "Nobody in the middle reads your mail",
   "phone.about.privacyText":
-    "This preview talks to no server: it asks for no address, stores nothing and measures nothing. The app that connects will talk only to your own mail server, and to a relay that passes sealed notifications along without being able to open them.",
+    "The app talks only to the server of your mail, and measures nothing. To find it, it asks for your company's domain, never for your address. Your password is written on your company's page and the app does not see it. This phone keeps the key of your session in its security chip, and no mail once you close the app.",
   "phone.opensBrowser": "Opens in the browser",
 };
 
@@ -173,24 +290,138 @@ const es: MobileStrings = {
   "phone.manageAccounts": "Cuentas en este teléfono",
   "phone.activeAccount": "Cuenta actual",
   "phone.addTitle": "Agregá tu cuenta y listo",
-  "phone.addNotConnected": "Todavía no está conectado",
-  "phone.addNotConnectedBody":
-    "Esta muestra no puede agregar cuentas. Cuando pueda, vas a escribir tu dirección acá y a entrar en la página de tu empresa. La app nunca ve tu contraseña.",
-  "phone.addScan": "Escanear un código",
   "phone.addressPlaceholder": "nombre@tuempresa.com",
   "phone.continue": "Continuar",
   "phone.accountSource": "Cuenta inventada, para la demostración",
-  "phone.accountCode": (code: string): string => `Estado: ${code}`,
+
+  "phone.addBody": "Escribí tu dirección de correo.",
+  "phone.addressLabel": "Tu dirección de correo",
+  "phone.addressInvalid": "Revisá la dirección. Es como nombre@tuempresa.com",
+  "phone.looking": "Buscando tu correo",
+  "phone.opening": "Abriendo la página",
+  "phone.seeDemo": "Ver la demostración",
+  "phone.noInternet": "Ahora no hay internet",
+  "phone.noInternetBody": "Tu dirección queda escrita. Seguís desde acá apenas vuelva.",
+  "phone.tryAgain": "Probar de nuevo",
+  "phone.otherAddress": "Usar otra dirección",
+  "phone.foundTitle": "Encontramos tu correo",
+  "phone.foundBody": (domain: string): string =>
+    `Vas a entrar en la página de ${domain}. Ahí escribís tu contraseña: la app no la ve.`,
+  "phone.foundBody2": "Escribí tu contraseña en esa página. Después volvés acá solo.",
+  "phone.pageAt": "La página está en",
+  "phone.openPage": "Abrir la página",
+  "phone.notMine": "Si no reconocés esta dirección, no sigas.",
+  "phone.confirmTitle": "¿Tu correo está acá?",
+  "phone.confirmDelegated": (domain: string): string =>
+    `${domain} dice que su correo lo tiene otro. Es lo normal cuando lo maneja un proveedor. Seguí solo si reconocés la dirección de abajo.`,
+  "phone.confirmUnverifiedTitle": "No pudimos comprobar esta página",
+  "phone.confirmUnverified": (domain: string): string =>
+    `Nadie pudo probar que esta página sea de ${domain}. No escribas ahí tu contraseña, salvo que esta dirección te la haya dado quien administra tu correo.`,
+  "phone.confirmGuessed": (domain: string): string =>
+    `Probamos una dirección de ${domain} y ahí hay correo, pero nadie nos dijo que sea el tuyo.`,
+  "phone.confirmYes": "Sí, abrir la página",
+  "phone.confirmNo": "No, usar otra dirección",
+  "phone.noneTitle": (app: string): string => `Tu empresa puede sumarse a ${app}`,
+  "phone.noneBody": (domain: string, app: string): string =>
+    `El correo de ${domain} todavía no está en ${app}. Lo activa la persona que lo administra.`,
+  "phone.noneBody2":
+    "Te dejamos el mensaje escrito: se lo mandás y, cuando esté, entrás con esta misma dirección.",
+  "phone.sendMessage": "Mandarle el mensaje",
+  "phone.inviteSubject": (app: string): string => `¿Sumamos nuestro correo a ${app}?`,
+  "phone.inviteBody": (domain: string, app: string, source: string): string =>
+    `¡Hola! Quiero usar ${app} para leer el correo de ${domain} en el celular. Es una app de correo de código abierto para servidores mailcow, y se instala en nuestro propio servidor.\n\n¿Lo podés ver? Acá está cómo instalarla: ${source}\n\nCuando esté lista, entro con mi dirección de siempre. ¡Gracias!`,
+  "phone.notServedTitle": "Tu correo todavía no está acá",
+  "phone.notServedBody": (host: string, domain: string): string =>
+    `${host} funciona, pero no tiene el correo de ${domain}. Lo puede sumar la persona que lo administra.`,
+  "phone.silentTitle": "El correo de tu empresa no contesta",
+  "phone.silentBody": (host: string): string =>
+    `${host} no responde ahora. No es por tu dirección. Probá de nuevo en un rato.`,
+  "phone.insecureTitle": "Frenamos para cuidar tu contraseña",
+  "phone.insecureBody": (domain: string): string =>
+    `No pudimos comprobar que esta página sea de verdad la de ${domain}. No mandamos nada.`,
+  "phone.insecureBody2":
+    "Lo resuelve la persona que administra el correo. Te dejamos el detalle listo.",
+  "phone.forAdmin": "Para quien administra",
+  "phone.insecureDetail": "El certificado de este servidor no es válido",
+  "phone.sendDetail": "Mandarle el detalle",
+
+  "phone.problem.lostTitle": "Se cortó la conexión",
+  "phone.problem.lostBody": "Todavía no entraste. Abrí la página de nuevo cuando tengas conexión.",
+  "phone.problem.busyTitle": "El servidor está ocupado",
+  "phone.problem.busyBody": "No pudo terminar ahora. Tu contraseña no tiene nada malo. Probá de nuevo en un rato.",
+  "phone.problem.clockTitle": "Revisá la fecha y la hora",
+  "phone.problem.clockBody":
+    "El reloj de este teléfono está mal y el servidor no puede confiar en él. Ponelo en automático en los ajustes del sistema y probá de nuevo.",
+  "phone.problem.againTitle": "Empecemos de nuevo",
+  "phone.problem.againBody": "El ingreso venció antes de terminar. Tu contraseña no quedó guardada en ningún lado.",
+  "phone.problem.devicesTitle": "Hay demasiados dispositivos",
+  "phone.problem.devicesBody":
+    "Tu casilla ya está abierta en todos los dispositivos que puede. Pedile a quien administra tu correo que cierre uno que no uses.",
+  "phone.problem.elsewhereTitle": "Tu correo se abre en otra dirección",
+  "phone.problem.elsewhereBody": "Preguntale a quien administra tu correo cuál es la tuya.",
+  "phone.problem.appTitle": "Este servidor no acepta esta app",
+  "phone.problem.appBody": "No es por vos. Avisale a quien administra tu correo, con el código de abajo.",
+  "phone.problem.browserTitle": "Hace falta un navegador",
+  "phone.problem.browserBody":
+    "La página de tu empresa se abre en el navegador del teléfono, y no hay ninguno activado.",
+  "phone.problem.unknownTitle": "No pudimos entrar",
+  "phone.problem.unknownBody": "Probá de nuevo. Si sigue, avisale a quien administra tu correo, con el código de abajo.",
+  "phone.code": (code: string): string => `Código: ${code}`,
+
+  "phone.closedTitle": "Se cerró tu sesión en este teléfono",
+  "phone.closed.user_revoked": "La cerraste desde otro dispositivo.",
+  "phone.closed.admin_revoked": "La cerró la persona que administra tu correo.",
+  "phone.closed.password_changed": "Cambió tu contraseña. Entrá con la nueva.",
+  "phone.closed.expired": "Por ahora cada ingreso dura una hora. Entrá de nuevo y seguís donde estabas.",
+  "phone.closed.security": "La cerramos por seguridad. Entrá de nuevo.",
+  "phone.closed.account_deleted":
+    "Esta casilla ya no existe. Si te parece un error, hablá con quien la administra.",
+  "phone.closed.other": "Se cerró tu sesión. Entrá de nuevo.",
+  "phone.closedErased": (name: string): string =>
+    `El correo de ${name} ya no está en este teléfono. En tu cuenta queda todo.`,
+  "phone.closedNotYou": "¿No fuiste vos? Avisale a quien administra tu correo.",
+  "phone.againTitle": "Entrá de nuevo",
+  "phone.signInAgain": "Volver a entrar",
+  "phone.goingTo": (host: string): string => `En ${host}`,
+  "phone.goToAccount": (name: string): string => `Ir a ${name}`,
+  "phone.suspendedTitle": "Tu casilla está suspendida",
+  "phone.suspendedBody": (name: string): string =>
+    `La suspendió la persona que administra el correo de ${name}. Tu correo sigue guardado.`,
+  "phone.suspendedBody2": "Cuando la reactive, entrás como siempre: no tenés que hacer nada más.",
+  "phone.askToReactivate": "Pedir que la reactiven",
+  "phone.blockedTitle": "Tu casilla no se puede usar ahora",
+  "phone.blockedBody": "No se borró nada. Hablá con quien administra tu correo.",
+  "phone.accountSilentTitle": (name: string): string => `El correo de ${name} no contesta`,
+  "phone.accountSilentBody": "Seguimos probando solos. Tu correo está a salvo en el servidor.",
+  "phone.accountNeedsYou": (name: string): string => `${name}: abrila para ver qué pasó`,
+  "phone.offlineLive": "Ves lo que ya había llegado. Lo nuevo entra cuando vuelva la conexión.",
+  "phone.notUpdated": "No se pudo actualizar",
+  "phone.notUpdatedBody": "Ves lo que ya había llegado. Deslizá hacia abajo para probar de nuevo.",
+  "phone.readOnly": "Esta casilla es solo para leer",
+  "phone.readOnlyBody": "Podés leer, buscar y ordenar tu correo.",
+  "phone.storageFailed": "No pudimos leer tus cuentas",
+  "phone.storageFailedBody":
+    "El teléfono no nos las dio. No se borró nada. Reiniciá el teléfono y abrí la app de nuevo.",
+
+  "phone.remove": "Quitar",
+  "phone.removeNamed": (address: string): string => `Quitar ${address} de este teléfono`,
+  "phone.removeTitle": "¿Quitamos esta cuenta?",
+  "phone.removeBody": (addresses: string): string =>
+    `${addresses} se va de este teléfono. En tu cuenta queda todo.`,
+  "phone.removing": "Borrando",
+  "phone.cancel": "Cancelar",
+  "phone.removed": (address: string): string => `No queda nada de ${address} en este teléfono.`,
+  "phone.removeFailed": "No pudimos borrar todo. Probá de nuevo.",
 
   "phone.back": "Volver",
   "phone.previousMessages": (count: number): string => (count === 1 ? "anterior" : "anteriores"),
   "phone.expandMessage": "Muestra el mensaje completo",
   "phone.collapseMessage": "Muestra solo el primer renglón",
-  "phone.htmlLater": "Este correo tiene un formato que esta muestra todavía no muestra.",
-  "phone.attachmentLater": "En esta muestra no se pueden abrir los adjuntos",
+  "phone.htmlLater": "Este correo tiene un diseño que la app todavía no muestra.",
+  "phone.attachmentLater": "Todavía no se pueden abrir los adjuntos",
   "phone.conversationGone": "Esta conversación ya no está acá",
   "phone.toAll": "A todos",
-  "phone.verbLater": (verb: string): string => `«${verb}» no está disponible en esta muestra`,
+  "phone.verbLater": (verb: string): string => `«${verb}» todavía no está disponible`,
   "phone.close": "Cerrar",
   "phone.blockSender": (name: string): string => `Bloquear a ${name}`,
 
@@ -204,10 +435,10 @@ const es: MobileStrings = {
   "phone.attach": "Adjuntar un archivo",
   "phone.searchHint": "Escribí un nombre, un asunto o una palabra.",
   "phone.searchSample": "Los filtros y las sugerencias llegan más adelante. La búsqueda ya funciona.",
-  "phone.scheduledSample": "Esta muestra todavía no lista los correos programados.",
+  "phone.scheduledSample": "La app todavía no lista los correos programados.",
   "phone.notificationsSample": "Así se va a ver un aviso",
   "phone.notificationsSampleBody":
-    "Solo quién escribe y el asunto, nunca el texto. Esta muestra no manda ninguno.",
+    "Solo quién escribe y el asunto, nunca el texto. La app todavía no manda ninguno.",
 
   "phone.settings": "Ajustes",
   "phone.thisAccount": "Esta cuenta",
@@ -229,10 +460,11 @@ const es: MobileStrings = {
 
   "phone.demo": "Modo demostración",
   "phone.demoBody":
-    "El correo de esta app es inventado y vive en la memoria de este teléfono. Al cerrar la app, todo vuelve a su lugar.",
+    "Este correo es inventado y vive en la memoria de este teléfono. Al cerrar la app, todo vuelve a su lugar.",
   "phone.demoOffline": "Simular que no hay conexión",
   "phone.demoEmpty": "Vaciar la bandeja",
   "phone.demoReset": "Reponer los correos inventados",
+  "phone.demoLeave": "Salir de la demostración",
 
   "phone.about": "Acerca de",
   "phone.version": (version: string): string => `Versión ${version}`,
@@ -243,7 +475,7 @@ const es: MobileStrings = {
   "phone.about.thirdPartyBody": "Sus autores y licencias",
   "phone.about.privacyBody": "Nadie en el medio lee tu correo",
   "phone.about.privacyText":
-    "Esta muestra no habla con ningún servidor: no pide direcciones, no guarda nada y no mide nada. La app que se conecte va a hablar solo con tu propio servidor de correo, y con un intermediario que pasa avisos cerrados sin poder abrirlos.",
+    "La app habla solo con el servidor de tu correo y no mide nada. Para encontrarlo pregunta por el dominio de tu empresa, nunca por tu dirección. La contraseña se escribe en la página de tu empresa y la app no la ve. Este teléfono guarda la llave de tu sesión en su chip de seguridad, y ningún correo cuando cerrás la app.",
   "phone.opensBrowser": "Se abre en el navegador",
 };
 

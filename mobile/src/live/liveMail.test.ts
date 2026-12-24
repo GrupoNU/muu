@@ -1,4 +1,5 @@
 import { demoConnections } from "../demo/connections";
+import { addressOf } from "../net/fetchAdapter";
 import { MailStore, type Connection } from "../state/mailStore";
 import { EventParser, type StreamEvent } from "./eventStream";
 import { LiveMail } from "./liveMail";
@@ -19,7 +20,7 @@ describe("reading server-sent events", () => {
       { type: "ping", data: "{}" },
       { type: "message", data: "x\ny" },
     ]);
-    expect(read(...text)).toEqual(whole);
+    expect(read(...Array.from(text))).toEqual(whole);
   });
 
   it("says nothing of an event that did not finish", () => {
@@ -45,7 +46,7 @@ async function liveStore(): Promise<{
       ...demo,
       live: true,
       fetchImpl: (input, init) => {
-        if (!String(input).includes("/jmap/eventsource")) {
+        if (!addressOf(input).includes("/jmap/eventsource")) {
           asked += 1;
           return demo.fetchImpl(input, init);
         }

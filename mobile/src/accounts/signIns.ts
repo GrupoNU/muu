@@ -22,6 +22,7 @@ import type { Pause } from "@muu/core/api/patience";
 
 import type { HeldKey, KeyRing } from "../device/keys";
 import type { Vault } from "../device/vault";
+import { addressOf } from "../net/fetchAdapter";
 import { accountKey, type Account } from "../state/accounts";
 import type { Connection } from "../state/mailStore";
 import { Records, type Ended, type SignInRecord } from "./records";
@@ -164,7 +165,7 @@ export class SignIns {
     const found = await discoverMuu(address, {
       fetchImpl: (input, init) =>
         fetchImpl(input, init).catch((error: unknown) => {
-          if (isInsecure(error)) insecure.add(new URL(String(input)).host);
+          if (isInsecure(error)) insecure.add(new URL(addressOf(input)).host);
           throw error;
         }),
       signal,
@@ -372,9 +373,8 @@ export class SignIns {
   }
 
   /**
-   * A session is over. What opened it goes in any case, because it opens nothing
-   * any more; the mail goes only when the server said so, and the state says
-   * `erased` only after looking.
+   * A session is over. Nothing on the phone goes unless the server said to
+   * erase, and the state says `erased` only after looking.
    */
   async end(id: string, over: SessionOver): Promise<void> {
     const item = this.find(id);
@@ -398,8 +398,7 @@ export class SignIns {
       await this.records.save(next).catch(() => undefined);
     };
     await publish({ reason: over.reason, wipe: over.wipe, erased: false });
-    const gone = await this.eraseSecrets(id);
-    if (over.wipe && gone) await publish({ reason: over.reason, wipe: over.wipe, erased: true });
+    if (over.wipe && (await this.eraseSecrets(id))) await publish({ reason: over.reason, wipe: over.wipe, erased: true });
   }
 
   private async eraseSecrets(id: string): Promise<boolean> {

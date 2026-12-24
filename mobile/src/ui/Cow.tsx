@@ -38,6 +38,18 @@ export function HappyCow({ width = 180 }: { readonly width?: number }) {
   );
 }
 
+/** The face as it is on the icon, for small places. */
+export function Cow({ width }: { readonly width: number }) {
+  const { colors } = useTheme();
+  return (
+    <Svg width={width} height={(width * 190) / 240} viewBox="8 33 240 190">
+      <Path d={PATCHES} fill={colors.strong} />
+      <Path d={SNOUT} fill={MUZZLE} />
+      <Path d={NOSTRILS} fill={INK} />
+    </Svg>
+  );
+}
+
 /** Face above word: the "about" and "add account" screens. */
 export function Lockup({ width = 104 }: { readonly width?: number }) {
   const { colors } = useTheme();

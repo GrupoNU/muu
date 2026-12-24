@@ -11,7 +11,7 @@ import { resolveBuildInfo } from "./src/build/buildInfo.ts";
  * cannot change once an app is published, so the real one is supplied by the
  * publisher's build, through the environment, and never by this file.
  */
-const { appId, appName, commit, sourceUrl } = resolveBuildInfo(process.env, () =>
+const { appId, appName, clientName, commit, sourceUrl } = resolveBuildInfo(process.env, () =>
   execFileSync("git", ["rev-parse", "HEAD"], { cwd: __dirname, encoding: "utf8" }),
 );
 
@@ -35,7 +35,8 @@ const config: ExpoConfig = {
   },
   android: {
     package: appId,
-    // Mail and sessions must not travel to a cloud backup.
+    // Mail and sessions must not travel to a cloud backup, nor to another phone
+    // (tools/withNoBackup.js).
     allowBackup: false,
     // Turning this on breaks "back" on Android 13 to 15: React Native 0.88 only
     // answers the new system callback from Android 16 (ReactActivity.onCreate),
@@ -59,6 +60,10 @@ const config: ExpoConfig = {
     // The generic exp+ scheme is for Expo Go style launching; the app id is enough.
     ["expo-dev-client", { addGeneratedScheme: false }],
     "expo-localization",
+    // No Face ID: the system's own lock is the lock. Backups: tools/withNoBackup.js.
+    ["expo-secure-store", { faceIDPermission: false, configureAndroidBackup: false }],
+    "expo-web-browser",
+    "./tools/withNoBackup.js",
     "expo-status-bar",
     "expo-system-ui",
     [
@@ -71,7 +76,7 @@ const config: ExpoConfig = {
       },
     ],
   ],
-  extra: { commit, sourceUrl },
+  extra: { appId, clientName, commit, sourceUrl },
   primaryColor: INK,
 };
 

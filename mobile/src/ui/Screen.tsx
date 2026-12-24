@@ -7,7 +7,8 @@ import { useTheme } from "../theme/ThemeProvider";
 import { ScreenHeader } from "./ScreenHeader";
 
 export interface ScreenProps {
-  readonly title: string;
+  /** Undefined: no bar, and so no way back. For the first screen of all. */
+  readonly title: string | undefined;
   /** Grouped cards sit on a grey ground. */
   readonly sunk?: boolean;
   readonly close?: boolean;
@@ -27,13 +28,17 @@ export function Screen({ title, sunk = false, close = false, children }: ScreenP
         { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
       ]}
     >
-      <ScreenHeader
-        title={title}
-        close={close}
-        onBack={() => {
-          router.back();
-        }}
-      />
+      {title === undefined ? (
+        <View style={styles.noBar} />
+      ) : (
+        <ScreenHeader
+          title={title}
+          close={close}
+          onBack={() => {
+            router.back();
+          }}
+        />
+      )}
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}
@@ -46,5 +51,6 @@ export function Screen({ title, sunk = false, close = false, children }: ScreenP
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  noBar: { height: 40 },
   content: { flexGrow: 1, width: "100%", maxWidth: 660, alignSelf: "center" },
 });

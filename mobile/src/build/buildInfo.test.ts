@@ -13,6 +13,7 @@ describe("the build settings", () => {
     expect(resolveBuildInfo({}, () => "abc1234\n")).toEqual({
       appId: DEFAULT_APP_ID,
       appName: "Muu",
+      clientName: "Test build",
       commit: "abc1234",
       sourceUrl: DEFAULT_SOURCE_URL,
     });
@@ -24,6 +25,13 @@ describe("the build settings", () => {
     for (const bad of ["muu", "Org.Example", "org..x", "org.1x", "a b.c", `a.${"b".repeat(70)}`]) {
       expect(() => resolveAppId(bad)).toThrow();
     }
+  });
+
+  it("does not call itself by the published app's name with a placeholder id", () => {
+    const named = (env: Record<string, string>) => resolveBuildInfo(env, () => "x").clientName;
+    expect(named({ MUU_APP_NAME: "Example Mail" })).toBe("Test build");
+    expect(named({ MUU_APP_NAME: "Example Mail", MUU_APP_ID: "org.example.mail" })).toBe("Example Mail");
+    expect(named({ MUU_CLIENT_NAME: "Other" })).toBe("Other");
   });
 
   it("prefers the given commit and survives a source tree without git", () => {

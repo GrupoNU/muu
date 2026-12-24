@@ -6,6 +6,7 @@ import type { Phone } from "../accounts/signIns";
 import { demoServers } from "../demo/data";
 import { DemoServer, type DemoServerData } from "../demo/server";
 import type { HeldKey } from "../device/keys";
+import { addressOf } from "../net/fetchAdapter";
 
 const APP: AppIdentity = {
   clientName: "Test build",
@@ -33,7 +34,7 @@ export class TestPhone implements Phone {
   }
 
   readonly fetchImpl: typeof fetch = (input, init) => {
-    const url = String(input);
+    const url = addressOf(input);
     // Each company's own website says where its mail is.
     const named = this.servers.find(({ options }) =>
       options.domains.some((domain) => url === `https://${domain}/.well-known/jmap`),
@@ -84,7 +85,8 @@ export class TestPhone implements Phone {
 
 /** A Muu with one of the demonstration's companies behind a real sign-in. */
 export function companyMuu(index: 0 | 1, change: (data: DemoServerData) => DemoServerData = (data) => data): FakeMuu {
-  const data = change(demoServers(Date.now(), 0)[index]!);
+  const servers = demoServers(Date.now(), 0) as readonly [DemoServerData, DemoServerData];
+  const data = change(servers[index]);
   const mail = new DemoServer(data);
   const host = new URL(data.origin).host;
   return new FakeMuu({ host, domains: [data.username.split("@")[1] ?? ""], resource: mail.fetch });

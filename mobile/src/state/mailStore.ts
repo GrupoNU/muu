@@ -228,14 +228,15 @@ export class MailStore {
   private forget(signInId: string): void {
     clearTimeout(this.retries.get(signInId)?.timer);
     this.retries.delete(signInId);
-    const mail = { ...this.state.mail };
+    const gone = new Set<string>();
     for (const [key, { account }] of this.runtimes) {
       if (account.ref.signInId !== signInId) continue;
       this.runtimes.delete(key);
       this.pages.delete(key);
       this.news.delete(key);
-      delete mail[key];
+      gone.add(key);
     }
+    const mail = Object.fromEntries(Object.entries(this.state.mail).filter(([key]) => !gone.has(key)));
     // An undo may hold rows of this mail. The offer goes with it.
     this.undoWork = undefined;
     this.listRequest += 1;

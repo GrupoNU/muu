@@ -46,11 +46,13 @@ export function AccountSwitcher({ open, onClose, onAccount, onAll, onAdd, onMana
         {state.accounts.map((account) => {
           const current = !together && account.key === state.active;
           const unread = unreadOf(account.key);
+          const kind = state.trouble[account.ref.signInId]?.kind;
+          const needsYou = kind !== undefined && kind !== "unreachable";
           return (
             <Pressable
               key={account.key}
               accessibilityRole="button"
-              accessibilityLabel={[account.name, account.address, unread > 0 ? format("phone.unread", unread) : ""]
+              accessibilityLabel={[account.name, account.address, needsYou ? t("phone.blockedTitle") : unread > 0 ? format("phone.unread", unread) : ""]
                 .filter(Boolean)
                 .join(", ")}
               accessibilityState={{ selected: current }}
@@ -69,7 +71,9 @@ export function AccountSwitcher({ open, onClose, onAccount, onAll, onAdd, onMana
                   {account.address}
                 </Text>
               </View>
-              {current ? (
+              {needsYou ? (
+                <Icon name="error" color="danger" />
+              ) : current ? (
                 <Icon name="check" color="strong" />
               ) : (
                 unread > 0 && <UnreadBadge ground={derivePalette(account.brand.primary).light.accent} count={unread} />

@@ -38,6 +38,7 @@ export interface DemoAccount {
   readonly emails: readonly DemoEmail[];
   readonly submissions: readonly DemoSubmission[];
   readonly prefs: Readonly<Record<string, unknown>>;
+  readonly readOnly?: boolean;
 }
 
 export interface DemoServerData {
@@ -113,7 +114,7 @@ export class DemoServer {
           {
             name: account.address,
             isPersonal: account.address === this.data.username,
-            isReadOnly: false,
+            isReadOnly: account.readOnly === true,
             accountCapabilities: capabilities,
           },
         ]),

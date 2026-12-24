@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { AccessibilityInfo, Dimensions } from "react-native";
 
-import AddAccountScreen from "./app/accounts/add";
+import AccountsScreen from "./app/accounts/index";
 import ConversationScreen from "./app/conversation";
 import ListScreen from "./app/index";
 import type { MailStore } from "./state/mailStore";
@@ -149,7 +149,7 @@ describe("the reader", () => {
 
   it("never draws HTML", async () => {
     await open(/Cinco casas/);
-    expect(screen.getByText(/tiene un formato/)).toBeTruthy();
+    expect(screen.getByText(/tiene un diseño/)).toBeTruthy();
     expect(screen.queryByText(/<h1>/)).toBeNull();
   });
 
@@ -161,10 +161,9 @@ describe("the reader", () => {
   });
 });
 
-describe("adding an account", () => {
-  it("takes nothing: no field to write in, and no password anywhere", async () => {
-    await renderWith(store, <AddAccountScreen />);
-    expect(screen.getByText("Todavía no está conectado")).toBeTruthy();
-    expect(screen.root!.queryAll((node) => node.type === "TextInput")).toHaveLength(0);
+describe("the demonstration", () => {
+  it("lets nobody remove what is not there, and is left from the settings", async () => {
+    await renderWith(store, <AccountsScreen />);
+    expect(screen.queryByRole("button", { name: /Quitar/ })).toBeNull();
   });
 });

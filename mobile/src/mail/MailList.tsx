@@ -7,6 +7,7 @@ import type { RowAction } from "../state/mailStore";
 import type { Row } from "../state/rows";
 import { canArchive, mailboxOf } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
+import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { useMail, useMailStore } from "./MailProvider";
 import { MailRow } from "./MailRow";
@@ -76,7 +77,9 @@ export function MailList({ header, bottomSpace, onOpen }: MailListProps) {
           {list.status === "loading" ? (
             <ActivityIndicator accessibilityLabel={t("list.loading")} color={colors.accent} />
           ) : list.status === "failed" ? (
-            <Empty title={t("list.loadFailed")} />
+            <Empty title={t("list.loadFailed")}>
+              <Button label={t("phone.tryAgain")} onPress={() => void store.refresh()} />
+            </Empty>
           ) : inbox ? (
             <InboxZero />
           ) : view.kind === "search" ? (

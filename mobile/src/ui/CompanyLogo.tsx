@@ -1,14 +1,18 @@
 import { derivePalette } from "@muu/core/branding/palette";
 import { initialsFor } from "@muu/core/mail/format";
-import { StyleSheet, View } from "react-native";
+import { useState } from "react";
+import { Image, StyleSheet, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 
 import type { Account } from "../state/accounts";
+import { useTheme } from "../theme/ThemeProvider";
+import { Icon } from "./Icon";
+import type { IconName } from "./iconPaths";
 import { Text } from "./Text";
 
 /**
  * The logos of the demonstration's two companies. Real ones are images the
- * company's own server hands out, and arrive with real accounts (epic M5).
+ * company's own server hands out.
  */
 function Glyph({ name, size }: { readonly name: string; readonly size: number }) {
   const line = { stroke: "#ffffff", strokeLinecap: "round" } as const;
@@ -39,13 +43,18 @@ function Glyph({ name, size }: { readonly name: string; readonly size: number })
 export interface CompanyLogoProps {
   readonly account: Pick<Account, "name" | "brand">;
   readonly size: number;
+  /** What happens to this account, on a corner of its logo. */
+  readonly badge?: IconName;
 }
 
 /** A company: a rounded square in its colour, with its logo or its initials. */
-export function CompanyLogo({ account, size }: CompanyLogoProps) {
-  const { primary, onPrimary, glyph } = account.brand;
+export function CompanyLogo({ account, size, badge }: CompanyLogoProps) {
+  const { colors } = useTheme();
+  const { primary, onPrimary, glyph, picture } = account.brand;
+  // Until it arrives, and if it never does, the initials are what is seen.
+  const [arrived, setArrived] = useState<string>();
   const { accent, onAccent } = derivePalette(primary, onPrimary).light;
-  return (
+  const drawing = (
     <View
       style={[
         styles.square,
@@ -63,8 +72,45 @@ export function CompanyLogo({ account, size }: CompanyLogoProps) {
       ) : (
         <Glyph name={glyph} size={size * 0.74} />
       )}
+      {picture !== undefined && (
+        <Image
+          source={{ uri: picture }}
+          accessible={false}
+          onLoad={() => {
+            setArrived(picture);
+          }}
+          style={[
+            StyleSheet.absoluteFill,
+            { width: size, height: size, borderRadius: size * 0.29 },
+            arrived !== picture && styles.unseen,
+          ]}
+        />
+      )}
+    </View>
+  );
+  if (badge === undefined) return drawing;
+  return (
+    <View style={{ width: size + 8, height: size + 8 }}>
+      {drawing}
+      <View style={[styles.badge, { backgroundColor: colors.strong, borderColor: colors.background }]}>
+        <Icon name={badge} size={17} color="background" />
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({ square: { alignItems: "center", justifyContent: "center" } });
+const styles = StyleSheet.create({
+  square: { alignItems: "center", justifyContent: "center" },
+  unseen: { opacity: 0 },
+  badge: {
+    position: "absolute",
+    right: 0,
+    bottom: 0,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+});

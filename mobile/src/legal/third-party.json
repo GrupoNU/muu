@@ -187,6 +187,12 @@
    "text": null
   },
   {
+   "name": "expo-secure-store",
+   "version": "58.0.4",
+   "license": "MIT",
+   "text": 0
+  },
+  {
    "name": "expo-splash-screen",
    "version": "58.0.16",
    "license": "MIT",
@@ -207,6 +213,12 @@
   {
    "name": "expo-updates-interface",
    "version": "58.0.1",
+   "license": "MIT",
+   "text": 0
+  },
+  {
+   "name": "expo-web-browser",
+   "version": "58.1.0",
    "license": "MIT",
    "text": 0
   },

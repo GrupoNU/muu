@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import type { SignIns } from "../accounts/signIns";
 import { demoConnections } from "../demo/connections";
 import { MailProvider } from "../mail/MailProvider";
 import { MailStore } from "../state/mailStore";
@@ -15,7 +16,11 @@ export async function openStore(olderCount = 3): Promise<MailStore> {
 }
 
 /** Renders inside everything the real root layout provides. */
-export function renderWith(store: MailStore, element: ReactElement): ReturnType<typeof render> {
+export function renderWith(
+  store: MailStore | undefined,
+  element: ReactElement,
+  signIns?: SignIns,
+): ReturnType<typeof render> {
   return render(
     <SafeAreaProvider
       initialMetrics={{
@@ -24,7 +29,8 @@ export function renderWith(store: MailStore, element: ReactElement): ReturnType<
       }}
     >
       <GestureHandlerRootView>
-        <MailProvider store={store}>{element}</MailProvider>
+        <MailProvider {...(store && { store })} {...(signIns && { signIns })}>
+            {element}</MailProvider>
       </GestureHandlerRootView>
     </SafeAreaProvider>,
   );

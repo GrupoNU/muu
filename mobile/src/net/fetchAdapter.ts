@@ -2,6 +2,10 @@ import { fetch as expoFetch } from "expo/fetch";
 
 type Fetch = typeof fetch;
 
+/** The address of a request, however it was given. */
+export const addressOf = (input: Parameters<Fetch>[0]): string =>
+  input instanceof Request ? input.url : input.toString();
+
 /**
  * Expo's fetch, failing the way @muu/core expects a fetch to fail.
  *

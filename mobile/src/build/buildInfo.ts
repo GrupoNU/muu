@@ -11,10 +11,17 @@ export const DEFAULT_SOURCE_URL = "https://github.com/GrupoNU/muu";
 /** A placeholder nobody can publish: the real id is the publisher's. */
 export const DEFAULT_APP_ID = "com.example.muu";
 export const DEFAULT_APP_NAME = "Muu";
+/**
+ * The name a build with the placeholder id gives a server. A server keeps the
+ * name "Muu" for the app with the published id, and refuses it to any other.
+ */
+export const PLACEHOLDER_CLIENT_NAME = "Test build";
 
 export interface BuildInfo {
   readonly appId: string;
   readonly appName: string;
+  /** What the app calls itself when it signs in; the page shows it in quotation marks. */
+  readonly clientName: string;
   /** A git commit, or "dev" when none is known. */
   readonly commit: string;
   readonly sourceUrl: string;
@@ -24,9 +31,12 @@ export function resolveBuildInfo(
   env: Readonly<Record<string, string | undefined>>,
   gitCommit: () => string,
 ): BuildInfo {
+  const appId = resolveAppId(env.MUU_APP_ID);
+  const appName = env.MUU_APP_NAME?.trim() || DEFAULT_APP_NAME;
   return {
-    appId: resolveAppId(env.MUU_APP_ID),
-    appName: env.MUU_APP_NAME?.trim() || DEFAULT_APP_NAME,
+    appId,
+    appName,
+    clientName: env.MUU_CLIENT_NAME?.trim() || (appId === DEFAULT_APP_ID ? PLACEHOLDER_CLIENT_NAME : appName),
     commit: resolveCommit(env.MUU_COMMIT, gitCommit),
     sourceUrl: resolveSourceUrl(env.MUU_SOURCE_URL),
   };

@@ -4,13 +4,18 @@ import { StatusBar } from "expo-status-bar";
 import { StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
+import { thisPhone } from "../accounts/phone";
+import { SignIns } from "../accounts/signIns";
 import { MailProvider } from "../mail/MailProvider";
 import { useTheme } from "../theme/ThemeProvider";
+
+/** One for the life of the app, whatever happens to the screens. */
+const signIns = new SignIns(thisPhone);
 
 export default function RootLayout() {
   return (
     <GestureHandlerRootView style={styles.fill}>
-      <MailProvider>
+      <MailProvider signIns={signIns}>
         <Screens />
       </MailProvider>
     </GestureHandlerRootView>
