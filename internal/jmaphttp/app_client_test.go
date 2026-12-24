@@ -30,11 +30,11 @@ type testApp struct {
 	issuer string
 	now    func() time.Time
 
-	key      *oauthtest.Key
-	clientID string
-	redirect string
-	verifier string
-	state    string
+	key            *oauthtest.Key
+	name, clientID string
+	redirect       string
+	verifier       string
+	state          string
 
 	// The last nonce each side gave. They are never mixed (RFC 9449 §9).
 	tokenNonce, resourceNonce string
@@ -89,7 +89,7 @@ func (tr handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func newTestApp(t *testing.T, client *http.Client, issuer string, now func() time.Time) *testApp {
 	t.Helper()
-	return &testApp{t: t, http: client, issuer: issuer, now: now, key: oauthtest.NewKey(t), redirect: oaRedirect}
+	return &testApp{t: t, http: client, issuer: issuer, now: now, key: oauthtest.NewKey(t), redirect: oaRedirect, name: "Muu"}
 }
 
 func (a *testApp) send(r *http.Request) answer {
@@ -132,7 +132,7 @@ func (a *testApp) discover() map[string]any {
 func (a *testApp) register() {
 	a.t.Helper()
 	body, err := json.Marshal(map[string]any{
-		"client_name": "Muu", "software_id": "6f1c2d0e", "software_version": "1.0.0", "redirect_uris": []string{a.redirect},
+		"client_name": a.name, "software_id": "6f1c2d0e", "software_version": "1.0.0", "redirect_uris": []string{a.redirect},
 		"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"},
 		"response_types": []string{"code"}, "scope": strings.Join(oauth.Scopes, " "), "dpop_bound_access_tokens": true,
 	})
