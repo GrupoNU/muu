@@ -750,6 +750,8 @@ Todo esto es lectura de código, no una prueba contra un Mailcow en marcha. **V-
 
 ## 6. Cable
 
+> Para quien escribe una app, lo mismo contado como receta y en inglés: [app-sign-in-contract.md](app-sign-in-contract.md). Se mantienen juntos.
+
 ### 6.1 De punta a punta
 
 ```
@@ -1305,8 +1307,6 @@ Encontrado al rehacer el diseño para la v2:
 
 La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4.2, §4.3, §5, §6.1, §7.1, §7.2, §8, §8.2, §9, §10, §11.1 a §11.3; 7636 §4.1, §4.5 y §4.6; 6749 §4.1.3, §5.1 y §5.2; el perfil -08 §5.5, §6 y §7.
 
-**Citas comprobadas al construir S2** (texto vivo, 2026-12-23): el perfil -08, §1 a §6.1, §9 y §10.1; RFC 6749 §3.1 y §4.1.2, 7591 §3.2, 7636 §4, 8252 §7.1 y §7.3, 8414 §3.2, 8707 §2 (`invalid_target`), 9207 §2, 9449 §5.2, §7.1 y §10, 9700 §4.11.2, §4.12 y §4.16, 9728 §3 y §5.1, 3986 §3.1; CSP3 §2.3.1; Fetch, encabezado `Origin`. **V-2 en parte:** Chromium (build 1234 de Playwright) acepta un esquema privado en `form-action` y sigue el `303` hasta pedir la app. Faltan Safari, `ASWebAuthenticationSession`, Auth Tab y Samsung Internet.
-
 ### Construir S7
 
 | Punto | Resolución | Dónde |
@@ -1320,3 +1320,5 @@ La 0018 no cambió. **Citas comprobadas** (texto vivo, 2026-12-24): RFC 9449 §4
 | `print-dns` | En inglés como todo `muuctl`; sin el redirect cuando el host es el propio dominio; si dos hosts lo declaran, error que los nombra | §5.18 |
 | Dominios con letras no ASCII | Se rechazan, igual que en el servidor: van en su forma `xn--` | §5.18 |
 | "Certificado inválido" como error con nombre (plan M5) | JavaScript no lo distingue de un servidor caído: sale como `unreachable`. Lo tiene que informar el `fetch` de la app | §5.18 |
+
+**Citas comprobadas al construir S2** (texto vivo, 2026-12-23): el perfil -08, §1 a §6.1, §9 y §10.1; RFC 6749 §3.1 y §4.1.2, 7591 §3.2, 7636 §4, 8252 §7.1 y §7.3, 8414 §3.2, 8707 §2 (`invalid_target`), 9207 §2, 9449 §5.2, §7.1 y §10, 9700 §4.11.2, §4.12 y §4.16, 9728 §3 y §5.1, 3986 §3.1; CSP3 §2.3.1; Fetch, encabezado `Origin`. **V-2 en parte:** Chromium (build 1234 de Playwright) acepta un esquema privado en `form-action` y sigue el `303` hasta pedir la app. Faltan Safari, `ASWebAuthenticationSession`, Auth Tab y Samsung Internet.
