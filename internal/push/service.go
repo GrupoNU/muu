@@ -50,6 +50,8 @@ const (
 	maxPerSession = 2
 
 	evaluateBatch = 200
+	// maxArrived bounds the messages waiting to be released.
+	maxArrived = 10_000
 )
 
 // Options configures a Service. Everything without a default is required.
@@ -103,7 +105,10 @@ type Service struct {
 	creationsPerSession *window
 	creationsPerAccount *window
 	verificationsPer    *window // by service and by account
-	failedVerifications *window
+	// failedVerifications are the service's failures, by service, and
+	// refusedVerifications the client's, by account.
+	failedVerifications  *window
+	refusedVerifications *window
 
 	mu sync.RWMutex
 	// wanted are the accounts somebody wants to hear about.
@@ -159,6 +164,9 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		creationsPerAccount: newWindow(20, time.Hour),
 		verificationsPer:    newWindow(30, time.Minute),
 		failedVerifications: newWindow(60, time.Hour),
+		// Ours: the spec counted these with the others, and then a few accounts
+		// could stop everybody's subscriptions.
+		refusedVerifications: newWindow(10, time.Hour),
 
 		wanted: map[int64]bool{},
 		keys:   map[int64]*vapidKey{},
@@ -260,8 +268,8 @@ func (s *Service) warn(ctx context.Context, msg string, err error, attrs ...any)
 
 func (s *Service) sweep(ctx context.Context) {
 	now := s.opts.Now()
-	s.warn(ctx, "sweeping failed", s.opts.Store.SweepPush(ctx, now, now.Add(-pendingLifetime), now.Add(-alertedMemory)))
-	for _, w := range []*window{s.creationsPerSession, s.creationsPerAccount, s.verificationsPer, s.failedVerifications} {
+	s.warn(ctx, "sweeping failed", s.opts.Store.SweepPush(ctx, now, now.Add(-pendingLifetime), now.Add(-s.opts.CatchUpMaxAge), now.Add(-alertedMemory)))
+	for _, w := range []*window{s.creationsPerSession, s.creationsPerAccount, s.verificationsPer, s.failedVerifications, s.refusedVerifications} {
 		w.sweep(now)
 	}
 	s.origins.sweep(now)
@@ -451,7 +459,7 @@ func (s *Service) SessionCapabilities() map[string]any {
 			// What is announced is what is sent, and no notice is sent yet.
 			"noticeKinds":      []string{},
 			"stateChange":      false,
-			"pushHosts":        s.opts.Allow.Hosts(),
+			"pushHosts":        s.opts.Allow.publicHosts(),
 			"maxSubscriptions": maxPerSession,
 		},
 	}
@@ -495,7 +503,11 @@ func (s *Service) HoldFailed(accountID int64, err error) {
 // this service's to run, not the sync's to wait for.
 func (s *Service) Ready(messageIDs []int64) {
 	s.mu.Lock()
-	s.arrived = append(s.arrived, messageIDs...)
+	// With the database away nobody empties the list. What does not fit is
+	// released by its age (store.EvaluatePushCandidates).
+	if len(s.arrived)+len(messageIDs) <= maxArrived {
+		s.arrived = append(s.arrived, messageIDs...)
+	}
 	s.mu.Unlock()
 	s.signal()
 }

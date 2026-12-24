@@ -409,11 +409,82 @@ func TestFailedVerifications(t *testing.T) {
 	if got := p.states(); len(got) != 0 {
 		t.Errorf("a refused endpoint is kept: %v", got)
 	}
-	for range 60 {
-		r.svc.failedVerifications.take("", r.clock.now())
+}
+
+// A service that does not answer stops the creations for it, and only for it.
+// Refusals, which a client can cause at will, stop only that client's account.
+func TestWhoseFaultAFailedVerificationIs(t *testing.T) {
+	r := newRig(t)
+	other := r.newAccount("other")
+	r.mailbox(other, "INBOX", store.RoleInbox)
+	verdicts := func(p *phone) (own, services int) {
+		created, refused := p.create(p.wanted(r.endpoint("x")))
+		if created == nil {
+			t.Fatal(refused)
+		}
+		r.svc.flying.Wait()
+		p.call("PushSubscription/set", map[string]any{"destroy": []any{created["id"]}})
+		account := fmt.Sprint(p.info.PrincipalAccountID)
+		r.svc.refusedVerifications.mu.Lock()
+		own = len(r.svc.refusedVerifications.hits[account])
+		r.svc.refusedVerifications.mu.Unlock()
+		r.svc.failedVerifications.mu.Lock()
+		services = len(r.svc.failedVerifications.hits["test"])
+		r.svc.failedVerifications.mu.Unlock()
+		return own, services
 	}
-	if _, refused := p.create(p.wanted(r.endpoint("one"))); refused["type"] != "rateLimit" {
-		t.Errorf("after sixty failures: %v", refused)
+	for i, answer := range []func(received) (int, map[string]string, string){
+		answers(404, "relay.endpoint_unknown"), answers(403, "relay.key_mismatch"),
+		// What our relay says to a capsule made up with an unknown key.
+		answers(503, "relay.unavailable", "Retry-After", "900"),
+	} {
+		r.push.answer(answer)
+		if own, services := verdicts(r.phone()); own != i+1 || services != 0 {
+			t.Errorf("refusal %d: %d against the account, %d against the service", i, own, services)
+		}
+	}
+	r.push.status(500)
+	if own, services := verdicts(r.phone()); own != 3 || services != 1 {
+		t.Errorf("a 500: %d against the account, %d against the service", own, services)
+	}
+
+	r.push.answer(nil)
+	try := func(p *phone) string {
+		o := p.wanted(r.endpoint("y"))
+		delete(o, "emailPush")
+		_, refused := p.create(o)
+		return fmt.Sprint(refused["type"])
+	}
+	for range 10 {
+		r.svc.refusedVerifications.take(fmt.Sprint(r.account.ID), r.clock.now())
+	}
+	if got := try(r.phone()); got != "rateLimit" {
+		t.Errorf("after ten refusals: %s", got)
+	}
+	if got := try(r.phoneOf(other)); got != "<nil>" {
+		t.Errorf("another account pays for it: %s", got)
+	}
+	for range 60 {
+		r.svc.failedVerifications.take("another service", r.clock.now())
+	}
+	if got := try(r.phoneOf(other)); got != "<nil>" {
+		t.Errorf("another service's failures count: %s", got)
+	}
+	for range 60 {
+		r.svc.failedVerifications.take("test", r.clock.now())
+	}
+	if got := try(r.phoneOf(other)); got != "rateLimit" {
+		t.Errorf("after sixty failures of the service: %s", got)
+	}
+}
+
+// A phone is not told the names of the operator's inner hosts.
+func TestPrivateHostsAreNotAnnounced(t *testing.T) {
+	r := newRig(t, func(o *Options) {
+		o.Allow = must(ParseAllow("a=relay.example.test,b=push.internal.example.test;private"))
+	})
+	if got := fmt.Sprint(dig(r.svc.SessionCapabilities()[jmap.CapPush], "pushHosts")); got != "[relay.example.test]" {
+		t.Errorf("announced %s", got)
 	}
 }
 

@@ -98,7 +98,8 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 	fs.Usage = func() {
 		out(e.stderr, "Usage: muuctl key rotate [-dry-run]\n\n"+
 			"Re-seals every stored credential under the primary key of MUU_MASTER_KEY.\n"+
-			"Load both the new and the old key before running this.\n\n")
+			"Load both the new and the old key before running this, and restart muud with\n"+
+			"them first: a muud still running with the old key alone goes on sealing with it.\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -181,6 +182,10 @@ func keyRotate(ctx context.Context, e *env, args []string) error {
 		outf(e.stderr, "  server push: %v\n", err)
 	}
 	resealed += pushMoved
+	if pushMoved > 0 && !*dryRun {
+		outf(e.stdout, "Server push: %d value(s) moved. If muud was not restarted with the new key first, "+
+			"a phone may have subscribed meanwhile under the old one: run this again before removing it.\n", pushMoved)
+	}
 
 	verb := "Re-sealed"
 	if *dryRun {

@@ -433,7 +433,7 @@ func (s *Service) send(ctx context.Context, p *store.PushSubscription, n notific
 			log.Warn("push: reserving a notification failed; it waits", "error", err)
 		}
 		// The budget is spent, or the subscription is not ours any more.
-		return release(time.Time{})
+		return release(s.opts.Now().Add(crowded))
 	}
 	return s.settle(ctx, p, visible, n, seq, a)
 }
@@ -601,7 +601,7 @@ func (s *Service) request(ctx context.Context, t target, body []byte, ttl time.D
 // origin's breaker: whoever makes subscriptions could pause everybody else's. It
 // is tried again only when there
 // was no answer or the service failed; any other answer is final.
-func (s *Service) verify(p store.PushSubscription, endpoint string, to webpush.Recipient, code string) {
+func (s *Service) verify(p store.PushSubscription, account, endpoint string, to webpush.Recipient, code string) {
 	ctx, cancel := context.WithTimeout(context.Background(), (verificationRetries+1)*s.opts.SendTimeout+30*time.Second)
 	defer cancel()
 	log := s.log.With("subscription_id", p.ID, "service", p.Service)
@@ -634,7 +634,14 @@ func (s *Service) verify(p store.PushSubscription, endpoint string, to webpush.R
 		case <-time.After(s.verifyDelay(try)):
 		}
 	}
-	s.failedVerifications.take("", s.opts.Now())
+	// Only what the client cannot cause at will stops the others: a path of its
+	// choice gets a 404 from any service, and from our relay also a 503 with a
+	// Retry-After, for a capsule of a key it does not have.
+	if a.verdict() == originFails && !a.refusesUs() {
+		s.failedVerifications.take(p.Service, s.opts.Now())
+	} else {
+		s.refusedVerifications.take(account, s.opts.Now())
+	}
 	log.Info("push: an endpoint could not be verified", "answer", a.word(), "code", knownCode(a.code))
 	if a.status >= 300 && a.status < 500 {
 		// It never will be. Without an answer the code may still have arrived,

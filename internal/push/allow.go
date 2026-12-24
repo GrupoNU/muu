@@ -111,10 +111,19 @@ func (a Allowlist) match(host, port string) (allowEntry, bool) {
 }
 
 // Hosts lists what this installation is authorized to connect to, for the line
-// in the startup log and for the session object.
-func (a Allowlist) Hosts() []string {
+// in the startup log.
+func (a Allowlist) Hosts() []string { return a.hosts(true) }
+
+// publicHosts is Hosts without the ones inside the operator's network, whose
+// names are nobody else's business: this is what a phone is shown.
+func (a Allowlist) publicHosts() []string { return a.hosts(false) }
+
+func (a Allowlist) hosts(private bool) []string {
 	out := make([]string, 0, len(a))
 	for _, e := range a {
+		if e.private && !private {
+			continue
+		}
 		host := e.host
 		if e.suffix {
 			host = "*." + host

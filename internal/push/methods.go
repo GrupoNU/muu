@@ -322,8 +322,10 @@ func (s *Service) create(ctx context.Context, info *session.Info, raw json.RawMe
 	now := s.opts.Now()
 	account := strconv.FormatInt(info.PrincipalAccountID, 10)
 	switch {
-	case s.failedVerifications.full("", now):
-		return none, &jmap.SetError{Type: jmap.SetErrRateLimit, Description: "too many endpoints are not answering"}
+	case s.failedVerifications.full(p.Service, now):
+		return none, &jmap.SetError{Type: jmap.SetErrRateLimit, Description: "the push service is not answering"}
+	case s.refusedVerifications.full(account, now):
+		return none, &jmap.SetError{Type: jmap.SetErrRateLimit, Description: "too many endpoints were refused"}
 	case !s.creationsPerSession.take(strconv.FormatInt(info.SessionID, 10), now),
 		!s.creationsPerAccount.take(account, now),
 		!s.verificationsPer.take("service "+p.Service, now),
@@ -358,7 +360,7 @@ func (s *Service) create(ctx context.Context, info *session.Info, raw json.RawMe
 		return none, s.serverFail("creating a subscription", err)
 	}
 	s.flying.Go(func() {
-		s.contained("verification", func() { s.verify(p, sec.URL, recipient, code) })
+		s.contained("verification", func() { s.verify(p, account, sec.URL, recipient, code) })
 	})
 	return p, nil
 }

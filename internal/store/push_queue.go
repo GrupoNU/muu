@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -144,6 +145,15 @@ func (m *PushMessage) targets() []any {
 		&m.Muted, &m.SentFromHere, &m.OwnAddresses}
 }
 
+// lockAccountsOf takes the accounts of queued rows before the rows, as deleting
+// an account does (lockPushAccounts). It waits for a deletion under way.
+func lockAccountsOf(ctx context.Context, tx pgx.Tx, pendingIDs []int64) error {
+	_, err := tx.Exec(ctx, `
+		SELECT 1 FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE id = ANY($1))
+		 ORDER BY id FOR KEY SHARE`, pendingIDs)
+	return err
+}
+
 // PushCandidate is a delivery nobody has been told about yet.
 type PushCandidate struct {
 	ID        int64
@@ -185,6 +195,17 @@ func (s *Store) EvaluatePushCandidates(
 		for _, c := range candidates {
 			ids, accounts = append(ids, c.ID), append(accounts, c.Message.AccountID)
 		}
+		// The accounts before their subscriptions. One that is locked is being
+		// deleted: nobody will be told about it, and a deletion can take minutes,
+		// which the others must not wait out.
+		rows, err = tx.Query(ctx, `
+			SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR KEY SHARE SKIP LOCKED`, accounts)
+		if err != nil {
+			return err
+		}
+		if accounts, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			return err
+		}
 		rows, err = tx.Query(ctx, `
 			SELECT `+pushSubscriptionColumns+` FROM push_subscriptions s
 			 WHERE s.state IN ('active', 'suspended') AND EXISTS (
@@ -202,7 +223,7 @@ func (s *Store) EvaluatePushCandidates(
 		batch := &pgx.Batch{}
 		for _, c := range candidates {
 			for _, sub := range subs {
-				if !decide(sub, c) {
+				if !slices.Contains(accounts, c.Message.AccountID) || !decide(sub, c) {
 					continue
 				}
 				m := &c.Message
@@ -301,7 +322,14 @@ func (s *Store) QueuedPushes(ctx context.Context, subscriptionID int64, limit in
 
 // DropQueuedPushes removes notifications that are no longer due.
 func (s *Store) DropQueuedPushes(ctx context.Context, ids []int64) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM push_pending WHERE id = ANY($1)`, ids); err != nil {
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockAccountsOf(ctx, tx, ids); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM push_pending WHERE id = ANY($1)`, ids)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("dropping queued notifications: %w", err)
 	}
 	return nil
@@ -318,6 +346,9 @@ func (s *Store) DropQueuedPushes(ctx context.Context, ids []int64) error {
 func (s *Store) ReservePush(ctx context.Context, p *PushSubscription, ids []int64, repeat int64, now time.Time, lease time.Duration) (seq int64, err error) {
 	until := now.Add(lease)
 	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockAccountsOf(ctx, tx, ids); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `
 			UPDATE push_subscriptions SET seq = CASE WHEN $5::bigint = 0 THEN seq + 1 ELSE seq END, lease_until = $4,
 			       visible_budget_at = GREATEST(visible_budget_at, $1) + make_interval(secs => $6)
@@ -342,9 +373,7 @@ func (s *Store) ReservePush(ctx context.Context, p *PushSubscription, ids []int6
 // queue and are remembered as told.
 func (s *Store) AcceptPush(ctx context.Context, subscriptionID int64, ids []int64, now time.Time) error {
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			SELECT 1 FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE id = ANY($1))
-			 ORDER BY id FOR KEY SHARE`, ids); err != nil { // as lockPushAccounts
+		if err := lockAccountsOf(ctx, tx, ids); err != nil {
 			return err
 		}
 		// Destroyed meanwhile: its queue went with it, and there is nothing to
@@ -406,6 +435,11 @@ const freeNumber = `UPDATE push_subscriptions SET seq = seq - 1 WHERE id = $1 AN
 func (s *Store) FailPush(ctx context.Context, p *PushSubscription, seq int64, f PushFailure, now time.Time) error {
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
+			SELECT 1 FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE subscription_id = $1)
+			 ORDER BY id FOR KEY SHARE`, p.ID); err != nil { // as lockAccountsOf
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
 			UPDATE push_subscriptions
 			   SET lease_until = NULL, next_visible_at = COALESCE($3, next_visible_at), next_silent_at = COALESCE($4, next_silent_at),
 			       failure_streak = failure_streak + CASE WHEN $6 THEN 0 ELSE 1 END,
@@ -435,6 +469,9 @@ func (s *Store) FailPush(ctx context.Context, p *PushSubscription, seq int64, f 
 // wait alone until retryAt, and the claim goes on with the others.
 func (s *Store) RejectPush(ctx context.Context, p *PushSubscription, ids []int64, seq int64, retryAt, now time.Time) error {
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockAccountsOf(ctx, tx, ids); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE push_subscriptions SET failing_since = COALESCE(failing_since, $2) WHERE id = $1`, p.ID, now); err != nil {
 			return err
@@ -457,6 +494,9 @@ func (s *Store) RejectPush(ctx context.Context, p *PushSubscription, ids []int64
 // ends with that and only with that.
 func (s *Store) DiscardPush(ctx context.Context, p *PushSubscription, ids []int64, seq int64, limit int, suspendedUntil time.Time) (suspended bool, err error) {
 	err = s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockAccountsOf(ctx, tx, ids); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, `
 			UPDATE push_subscriptions
 			   SET rejected_streak = rejected_streak + 1, seq = CASE WHEN seq = $3 THEN seq - 1 ELSE seq END,

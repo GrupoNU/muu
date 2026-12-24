@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,7 +218,7 @@ func TestPushSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sweep := func(now time.Time) int {
-		if err := f.s.SweepPush(t.Context(), now, now.Add(-15*time.Minute), now.Add(-time.Hour)); err != nil {
+		if err := f.s.SweepPush(t.Context(), now, now.Add(-15*time.Minute), now.Add(-24*time.Hour), now.Add(-time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		return f.count(`SELECT count(*) FROM push_subscriptions`)
@@ -537,6 +538,109 @@ func TestAcceptPushDoesNotDeadlockWithADeletion(t *testing.T) {
 	}
 	if err := <-accepted; err != nil {
 		t.Errorf("accepting failed: %v", err)
+	}
+}
+
+// An account is deleted while every step of push is at work on it. Each side
+// locks many rows, and in its own order.
+func TestDeletingAnAccountWhilePushWorks(t *testing.T) {
+	f := newPushFixture(t)
+	ctx := t.Context()
+	for round := range 12 {
+		f.account = newAccount(t, f.s)
+		f.inbox = f.mailbox("INBOX", store.RoleInbox)
+		f.exec(`DELETE FROM push_subscriptions`)
+		sub := f.active(f.session())
+		for i := range 40 {
+			f.ready(f.deliver(f.inbox, fmt.Sprint(round, " queued ", i)))
+		}
+		f.evaluate()
+		for i := range 40 {
+			f.ready(f.deliver(f.inbox, fmt.Sprint(round, " new ", i)))
+		}
+		claim, err := f.s.ClaimPush(ctx, f.now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued, err := f.s.QueuedPushes(ctx, sub.ID, 100, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []int64
+		for i := range queued { // not the order they were stored in
+			ids = append(ids, queued[(i*17)%len(queued)].ID)
+		}
+		work := map[string]func() error{
+			"delete":   func() error { return f.s.DeleteAccount(ctx, f.account.ID, f.now) },
+			"evaluate": func() error { _, err := f.s.EvaluatePushCandidates(ctx, 100, f.now, always); return err },
+			"drop":     func() error { return f.s.DropQueuedPushes(ctx, ids[:10]) },
+			"accept":   func() error { return f.s.AcceptPush(ctx, sub.ID, ids[10:20], f.now) },
+			"detach":   func() error { return f.s.DetachPushAccount(ctx, sub.ID, f.account.ID) },
+			"reject":   func() error { return f.s.RejectPush(ctx, &claim, ids[5:35], 1, f.now, f.now) },
+		}
+		var wg sync.WaitGroup
+		for name, do := range work {
+			wg.Go(func() {
+				if err := do(); err != nil && !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("round %d, %s: %v", round, name, err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+}
+
+// A long deletion must not stop the notifications of everybody else.
+func TestEvaluationDoesNotWaitForADeletion(t *testing.T) {
+	f := newPushFixture(t)
+	f.active(f.session())
+	f.ready(f.deliver(f.inbox, "a"))
+	deletion, err := f.s.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deletion.Rollback(context.Background()) }()
+	if _, err := deletion.Exec(t.Context(), `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, f.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if n, err := f.s.EvaluatePushCandidates(ctx, 10, f.now, always); err != nil || n != 1 {
+		t.Errorf("evaluated %d, %v", n, err)
+	}
+}
+
+// Detaching an account takes the account first, like everything else here.
+func TestDetachPushAccountDoesNotDeadlockWithADeletion(t *testing.T) {
+	f := newPushFixture(t)
+	ctx := t.Context()
+	sub := f.active(f.session())
+	f.ready(f.deliver(f.inbox, "a"))
+	f.evaluate()
+	deletion, err := f.s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deletion.Rollback(context.Background()) }()
+	if _, err := deletion.Exec(ctx, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, f.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deletion.Exec(ctx, `DELETE FROM push_pending WHERE account_id = $1`, f.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	detached := make(chan error, 1)
+	go func() { detached <- f.s.DetachPushAccount(context.Background(), sub.ID, f.account.ID) }()
+	for f.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := deletion.Exec(ctx, `DELETE FROM push_subscription_accounts WHERE account_id = $1`, f.account.ID); err != nil {
+		t.Errorf("the deletion failed: %v", err)
+	}
+	if err := deletion.Commit(ctx); err != nil {
+		t.Errorf("the deletion failed: %v", err)
+	}
+	if err := <-detached; err != nil {
+		t.Errorf("detaching failed: %v", err)
 	}
 }
 

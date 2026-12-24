@@ -186,7 +186,7 @@ type InsertHook struct {
 }
 
 // hookLimits is how long a hook may hold up the mail: 100 ms for a lock, one
-// second for a statement. They end with the savepoint or the transaction.
+// second for a statement.
 const hookLimits = `SELECT set_config('lock_timeout', '100ms', true), set_config('statement_timeout', '1s', true)`
 
 func runInsertHooks(ctx context.Context, tx pgx.Tx, ids []int64, hooks []InsertHook) error {
@@ -203,7 +203,7 @@ func runInsertHooks(ctx context.Context, tx pgx.Tx, ids []int64, hooks []InsertH
 			err = h.Run(ctx, savepoint, created)
 		}
 		if err == nil {
-			_, err = savepoint.Exec(ctx, `SET LOCAL statement_timeout TO DEFAULT`)
+			_, err = savepoint.Exec(ctx, `SET LOCAL lock_timeout TO DEFAULT; SET LOCAL statement_timeout TO DEFAULT`)
 		}
 		if err == nil {
 			if err = savepoint.Commit(ctx); err != nil {

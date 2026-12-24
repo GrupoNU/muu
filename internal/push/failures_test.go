@@ -457,6 +457,71 @@ func TestRestartInTheMiddleOfARequest(t *testing.T) {
 	dead.flying.Wait()
 }
 
+// What is broken on our side is tried ever more slowly.
+func TestAnInternalFailureBacksOff(t *testing.T) {
+	r := newRig(t)
+	p := r.phone()
+	p.subscribed(r.endpoint("one"))
+	r.svc.opts.Keyring = testKeyring(t, 9) // the secret does not open
+	r.deliver(r.inbox, "Stuck")
+	for i := range 8 {
+		r.round()
+		if n := r.count(`SELECT failure_streak FROM push_subscriptions`); n != i+1 {
+			t.Fatalf("round %d: %d failures counted", i, n)
+		}
+		r.clock.advance(80 * time.Minute)
+	}
+	r.round()
+	r.clock.advance(45 * time.Minute)
+	r.round()
+	if n := r.count(`SELECT failure_streak FROM push_subscriptions`); n != 9 {
+		t.Errorf("tried again before the hour: %d", n)
+	}
+}
+
+// What the sweep is for: nothing of push grows without end.
+func TestSweepBoundsTheQueue(t *testing.T) {
+	r := newRig(t)
+	p, q := r.phone(), r.phone()
+	p.subscribed(r.endpoint("one"))
+	q.subscribed(r.endpoint("two"))
+	r.push.status(500)
+	r.deliver(r.inbox, "Old")
+	r.round()
+	r.clock.advance(23 * time.Hour)
+	r.deliver(r.inbox, "Recent")
+	r.round()
+	r.svc.sweep(t.Context())
+	if n := r.count(`SELECT count(*) FROM push_pending`); n != 4 {
+		t.Errorf("%d queued, want 4", n)
+	}
+	r.clock.advance(time.Hour + time.Second)
+	r.svc.sweep(t.Context())
+	if n := r.count(`SELECT count(*) FROM push_pending`); n != 2 {
+		t.Errorf("%d queued a day later, want the two recent ones", n)
+	}
+
+	// A session that ended, first with the hook still owed and then without.
+	r.exec(`UPDATE sessions SET revoked_at = now() WHERE id = $1`, p.sessionID)
+	r.svc.sweep(t.Context())
+	if n := r.count(`SELECT count(*) FROM push_subscriptions`); n != 2 {
+		t.Error("the sweep went ahead of the hook")
+	}
+	r.exec(`UPDATE sessions SET hook_done_at = now() WHERE id = $1`, p.sessionID)
+	r.svc.sweep(t.Context())
+	if n := r.count(`SELECT count(*) FROM push_subscriptions WHERE session_id = $1`, q.sessionID); n != 1 ||
+		r.count(`SELECT count(*) FROM push_subscriptions`) != 1 {
+		t.Error("a session that ended while push was off keeps its subscription")
+	}
+
+	for range 3 * maxArrived / 1000 {
+		r.svc.Ready(make([]int64, 1000))
+	}
+	if len(r.svc.arrived) != maxArrived {
+		t.Errorf("%d messages remembered, want %d", len(r.svc.arrived), maxArrived)
+	}
+}
+
 // A subscription destroyed while its request is on its way.
 func TestDestroyedInTheMiddleOfARequest(t *testing.T) {
 	r := newRig(t)

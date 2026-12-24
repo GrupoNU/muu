@@ -281,6 +281,9 @@ func (s *Store) DestroyPushSubscriptionsOfSession(ctx context.Context, sessionID
 func (s *Store) DetachPushAccount(ctx context.Context, subscriptionID, accountID int64) error {
 	key := strconv.FormatInt(accountID, 10)
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockPushAccounts(ctx, tx, []int64{accountID}); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE push_subscriptions SET email_push = email_push - $2::text, email_count = email_count - $2::text,
 			       notices = notices - $2::text WHERE id = $1`, subscriptionID, key); err != nil {
@@ -302,15 +305,29 @@ func (s *Store) DetachPushAccount(ctx context.Context, subscriptionID, accountID
 }
 
 // SweepPush deletes what has run its course: subscriptions nobody verified by
-// pendingBefore, subscriptions past the expiry their client set, and the memory
-// of notifications older than alertedBefore.
-func (s *Store) SweepPush(ctx context.Context, now, pendingBefore, alertedBefore time.Time) error {
+// pendingBefore, subscriptions past the expiry their client set, queued mail
+// received before queuedBefore, and the memory of notifications older than
+// alertedBefore.
+//
+// It also deletes the subscriptions of sessions that ended while push was off:
+// their revocation was announced to nobody. One that has yet to be announced is
+// left to the hook.
+func (s *Store) SweepPush(ctx context.Context, now, pendingBefore, queuedBefore, alertedBefore time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM push_subscriptions p USING sessions s
+		 WHERE s.id = p.session_id AND s.revoked_at IS NOT NULL AND s.hook_done_at IS NOT NULL AND p.state <> 'closing'`); err != nil {
+		return fmt.Errorf("sweeping push subscriptions: %w", err)
+	}
 	for _, q := range []struct {
 		sql string
 		arg time.Time
 	}{
 		{`DELETE FROM push_subscriptions WHERE state = 'pending' AND created_at < $1`, pendingBefore},
 		{`DELETE FROM push_subscriptions WHERE expires_at <= $1`, now},
+		// As DropQueuedPushes, and without an account that is being deleted.
+		{`WITH acc AS (SELECT id FROM accounts WHERE id IN (SELECT account_id FROM push_pending WHERE internal_date < $1)
+		               ORDER BY id FOR KEY SHARE SKIP LOCKED)
+		  DELETE FROM push_pending q USING acc WHERE q.account_id = acc.id AND q.kind = 'delivery' AND q.internal_date < $1`, queuedBefore},
 		{`DELETE FROM push_alerted WHERE alerted_at < $1`, alertedBefore},
 	} {
 		if _, err := s.pool.Exec(ctx, q.sql, q.arg); err != nil {
