@@ -62,7 +62,10 @@ class FakeDisk(private val dice: Random = Random(1)) : Disk {
     if (steps >= stopAfter) throw Stopped()
   }
 
-  override fun exists(path: String) = find(path) != null
+  /** The folder of all the others is not there. */
+  var bare = false
+
+  override fun exists(path: String) = !bare && find(path) != null
 
   override fun list(path: String): List<String> {
     if (path in unreadable) throw IOException("cannot list $path")
@@ -77,6 +80,7 @@ class FakeDisk(private val dice: Random = Random(1)) : Disk {
   override fun write(path: String, bytes: ByteArray) = step { parent(path).now[parts(path).last()] = Bytes(bytes.copyOf()) }
 
   override fun makeFolder(path: String) {
+    if (path.isEmpty()) bare = false
     if (!exists(path)) step { parent(path).now[parts(path).last()] = Folder() }
   }
 

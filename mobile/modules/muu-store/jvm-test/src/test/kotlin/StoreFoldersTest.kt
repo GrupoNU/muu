@@ -302,7 +302,7 @@ class StoreFoldersTest {
   fun `tidying keys takes none when it cannot know which ones are needed`() {
     val gone = phoneWithWriting()
     gone.disk.delete("one")
-    gone.disk.delete("")
+    gone.disk.bare = true
     gone.folders.forgetUnusedKeys()
     assertTrue("one" in gone.hardware.keys)
 

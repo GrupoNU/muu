@@ -57,6 +57,21 @@ const MUTATIONS = {
 };
 
 const work = join(here, "build", "mutants");
+
+/** The tests that fail with these sources. */
+function failing(name, folder) {
+  const { status, stdout, stderr } = spawnSync(process.env.GRADLE ?? "gradle", ["-p", here, "test", "--console=plain", `-Psources=${folder}`], {
+    encoding: "utf8", shell: process.platform === "win32", maxBuffer: 1 << 28,
+  });
+  const failed = [...stdout.matchAll(/^StoreFoldersTest > (.+) FAILED/gm)].map(([, test]) => test);
+  if (status !== 0 && failed.length === 0) throw new Error(`${name}: it does not build\n${stdout}\n${stderr}`);
+  return failed;
+}
+
+// With a test that always fails, everything would seem to be caught.
+const before = failing("unchanged", sources);
+if (before.length > 0) throw new Error(`It fails with nothing changed: ${before.join(", ")}`);
+
 let survived = 0;
 for (const [name, [from, to]] of Object.entries(MUTATIONS).filter(([name]) => name.includes(values.match))) {
   rmSync(work, { recursive: true, force: true });
@@ -66,11 +81,7 @@ for (const [name, [from, to]] of Object.entries(MUTATIONS).filter(([name]) => na
   const text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
   if (!text.includes(from)) throw new Error(`There is no "${from}" to change any more.`);
   writeFileSync(file, text.replace(from, () => to));
-  const { status, stdout, stderr } = spawnSync(process.env.GRADLE ?? "gradle", ["-p", here, "test", "--console=plain", `-Psources=${work}`], {
-    encoding: "utf8", shell: process.platform === "win32", maxBuffer: 1 << 28,
-  });
-  const failed = [...stdout.matchAll(/^StoreFoldersTest > (.+) FAILED/gm)].map(([, test]) => test);
-  if (status !== 0 && failed.length === 0) throw new Error(`${name}: it does not build\n${stdout}\n${stderr}`);
+  const failed = failing(name, work);
   if (failed.length === 0) survived += 1;
   console.log(`${failed.length === 0 ? "SURVIVED" : "caught  "} ${name}${failed.map((test) => `\n           ${test}`).join("")}`);
 }
