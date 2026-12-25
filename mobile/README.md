@@ -75,6 +75,7 @@ take in.
 | `src/app/` | One file per screen (Expo Router) |
 | `src/accounts/` | Adding an account, its session, what can go wrong, taking it off the phone |
 | `src/device/`, `modules/muu-device/` | The key in the phone's security chip, the keychain, SRV records. The module is ours, in Kotlin and Swift |
+| `src/store/`, `modules/muu-store/` | The folders, keys and databases for mail that is kept. Not switched on yet |
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation |
@@ -99,6 +100,32 @@ the protocol is in `@muu/core` (`signin/`). In the app:
 - `accounts/mailroom.ts` keeps the mail store showing the sign-ins there are.
 - On a phone with little memory the system closes the app behind the browser. The
   sign-in is stored before the page opens and goes on when it answers.
+
+### What is kept, and what erases it
+
+[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design; so far there are the
+folders, the keys and the way to a database, and **none of it is switched on**: `phone.ts` gives
+the app no stores, so it makes no folder and no key.
+
+- **What somebody was writing is erased by an order and by nothing else**: `wipe: true` from
+  its server, the person, or the terms the person was told. A key, a record or an account that
+  is missing *sets it aside*, by renaming its folder. `StoreFolders.kt` does it, and
+  `src/store/keeper.ts` decides it.
+- **An order is on the disk before the first thing goes.** `EraseFirst` finishes it when the
+  process starts, before anything else of the app.
+- **A call that fails decides nothing.** `Stores` never answers "none" for "I cannot say".
+
+The rules of the folders have tests with a disk that stops at each step, as when the app is
+closed and as when the power goes, and a script that breaks them one by one. Then, on a phone:
+
+```sh
+gradle -p modules/muu-store/jvm-test test          # or android/gradlew
+node modules/muu-store/jvm-test/mutate.mjs         # breaks each rule, and expects to be caught
+node modules/muu-store/android-test/run.mjs        # the real Keystore; kills the process at each step
+```
+
+`src/store/db.ts` is the one way to open a database. The library behind it is not chosen
+yet, and nothing in the app opens one.
 
 ### How the demonstration works
 

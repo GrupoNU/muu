@@ -324,10 +324,10 @@ describe("what was set aside", () => {
 
   it("does not end because a server is ahead", async () => {
     await lostRecord();
-    for (const day of [1, 2, 3]) {
-      now += day * DAY;
-      await restart();
-      keeper.heardDate(now + 500 * DAY);
+    // An app that stays open for days, with a server whose clock runs fast.
+    for (let day = 1; day <= 3; day += 1) {
+      now += DAY;
+      keeper.heardDate(now + (500 + 2 * day) * DAY);
       await keeper.asides();
     }
     expect(stores.writing()).toHaveLength(1);
