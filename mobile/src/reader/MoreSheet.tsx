@@ -13,10 +13,12 @@ export interface MoreSheetProps {
   readonly sender: string;
   readonly onClose: () => void;
   readonly onVerb: (verb: string) => void;
+  /** Opened from one message, that can be answered. Undefined: from the conversation, or a mailbox that is only for reading. */
+  readonly onReply?: ((intent: "reply" | "replyAll" | "forward") => void) | undefined;
 }
 
-/** The other verbs. Their place is final; what they do arrives with M7. */
-export function MoreSheet({ open, title, sender, onClose, onVerb }: MoreSheetProps) {
+/** Answering the message, and the other verbs: their place is final, and what they do arrives with M7. */
+export function MoreSheet({ open, title, sender, onClose, onVerb, onReply }: MoreSheetProps) {
   const { colors } = useTheme();
   const { t, format } = useStrings();
   const groups = [
@@ -37,6 +39,13 @@ export function MoreSheet({ open, title, sender, onClose, onVerb }: MoreSheetPro
       <Text size="small" weight="medium" color="muted" lines={1} style={styles.title}>
         {title}
       </Text>
+      {onReply !== undefined && (
+        <View style={[styles.card, { backgroundColor: colors.raised }]}>
+          <SettingRow first icon="reply" iconColor="text" title={t("action.reply")} onPress={() => { onReply("reply"); }} />
+          <SettingRow icon="reply_all" iconColor="text" title={t("action.replyAll")} onPress={() => { onReply("replyAll"); }} />
+          <SettingRow icon="forward" iconColor="text" title={t("action.forward")} onPress={() => { onReply("forward"); }} />
+        </View>
+      )}
       {groups.map((group) => (
         <View key={group[0][1]} style={[styles.card, { backgroundColor: colors.raised }]}>
           {group.map(([icon, label], index) => (

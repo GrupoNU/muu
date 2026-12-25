@@ -1,3 +1,4 @@
+import type { Email, Mailbox } from "@muu/core/mail/types";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
@@ -6,6 +7,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AddAccount } from "../accounts/AddAccount";
 import { wordsFor } from "../accounts/problems";
 import { TroubleView } from "../accounts/TroubleView";
+import { OutgoingBanners } from "../compose/OutgoingBanners";
+import { useSendBar } from "../compose/SendBar";
 import { useStrings } from "../i18n/useStrings";
 import { AccountSwitcher } from "../mail/AccountSwitcher";
 import { ComposeButton } from "../mail/ComposeButton";
@@ -65,15 +68,21 @@ function ListScreen() {
   const state = useMail((current) => current);
   const [overlay, setOverlay] = useState<"menu" | "accounts">();
   const { view, selection, undo, failedAction } = state;
+  const sendBar = useSendBar();
   const selected = selection.size > 0;
   const open = useCallback(
     (row: Row) => {
+      const { latest, account: key } = row;
+      if (latest.keywords?.$draft === true && isInDrafts(latest, store.mailboxes(key))) {
+        router.push({ pathname: "/compose", params: { account: key, email: latest.id, intent: "draft" } });
+        return;
+      }
       router.push({
         pathname: "/conversation",
         params: { account: row.account, email: row.latest.id },
       });
     },
-    [router],
+    [router, store],
   );
 
   useBack(selected, () => {
@@ -184,6 +193,7 @@ function ListScreen() {
                     onPress={() => void store.switchAccount(key)}
                   />
                 ))}
+                <OutgoingBanners />
                 <SectionTitle>{viewTitle(view, mail, strings)}</SectionTitle>
               </>
             }
@@ -193,7 +203,7 @@ function ListScreen() {
       {readOnly && !blocked && !selected && <ReadOnlyBanner bottom={foot} />}
       {!selected && !blocked && !readOnly && (
         <ComposeButton
-          bottom={undo === undefined ? foot : foot + 64}
+          bottom={undo === undefined && !sendBar ? foot : foot + 64}
           onPress={() => {
             go("/compose");
           }}
@@ -235,6 +245,9 @@ function ListScreen() {
     </View>
   );
 }
+
+const isInDrafts = (email: Email, mailboxes: readonly Mailbox[]): boolean =>
+  mailboxes.some(({ id, role }) => role === "drafts" && email.mailboxIds?.[id] === true);
 
 /** Takes Android's back gesture while `active`, only with this screen in front. */
 function useBack(active: boolean, onBack: () => void): void {

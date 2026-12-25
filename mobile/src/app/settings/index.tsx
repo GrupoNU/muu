@@ -22,7 +22,6 @@ export default function SettingsScreen() {
   const store = useMailStore();
   const demo = useDemo();
   const account = useActiveAccount();
-  const ownName = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.ownName));
   const policy = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.imagesPolicy));
   const [choosing, setChoosing] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -120,7 +119,14 @@ export default function SettingsScreen() {
       <GroupTitle>{t("phone.thisAccount")}</GroupTitle>
       <Card>
         <SettingRow first icon="notifications" title={t("phone.set.notifications")} value={t("mailbox.inbox")} />
-        <SettingRow icon="signature" title={t("phone.set.signature")} value={ownName?.split(" ")[0] ?? ""} />
+        <SettingRow
+          icon="signature"
+          title={t("phone.set.signature")}
+          end={arrow}
+          onPress={() => {
+            router.push("/settings/signature");
+          }}
+        />
         <SettingRow icon="cloud_download" title={t("phone.set.offline")} value={format("phone.set.offlineDays", 90)} />
         <SettingRow
           icon="image"

@@ -4,6 +4,8 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import type { SignIns } from "../accounts/signIns";
+import { DraftFiles } from "../compose/draftFiles";
+import { MemoryWriting } from "../compose/memoryWriting";
 import { demoConnections } from "../demo/connections";
 import { MailProvider } from "../mail/MailProvider";
 import type { MailFiles } from "../reader/files";
@@ -23,6 +25,7 @@ export function renderWith(
   element: ReactElement,
   signIns?: SignIns,
   files: MailFiles = new MemoryFiles(),
+  drafts: DraftFiles = new DraftFiles(new MemoryWriting()),
 ): ReturnType<typeof render> {
   return render(
     <SafeAreaProvider
@@ -32,7 +35,7 @@ export function renderWith(
       }}
     >
       <GestureHandlerRootView>
-        <MailProvider files={files} {...(store && { store })} {...(signIns && { signIns })}>
+        <MailProvider files={files} drafts={drafts} {...(store && { store })} {...(signIns && { signIns })}>
             {element}</MailProvider>
       </GestureHandlerRootView>
     </SafeAreaProvider>,

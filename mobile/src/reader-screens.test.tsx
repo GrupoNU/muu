@@ -349,7 +349,7 @@ describe("the preference", () => {
     await screen.unmount();
     await renderWith(store, <SettingsScreen />, undefined, files);
     // The note under the settings does not say that this one cannot be changed.
-    expect(screen.getByText(/Por ahora solo se puede cambiar «Mostrar imágenes»/)).toBeTruthy();
+    expect(screen.getByText(/Por ahora solo se pueden cambiar «Firma del celular» y «Mostrar imágenes»/)).toBeTruthy();
     expect(screen.queryByText(/Todavía no se pueden cambiar/)).toBeNull();
     await press(/^Mostrar imágenes/);
     await fireEvent.press(screen.getByRole("radio", { name: "Preguntar antes" }));
