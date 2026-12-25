@@ -17,7 +17,7 @@ const owner = (change: Partial<Owner> = {}): Owner => ({
 
 /** Another process, with what the phone keeps. */
 async function restart(): Promise<void> {
-  let count = Math.random();
+  let count = Math.floor(Math.random() * 1e6);
   keeper = new Keeper({
     stores,
     random: () => `store${(count += 1)}`,
@@ -215,6 +215,23 @@ describe("an order to erase", () => {
     await writing();
     stores.stuck = true;
     expect(await keeper.carryOut(await keeper.order(owners[0] ?? owner(), "wipe"))).toBe(false);
+  });
+});
+
+describe("a store is a name of ours", () => {
+  it.each(["", "..", "../one", "a/b", ".aside"])("and %p in a record is no store", async (store) => {
+    await writing();
+    owners = [owner({ id: "s2", address: "luis@example.com", store }), ...owners];
+    const [bad = owner()] = owners;
+    stores.failing.add("targets");
+    const erasure = await keeper.order(bad, "wipe");
+    expect(erasure).toMatchObject({ stores: [], asides: [] });
+    expect(await keeper.carryOut({ stores: [store], asides: [] })).toBe(false);
+    expect(await keeper.carryOut({ stores: [], asides: [store] })).toBe(false);
+    expect(stores.writing()).toHaveLength(1);
+    stores.failing.clear();
+    await restart();
+    expect(owners[0]?.store).toMatch(/^store/);
   });
 });
 

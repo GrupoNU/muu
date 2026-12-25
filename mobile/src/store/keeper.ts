@@ -65,6 +65,11 @@ export class Keeper {
 
   constructor(private readonly options: KeeperOptions) {}
 
+  /** A record can be damaged. What is not a name of ours is not one of our folders. */
+  private owners(): readonly Owner[] {
+    return this.options.owners().map(namely);
+  }
+
   private get stores(): Stores {
     return this.options.stores;
   }
@@ -95,12 +100,12 @@ export class Keeper {
   start(): Promise<void> {
     return this.inLine(async () => {
       await attempt(async () => {
-        const names = new Set(this.options.owners().map(({ store }) => store));
+        const names = new Set(this.owners().map(({ store }) => store));
         for (const name of await this.stores.stores()) {
           if (!names.has(name)) await attempt(() => this.stores.setAside(name, null, "noRecord"));
         }
       });
-      for (const owner of this.options.owners()) {
+      for (const owner of this.owners()) {
         if (owner.ended) await attempt(() => this.eraseOldCopy(owner));
         else await attempt(() => this.ready(owner));
       }
@@ -143,7 +148,7 @@ export class Keeper {
   }
 
   private owner(signInId: string): Owner | undefined {
-    return this.options.owners().find(({ id }) => id === signInId);
+    return this.owners().find(({ id }) => id === signInId);
   }
 
   // -------------------------------------------------------------------------
@@ -213,11 +218,12 @@ export class Keeper {
    * An order to erase, written down before anything goes. It reaches the store of that
    * sign-in and everything set aside that was of its server and address.
    */
-  order(owner: Pick<Owner, "id" | "store" | "server" | "address">, reason: OrderReason): Promise<Erasure> {
+  order(whose: Pick<Owner, "id" | "store" | "server" | "address">, reason: OrderReason): Promise<Erasure> {
+    const owner = namely(whose);
     this.valid.delete(owner.id);
     return this.inLine(async () => {
       const own = owner.store === undefined ? [] : [owner.store];
-      const others = this.options.owners().flatMap(({ id, store }) => (id === owner.id || store === undefined ? [] : [store]));
+      const others = this.owners().flatMap(({ id, store }) => (id === owner.id || store === undefined ? [] : [store]));
       // Not being able to look for the rest does not save what is known.
       const targets = await this.stores
         .targets(owner.store ?? null, owner.server, owner.address, others)
@@ -229,6 +235,7 @@ export class Keeper {
 
   /** True when nothing is left. */
   carryOut({ stores, asides }: Erasure): Promise<boolean> {
+    if (![...stores, ...asides].every(isName)) return Promise.resolve(false);
     return this.inLine(() => this.stores.carryOut([...stores], [...asides]).catch(() => false));
   }
 
@@ -255,7 +262,7 @@ export class Keeper {
    * the same server and the same address. Whoever holds the phone is not always whoever wrote.
    */
   async mayOpen(name: string): Promise<boolean> {
-    for (const { id, server, address, ended } of this.options.owners()) {
+    for (const { id, server, address, ended } of this.owners()) {
       if (ended || !this.valid.has(id)) continue;
       if ((await this.stores.asidesOf(server, address).catch((): string[] => [])).includes(name)) return true;
     }
@@ -302,7 +309,7 @@ export class Keeper {
 
   /** Whether an order about it could still reach this phone. When it cannot be known, it could. */
   private async canHearAbout(name: string): Promise<boolean> {
-    for (const { server, address, canHear } of this.options.owners()) {
+    for (const { server, address, canHear } of this.owners()) {
       if (canHear && (await this.stores.asidesOf(server, address)).includes(name)) return true;
     }
     return false;
@@ -318,6 +325,11 @@ export function comesBackAs(aside: Pick<Aside, "since">, now: number, asked: boo
   const waited = now - aside.since;
   return asked && waited >= 0 && waited <= DAY_MS ? "itWas" : "draft";
 }
+
+/** As the folders have them (StoreFolders.kt). */
+const isName = (text: string): boolean => /^[A-Za-z0-9_-]{1,64}$/.test(text);
+const namely = <T extends { readonly store?: string | undefined }>(owner: T): T =>
+  owner.store === undefined || isName(owner.store) ? owner : { ...owner, store: undefined };
 
 const dayOf = (time: number): number => Math.floor(time / DAY_MS);
 const sameText = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
