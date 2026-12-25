@@ -2,6 +2,7 @@ import type { FakeMuu } from "@muu/core/testing/fakeMuu";
 
 import { MailStore } from "../state/mailStore";
 import { companyMuu, TestPhone } from "../test/phone";
+import { MemoryStores } from "../test/stores";
 import { SignIns } from "./signIns";
 
 /** The sign-ins with the folders of their mail (docs/specs/L2-mobile-store.md §6). */
@@ -11,11 +12,14 @@ const quiet = { blocked: jest.fn(), clock: jest.fn() };
 
 let muu: FakeMuu;
 let phone: TestPhone;
+let stores: MemoryStores;
 let signIns: SignIns;
 
 beforeEach(async () => {
   muu = companyMuu(0);
   phone = new TestPhone(muu);
+  stores = new MemoryStores();
+  phone.stores = stores;
   await restart();
 });
 
@@ -47,9 +51,9 @@ async function writing(): Promise<{ readonly id: string; readonly store: string 
   await enter();
   await openMail();
   const { id, store } = only();
-  const [account] = phone.stores.held.get(store)?.accounts ?? [];
+  const [account] = stores.held.get(store)?.accounts ?? [];
   expect(account?.address).toBe(ANA);
-  phone.stores.plant(store, account?.id ?? "");
+  stores.plant(store, account?.id ?? "");
   return { id, store };
 }
 
@@ -57,7 +61,7 @@ it("gives each sign-in a store, that is there on the next start", async () => {
   const { store } = await writing();
   await restart();
   expect(only().store).toBe(store);
-  expect([...phone.stores.held.keys()]).toEqual([store]);
+  expect([...stores.held.keys()]).toEqual([store]);
 });
 
 it("gives one to a sign-in from before there were any", async () => {
@@ -65,13 +69,13 @@ it("gives one to a sign-in from before there were any", async () => {
   const [name, text] = [...phone.stored].find(([key]) => key.startsWith("signin.")) ?? ["", "{}"];
   const { store: _store, validAt: _validAt, ...before } = JSON.parse(text) as Record<string, unknown>;
   phone.stored.set(name, JSON.stringify(before));
-  phone.stores.held.clear();
+  stores.held.clear();
   await restart();
-  expect(phone.stores.held.has(only().store)).toBe(true);
+  expect(stores.held.has(only().store)).toBe(true);
 });
 
 it("goes on without one when the phone cannot make it", async () => {
-  phone.stores.failing.add("create");
+  stores.failing.add("create");
   await enter();
   expect(only().store).toBe("");
   await openMail();
@@ -82,45 +86,45 @@ describe("an order to erase", () => {
   it("removing the account leaves nothing, and no order behind", async () => {
     const { id } = await writing();
     expect(await signIns.remove(id)).toBe(true);
-    expect(phone.stores.held.size + phone.stores.aside.size + phone.stores.keys.size + phone.stores.ordered.size).toBe(0);
+    expect(stores.held.size + stores.aside.size + stores.keys.size + stores.ordered.size).toBe(0);
   });
 
   it("from the server, is on the disk before the record says anything", async () => {
     const { id } = await writing();
     let recordAtOrder: string | undefined;
-    const order = phone.stores.order;
-    phone.stores.order = (...what) => {
+    const order = stores.order;
+    stores.order = (...what) => {
       recordAtOrder = phone.stored.get(`signin.${id}`);
       return order(...what);
     };
     await signIns.end(id, { reason: "user_revoked", wipe: true });
     expect(JSON.parse(recordAtOrder ?? "{}")).not.toHaveProperty("ended");
     expect(signIns.getState().signIns[0]?.ended).toMatchObject({ wipe: true, erased: true });
-    expect(phone.stores.writing()).toEqual([]);
-    expect(phone.stores.ordered.size).toBe(0);
+    expect(stores.writing()).toEqual([]);
+    expect(stores.ordered.size).toBe(0);
   });
 
   it("is not said to be done while something is left, and ends on another start", async () => {
     const { id } = await writing();
-    phone.stores.stuck = true;
+    stores.stuck = true;
     await signIns.end(id, { reason: "user_revoked", wipe: true });
     expect(signIns.getState().signIns[0]?.ended).toMatchObject({ erased: false });
     await restart();
     expect(signIns.getState().signIns[0]?.ended).toMatchObject({ erased: false });
-    phone.stores.stuck = false;
+    stores.stuck = false;
     await restart();
     expect(signIns.getState().signIns[0]?.ended).toMatchObject({ erased: true });
-    expect(phone.stores.ordered.size).toBe(0);
+    expect(stores.ordered.size).toBe(0);
   });
 
   // What a power cut leaves: the hardware key went at once, and the record is as it was.
   it.each(["removed", "wipe"] as const)("%s, and cut after the key was gone, does not come back", async (reason) => {
     const { store } = await writing();
-    await phone.stores.order(reason, [store], []);
-    phone.stores.keys.delete(store);
+    await stores.order(reason, [store], []);
+    stores.keys.delete(store);
     await restart();
-    expect(phone.stores.writing()).toEqual([]);
-    expect(phone.stores.ordered.size).toBe(0);
+    expect(stores.writing()).toEqual([]);
+    expect(stores.ordered.size).toBe(0);
     expect([...phone.held.keys()]).toEqual([]);
     expect([...phone.stored.keys()].filter((name) => name.startsWith("tokens."))).toEqual([]);
     expect(signIns.getState().signIns.map(({ ended }) => ended?.erased)).toEqual(reason === "removed" ? [] : [true]);
@@ -128,9 +132,9 @@ describe("an order to erase", () => {
 
   it("is obeyed also when it cannot be written down", async () => {
     const { id } = await writing();
-    phone.stores.failing.add("order");
+    stores.failing.add("order");
     expect(await signIns.remove(id)).toBe(true);
-    expect(phone.stores.writing()).toEqual([]);
+    expect(stores.writing()).toEqual([]);
   });
 });
 
@@ -139,7 +143,7 @@ describe("without an order, what somebody was writing stays", () => {
     const { id, store } = await writing();
     await signIns.end(id, { reason: "password_changed", wipe: false });
     await restart();
-    expect(phone.stores.writing()).toEqual([expect.stringContaining(`${store}/`)]);
+    expect(stores.writing()).toEqual([expect.stringContaining(`${store}/`)]);
   });
 
   it("when the vault lost its records, and answers that there are none", async () => {
@@ -147,8 +151,8 @@ describe("without an order, what somebody was writing stays", () => {
     phone.stored.clear();
     await restart();
     expect(signIns.getState().signIns).toEqual([]);
-    expect(phone.stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
-    expect(phone.stores.keys.has(store)).toBe(true);
+    expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
+    expect(stores.keys.has(store)).toBe(true);
   });
 
   it("when the vault fails", async () => {
@@ -157,7 +161,7 @@ describe("without an order, what somebody was writing stays", () => {
     Object.assign(phone.vault, { get: () => Promise.reject(new Error("the Keystore is busy")) });
     await expect(restart()).rejects.toThrow();
     Object.assign(phone.vault, works);
-    expect(phone.stores.writing()).toEqual([expect.stringContaining(`${store}/`)]);
+    expect(stores.writing()).toEqual([expect.stringContaining(`${store}/`)]);
     await restart();
     expect(only().store).toBe(store);
   });
@@ -167,7 +171,7 @@ describe("without an order, what somebody was writing stays", () => {
     await signIns.end(id, { reason: "password_changed", wipe: false });
     await enter();
     expect(only().store).not.toBe(store);
-    expect(phone.stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
+    expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
     await openMail();
     const [aside] = (await signIns.keeper?.asides()) ?? [];
     expect(await signIns.keeper?.mayOpen(aside?.name ?? "")).toBe(true);
@@ -180,8 +184,8 @@ describe("without an order, what somebody was writing stays", () => {
     await signIns.keeper?.listed(id, []);
     now += 61_000;
     await signIns.keeper?.listed(id, []);
-    expect(phone.stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
+    expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
     await signIns.end(id, { reason: "user_revoked", wipe: true });
-    expect(phone.stores.writing()).toEqual([]);
+    expect(stores.writing()).toEqual([]);
   });
 });
