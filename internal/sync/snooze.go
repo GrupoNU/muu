@@ -370,8 +370,16 @@ func (w *WriteExecutor) expungeFromSnoozed(ctx context.Context, accountID int64,
 // answers ErrWriteNotFound, which is translated to nil: the postcondition
 // "there is no leftover draft" already holds, and reporting a failure would
 // put a warning in the log for a state that is correct.
+//
+// One that is not in Drafts stays where it is: it is the message that was sent,
+// filed by the client when it submitted it, or something the user moved. The
+// outbox tells a scheduled send by how far its release is from its creation, and
+// so is that of an ordinary one after a retry.
 func (w *WriteExecutor) RetireDraft(ctx context.Context, accountID, messageID int64) error {
-	_, err := w.ApplyDestroy(ctx, accountID, messageID)
+	_, mb, err := w.target(ctx, accountID, messageID)
+	if err == nil && mb.Role == store.RoleDrafts {
+		_, err = w.ApplyDestroy(ctx, accountID, messageID)
+	}
 	if errors.Is(err, ErrWriteNotFound) {
 		return nil
 	}
