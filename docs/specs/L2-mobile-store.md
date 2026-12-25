@@ -1,6 +1,6 @@
 # Spec L2 — Mail stored on the phone (epic M6)
 
-> **Status:** draft v1, for audit. Nothing of it is built. The decisions that need the maintainers are in §16.
+> **Status:** draft v2, after an independent audit of v1. Nothing of it is built. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
 > **Level:** L2, reinforced review: it holds people's mail, their unsent writing, and the order to erase both.
 > **Base:** [mobile plan](L3-mobile-app-plan.md) M6, A-M7 to A-M11, D-M9 · [device sessions](L2-device-sessions.md) §5.14, §5.20 · [app contract](app-sign-in-contract.md) §4, §9 · [push](L2-push.md) §6.9 · [`mobile/README.md`](../../mobile/README.md), "How a message is sent".
 > **Measured by:** [`spikes/mobile-store`](../../spikes/mobile-store/README.md), 2026-12-25. Every number here says where it was taken.
@@ -16,12 +16,13 @@ The app keeps a copy of the mail so that it opens at once, scrolls without waiti
 |---|---|---|
 | What | Folders, headers, bodies, attachments, search index | Drafts, messages on their way out, actions not sent yet, settings of this phone |
 | If it is lost | It is downloaded again | It is lost for good |
+| Who may erase it | Anything: an order, or a doubt | **Only an order**: `wipe: true` from its server, or the person. A doubt sets it aside (§6.5) |
 | File | `mail.db`, `files/` | `own.db` |
 | Commit | `synchronous=NORMAL`: a power cut may undo the last seconds | `synchronous=FULL`: committed is on the disk |
 | Disk full | It is the one that gives room | It keeps writing in that room |
-| Damaged | Deleted and filled again | Rescued row by row; what cannot be read is said |
+| Damaged | Deleted and filled again | Rescued row by row; the damaged file is set aside |
 | New version of the schema | May start from nothing | Never |
-| Order to erase, or account removed | Erased | Erased |
+| `wipe: true`, or the person takes the account off | Erased | Erased |
 
 Outside of it: triage screens (M7), search screens (M10), notifications (M11). §12 says what they get from here. On iOS nothing native exists yet; §12.3 says what changes there.
 
@@ -39,6 +40,7 @@ Outside of it: triage screens (M7), search screens (M10), notifications (M11). �
 | ST-8 | **The server has to change first** (slice S0) | §7.1. Three ways of losing a change were found in `Email/changes`, and one way of confusing two messages after a restore |
 | ST-9 | **An action is a wish about certain messages**, not a request to repeat | §8. Archiving twice archives once; the second "destroy" of today deletes for good |
 | ST-10 | **Bodies are kept as the server sent them** | §9. The app's sanitizer runs each time, with today's rules |
+| ST-12 | **Unsent writing is never erased by deduction** | §6.5. A key that is missing, a record that is missing, an account that is not listed, an error nobody knows: each one has an innocent explanation, and guessing wrong costs somebody's work |
 | ST-11 | **No native code opens a database** | §12.2. Two processes on one file, on iOS, end with the system closing the app |
 
 ## 3. The library
@@ -114,23 +116,26 @@ What is against it is real: **one person maintains it**, it publishes a version 
 
 ```
 <private, outside of every backup>/mail/<store>/         one for each sign-in
-    keys                    sealed by the hardware key muu.store.<store>
-    erase                   only while it is being erased (§6)
+    keys, keys.2            sealed by the hardware key muu.store.<store>, twice
     <account>/mail.db       the copy
     <account>/own.db        what is the person's
     <account>/files/        attachments and pictures, sealed one by one
+    <account>/outgoing/     files being attached, in clear, while they are uploaded
+<…>/mail/.erase/<store>     an order to erase, from before it begins until it is told (§6.2)
+<…>/mail/.aside/<name>/     what is set aside (§6.5)
 ```
 
 - `<store>` is a random name, written in the record of the sign-in. It is not the sign-in's id: when the same person enters again there is a new sign-in, and it takes the store that was there (§6.4).
 - `<account>` is `accountId`, encoded. A-M7 is the path: server and sign-in are the record that names the store, and the account is the folder.
 - Android: `noBackupFilesDir`, which no backup and no transfer to another phone takes, whatever the manifest says. iOS: Application Support, marked as excluded from backups, with the protection class "until first user authentication".
-- An account that its session no longer lists loses its folder and its keys, as if it had been removed.
+- **An account that its session does not list** is closed and not shown. Its copy is erased when a second session object, asked for at least a minute later, does not list it either: somebody may have lost the right to read it. Its `own.db` and `outgoing/` are set aside, and come back by themselves if the account does. Suspended or disabled is an answer of its own (contract §6) and moves nothing.
+- **On opening an account's folder its address is compared** with the one in `meta`, with the server's name. After a restore an `accountId` can name another mailbox of the same person, and the draft of one would leave with the From of the other: identities have the same id in all of them. If it is not the same, the copy is erased and the writing is set aside.
 
 ### 4.2 `mail.db`
 
 ```sql
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-  -- 'account', 'epoch', 'cursors', 'htmlPolicy', 'windows', 'lastSync'
+  -- 'server', 'account', 'address', 'epoch', 'cursors', 'htmlPolicy', 'windows', 'lastSync'
 CREATE TABLE mailbox (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, role TEXT, data TEXT NOT NULL);
 CREATE TABLE message (
   pk INTEGER PRIMARY KEY,             -- receivedAt in seconds * 2^20 + a number that makes it unique
@@ -177,7 +182,7 @@ CREATE VIRTUAL TABLE words USING fts5 (
 
 ```sql
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE draft (id TEXT PRIMARY KEY, data TEXT NOT NULL);       -- LocalDraft, version 1
+CREATE TABLE draft (id TEXT PRIMARY KEY, data TEXT NOT NULL);       -- LocalDraft, version 2: without `account`, and with files named from outgoing/
 CREATE TABLE quote (draft TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE action (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -196,8 +201,8 @@ CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
 ### 5.1 Which
 
-- `muu.store.<store>`: AES-256-GCM, made in the phone's security hardware (StrongBox or TEE on Android, as the key of the session; the Keychain on iOS), not exportable. Its only job is to open `keys`.
-- `keys`: for each account, 32 random bytes for `mail.db`, 32 for `own.db`, 32 for `files/`. Written whole or not at all (`AtomicFile`), with the store's name as associated data. SQLCipher gets them as raw keys, so that it does not stretch them: stretching a pass phrase took 270 to 640 ms on the emulator, and adds nothing to 256 random bits.
+- `muu.store.<store>`: AES-256-GCM, made in the phone's security hardware (the TEE on Android, and not StrongBox: D-8; the Keychain on iOS), not exportable. Its only job is to open `keys`.
+- `keys`: for each account, 32 random bytes for `mail.db`, 32 for `own.db`, 32 for `files/`. It also says whose they are (server, address that signed in, and the address of each account), for the day when the record is not there. Written whole or not at all (`AtomicFile`), with the store's name as associated data, and twice, one after the other: a few damaged bytes must not cost the writing of a sign-in. SQLCipher gets them as raw keys, so that it does not stretch them: stretching a pass phrase took 270 to 640 ms on the emulator, and adds nothing to 256 random bits.
 
 `expo-secure-store` is not the place for them. On Android it seals every value of the app with one key: erasing a value there forgets where it was, and does not make what the disk still has unreadable.
 
@@ -209,11 +214,11 @@ The hardware key is made without `setUserAuthenticationRequired` and without `se
 
 | What is found | It means | What is done |
 |---|---|---|
-| The alias is not there, or `keys` does not open with it (the tag is wrong) | Lost for good: files restored from elsewhere, or a phone whose security chip was reset | Erase the store. Start again with the mail; say that what was being written on this phone and was not in Drafts is gone |
-| The Keystore fails in any other way | Nobody knows. It happens on real phones, and passes | Erase **nothing**. Work without a store, asking the server as today; try again on the next start. `own.db` closed means that nothing can be sent: the screen says so |
+| The alias is not there, or neither copy of `keys` opens with it (the tag is wrong) | Perhaps lost for good: files that came from elsewhere, a security chip that was reset. Perhaps a Keystore that is not itself during this start, as after an update of the system | A new store begins, with another name and another key, and the mail comes again. **The old one is set aside whole**, and every start tries its key again (§6.5). Nothing is deleted from the Keystore |
+| The Keystore fails in any other way | Nobody knows. It happens on real phones, and passes | Nothing is moved nor erased. Work without a store, asking the server as today; try again on the next start. `own.db` closed means that nothing can be sent: the screen says so |
 | The first unlock has not happened yet | Nothing is readable, ours or the system's | Do not start |
 
-A key counts as lost only when the second look, after opening the Keystore again, says the same.
+The first row needs a second look in the same start, after opening the Keystore again. That is enough to begin another store, because it can be undone. It would not be enough to erase.
 
 **A phone restored from another.** Nothing of this travels: the folder is outside of every backup, and hardware keys do not leave the chip. The new phone has the app without accounts. If a maker's tool copies the folder anyway, it is the first row of the table.
 
@@ -224,7 +229,7 @@ A key counts as lost only when the second look, after opening the Keystore again
 | The phone, off or never unlocked since it was switched on | Nothing. The system's encryption covers the files, and the hardware does not give the key |
 | The phone, locked, having been unlocked since | Nothing without breaking the system. **With a way into the system, the mail:** the key does not ask for the PIN. It is the same for any app that notifies with the phone locked |
 | The phone, unlocked | The mail, by opening the app. The system's lock is the lock |
-| Only a copy of the files (a backup, a repair shop that reads the memory) | Names of folders that mean nothing, sizes and dates. No mail, no addresses |
+| Only a copy of the files (a backup, a repair shop that reads the memory) | Sizes, dates, and the server's `accountId`, which is the name of a folder. **And what is in clear at that moment:** the files being attached (`outgoing/`, D-6), and the attachment opened in another app (`MailFiles`). No other mail, no addresses |
 | Root on the phone while the app runs | Everything, keys included: they are in the memory of the app, and JavaScript cannot clean its strings |
 | The phone after an erase | Bytes without a key |
 
@@ -232,39 +237,76 @@ A key counts as lost only when the second look, after opening the Keystore again
 
 Attachments are sealed one by one with AES-256-GCM in blocks of 64 KB, each with its number and whether it is the last, so that a file cannot be cut or shuffled unnoticed. Their names in the folder are random. To open one in another app it is written in clear to the folder of `MailFiles`, that the app empties as it does today. **What was given to another app is out of reach:** the screen does not promise otherwise.
 
-The files somebody attaches to a message stay as they are now, in clear and only while they are being uploaded (D-6).
+The files somebody attaches to a message stay in clear, as now, and only while they are being uploaded (D-6). They move from `writing/` to the account's folder, so that they go where its writing goes.
 
 ## 6. Erasing
 
-### 6.1 Three endings, and only two erase
+### 6.1 Which order erases
 
-| | The mail | What is unsent |
+| | The copy | What is unsent |
 |---|---|---|
 | The person takes the account off the phone | Erased | Erased, after saying how many messages have not left |
 | The server answers `wipe: true` (contract §9) | Erased | Erased |
-| The session ended without that order, or 90 days without reaching the server | **Kept, closed and not shown.** The databases are not opened | Kept. It goes out when the person enters again |
+| The session ended without that order, or 90 days without reaching the server | Kept, closed and not shown (D-9) | Kept. It goes out when the person enters again |
+| Anything that is only deduced: no key, no record, not listed, another address, an unknown error | It may be erased | **Set aside** (§6.5) |
 
 A notice (`session.revoked`) erases nothing. It is a reason to ask the server, which is who gives the order.
 
 ### 6.2 In which order
 
-1. The record of the sign-in says that it is being erased. Nothing new is opened, and the screens let go of the mail.
-2. An empty file `erase` is made in the folder of the store.
+1. **The order is written down:** `.erase/<store>`, with who gave it. The file and its folder are synchronized with the disk (`fsync`) before going on.
+2. The record of the sign-in says it too. Nothing new is opened, and the screens let go of the mail.
 3. The connections are closed, which interrupts what they were doing. If one does not close in 2 s, the next steps go on without it: an open file can be deleted.
 4. **The hardware key is deleted.** From here on nothing can be read.
-5. The folder is deleted.
+5. The folder is deleted, and what was set aside from it.
 6. Tokens and the key of the session, as today.
 7. **It looks:** no key with that alias, no folder, no tokens. Only then the record says `erased`, and only then the screen says it. If something is left, it says that it could not, and tries again on every start.
+8. When the record is gone or says `erased`, `.erase/<store>` goes, last.
+
+Step 1 is what makes a power cut harmless. Deleting the key is durable at once, and the record may not be: without the file, the next start would find a normal record, a folder and no key, which is the first row of §5.3, and would bring back an account that somebody had removed. **An account with its name in `.erase` is being erased, whatever its record says.**
 
 ### 6.3 Halfway
 
-Steps 4 and 5 are in native code (`muu-device`), and the application runs them when its process starts, before JavaScript, for each folder with an `erase` in it. So whatever starts the process, a tap or a notice, finishes the erasing first. A folder or a key without a record is a leftover, and is erased the same way. A record without its folder or its key is §5.3; one without a store is a sign-in from before this epic, and gets one.
+Steps 4 and 5 are in native code (`muu-device`), and the application runs them when its process starts, before JavaScript, for each name in `.erase`. So whatever starts the process, a tap or a notice, finishes the erasing first. Native code erases for that reason and no other.
+
+**A folder without a record is not a leftover.** The records are in `expo-secure-store`, which seals all of them with one key of the Keystore. When that key is not there, or does not open a value, it **deletes the value and answers that there is none** (read in its source, 58.0.4: `readJSONEncodedItem`). So "no accounts" can be the first sign of a bad day of the Keystore, and every folder would look like nobody's. The tidying therefore runs in JavaScript, after the records were read without an error, and what it finds is set aside. A record that has no store is a sign-in from before this epic, and gets one.
 
 If the app is closed, the order waits for the phone to talk to its server: at the latest, when somebody opens the app. M11 shortens it to the arrival of the notice. A phone that never connects again never hears it: after 90 days it locks itself (rule 9 of the sessions spec), by the phone's clock, which its owner can move.
 
 ### 6.4 The same person enters again
 
-The new record is written with the name of the store that the old one had, before the old one leaves the list. If the app closes between both, two records name one store: it belongs to the newer. The cursor, the mail and the unsent writing go on. `own.db` does not write the sign-in's id anywhere, so `DraftFiles.adopt`, which today copies one by one, is not needed. If the old record had an order to erase, there is nothing to inherit.
+"The same person" is the same server and the same address, as today. Before the new sign-in takes the store:
+
+1. **The old session is asked**, as the contract says for one that ended (§9): with its last access token, and if that is not known any more, once with its refresh token.
+
+| It answers | The store |
+|---|---|
+| `wipe: true` | Erased. An order that the phone had not heard is not undone by entering again |
+| It ended without that order, or it is still open | The new sign-in takes it, with the mail, the cursor and the unsent writing, which goes out |
+| It does not know that session any more, or there are no tokens to ask with | Nobody can say whether there was an order. The copy is erased. The writing is given back **as drafts**: nothing goes out by itself |
+| No answer in 30 s | The new sign-in begins a store of its own. The old one is set aside with its tokens, and asked again on each start, until it is one of the others |
+
+2. The new record is written with the name of the store, before the old one leaves the list. If the app closes between both, two records name one store: it belongs to the newer.
+3. **The drafts follow without being rewritten.** A row does not say whose it is: `account` is put there when it is loaded, from the record that names the store and the folder it is in. Files are named from `outgoing/`, which is in the same folder. So `DraftFiles.adopt`, which rewrites one draft at a time, has nothing left to do, and the engine never asks for a sign-in that is gone.
+
+### 6.5 Set aside
+
+**What goes there:** `own.db` with its journal, `outgoing/`, and what they need to be opened: `keys` stay with them, and so does the hardware key. Moving is renaming the folder, whole or not at all, with the connections closed. A copy that was erased by deduction does not wait there.
+
+**While it is there** it is not opened by the engine, nothing of it is sent, and no other account sees it. It obeys an order to erase like everything else of its store.
+
+**How it comes back.** By itself, when what was missing appears: the account is listed again with the same address, or the key opens on a later start. If another `own.db` was begun meanwhile, the drafts are added to it: their ids are random and do not collide. A message on its way out goes on from its stage only if it is the same session, or the old one was asked (§6.4); its Message-ID is what keeps it from leaving twice (§8.5). Otherwise it comes back as a draft.
+
+**What the person sees**, on the first screen and in Settings, from the first start that finds something there:
+
+| | It says | It offers |
+|---|---|---|
+| It opens | "Some messages you were writing with ana@example.com are kept apart, because that account is not on this phone now." | **See them:** the list, and for each one: copy the text, take it to an account of this phone (as a draft, choosing the From), erase it. "Erase all" |
+| It does not open | "This phone cannot open something you were writing in Muu. It will go on trying until January 25." When it knows whose: "with ana@example.com". It does not say how many, because it cannot know | "Try now". "Erase it" |
+
+**How it ends.** Erased when the person says so, or thirty days after the notice was shown for the first time, if the app was opened on at least three different days since then. Not counting before it was shown protects whoever leaves the phone in a drawer; the three days, from a clock that jumps. A week before, it says it again.
+
+**When the key is gone for good** the ending is the same, and it is only then that the writing is lost: the phone waits for a key that may come back, and what it holds meanwhile says nothing to anybody. At the end it says it once, plainly: "What you were writing on this phone could not be recovered. What had been saved in Drafts is there."
 
 ## 7. Keeping it equal to the server
 
