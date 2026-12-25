@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:label="Muu store test" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <!-- As in ../android/src/main/AndroidManifest.xml. -->
+    <provider android:name="expo.modules.muustore.EraseFirst" android:authorities="${applicationId}.erase" android:exported="false" android:initOrder="2000000000" />
+    <activity android:name=".Proof" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+    <!-- A process that no screen started, as with a notice. -->
+    <receiver android:name=".Notice" android:exported="true" />
+  </application>
+</manifest>

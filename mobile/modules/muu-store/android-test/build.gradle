@@ -1,0 +1,18 @@
+// The folders and keys of the stores on a real phone: its Keystore, its disk, and the
+// process killed in the middle. See Proof.kt, and run.mjs to build it, run it and read it.
+plugins {
+  id 'com.android.application' version "${agp}"
+}
+
+android {
+  namespace 'org.muu.storetest'
+  compileSdk 37
+  defaultConfig {
+    applicationId 'org.muu.storetest'
+    minSdk 24
+    targetSdk 36
+    versionCode 1
+    versionName '1'
+  }
+  sourceSets.main.kotlin.directories.add(providers.gradleProperty('sources').get())
+}
