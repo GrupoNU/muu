@@ -20,6 +20,9 @@ describe("sending", () => {
     expect(bench.writing.find(id)?.sending?.stage).toBe("submitted");
     expect(bench.writing.getState().undoUntil[id]).toBe(bench.clock.now + 10_000);
     expect(await bench.left(ANA)).toBe(1);
+    // The server holds it. Nobody says that it was sent.
+    await bench.clock.pass(9000);
+    expect(bench.writing.getState().event).toBeUndefined();
     await bench.clock.pass(MINUTE);
     expect(bench.writing.getState().event).toMatchObject({ kind: "sent", id });
     expect(bench.writing.find(id)).toBeUndefined();
