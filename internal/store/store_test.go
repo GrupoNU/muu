@@ -506,6 +506,10 @@ func TestMoveMessagesTouchesOnlyState(t *testing.T) {
 		t.Fatalf("reading xmin: %v", err)
 	}
 
+	// The watcher sees it leave the inbox before the move is written down here.
+	if err := s.MarkDeleted(ctx, inbox.ID, 1, []int64{7}); err != nil {
+		t.Fatalf("MarkDeleted: %v", err)
+	}
 	if err := s.MoveMessages(ctx, ids, archive.ID, 1, []int64{99}); err != nil {
 		t.Fatalf("MoveMessages: %v", err)
 	}
@@ -516,6 +520,9 @@ func TestMoveMessagesTouchesOnlyState(t *testing.T) {
 	}
 	if st.MailboxID != archive.ID {
 		t.Errorf("mailbox = %d, want %d", st.MailboxID, archive.ID)
+	}
+	if st.DeletedAt != nil {
+		t.Error("the moved message is still marked as deleted")
 	}
 	if st.UID != 99 {
 		t.Errorf("uid = %d, want 99", st.UID)
