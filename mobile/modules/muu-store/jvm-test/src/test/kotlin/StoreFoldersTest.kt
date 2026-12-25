@@ -147,6 +147,26 @@ class StoreFoldersTest {
   }
 
   @Test
+  fun `an account that comes back has other keys, and what was set aside has its own`() {
+    val phone = phoneWithWriting()
+    val before = phone.keysOf("one").account("a1")!!.own
+    val aside = phone.folders.setAsideAccount("one", "a1", "notListed")!!
+    assertNull(phone.keysOf("one").account("a1"))
+    val after = phone.folders.account("one", "a1", "other@example.com").own
+    assertFalse(before.contentEquals(after))
+    assertTrue(before.contentEquals((phone.folders.openAside(aside) as Opened.Open).keys.account("a1")!!.own))
+  }
+
+  @Test
+  fun `the keys of an account are not given for another address`() {
+    val phone = phoneWithWriting()
+    phone.folders.account("one", "a1", ANA.uppercase())
+    assertThrows { phone.folders.account("one", "a1", "help@example.com") }
+    phone.folders.setAsideAccount("one", "a1", "otherAddress")
+    phone.folders.account("one", "a1", "help@example.com")
+  }
+
+  @Test
   fun `what cannot be read is not taken for empty`() {
     for (path in listOf("one", "one/a1", "one/a1/outgoing")) {
       val phone = phoneWithWriting()
@@ -310,7 +330,7 @@ class StoreFoldersTest {
       for (text in listOf("Dear Luis", "and more", "a photo")) assertNotNull("$text, $where", phone.writing(text))
       val opened = phone.folders.asides().map { phone.folders.openAside(it.name) }
       assertTrue(where, opened.isNotEmpty() && opened.all { it is Opened.Open })
-      assertTrue(where, phone.folders.open("one") is Opened.Open)
+      assertNull(where, phone.keysOf("one").account("a1"))
     },
   )
 

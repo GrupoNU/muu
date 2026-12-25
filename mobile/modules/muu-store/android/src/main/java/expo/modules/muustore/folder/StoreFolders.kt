@@ -129,11 +129,15 @@ class StoreFolders(
 
   /**
    * The keys of an account, made the first time. Throws when there is something of
-   * that account and no key for it: another one would never open it.
+   * that account and no key for it: another one would never open it. And when the keys
+   * are of another address: after a restore, an id can name another mailbox.
    */
   fun account(name: String, id: String, address: String): AccountKeys {
     val keys = (open(name) as? Opened.Open)?.keys ?: throw IOException("The store is not open")
-    keys.account(id)?.let { return it }
+    keys.account(id)?.let {
+      if (!it.address.equals(address, ignoreCase = true)) throw IOException("That account was of another address")
+      return it
+    }
     if (holdsWriting("$name/${folderOf(id)}")) throw IOException("There is writing without its key")
     val made = AccountKeys(id, address, random(Keys.SIZE), random(Keys.SIZE), random(Keys.SIZE))
     disk.makeFolder("$name/${folderOf(id)}")
@@ -197,11 +201,22 @@ class StoreFolders(
     return aside
   }
 
-  /** The same for one account of a store that goes on being used. */
+  /**
+   * The same for one account of a store that goes on being used. If the account comes
+   * back it gets other keys: these go with what they open.
+   */
   fun setAsideAccount(name: String, id: String, reason: String): String? {
     check(name)
+    if (orders().any { name in it.targets.stores }) return null
+    val aside = moveAside(name, id, reason)
+    val keys = (open(name) as? Opened.Open)?.keys ?: return aside
+    if (keys.account(id) != null) writeKeys(name, name, keys.without(id))
+    return aside
+  }
+
+  private fun moveAside(name: String, id: String, reason: String): String? {
     val folder = "$name/${folderOf(id)}"
-    if (!disk.exists(folder) || orders().any { name in it.targets.stores }) return null
+    if (!disk.exists(folder)) return null
     eraseCopyIn(folder)
     if (!holdsWriting(folder)) {
       disk.delete(folder)

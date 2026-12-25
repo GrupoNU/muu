@@ -21,6 +21,8 @@ class Keys(val server: String, val address: String, val accounts: List<AccountKe
 
   fun with(account: AccountKeys) = Keys(server, address, accounts.filter { it.id != account.id } + account)
 
+  fun without(id: String) = Keys(server, address, accounts.filter { it.id != id })
+
   fun toBytes(): ByteArray {
     val out = ByteArrayOutputStream()
     DataOutputStream(out).run {

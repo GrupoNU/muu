@@ -22,6 +22,8 @@ const MUTATIONS = {
   "a second copy of the keys that stays behind": ["if (unknown == null &&", "if (false &&"],
   "one copy of the keys": ["for (file in listOf(KEYS, SECOND)) {\n      disk.write", "for (file in listOf(KEYS)) {\n      disk.write"],
   "another key for writing that had one": [`if (holdsWriting("$name/\${folderOf(id)}")) throw`, "if (false) throw"],
+  "keys given for another address": ["if (!it.address.equals(address, ignoreCase = true)) throw", "if (false) throw"],
+  "an account set aside that keeps its keys in use": ["if (keys.account(id) != null) writeKeys", "if (false) writeKeys"],
   "only own.db is writing": ["any { !isCopy(it) &&", `any { it == "own.db" &&`],
   "files being attached are not writing": ["disk.list(\"$folder/$it\").isEmpty())", "true)"],
   "a store without a record is erased": ["if (!storeHoldsWriting(name)) {", "if (true) {"],
