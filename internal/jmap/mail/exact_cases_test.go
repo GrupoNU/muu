@@ -1,6 +1,7 @@
 package mail_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -288,6 +289,25 @@ func TestASubmissionIsToldOfWithItsEmail(t *testing.T) {
 	}
 }
 
+// A message that leaves a folder is taken for deleted until it is seen in another.
+// A client that was told of the first has to be told that it is there.
+func TestAMessageThatWasOnlyMovedIsNewAgain(t *testing.T) {
+	f, c, ids := exactFixture(t, 1)
+	wire := []string{mail.EncodeEmailID(ids[0])}
+	state := c.now(t, "Email")
+	f.must(t, f.store.MarkDeleted(f.ctx, f.inbox.ID, 1, []int64{1}))
+	told, after := c.heard(t, "Email", state, 10)
+	if !slices.Equal(told["destroyed"], wire) {
+		t.Fatalf("an expunge told of %v", told)
+	}
+	other, err := f.store.UpsertMailbox(f.ctx, store.Mailbox{AccountID: f.account.ID, Name: "Other", Subscribed: true, Selectable: true})
+	f.must(t, err)
+	f.must(t, f.store.MoveMessages(f.ctx, ids, other.ID, 1, []int64{1}))
+	if told, _ = c.heard(t, "Email", after, 10); !slices.Equal(told["created"], wire) {
+		t.Errorf("found again, it told of %v", told)
+	}
+}
+
 // What the sync engine writes for itself is not a change.
 func TestBookkeepingIsNotAChange(t *testing.T) {
 	f, c, _ := exactFixture(t, 3)
@@ -316,6 +336,157 @@ func TestAnotherEpochIsRefused(t *testing.T) {
 			if _, err := c.call(typ+"/changes", map[string]any{"sinceState": state}); err == nil || !strings.Contains(err.Error(), "cannotCalculateChanges") {
 				t.Errorf("%s: the state %s: %v, want cannotCalculateChanges", typ, state, err)
 			}
+		}
+	}
+}
+
+// Readers after which something changes, once: the moment between the two reads
+// of a /get.
+type (
+	thenEmails struct {
+		mail.EmailReader
+		then func()
+	}
+	thenMailboxes struct {
+		mail.MailboxReader
+		then func()
+	}
+	thenThreads struct {
+		mail.ThreadReader
+		then func()
+	}
+	thenSubmissions struct {
+		mail.SubmissionStore
+		then func()
+	}
+	thenIdentities struct {
+		mail.IdentityStore
+		then func()
+	}
+	thenPrefs struct {
+		mail.PrefsStore
+		then func()
+	}
+)
+
+func (r thenEmails) EmailsByID(ctx context.Context, account int64, ids []int64) ([]mail.EmailRow, error) {
+	defer r.then()
+	return r.EmailReader.EmailsByID(ctx, account, ids)
+}
+
+func (r thenMailboxes) MailboxesByID(ctx context.Context, account int64, ids []int64) ([]mail.MailboxRow, error) {
+	defer r.then()
+	return r.MailboxReader.MailboxesByID(ctx, account, ids)
+}
+
+func (r thenThreads) ThreadsByID(ctx context.Context, account int64, ids []string) ([]mail.ThreadRow, error) {
+	defer r.then()
+	return r.ThreadReader.ThreadsByID(ctx, account, ids)
+}
+
+func (r thenSubmissions) SubmissionsByID(ctx context.Context, account int64, ids []int64) ([]mail.SubmissionRow, error) {
+	defer r.then()
+	return r.SubmissionStore.SubmissionsByID(ctx, account, ids)
+}
+
+func (r thenIdentities) ListIdentities(ctx context.Context, account int64) ([]mail.IdentityRow, error) {
+	defer r.then()
+	return r.IdentityStore.ListIdentities(ctx, account)
+}
+
+func (r thenPrefs) GetPrefs(ctx context.Context, account int64) (mail.PrefsRecord, error) {
+	defer r.then()
+	return r.PrefsStore.GetPrefs(ctx, account)
+}
+
+// The state of a /get is never newer than its objects: whoever follows it hears of
+// what the answer did not have yet.
+func TestTheStateComesBeforeTheObjects(t *testing.T) {
+	f, c, ids := exactFixture(t, 2)
+	sent, err := f.store.EnqueueSendIntent(f.ctx, f.account.ID, ids[1], "x@example.com", nil, time.Now().Add(time.Hour))
+	f.must(t, err)
+	identity, err := f.store.EnsureDefaultIdentity(f.ctx, f.account.ID)
+	f.must(t, err)
+
+	wired := *f.deps
+	name := "another"
+	asks := map[string]struct {
+		id     string
+		hook   func(then func())
+		change func() error
+	}{
+		"Email": {mail.EncodeEmailID(ids[0]), func(then func()) { f.deps.Emails = thenEmails{wired.Emails, then} },
+			func() error { return f.store.UpdateFlags(f.ctx, seen(ids[0])) }},
+		"Mailbox": {mail.EncodeMailboxID(f.inbox.ID), func(then func()) { f.deps.Mailboxes = thenMailboxes{wired.Mailboxes, then} },
+			func() error { return f.store.UpdateFlags(f.ctx, seen(ids[1])) }},
+		"Thread": {mail.EncodeThreadID(ids[1]), func(then func()) { f.deps.Threads = thenThreads{wired.Threads, then} },
+			func() error { return f.store.MarkDeleted(f.ctx, f.inbox.ID, 1, []int64{2}) }},
+		"EmailSubmission": {mail.EncodeSubmissionID(sent.ID), func(then func()) { f.deps.Submissions = thenSubmissions{wired.Submissions, then} },
+			func() error { _, err := f.store.CancelSendIntent(f.ctx, f.account.ID, sent.ID); return err }},
+		"Identity": {"primary", func(then func()) { f.deps.Identities = thenIdentities{wired.Identities, then} },
+			func() error {
+				_, err := f.store.UpdateIdentity(f.ctx, f.account.ID, identity.ID, store.IdentityUpdate{Name: &name})
+				return err
+			}},
+		"Prefs": {"singleton", func(then func()) { f.deps.Prefs = thenPrefs{wired.Prefs, then} },
+			func() error { _, err := f.store.PutPrefs(f.ctx, f.account.ID, store.DefaultPrefs()); return err }},
+	}
+	for _, typ := range followedTypes {
+		ask := asks[typ]
+		// The last read that counts is the one whose objects are answered.
+		changed := false
+		ask.hook(func() { changed = true; f.must(t, ask.change()) })
+		got, err := c.call(typ+"/get", map[string]any{"ids": []string{ask.id}})
+		f.must(t, err)
+		*f.deps = wired
+		if !changed {
+			t.Fatalf("%s: nothing changed in the middle", typ)
+		}
+		told, _ := c.heard(t, typ, fmt.Sprint(got["state"]), 10)
+		if all := slices.Concat(told["created"], told["updated"], told["destroyed"]); !slices.Contains(all, ask.id) {
+			t.Errorf("%s changed after it was read, and its state tells of %v", typ, told)
+		}
+	}
+}
+
+// A renewal leaves the mail as it is: the same ids, and the same blobId, which is
+// of the bytes and nothing else. What goes is every state.
+func TestARenewalLeavesTheMailAndNoState(t *testing.T) {
+	f, c, ids := exactFixture(t, 2) // the same bytes twice
+	wire := []string{mail.EncodeEmailID(ids[0]), mail.EncodeEmailID(ids[1])}
+	blobs := func() []string {
+		t.Helper()
+		got, err := c.call("Email/get", map[string]any{"ids": wire, "properties": []string{"blobId"}})
+		f.must(t, err)
+		var out []string
+		for i := range array(t, got, "list") {
+			out = append(out, fmt.Sprint(firstObject(t, got, i)["blobId"]))
+		}
+		return out
+	}
+	want := fmt.Sprintf("%x", f.sharedBlob)
+	if got := blobs(); !slices.Equal(got, []string{want, want}) {
+		t.Fatalf("blobIds are %v, want the digest of the bytes twice, %s", got, want)
+	}
+	states := map[string]string{}
+	for _, typ := range followedTypes {
+		states[typ] = c.now(t, typ)
+	}
+
+	was, err := f.store.EpochID(f.ctx)
+	f.must(t, err)
+	_, err = f.store.RenewEpoch(f.ctx, was, 0)
+	f.must(t, err)
+
+	if got := blobs(); !slices.Equal(got, []string{want, want}) {
+		t.Errorf("after a renewal the blobIds are %v", got)
+	}
+	for typ, state := range states {
+		if _, err := c.call(typ+"/changes", map[string]any{"sinceState": state}); err == nil || !strings.Contains(err.Error(), "cannotCalculateChanges") {
+			t.Errorf("%s: a state of before the renewal: %v, want cannotCalculateChanges", typ, err)
+		}
+		if _, err := c.call(typ+"/changes", map[string]any{"sinceState": c.now(t, typ)}); err != nil {
+			t.Errorf("%s: a state of after it: %v", typ, err)
 		}
 	}
 }
