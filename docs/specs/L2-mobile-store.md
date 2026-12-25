@@ -527,13 +527,13 @@ If the action was not `asked`, it is taken out and the rows are painted again fr
 
 **It is not enough.** A database can go back in time without a power cut: SQLite takes a frame of the journal whose checksum is wrong for the end of it, and leaves out in silence whatever came after; and there are memories that say that something is written before it is. A message that was `submitted` can be `queued` again. So it must not matter which of its states comes back:
 
-- **The Message-ID is chosen and stored when Send is pressed**, in the same commit that says `queued`, and every later stage has it. (Being built with the compose epic. v1 had it chosen on creating: gone back, it got another one and was sent twice.)
+- **The Message-ID is chosen and stored when Send is pressed**, in the same commit that says `queued`, and every later stage has it. (It is how the compose epic does it, and the outbox takes it as it is. v1 had it chosen on creating: gone back, it got another one and was sent twice.)
 - **A message found on its way out when the process starts is asked about**, in Drafts and in Sent, whatever its stage, `queued` too. Only one whose Send was pressed in this process goes without asking.
-- **The server takes one submission for each Message-ID** that was not canceled, and answers the second with the one there is. Undoing and sending again is another Message-ID.
+- **The server takes one submission for each email and for each Message-ID** that was not canceled (migration 0020), and answers the second with the one there is. Undoing and sending again is another Message-ID.
 
 With a server without the third, the first two are left. What they do not see is a message that is in neither folder for a moment, or that somebody moved out of Sent.
 
-**What is left:** the database goes back to before Send was pressed. Then there is a draft, and nothing leaves by itself. If it had a copy in Drafts, the engine finds that it is not there any more and says "changed on another device" before sending. If it had none, whoever presses Send again sends it again, and nobody could know. (It would be known if the Message-ID came from what the message says instead of chance: proposed to the compose epic.)
+**What is left:** the database goes back to before Send was pressed. Then there is a draft, and nothing leaves by itself. If it had a copy in Drafts, the engine finds that it is not there any more and says "changed on another device" before sending. If it had none, whoever presses Send again sends it again, and nobody could know.
 
 **From the sealed files to the database**, once, before the engine loads:
 
