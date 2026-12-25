@@ -138,6 +138,45 @@ func TestAMessageIsSubmittedOnceUnderAnyEmail(t *testing.T) {
 	}
 }
 
+// The refusal names a submission always, also when the one that kept this out is
+// canceled at the same moment: then there is nothing to refuse for.
+func TestARefusalAlwaysNamesASubmission(t *testing.T) {
+	s, _, accountID := onceAccount(t)
+	ctx := context.Background()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				in, err := enqueue(s, accountID, 7, time.Now().Add(time.Hour))
+				var already *store.AlreadySubmittedError
+				switch {
+				case err == nil:
+					if _, err := s.CancelSendIntent(ctx, accountID, in.ID); err != nil {
+						t.Errorf("cancel: %v", err)
+					}
+				case errors.As(err, &already):
+					if already.IntentID == 0 {
+						t.Error("a refusal that names nothing")
+					}
+				default:
+					t.Logf("enqueue: %v", err)
+				}
+			}
+		}()
+	}
+	time.Sleep(2 * time.Second)
+	close(stop)
+	wg.Wait()
+}
+
 // What may be submitted again is what never left.
 func TestWhatNeverLeftCanBeSubmittedAgain(t *testing.T) {
 	s, db, accountID := onceAccount(t)

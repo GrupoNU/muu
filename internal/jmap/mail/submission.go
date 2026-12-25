@@ -76,7 +76,7 @@ func DecodeSubmissionID(s string) (int64, error) {
 var ErrCannotUnsend = errors.New("mail: the submission can no longer be canceled")
 
 // AlreadySubmittedError means the email, or another one with its Message-ID, has a
-// submission that is waiting, being sent or sent: ID, or 0 when that one stopped counting meanwhile.
+// submission that is waiting, being sent or sent: ID, which RFC 8620 §5.4 makes part of the refusal.
 type AlreadySubmittedError struct{ ID int64 }
 
 func (e *AlreadySubmittedError) Error() string {
@@ -1025,11 +1025,10 @@ func (d *Deps) applySubmissionCreate(ctx context.Context, caller jmap.Caller, ra
 
 	row, err := d.Submissions.Enqueue(ctx, caller.AccountID, spec)
 	if err != nil {
-		// An email is sent once (migration 0020). §7 lets a server have several
-		// submissions of one email, and asks for none; here a second one is a
-		// request that was repeated, and the person's mail twice on somebody's
-		// screen. alreadyExists is RFC 8620 §5.4's word for it, with the id of
-		// the record there is: whoever lost the answer to the first request
+		// An email is sent once (migration 0020). It is a restriction of this
+		// server, declared in TestConformanceAnEmailIsSubmittedOnce with what
+		// the RFCs say. alreadyExists is the word of RFC 8620 §5.4 for it, with
+		// the id of the record there is: whoever lost the answer to the first request
 		// reads there what became of it.
 		//
 		// It may be a submission of another email, that has the Message-ID of this
@@ -1037,12 +1036,8 @@ func (d *Deps) applySubmissionCreate(ctx context.Context, caller jmap.Caller, ra
 		// Which of the two it was is seen in its emailId.
 		var already *AlreadySubmittedError
 		if errors.As(err, &already) {
-			se := &setError{Type: setErrAlreadyExists,
+			return zero, &setError{Type: setErrAlreadyExists, ExistingID: EncodeSubmissionID(already.ID),
 				Description: "this message was already sent, or is waiting to be"}
-			if already.ID != 0 {
-				se.ExistingID = EncodeSubmissionID(already.ID)
-			}
-			return zero, se
 		}
 		return zero, &setError{Type: setErrServerFail, Description: "enqueuing the submission failed"}
 	}

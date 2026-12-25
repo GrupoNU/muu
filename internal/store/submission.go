@@ -29,7 +29,7 @@ var ErrSubmissionNotCancelable = errors.New("store: the submission is no longer 
 // submission that is waiting, being sent or sent, which is the one it may have
 // (migration 0020).
 type AlreadySubmittedError struct {
-	// IntentID is that submission, or 0 when it stopped counting meanwhile.
+	// IntentID is that submission.
 	IntentID int64
 }
 
@@ -100,6 +100,28 @@ func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64,
 	if notBefore.IsZero() {
 		notBefore = time.Now()
 	}
+	// The one that kept this out may be canceled before it is read: then there
+	// is none, and this one goes in. Not for ever, against a caller who submits
+	// and cancels all the time.
+	for range mostEnqueueTries {
+		in, err := s.insertSendIntent(ctx, accountID, emailID, messageRFCID, payload, notBefore)
+		if !isUniqueViolation(err) {
+			return in, err
+		}
+		id, err := s.submissionOf(ctx, accountID, emailID, messageRFCID)
+		if err == nil {
+			return SendIntent{}, &AlreadySubmittedError{IntentID: id}
+		}
+		if !isNoRows(err) {
+			return SendIntent{}, fmt.Errorf("reading the submission of email %d: %w", emailID, err)
+		}
+	}
+	return SendIntent{}, fmt.Errorf("enqueuing send intent: email %d is being submitted and canceled at the same time", emailID)
+}
+
+const mostEnqueueTries = 5
+
+func (s *Store) insertSendIntent(ctx context.Context, accountID, emailID int64, messageRFCID string, payload []byte, notBefore time.Time) (SendIntent, error) {
 	row := s.pool.QueryRow(ctx, `
 		INSERT INTO intents (account_id, kind, payload, not_before, email_id, message_rfc_id)
 		VALUES ($1, 'send', $2, $3, $4, $5)
@@ -108,18 +130,14 @@ func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64,
 
 	in, err := scanSendIntent(row)
 	if err != nil {
-		if isUniqueViolation(err) {
-			return SendIntent{}, s.alreadySubmitted(ctx, accountID, emailID, messageRFCID)
-		}
 		return SendIntent{}, fmt.Errorf("enqueuing send intent: %w", err)
 	}
 	return in, nil
 }
 
-// alreadySubmitted names the submission that keeps another one out.
-func (s *Store) alreadySubmitted(ctx context.Context, accountID, emailID int64, messageRFCID string) error {
-	var id int64
-	err := s.pool.QueryRow(ctx, `
+// submissionOf names the submission that keeps another one out.
+func (s *Store) submissionOf(ctx context.Context, accountID, emailID int64, messageRFCID string) (id int64, err error) {
+	err = s.pool.QueryRow(ctx, `
 		SELECT id FROM intents
 		 WHERE account_id = $1 AND kind = 'send'
 		   AND ((email_id = $2 AND NOT email_repeated) OR (message_rfc_id = $3 AND $3 <> '' AND NOT message_repeated))
@@ -127,10 +145,7 @@ func (s *Store) alreadySubmitted(ctx context.Context, accountID, emailID int64, 
 		 ORDER BY email_id = $2 DESC, id
 		 LIMIT 1`,
 		accountID, emailID, messageRFCID).Scan(&id)
-	if err != nil && !isNoRows(err) {
-		return fmt.Errorf("reading the submission of email %d: %w", emailID, err)
-	}
-	return &AlreadySubmittedError{IntentID: id}
+	return id, err
 }
 
 // GetSendIntent reads one send intent, scoped to the account.
