@@ -88,8 +88,8 @@ export interface LocalDraft {
   readonly quoted?: true;
   readonly inReplyTo?: readonly string[];
   readonly references?: readonly string[];
-  /** The answer goes to another address than the sender's, because the message asks for it. */
-  readonly elsewhere?: true;
+  /** Where the answer goes because the message asks for it, and the sender's address is not. */
+  readonly strangers?: readonly string[];
   /** Written elsewhere with a design that the editor does not have. */
   readonly simplified?: true;
   readonly files: readonly DraftFile[];

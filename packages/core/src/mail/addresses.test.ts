@@ -52,8 +52,34 @@ describe("isValidEmail", () => {
     }
   });
 
+  it("refuses what turns the text around, or is not seen", () => {
+    for (const trick of ["\u202e", "\u2066", "\u200b", "\u00ad", "\ufeff", "\u200f"]) {
+      expect(isValidEmail(`ana${trick}moc.etneilc@evil.example`), JSON.stringify(trick)).toBe(false);
+      expect(isValidEmail(`ana@evil${trick}.example`), JSON.stringify(trick)).toBe(false);
+    }
+  });
+
   it("refuses an address longer than the RFC 5321 ceiling", () => {
     expect(isValidEmail(`${"a".repeat(250)}@example.com`)).toBe(false);
+  });
+});
+
+describe("makeChip", () => {
+  it("writes a domain with other letters as it travels, which gives an imitation away", () => {
+    // The "e" is Cyrillic.
+    expect(makeChip("ana@cli\u0435nte.example")).toMatchObject({ email: "ana@xn--clinte-5of.example", isValid: true });
+    expect(makeChip("ana@m\u00fcnchen.example").email).toBe("ana@xn--mnchen-3ya.example");
+    expect(makeChip("Ana.B@Cliente.example").email).toBe("Ana.B@Cliente.example");
+  });
+
+  it("leaves what is not an address as it was written, to be corrected", () => {
+    for (const text of ["\u00e1na", "ana@", "ana@\u00e9 x", "ana@\u00e9/x.example", "ana@\u202e\u00e9.example"]) {
+      expect(makeChip(text)).toMatchObject({ email: text, isValid: false });
+    }
+  });
+
+  it("takes from a name what turns the address next to it around", () => {
+    expect(makeChip("ana@example.com", "Ana\u202e\u2067 B\u00e1ez").name).toBe("Ana B\u00e1ez");
   });
 });
 

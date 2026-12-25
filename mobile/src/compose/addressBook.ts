@@ -1,5 +1,6 @@
 import { CAP_CORE, CAP_MAIL, backRef } from "@muu/core/api/jmap";
 import { addressesFromMessage, mergeSighting, suggestAddresses, type IndexedAddress } from "@muu/core/mail/addressIndex";
+import { asciiDomain } from "@muu/core/mail/addresses";
 import type { Email } from "@muu/core/mail/types";
 
 import type { AccountKey } from "../state/accounts";
@@ -63,7 +64,8 @@ export class AddressBook {
       for (const email of (answer?.list ?? []) as readonly Email[]) {
         // Of what arrived, only who wrote: the others are whoever they chose.
         const seen = addressesFromMessage(role === "sent" ? { to: email.to, cc: email.cc } : { from: email.from });
-        for (const { email: address, displayName } of seen) {
+        for (const { email: written, displayName } of seen) {
+          const address = asciiDomain(written);
           if (own.has(address)) continue;
           const sighting = { email: address, displayName, seenAt: Date.parse(email.receivedAt ?? ""), source: role === "sent" ? "sent" : "browsed" } as const;
           let known = mergeSighting(book.get(address), sighting);

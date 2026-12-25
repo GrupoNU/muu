@@ -91,6 +91,8 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   }, []);
 
   const everybody = useMemo(() => allRecipients(draft).map(({ email }) => email), [draft]);
+  // Those that are still there.
+  const strangers = (draft.strangers ?? []).filter((address) => everybody.includes(address));
   const suggest = (typed: string) => book.suggest(key, typed, everybody);
   const setPeople = (field: RecipientField) => (people: readonly Person[], typed: string): void => {
     writing.edit(id, (one) => ({ ...one, [field]: people, typed: { ...one.typed, [field]: typed } }));
@@ -200,6 +202,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
             typed={draft.typed[field] ?? ""}
             onChange={setPeople(field)}
             suggest={suggest}
+            strangers={strangers}
             autoFocus={field === "to" && draft.to.length === 0 && draft.edits === 0}
             onFocus={() => { setInBody(false); }}
             end={
@@ -218,7 +221,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
             }
           />
         ))}
-        {draft.elsewhere === true && draft.to[0] !== undefined && <Note text={format("phone.write.elsewhere", draft.to[0].email)} />}
+        {strangers.length > 0 && <Note text={format("phone.write.elsewhere", strangers.join(", "))} />}
         <View style={[styles.field, { borderBottomColor: colors.line }]}>
           <TextInput
             accessibilityLabel={t("phone.composeSubject")}

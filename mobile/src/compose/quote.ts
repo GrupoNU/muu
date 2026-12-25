@@ -1,5 +1,5 @@
 import { normalizeCid } from "@muu/core/mail/html/cid";
-import { formatAddress } from "@muu/core/mail/addresses";
+import { formatAddress, wireToChips } from "@muu/core/mail/addresses";
 import {
   attributionFor,
   escapeHtml,
@@ -118,7 +118,7 @@ const shownIn = (part: EmailBodyPart, cids: ReadonlySet<string>): string | undef
 /** An answer to a message, to its sender or to everybody. */
 export function answer(email: Email, all: boolean, beginning: Beginning, words: QuoteWords): Started {
   const own = [...new Set([...beginning.ownAddresses, ...beginning.identities.map((identity) => identity.email)])];
-  const { to, cc, elsewhere } = replyTargets(email, own, all);
+  const { to, cc, strangers } = replyTargets(email, own, all);
   const { inReplyTo, references } = replyHeaders(email);
   const { sentAt, sender } = attributionFor(email);
   const line = words.wrote(words.formatDate(sentAt), sender);
@@ -130,7 +130,7 @@ export function answer(email: Email, all: boolean, beginning: Beginning, words: 
       intent: all ? "replyAll" : "reply",
       to: people(to),
       cc: people(cc),
-      ...(elsewhere ? { elsewhere: true } : {}),
+      ...(strangers.length === 0 ? {} : { strangers }),
       subject: replySubject(email.subject),
       quoted: true,
       inReplyTo,
@@ -202,9 +202,9 @@ export function resume(email: Email, beginning: Beginning, words: QuoteWords): S
       ...fresh,
       ...identityFor({ ...email, to: [], cc: [] }, beginning),
       intent: "draft",
-      to: email.to ?? [],
-      cc: email.cc ?? [],
-      bcc: email.bcc ?? [],
+      to: people(wireToChips(email.to)),
+      cc: people(wireToChips(email.cc)),
+      bcc: people(wireToChips(email.bcc)),
       subject: email.subject ?? "",
       body: top?.rich ?? plain([body.text, body.quoted].filter((part) => part !== undefined).join("\n")),
       ...(top?.simplified === true ? { simplified: true } : {}),
