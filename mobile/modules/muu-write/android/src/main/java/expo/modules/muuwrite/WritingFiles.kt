@@ -1,0 +1,123 @@
+package expo.modules.muuwrite
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.IOException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+private const val KEYSTORE = "AndroidKeyStore"
+private const val PREFIX = "muu.writing."
+private const val CIPHER = "AES/GCM/NoPadding"
+private const val TAG_BITS = 128
+
+/** Lends one empty file to the camera app, for it to leave the picture there. */
+class WritingFileProvider : FileProvider()
+
+/**
+ * What somebody is writing: one folder for each sign-in, that Android does not
+ * empty by itself and no backup takes.
+ *
+ * Text is sealed with a key of its folder that never leaves the phone's security
+ * hardware. Without that key, which goes with the folder, what a disk may keep of
+ * an erased file says nothing. The files to attach are not sealed: they live there
+ * for as long as they take to be sent.
+ */
+internal class WritingFiles(private val context: Context) {
+  private val root get() = File(context.filesDir, "writing").apply { mkdirs() }
+  private val keystore: KeyStore by lazy { KeyStore.getInstance(KEYSTORE).apply { load(null) } }
+
+  /** A path that stays inside, whatever it is made of. */
+  fun file(path: String): File {
+    val folder = root.canonicalFile
+    val file = File(folder, path).canonicalFile
+    if (!file.path.startsWith(folder.path + File.separator)) throw IOException("Outside of the folder")
+    return file
+  }
+
+  fun seal(path: String, text: String) {
+    val file = file(path)
+    file.parentFile?.mkdirs()
+    val cipher = Cipher.getInstance(CIPHER).apply {
+      init(Cipher.ENCRYPT_MODE, key(path) ?: newKey(path))
+      updateAAD(path.toByteArray())
+    }
+    val sealed = cipher.doFinal(text.toByteArray())
+    // The new one whole and on the disk, or the old one as it was.
+    val atomic = AtomicFile(file)
+    val out = atomic.startWrite()
+    try {
+      out.write(cipher.iv.size)
+      out.write(cipher.iv)
+      out.write(sealed)
+      atomic.finishWrite(out)
+    } catch (error: Throwable) {
+      atomic.failWrite(out)
+      throw error
+    }
+  }
+
+  fun unseal(path: String): String? {
+    val file = file(path)
+    val bytes = try {
+      AtomicFile(file).readFully()
+    } catch (_: java.io.FileNotFoundException) {
+      return null
+    }
+    val key = key(path) ?: throw IOException("The key is gone")
+    if (bytes.isEmpty() || bytes.size < 1 + bytes[0]) throw IOException("The file is damaged")
+    val end = 1 + bytes[0]
+    return Cipher.getInstance(CIPHER).run {
+      init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, bytes, 1, end - 1))
+      updateAAD(path.toByteArray())
+      String(doFinal(bytes, end, bytes.size - end))
+    }
+  }
+
+  /** One for each folder right inside, which is one for each sign-in. */
+  private fun alias(path: String) = PREFIX + path.substringBefore('/')
+
+  private fun key(path: String): SecretKey? = keystore.getKey(alias(path), null) as? SecretKey
+
+  private fun newKey(path: String): SecretKey =
+    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).run {
+      init(
+        KeyGenParameterSpec.Builder(alias(path), KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+          .setKeySize(256)
+          .build()
+      )
+      generateKey()
+    }
+
+  /** The names right inside a folder. A write cut short leaves files of its own, that are nobody's. */
+  fun list(path: String): List<String> =
+    (if (path.isEmpty()) root else file(path)).list().orEmpty().filterNot { it.endsWith(".new") || it.endsWith(".bak") }
+
+  /** True when nothing is left of it, nor of its key when it is a whole folder of a sign-in. */
+  fun erase(path: String): Boolean {
+    val file = file(path)
+    AtomicFile(file).delete()
+    file.deleteRecursively()
+    if ('/' in path) return !file.exists()
+    // The key even if a file resists: what stays cannot be read any more.
+    keystore.deleteEntry(alias(path))
+    return !file.exists() && !keystore.containsAlias(alias(path))
+  }
+
+  fun move(from: String, to: String) {
+    val target = file(to)
+    target.parentFile?.mkdirs()
+    if (!file(from).renameTo(target)) throw IOException("The file could not be put in its place")
+  }
+
+  fun size(path: String): Long = file(path).let { if (it.isFile) it.length() else -1 }
+}
