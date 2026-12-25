@@ -8,7 +8,7 @@ that was doing other things. It is not a phone, and much less one of 32 bits wit
 disk. **The machine is noisy:** the same work took from 25 to 62 s for one library. Only
 differences that are the same in the three runs mean something, and those are in the first
 table. Runs: A, the three libraries one after another in one process, without warming up;
-B and C, each library in its own process, in opposite orders.
+B and C, each library in its own process, in opposite orders. Three new processes after each run.
 
 **Not measured yet:** any real phone. See "Run it on a phone" in the [README](README.md).
 
@@ -22,6 +22,9 @@ B and C, each library in its own process, in opposite orders.
 | 2,000 rows in one JSON parameter, ms | 79 / 113 / 52 | 56 / 148 / 140 | 49 / 63 / 46 |
 | File for 100,000 messages, 10,000 with body, MB | 151.4 | 151.4 | 144.2 |
 | Killed six times while writing: half transactions, `integrity_check` | 0, ok | 0, ok | — |
+
+That last row kills the process, not the power: it says that a transaction is whole or is not
+there, and nothing about whether a commit survives a power cut.
 
 expo-sqlite makes four trips between JavaScript and native code for each query, and
 op-sqlite one. With one statement for a whole page of rows (`json_each`), it stops mattering
@@ -169,12 +172,9 @@ Google sdk_gphone64_x86_64, Android 15, x86_64, 2 cores, 2473 MB; 100000 message
 | — messages / conversations / bodies / words | 6151.2 / 3682.4 / 1119.5 / 14278.6 | 8120.4 / 2507.4 / 1426.4 / 19532.9 | 3874.8 / 1251 / 840.9 / 7385.9 |
 | — page of 500, p50 / p95 / max | 98 / 348 / 521.1 | 114.1 / 478.7 / 1187.4 | 46.3 / 192 / 346.8 |
 | Opening again + list + counts | 21.6 + 12.1 + 20.4 | 4.5 + 1.8 + 131.3 | 3.3 + 2.5 + 40.6 |
-| New process 1 (app up in 1101, key 50.7): open + list + counts | 290.5 + 86.1 + 350.5 | 4.3 + 20.4 + 212.3 | 4.3 + 0.6 + 50.4 |
-| New process 2 (app up in 819, key 16.6): open + list + counts | 17.6 + 18.3 + 43.9 | 74.3 + 28.7 + 156.1 | 35.5 + 20.1 + 210.6 |
-| New process 3 (app up in 1019, key 26.5): open + list + counts | 125.2 + 40.4 + 82.1 | 32 + 4.4 + 43.2 | 33.4 + 4 + 53.1 |
-| New process 4 (app up in 553, key 30.4): open + list + counts | 235.5 + 60.1 + 56.2 | 22.2 + 17.9 + 343.9 | 3.9 + 9.3 + 251.5 |
-| New process 5 (app up in 567, key 4.1): open + list + counts | 48.9 + 17.6 + 70.5 | 60.3 + 10.1 + 126.9 | 13.8 + 1.2 + 51.2 |
-| New process 6 (app up in 630, key 7.3): open + list + counts | 149.3 + 25.6 + 59.9 | 6.8 + 2.3 + 56.5 | 7.6 + 1.3 + 20.3 |
+| New process 1 (app up in 553, key 30.4): open + list + counts | 235.5 + 60.1 + 56.2 | 22.2 + 17.9 + 343.9 | 3.9 + 9.3 + 251.5 |
+| New process 2 (app up in 567, key 4.1): open + list + counts | 48.9 + 17.6 + 70.5 | 60.3 + 10.1 + 126.9 | 13.8 + 1.2 + 51.2 |
+| New process 3 (app up in 630, key 7.3): open + list + counts | 149.3 + 25.6 + 59.9 | 6.8 + 2.3 + 56.5 | 7.6 + 1.3 + 20.3 |
 | Page of the list, p50 / p95 / max | 7.5 / 11.6 / 19.2 | 2.3 / 7 / 15.7 | 1.5 / 3.9 / 14.8 |
 | — with the JavaScript thread waiting | 3.3 / 4.7 / 7.3 | 1.1 / 2.7 / 4.4 | 0.6 / 2 / 2.8 |
 | List without the table of conversations | 351.4 | 1335.4 | 95 |
