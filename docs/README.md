@@ -137,6 +137,9 @@ them.
 - **[Signing in from a native app: the wire contract](specs/app-sign-in-contract.md)**
   *(English)* — For whoever writes an app that talks to Muu: every request of the
   sign-in, the DPoP proof, and what to do with each answer.
+- **[L2 — Exact changes](specs/L2-exact-changes.md)** *(English)* — How a client
+  that keeps a copy of the mail hears of every change: the number of a change, the
+  JMAP states, the epoch of a store, and why no id is given twice.
 - **[L2 — Push and the notification relay](specs/L2-push.md)** *(Spanish)* — Epics
   M2 and M3 of the mobile plan: JMAP `PushSubscription` with VAPID and
   end-to-end encrypted payloads, what triggers a notification and what must
