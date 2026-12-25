@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,10 +46,23 @@ func (f *fakeSubmissions) SubmissionsByID(_ context.Context, _ int64, ids []int6
 	return out, nil
 }
 
-func (f *fakeSubmissions) ListSubmissions(_ context.Context, _ int64, _ int) ([]SubmissionRow, error) {
+func (f *fakeSubmissions) ListSubmissions(_ context.Context, _ int64, limit int) ([]SubmissionRow, error) {
+	var out []SubmissionRow
+	for _, id := range slices.Backward(slices.Sorted(maps.Keys(f.rows))) {
+		if len(out) == limit {
+			break
+		}
+		out = append(out, *f.rows[id])
+	}
+	return out, nil
+}
+
+func (f *fakeSubmissions) ListPendingSubmissions(_ context.Context, _ int64, _ int) ([]SubmissionRow, error) {
 	var out []SubmissionRow
 	for _, r := range f.rows {
-		out = append(out, *r)
+		if r.UndoStatus == "pending" && !r.Destroyed {
+			out = append(out, *r)
+		}
 	}
 	return out, nil
 }

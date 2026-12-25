@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -323,6 +324,29 @@ func TestSubmissionQueryFiltersOnUndoStatus(t *testing.T) {
 	// registered for this type.
 	if out["canCalculateChanges"] != false {
 		t.Errorf("canCalculateChanges = %v, want false", out["canCalculateChanges"])
+	}
+}
+
+// A message with a date is older than everything sent since. Not finding it here
+// is how a client comes to offer its draft as if nothing were going to send it.
+func TestSubmissionQueryFindsAPendingOneUnderManySent(t *testing.T) {
+	_, subs, deps := submissionDeps(t)
+	deps.Limits.MaxObjectsInGet = 5
+	subs.rows[1] = &SubmissionRow{ID: 1, EmailID: 77, UndoStatus: "pending", SendAt: time.Now().Add(48 * time.Hour)}
+	for id := int64(2); id <= 20; id++ {
+		subs.rows[id] = &SubmissionRow{ID: id, EmailID: id, UndoStatus: "final", SendAt: time.Now()}
+	}
+	raw, merr := deps.handleSubmissionQuery(callerCtx(), json.RawMessage(
+		`{"accountId":"`+testAccountJMAPID()+`","filter":{"undoStatus":"pending"}}`))
+	if merr != nil {
+		t.Fatalf("EmailSubmission/query: %v", merr)
+	}
+	ids := mustBe[[]string](t, mustBe[map[string]any](t, raw)["ids"])
+	if len(ids) != 1 || ids[0] != EncodeSubmissionID(1) {
+		t.Errorf("ids = %v, want the scheduled one", ids)
+	}
+	if n, err := deps.countScheduled(context.Background(), testAccountID); err != nil || n != 1 {
+		t.Errorf("countScheduled = %d, %v; want 1", n, err)
 	}
 }
 

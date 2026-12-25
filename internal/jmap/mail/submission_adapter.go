@@ -58,6 +58,15 @@ func (a *SubmissionAdapter) ListSubmissions(ctx context.Context, accountID int64
 	return submissionRows(intents), nil
 }
 
+// ListPendingSubmissions implements SubmissionStore.
+func (a *SubmissionAdapter) ListPendingSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error) {
+	intents, err := a.store.ListPendingSendIntents(ctx, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return submissionRows(intents), nil
+}
+
 // SubmissionState implements SubmissionStore — the same watermark-and-count
 // grammar every other state string uses, over the send intents.
 func (a *SubmissionAdapter) SubmissionState(ctx context.Context, accountID int64) (string, error) {

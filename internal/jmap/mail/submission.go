@@ -139,6 +139,9 @@ type SubmissionSpec struct {
 type SubmissionStore interface {
 	SubmissionsByID(ctx context.Context, accountID int64, ids []int64) ([]SubmissionRow, error)
 	ListSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error)
+	// ListPendingSubmissions is every one that can still be called back,
+	// however many were sent after it.
+	ListPendingSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error)
 	SubmissionState(ctx context.Context, accountID int64) (string, error)
 	SubmissionsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SubmissionRow, error)
 
@@ -1053,15 +1056,9 @@ func parseSendAt(s string) (time.Time, *setError) {
 // countScheduled reports how many of the account's submissions are pending
 // with a future release — the population the canon's cap of 100 bounds.
 //
-// It counts through the same ListSubmissions the /get path uses rather than a
-// dedicated store query, and that is a deliberate limit worth naming: the list
-// is bounded by maxObjectsInGet, so on an account holding more submissions than
-// that ceiling the count is of the newest window rather than of everything.
-// Since the cap is 100 and the ceiling is 500, an account can never approach
-// the cap without every scheduled row being inside the window — the count is
-// exact for every state the cap can actually refuse.
+// It counts over the pending ones, however many messages were sent after them.
 func (d *Deps) countScheduled(ctx context.Context, accountID int64) (int, error) {
-	rows, err := d.Submissions.ListSubmissions(ctx, accountID, d.Limits.MaxObjectsInGet)
+	rows, err := d.Submissions.ListPendingSubmissions(ctx, accountID, d.Limits.MaxObjectsInGet)
 	if err != nil {
 		return 0, err
 	}

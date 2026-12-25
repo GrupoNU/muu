@@ -144,6 +144,25 @@ func (s *Store) ListSendIntents(ctx context.Context, accountID int64, limit int)
 	return collectSendIntents(rows)
 }
 
+// ListPendingSendIntents returns the submissions that have not left and can still
+// be called back, newest first. Unlike in ListSendIntents, how many were sent
+// since does not matter: one with a date can be older than hundreds of them.
+func (s *Store) ListPendingSendIntents(ctx context.Context, accountID int64, limit int) ([]SendIntent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+sendIntentColumns+` FROM intents
+		 WHERE account_id = $1 AND kind = 'send'
+		   AND state = 'queued' AND accepted_at IS NULL AND destroyed_at IS NULL
+		 ORDER BY id DESC
+		 LIMIT $2`, accountID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing pending send intents: %w", err)
+	}
+	return collectSendIntents(rows)
+}
+
 // CountSendIntents reports how many send intents the account holds, tombstones
 // included — the count half of the EmailSubmission state string.
 func (s *Store) CountSendIntents(ctx context.Context, accountID int64) (int64, error) {
