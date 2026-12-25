@@ -33,6 +33,8 @@ const MUTATIONS = {
   "an account set aside without what opens it": ["for (file in listOf(KEYS, SECOND, WHOSE))", "for (file in listOf(WHOSE))"],
   "what opens it is not on the disk before it moves": ["    disk.sync(target)\n    disk.sync(ASIDE)\n    disk.rename", "    disk.rename"],
   "tidying takes the key of what was set aside": ["stores() + asideNames().map(::keyOf) +", "stores() +"],
+  "erasing what is not a name": ["  fun carryOut(targets: Targets): Boolean {\n    checkAll(targets)\n", "  fun carryOut(targets: Targets): Boolean {\n"],
+  "an order with what is not a name": ["  fun order(reason: String, targets: Targets): String {\n    checkAll(targets)\n", "  fun order(reason: String, targets: Targets): String {\n"],
   "an order that is not on the disk when it begins": ["    disk.sync(ERASE)\n    disk.sync(\"\")\n    return id", "    return id"],
   "folders first and keys after": ["for (key in keys) attempt { hardware.delete(key) }\n", ""],
   "an order that takes a key that is needed": [".distinct() - needed", ".distinct()"],

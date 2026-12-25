@@ -314,6 +314,7 @@ class StoreFolders(
 
   /** Writes an order down, before anything is erased. After this it is carried out, whatever happens. */
   fun order(reason: String, targets: Targets): String {
+    checkAll(targets)
     val id = hex(random(8))
     disk.makeFolder("")
     disk.makeFolder(ERASE)
@@ -338,6 +339,7 @@ class StoreFolders(
    * as far as it can. True when nothing is left.
    */
   fun carryOut(targets: Targets): Boolean {
+    checkAll(targets)
     // A key may still open something that this order does not reach. When that cannot be
     // known, the keys of what was set aside stay: without its files one opens nothing.
     val others = (asideNames() - targets.asides.toSet()).map(::keyOfOrNone)
@@ -392,6 +394,12 @@ class StoreFolders(
   }
 
   // -------------------------------------------------------------------------
+
+  /**
+   * Every name before the first thing goes. This is what erases, and to a disk an empty
+   * name is the folder with everybody's.
+   */
+  private fun checkAll(targets: Targets) = (targets.stores + targets.asides).forEach(::check)
 
   private fun check(name: String) {
     if (!NAME.matches(name)) throw IOException("Not a name")

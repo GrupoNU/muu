@@ -283,6 +283,21 @@ class StoreFoldersTest {
     assertEquals(emptyMap<String, String>(), phone.disk.files())
   }
 
+  @Test
+  fun `an order with something that is not a name erases nothing at all`() {
+    for (bad in listOf("", ".", "..", "../one", "one/a1", "/", ".aside", ".erase", "one\nstore=two", "x".repeat(65))) {
+      for (targets in listOf(Targets(listOf("one", bad), emptyList()), Targets(emptyList(), listOf(bad)))) {
+        val phone = phoneWithWriting()
+        phone.folders.create("two", SERVER, "luis@example.com")
+        val before = phone.disk.files()
+        val keys = phone.hardware.keys.toMap()
+        assertThrows { phone.folders.carryOut(targets) }
+        assertThrows { phone.folders.order("wipe", targets) }
+        assertEquals(bad, before, phone.disk.files())
+        assertEquals(bad, keys, phone.hardware.keys.toMap())
+      }
+    }
+  }
   // ---- the phone stops after each step
 
   /** Runs `work` once for each step it has and each way of stopping, and looks after starting again. */
