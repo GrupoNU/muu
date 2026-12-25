@@ -261,11 +261,15 @@ func (t *fakeTransport) deliveries(msgID string) int {
 type fakeSent struct {
 	mu        sync.Mutex
 	contains  map[string]bool
+	// filed is the submitted email itself, moved there by §7.5.
+	filed     map[string]int64
 	appendErr error
 	appends   int
 }
 
-func newFakeSent() *fakeSent { return &fakeSent{contains: map[string]bool{}} }
+func newFakeSent() *fakeSent {
+	return &fakeSent{contains: map[string]bool{}, filed: map[string]int64{}}
+}
 
 func (s *fakeSent) AppendToSent(_ context.Context, _ int64, _ []byte, messageID string) (bool, error) {
 	s.mu.Lock()
@@ -273,7 +277,7 @@ func (s *fakeSent) AppendToSent(_ context.Context, _ int64, _ []byte, messageID 
 	if s.appendErr != nil {
 		return false, s.appendErr
 	}
-	if s.contains[messageID] {
+	if s.contains[messageID] || s.filed[messageID] != 0 {
 		return true, nil
 	}
 	s.contains[messageID] = true
@@ -281,10 +285,11 @@ func (s *fakeSent) AppendToSent(_ context.Context, _ int64, _ []byte, messageID 
 	return false, nil
 }
 
-func (s *fakeSent) SentContainsMessageID(_ context.Context, _ int64, messageID string) (bool, error) {
+func (s *fakeSent) SentHoldsAnother(_ context.Context, _ int64, messageID string, emailID int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.contains[messageID], nil
+	filed := s.filed[messageID]
+	return s.contains[messageID] || (filed != 0 && filed != emailID), nil
 }
 
 // fakeRaws serves draft bytes.
@@ -614,6 +619,36 @@ func TestOutboxTransientRetriesWithBackoffThenSucceeds(t *testing.T) {
 	}
 }
 
+// The canonical flow of §7.5 moves the draft to \Sent when it is submitted. The
+// first attempt meets a server that is restarting; the second one must transmit
+// the message, and not take the moved draft for the proof that it already did.
+func TestOutboxTransmitsAgainAlthoughTheDraftIsInSent(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		env := newOutboxEnv(t)
+		in := env.due()
+		env.sent.filed[testMsgID] = in.EmailID
+		if crash {
+			env.queue.rows[in.ID].State = store.IntentInFlight
+			env.queue.rows[in.ID].Attempts = 1
+			env.outbox.recover(context.Background())
+		} else {
+			env.transport.script = []string{"transient"}
+			env.tick()
+			env.queue.rows[in.ID].NotBefore = time.Now().Add(-time.Second)
+			env.tick()
+		}
+		if n := env.transport.deliveries(testMsgID); n != 1 {
+			t.Errorf("crash=%v: delivered %d times, want once", crash, n)
+		}
+		if state := env.queue.get(in.ID).State; state != store.IntentDone {
+			t.Errorf("crash=%v: state = %s, want done", crash, state)
+		}
+		if env.sent.appends != 0 {
+			t.Errorf("crash=%v: a second copy was put in Sent", crash)
+		}
+	}
+}
+
 func TestOutboxTransientGivesUpAtTheAttemptCap(t *testing.T) {
 	env := newOutboxEnv(t)
 	in := env.due()
@@ -701,9 +736,8 @@ func TestCrashMatrix(t *testing.T) {
 		},
 		{
 			// Boundary 4b — the second net (ADR §4) catching the same crash:
-			// the copy IS in Sent (a server-side auto-save, or a fast
-			// onSuccess move). Recovery finds the Message-ID and never
-			// re-sends.
+			// the copy IS in Sent (a server-side auto-save). Recovery finds
+			// the Message-ID and never re-sends.
 			name: "after-250-before-persist--sent-probe-catches",
 			arrange: func(env *outboxEnv, in *store.SendIntent) {
 				env.queue.mu.Lock()

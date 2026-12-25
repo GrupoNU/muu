@@ -59,8 +59,12 @@ type SentMailbox interface {
 	// same Message-ID is already there; deduped reports which happened.
 	AppendToSent(ctx context.Context, accountID int64, raw []byte, messageID string) (deduped bool, err error)
 
-	// SentContainsMessageID is the recovery probe — the second net of ADR §4.
-	SentContainsMessageID(ctx context.Context, accountID int64, messageID string) (bool, error)
+	// SentHoldsAnother is the recovery probe — the second net of ADR §4:
+	// whether \Sent holds a message with this Message-ID that is not the
+	// submitted email itself. That one is there from the moment it was
+	// submitted (§7.5 onSuccessUpdateEmail), so it says nothing about whether
+	// it left.
+	SentHoldsAnother(ctx context.Context, accountID int64, messageID string, emailID int64) (bool, error)
 }
 
 // RawSource opens the draft's raw bytes. mail.Adapter's RawMessage satisfies
@@ -321,11 +325,15 @@ func (o *Outbox) execute(ctx context.Context, in store.SendIntent, recovered boo
 func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered bool, log *slog.Logger) bool {
 	// The second net (ADR §4): any RE-execution — a recovered in_flight row,
 	// or a retry after a transient — first asks whether the message already
-	// reached \Sent under its Message-ID. That catches both a server-side
-	// auto-saved copy and our own crash after the APPEND; a hit means the
-	// message was sent, whatever the row says.
+	// reached \Sent under its Message-ID, as when the server files a copy of
+	// what it takes. A hit means the message was sent, whatever the row says.
+	//
+	// The email being submitted is left out. A client files it in \Sent when it
+	// submits it, before anything was transmitted: counting it would take every
+	// message that needs a second attempt (a server that restarts, a 4xx) for
+	// sent, and it would never leave.
 	if recovered || in.Attempts > 1 {
-		found, err := o.sent.SentContainsMessageID(ctx, in.AccountID, in.MessageRFCID)
+		found, err := o.sent.SentHoldsAnother(ctx, in.AccountID, in.MessageRFCID, in.EmailID)
 		if err != nil {
 			log.Warn("the Sent dedupe probe failed; deferring the intent rather than risking a resend", "error", err)
 			o.requeue(ctx, in, "sent-probe failed: "+err.Error(), log)

@@ -406,6 +406,12 @@ const IntentCanceled IntentState = "canceled"
 // internal/submit documents the consequence honestly: the worst outcome of
 // that lag is a duplicate \Sent COPY, never a duplicate SEND.
 func (s *Store) MailboxContainsMessageID(ctx context.Context, mailboxID int64, messageID string) (bool, error) {
+	return s.MailboxHoldsAnother(ctx, mailboxID, messageID, 0)
+}
+
+// MailboxHoldsAnother asks the same leaving out one message, by its id: the
+// answer for that one is known, and is not what the caller has to find out.
+func (s *Store) MailboxHoldsAnother(ctx context.Context, mailboxID int64, messageID string, except int64) (bool, error) {
 	if messageID == "" {
 		return false, nil
 	}
@@ -418,7 +424,8 @@ func (s *Store) MailboxContainsMessageID(ctx context.Context, mailboxID int64, m
 			 WHERE m.message_id = $2
 			   AND st.mailbox_id = $1
 			   AND st.deleted_at IS NULL
-		)`, mailboxID, messageID).Scan(&exists)
+			   AND m.id <> $3
+		)`, mailboxID, messageID, except).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("probing mailbox %d for message-id: %w", mailboxID, err)
 	}
