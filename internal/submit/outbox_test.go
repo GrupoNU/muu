@@ -657,6 +657,25 @@ func TestOutboxTransmitsAgainAlthoughTheDraftIsInSent(t *testing.T) {
 	}
 }
 
+// Where the server files no copies, a message with that Message-ID in \Sent was put
+// there by somebody else: another mail program that moved the draft out and back,
+// under a new id. It says nothing about whether it was transmitted.
+func TestOutboxTakesNothingInSentForProof(t *testing.T) {
+	env := newOutboxEnv(t)
+	in := env.due()
+	env.sent.contains[testMsgID] = true
+	env.transport.script = []string{"transient"}
+	env.tick()
+	env.queue.rows[in.ID].NotBefore = time.Now().Add(-time.Second)
+	env.tick()
+	if n := env.transport.deliveries(testMsgID); n != 1 {
+		t.Errorf("delivered %d times, want once", n)
+	}
+	if env.sent.appends != 0 {
+		t.Error("a second copy was put in Sent")
+	}
+}
+
 func TestOutboxTransientGivesUpAtTheAttemptCap(t *testing.T) {
 	env := newOutboxEnv(t)
 	in := env.due()
@@ -743,11 +762,12 @@ func TestCrashMatrix(t *testing.T) {
 			wantState:      store.IntentDone,
 		},
 		{
-			// Boundary 4b — the second net (ADR §4) catching the same crash:
-			// the copy IS in Sent (a server-side auto-save). Recovery finds
+			// Boundary 4b — the second net (ADR §4) catching the same crash
+			// where the server files copies: this one IS in Sent. Recovery finds
 			// the Message-ID and never re-sends.
 			name: "after-250-before-persist--sent-probe-catches",
 			arrange: func(env *outboxEnv, in *store.SendIntent) {
+				env.outbox.opts.ServerFilesSent = true
 				env.queue.mu.Lock()
 				env.queue.rows[in.ID].State = store.IntentInFlight
 				env.queue.rows[in.ID].Attempts = 1

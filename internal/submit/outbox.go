@@ -160,6 +160,13 @@ type Options struct {
 	// Observer, when set, is told once per terminal outcome (W4b metrics).
 	Observer Observer
 
+	// ServerFilesSent says that the submission server puts a copy of what it
+	// takes in \Sent. Then a retry first looks for that copy, and one that is
+	// found is the proof that the message left. Without it nothing in \Sent
+	// proves anything: whatever has the Message-ID there was put by a client,
+	// and a message taken for sent for that reason is never sent.
+	ServerFilesSent bool
+
 	// Drafts, when set, retires the draft a SCHEDULED submission held until
 	// its send moment (L3 epic E4). nil leaves the pre-E4 behavior, in which
 	// a scheduled message's draft would remain in Drafts after the send —
@@ -327,8 +334,9 @@ func (o *Outbox) execute(ctx context.Context, in store.SendIntent, recovered boo
 // transaction, and the acceptance persist. It reports whether the intent is
 // now accepted and execution should continue to the post-send steps.
 func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered bool, log *slog.Logger) bool {
-	// The second net (ADR §4): any RE-execution — a recovered in_flight row,
-	// or a retry after a transient — first asks whether the message already
+	// The second net (ADR §4), for a server that files copies: any RE-execution
+	// — a recovered in_flight row, or a retry after a transient — first asks
+	// whether the message already
 	// reached \Sent under its Message-ID, as when the server files a copy of
 	// what it takes. A hit means the message was sent, whatever the row says.
 	//
@@ -336,7 +344,7 @@ func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered b
 	// submits it, before anything was transmitted: counting it would take every
 	// message that needs a second attempt (a server that restarts, a 4xx) for
 	// sent, and it would never leave.
-	if recovered || in.Attempts > 1 {
+	if o.opts.ServerFilesSent && (recovered || in.Attempts > 1) {
 		found, err := o.sent.SentHoldsAnother(ctx, in.AccountID, in.MessageRFCID, in.EmailID)
 		if err != nil {
 			log.Warn("the Sent dedupe probe failed; deferring the intent rather than risking a resend", "error", err)
