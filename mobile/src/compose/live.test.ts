@@ -8,7 +8,7 @@
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, type JmapClient } from "@muu/core/api/jmap";
 import { fetchMessageDetail } from "@muu/core/mail/api";
 import { createMessage } from "@muu/core/mail/delivery";
-import { destroyMessages } from "@muu/core/mail/write";
+import { destroyMessages, refetchEmails } from "@muu/core/mail/write";
 import type { Email } from "@muu/core/mail/types";
 
 import { SignIns } from "../accounts/signIns";
@@ -171,6 +171,32 @@ interface Trouble {
   afterAll(() => {
     store.close();
     process.stdout.write(`${said.join("\n")}\n`);
+  });
+
+  it("deletes as many times as it is asked, and the message stays in Trash", async () => {
+    await store.show({ kind: "inbox" }, true);
+    const row = store.getState().list.rows.find(({ messages }) => messages.length === 1)!;
+    const { ref } = store.account(row.account)!;
+    const client = store.client(row.account)!;
+    const trash = store.mailboxes(row.account).find((mailbox) => mailbox.role === "trash")?.id ?? "";
+    const where = async (): Promise<string[] | undefined> => {
+      const [email] = await refetchEmails(client, ref.accountId, [row.latest.id], ["id", "mailboxIds"]);
+      return email === undefined ? undefined : Object.keys(email.mailboxIds ?? {});
+    };
+    // The same row each time, as after an answer that did not come.
+    for (let times = 0; times < 3; times += 1) {
+      await store.act("delete", [row]);
+      expect(await where()).toEqual([trash]);
+    }
+    await store.undo();
+    expect(await where()).not.toEqual([trash]);
+    expect(store.getState().failedAction).toBe(0);
+    // What it was before: the second one erased it.
+    await destroyMessages(client, ref.accountId, [row.latest.id]);
+    expect(await where()).toEqual([trash]);
+    await destroyMessages(client, ref.accountId, [row.latest.id]);
+    expect(await where()).toBeUndefined();
+    await store.show({ kind: "inbox" }, true);
   });
 
   it("sends a message with a file, once, and files it once", async () => {
