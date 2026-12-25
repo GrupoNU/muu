@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -243,41 +244,19 @@ func TestThreadMergeAdvancesStateCursors(t *testing.T) {
 		t.Skip("children were joined without the parent; the merge path is not exercised")
 	}
 
-	before, err := f.s.GetMessageState(ctx, childB)
+	_, now, err := f.s.ChangeState(ctx, f.account.ID, store.EmailChanges)
 	if err != nil {
-		t.Fatalf("GetMessageState: %v", err)
+		t.Fatal(err)
 	}
-
-	// PostgreSQL's now() is the transaction start time, so two statements in
-	// quick succession can share it. A pause makes the comparison meaningful
-	// rather than flaky.
-	time.Sleep(10 * time.Millisecond)
 
 	f.insert("p2@test", "", "Cursor uno")
 
-	after, err := f.s.GetMessageState(ctx, childB)
+	feed, err := f.s.ChangesSince(ctx, f.account.ID, store.EmailChanges, store.ChangePosition{Seq: now, ID: store.WholeChange}, 100)
 	if err != nil {
-		t.Fatalf("GetMessageState: %v", err)
+		t.Fatal(err)
 	}
-	if !after.UpdatedAt.After(before.UpdatedAt) {
-		t.Errorf("merging did not advance message %d's updated_at (%v -> %v); "+
-			"Email/changes would never report the threadId change",
-			childB, before.UpdatedAt, after.UpdatedAt)
-	}
-
-	// And ChangedSince - the query Email/changes actually issues - reports it.
-	changed, err := f.s.ChangedSince(ctx, f.account.ID, before.UpdatedAt, 100)
-	if err != nil {
-		t.Fatalf("ChangedSince: %v", err)
-	}
-	var found bool
-	for _, c := range changed {
-		if c.MessageID == childB {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("message %d is not in ChangedSince after its thread changed", childB)
+	if !slices.ContainsFunc(feed.Changes, func(c store.Change) bool { return c.ID == childB }) {
+		t.Errorf("message %d is not in the changes after its thread changed: %v", childB, feed.Changes)
 	}
 }
 

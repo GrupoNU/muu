@@ -84,8 +84,12 @@ func freshDatabase(t *testing.T) string {
 // holding nothing but what the test seeds.
 func freshStore(t *testing.T) *store.Store {
 	t.Helper()
+	return storeOn(t, freshDatabase(t))
+}
 
-	dsn := freshDatabase(t)
+// storeOn migrates the database dsn names and opens it.
+func storeOn(t *testing.T, dsn string) *store.Store {
+	t.Helper()
 	migrateDSN(t, dsn)
 
 	s, err := store.Open(context.Background(), store.Config{

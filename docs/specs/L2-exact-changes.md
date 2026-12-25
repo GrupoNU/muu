@@ -26,7 +26,8 @@ The cursor was a date, `max(updated_at)`. Reproduced against PostgreSQL 17:
 | E-5 | Deleting a folder deletes the marks of its messages with it (a foreign key cascade), so they are never `destroyed` | Email |
 | E-6 | A new message gets its conversation in a second transaction, that does not mark the message: a client that heard of it in between keeps the wrong `threadId` | Email |
 | E-7 | `emailIds` loses a deleted message and nobody is told | Thread |
-| E-8 | A restored store is noticed only while the client is ahead of it, and it gives again ids that it had already given | All |
+| E-8 | A submission says the `threadId` of its email, and is not told of when that changes | EmailSubmission |
+| E-9 | A restored store is noticed only while the client is ahead of it, and it gives again ids that it had already given | All |
 
 The states that go out by SSE and push are the same strings, so they had the same faults, and one more: a change with a late commit may not move them at all.
 
@@ -56,17 +57,18 @@ The first change of a transaction adds one to the counter, which locks the row u
 ### 3.3 The state
 
 ```
-<epoch>-<seq>          everything up to seq was heard
-<epoch>-<seq>-<id>     inside of seq, up to id: only between pages
+<epoch>-<seq>               everything up to seq was heard
+<epoch>-<seq>-<id>-<from>   only between pages: up to id inside of seq,
+                            for a client that began at from
 ```
 
 One number per transaction and `(seq, id)` as the position. RFC 8620 §5.2 forbids more ids than `maxChanges` and asks for an intermediate state when there are more, so a transaction of 5,000 messages has to be cut, and the position says where. A number for each row would do as well, but needs one update of the counter per row: 5,000 versions of one row in a transaction.
 
-A row that changes again while a client is in the middle moves to a later position, and is heard there.
+A row that changes again while a client is in the middle moves to a later position, and is heard there. That is what `from` is for: whether that row is *new* depends on where the client began, not on the page it is in.
 
 ### 3.4 Created, updated, destroyed
 
-- `created` if `created_seq` is after the state. In the middle of a number, the rows of that same number count as created also when their id was passed: the row may have moved ahead before it was told. Repeating `created` is harmless; calling `updated` what the client never saw is not.
+- `created` if `created_seq` is after the number the client began at, for all the pages. Something told as created that changes before the last page is told as created again, which is harmless; calling `updated` what the client never saw is not.
 - **What was created and destroyed since the state is told as `destroyed`**, not left out. §5.2 says that the server SHOULD leave it out and MAY tell it. A client that found the message in a list, with a `/get` or a query after the state it follows from, would otherwise keep it for ever.
 - A conversation is `destroyed` when it has no message left.
 
@@ -173,7 +175,7 @@ Times and throughput: to be filled with what is measured.
 | | |
 |---|---|
 | A-1 | Random writers, overlapping transactions, clients with random pages: every copy ends equal to the account, for the six types. The same test fails on the code of before |
-| A-2 | One test for each of E-1 to E-8 |
+| A-2 | One test for each of E-1 to E-9 |
 | A-3 | Another epoch, and the old grammar: `cannotCalculateChanges` for the six types |
 | A-4 | The table of §6.2, and a real dump restored over the same server |
 | A-5 | No id given after a renewal was ever given before |

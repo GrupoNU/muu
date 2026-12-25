@@ -121,7 +121,11 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage, hooks ...
 		// an insert that happened and none for one the conflict clause skipped.
 		// pgx reports the skipped case as ErrNoRows on the query result, which
 		// is why these are QueryRow rather than Exec.
+		//
+		// The account's turn comes first (changes.go), and only now: what was
+		// written above took nearly all the time, and nobody waited for it.
 		stateBatch := &pgx.Batch{}
+		stateBatch.Queue(`SELECT muu_lock_changes(id) FROM unnest($1::bigint[]) AS id`, accountsOf(msgs))
 		for i := range msgs {
 			st := &msgs[i].State
 			stateBatch.Queue(`
@@ -135,6 +139,10 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage, hooks ...
 				textArray(st.Keywords), st.ModSeqSeen)
 		}
 		stateResults := tx.SendBatch(ctx, stateBatch)
+		if _, err := stateResults.Exec(); err != nil {
+			_ = stateResults.Close()
+			return fmt.Errorf("taking the turn of the account: %w", err)
+		}
 		orphans := make([]int64, 0, len(msgs))
 		for i := range msgs {
 			var stored int64
@@ -169,6 +177,16 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage, hooks ...
 		return nil, err
 	}
 	return ids, nil
+}
+
+// accountsOf lists the accounts of a batch, in the order their locks are taken.
+func accountsOf(msgs []NewMessage) []int64 {
+	var ids []int64
+	for i := range msgs {
+		ids = append(ids, msgs[i].State.AccountID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // InsertHook adds rows of a derived feature to the transaction that stores new
@@ -231,13 +249,26 @@ func runInsertHooks(ctx context.Context, tx pgx.Tx, ids []int64, hooks []InsertH
 // Any statement here that joins to `messages`, or that updates it, defeats the
 // arbitration. There is a test asserting the tsv is untouched across a flag
 // update; keep it passing.
+//
+// Many of them are several transactions (changeRows). A caller that is cut short
+// writes them again, which changes nothing.
 func (s *Store) UpdateFlags(ctx context.Context, updates []FlagUpdate) error {
-	if len(updates) == 0 {
-		return nil
+	for part := range slices.Chunk(updates, changeRows) {
+		if err := s.updateFlags(ctx, part); err != nil {
+			return err
+		}
 	}
+	return nil
+}
 
+func (s *Store) updateFlags(ctx context.Context, updates []FlagUpdate) error {
+	ids := make([]int64, len(updates))
+	for i, u := range updates {
+		ids[i] = u.MessageID
+	}
 	return s.InTx(ctx, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
+		batch.Queue(lockMessages, ids)
 		for _, u := range updates {
 			batch.Queue(`
 				UPDATE message_state
@@ -248,6 +279,9 @@ func (s *Store) UpdateFlags(ctx context.Context, updates []FlagUpdate) error {
 		results := tx.SendBatch(ctx, batch)
 		defer func() { _ = results.Close() }()
 
+		if _, err := results.Exec(); err != nil {
+			return fmt.Errorf("taking the turn of the account: %w", err)
+		}
 		for i := range updates {
 			if _, err := results.Exec(); err != nil {
 				return fmt.Errorf("updating flags %d of %d: %w", i+1, len(updates), err)
@@ -276,6 +310,7 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 
 	return s.InTx(ctx, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
+		batch.Queue(lockMessages, messageIDs)
 		for i, id := range messageIDs {
 			batch.Queue(`
 				UPDATE message_state
@@ -285,6 +320,9 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 		results := tx.SendBatch(ctx, batch)
 		defer func() { _ = results.Close() }()
 
+		if _, err := results.Exec(); err != nil {
+			return fmt.Errorf("taking the turn of the account: %w", err)
+		}
 		for i := range messageIDs {
 			if _, err := results.Exec(); err != nil {
 				return fmt.Errorf("moving message %d of %d: %w", i+1, len(messageIDs), err)
@@ -300,16 +338,15 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 // reporting them as destroyed until every client has caught up. Reaping the
 // tombstones after all clients have moved past them is a later concern.
 func (s *Store) MarkDeleted(ctx context.Context, mailboxID, uidvalidity int64, uids []int64) error {
-	if len(uids) == 0 {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE message_state
-		   SET deleted_at = now(), updated_at = now()
-		 WHERE mailbox_id = $1 AND uidvalidity = $2 AND uid = ANY($3) AND deleted_at IS NULL`,
-		mailboxID, uidvalidity, uids)
-	if err != nil {
-		return fmt.Errorf("marking %d messages deleted: %w", len(uids), err)
+	for part := range slices.Chunk(uids, changeRows) {
+		_, err := s.changeMail(ctx, mailboxID, `
+			UPDATE message_state
+			   SET deleted_at = now(), updated_at = now()
+			 WHERE mailbox_id = $1 AND uidvalidity = $2 AND uid = ANY($3) AND deleted_at IS NULL`,
+			mailboxID, uidvalidity, part)
+		if err != nil {
+			return fmt.Errorf("marking %d messages deleted: %w", len(uids), err)
+		}
 	}
 	return nil
 }
@@ -390,8 +427,8 @@ func (s *Store) ExistingUIDs(ctx context.Context, mailboxID, uidvalidity int64, 
 // UID. ExistingUIDs answers only "is it there"; this answers "what does Muu
 // currently believe about it", which is what makes a no-op change detectable
 // and therefore skippable — a flag update that changes nothing must not move
-// updated_at, because that column is the cursor JMAP Email/changes pages
-// through and every spurious bump makes clients re-fetch.
+// updated_at, because that says to clients that the message changed (migration
+// 0021), and they fetch it again.
 //
 // Tombstoned rows are included. A message the server expunged and Muu has
 // marked deleted still occupies its UID until the tombstone is reaped, and

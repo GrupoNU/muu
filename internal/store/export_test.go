@@ -29,3 +29,6 @@ func BuildSearchSQL(q SearchQuery) (string, []any) { return q.build(false) }
 // PurgeSessionsSQL is the statement PurgeSessions runs, for the same reason: it
 // has to repeat the predicate of the index sessions_ended to use it.
 const PurgeSessionsSQL = purgeSessionsSQL
+
+// ChangeFeedQuery is the query of a type's changes, for its plan canary.
+func ChangeFeedQuery(typ ChangeType) string { return changeFeeds[typ].query }

@@ -577,6 +577,17 @@ func TestChangedSinceFeedsEmailChanges(t *testing.T) {
 	}
 }
 
+// countRows counts what an account has in a table.
+func countRows(t *testing.T, s *store.Store, table string, accountID int64) int {
+	t.Helper()
+	var n int
+	if err := s.Pool().QueryRow(context.Background(),
+		`SELECT count(*) FROM `+table+` WHERE account_id = $1`, accountID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // Content identity survives everything IMAP does to a message (S2 H8): the
 // sha256 is how a resync finds bytes it already holds.
 func TestFindMessageByHash(t *testing.T) {

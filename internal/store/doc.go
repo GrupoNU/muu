@@ -20,8 +20,9 @@
 //	               rewrites the whole row into two GIN indexes).
 //	mailboxes      uidvalidity, local highestmodseq, SPECIAL-USE roles, backfill
 //	               phase state.
-//	sync_log       Per account: checkpoints, errors, breaker state. Also the
-//	               source of Email/changes for JMAP.
+//	sync_log       Per account: checkpoints, errors, breaker state.
+//	change_counters, mailbox_changes, thread_changes, store_epoch
+//	               What /changes tells of, and since when (changes.go).
 //	intents        Queued writes (flag/move/send) the sync engine executes
 //	               against IMAP; the JMAP layer only enqueues.
 //
