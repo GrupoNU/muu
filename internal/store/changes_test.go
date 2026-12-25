@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -296,5 +297,39 @@ func TestACopyOfTheDatabaseKnows(t *testing.T) {
 	}
 	if now, err = restored.Epoch(t.Context()); err != nil || now.Moved || now.Epoch == was.Epoch {
 		t.Errorf("after renewing it says %+v, %v", now, err)
+	}
+}
+
+// Several flags are one statement. Each message keeps its own keywords, and the
+// last word on one that comes twice is the one that counts.
+func TestFlagsAreWrittenTogether(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	acct := newAccount(t, s)
+	mbox := seedMailbox(t, s, acct.ID, "INBOX", store.RoleInbox)
+	ids := insertN(t, s, acct.ID, mbox.ID, 4, "together")
+	odd := []string{`a"b`, `back\slash`, "ñandú, {coma}", "NULL"}
+	if err := s.UpdateFlags(ctx, []store.FlagUpdate{
+		{MessageID: ids[0], Flags: store.FlagSeen, Keywords: []string{"first"}, ModSeqSeen: 1},
+		{MessageID: ids[1], Flags: store.FlagFlagged, Keywords: odd, ModSeqSeen: 2},
+		{MessageID: ids[2], Flags: store.FlagSeen | store.FlagFlagged, ModSeqSeen: 3},
+		{MessageID: ids[0], Flags: store.FlagAnswered, Keywords: []string{"last", "word"}, ModSeqSeen: 4},
+		{MessageID: 1, Flags: store.FlagSeen}, // nobody's
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []store.FlagUpdate{
+		{Flags: store.FlagAnswered, Keywords: []string{"last", "word"}, ModSeqSeen: 4},
+		{Flags: store.FlagFlagged, Keywords: odd, ModSeqSeen: 2},
+		{Flags: store.FlagSeen | store.FlagFlagged, Keywords: []string{}, ModSeqSeen: 3},
+		{Keywords: []string{}, ModSeqSeen: 3}, // as insertN left it
+	} {
+		got, err := s.GetMessageState(ctx, ids[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Flags != want.Flags || !slices.Equal(got.Keywords, want.Keywords) || got.ModSeqSeen != want.ModSeqSeen {
+			t.Errorf("message %d has %v %q %d, want %v %q %d", i, got.Flags, got.Keywords, got.ModSeqSeen, want.Flags, want.Keywords, want.ModSeqSeen)
+		}
 	}
 }

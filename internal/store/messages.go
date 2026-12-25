@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -260,34 +262,38 @@ func (s *Store) UpdateFlags(ctx context.Context, updates []FlagUpdate) error {
 	return nil
 }
 
+// updateFlags is one statement, and not one for each message: they take the turn
+// of the account together, and everybody else waits until they are done.
 func (s *Store) updateFlags(ctx context.Context, updates []FlagUpdate) error {
-	ids := make([]int64, len(updates))
-	for i, u := range updates {
-		ids[i] = u.MessageID
+	// The last word on a message is the one that counts, as it would be one by one.
+	last := make(map[int64]FlagUpdate, len(updates))
+	for _, u := range updates {
+		last[u.MessageID] = u
 	}
-	return s.InTx(ctx, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		batch.Queue(lockMessages, ids)
-		for _, u := range updates {
-			batch.Queue(`
-				UPDATE message_state
-				   SET flags = $2, keywords = $3, modseq_seen = $4, updated_at = now()
-				 WHERE message_id = $1`,
-				u.MessageID, u.Flags.toDB(), textArray(u.Keywords), u.ModSeqSeen)
+	ids := slices.Sorted(maps.Keys(last))
+	flags, keywords, modseqs := make([]int64, len(ids)), make([]string, len(ids)), make([]int64, len(ids))
+	for i, id := range ids {
+		u := last[id]
+		words, err := json.Marshal(textArray(u.Keywords))
+		if err != nil {
+			return fmt.Errorf("updating %d flags: %w", len(ids), err)
 		}
-		results := tx.SendBatch(ctx, batch)
-		defer func() { _ = results.Close() }()
+		flags[i], keywords[i], modseqs[i] = u.Flags.toDB(), string(words), u.ModSeqSeen
+	}
 
-		if _, err := results.Exec(); err != nil {
-			return fmt.Errorf("taking the turn of the account: %w", err)
-		}
-		for i := range updates {
-			if _, err := results.Exec(); err != nil {
-				return fmt.Errorf("updating flags %d of %d: %w", i+1, len(updates), err)
-			}
-		}
-		return nil
-	})
+	batch := &pgx.Batch{}
+	batch.Queue(lockMessages, ids)
+	// Keywords travel as JSON, because an array of arrays has to be a rectangle.
+	batch.Queue(`
+		UPDATE message_state ms
+		   SET flags = u.flags, modseq_seen = u.modseq, updated_at = now(),
+		       keywords = ARRAY(SELECT jsonb_array_elements_text(u.keywords::jsonb))
+		  FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::bigint[]) AS u (id, flags, keywords, modseq)
+		 WHERE ms.message_id = u.id`, ids, flags, keywords, modseqs)
+	if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("updating %d flags: %w", len(ids), err)
+	}
+	return nil
 }
 
 // MoveMessages reassigns messages to a different mailbox and UID.
