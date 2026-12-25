@@ -123,6 +123,8 @@ const NOT_APP_CODE = [
   "@muu/core/signin/deviceFetch.ts",
   // The server's side of that, for the tests of both.
   "@muu/core/testing/fakeMuu.ts",
+  // The part of a server that sending touches.
+  "@muu/core/testing/fakeMail.ts",
   "@muu/core/testing/softwareKey.ts",
 ];
 
