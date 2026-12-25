@@ -3,6 +3,7 @@ import { Platform, Settings } from "react-native";
 
 import native from "../../modules/muu-device";
 import { nativeMail } from "../../modules/muu-mail";
+import { nativeStores } from "../../modules/muu-store";
 import { APP_ID, APP_VERSION, CLIENT_NAME } from "../build/appInfo";
 import { nativeKeyRing } from "../device/keys";
 import { systemSrv } from "../device/srv";
@@ -29,6 +30,7 @@ export const thisPhone: Phone = {
   vault: secureVault,
   files: nativeMail,
   drafts,
+  stores: nativeStores,
   openPage,
   resolveSrv: systemSrv(native),
   isNewInstall,

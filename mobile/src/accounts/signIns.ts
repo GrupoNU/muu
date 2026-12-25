@@ -28,6 +28,8 @@ import { addressOf } from "../net/fetchAdapter";
 import { safe, type MailFiles } from "../reader/files";
 import { accountKey, type Account } from "../state/accounts";
 import type { Connection } from "../state/mailStore";
+import { Keeper, type Erasure, type Owner } from "../store/keeper";
+import type { OrderReason, Stores } from "../store/stores";
 import { Records, type Ended, type Farewell, type SignInRecord } from "./records";
 
 /** The parts of the phone a sign-in needs. Tests bring their own. */
@@ -41,6 +43,8 @@ export interface Phone {
   readonly files?: Pick<MailFiles, "erase" | "clean"> | undefined;
   /** What somebody was writing, by sign-in. */
   readonly drafts?: Pick<DraftFiles, "erase" | "adopt"> | undefined;
+  /** The folders and the keys of the mail that is kept. */
+  readonly stores?: Stores | undefined;
   /** The system's browser sheet. Resolves to the address it came back with, or undefined when it was closed. */
   readonly openPage: (url: string, redirectUri: string) => Promise<string | undefined>;
   readonly resolveSrv?: SrvResolver;
@@ -111,9 +115,21 @@ export class SignIns {
   private readonly watchers = new Map<string, Watcher>();
   private farewell: Promise<void> | undefined;
   private readonly asked = new Map<string, number>();
+  /** What becomes of the mail that is kept, and of what somebody was writing. */
+  readonly keeper: Keeper | undefined;
 
   constructor(private readonly phone: Phone) {
     this.records = new Records(phone.vault);
+    this.keeper =
+      phone.stores === undefined
+        ? undefined
+        : new Keeper({
+            stores: phone.stores,
+            random: () => phone.crypto.random(12),
+            now: () => this.now(),
+            owners: () => this.state.signIns.map(ownerOf),
+            remember: (id, change) => this.change(id, change, true),
+          });
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -151,12 +167,30 @@ export class SignIns {
       signIns = [];
     }
     this.publish(signIns);
-    for (const item of signIns) {
+    await this.endOrders();
+    for (const item of this.state.signIns) {
       if (item.ended?.wipe === true && !item.ended.erased) await this.end(item.id, item.ended);
     }
     await this.sweep();
+    // Now that it is known who is here.
+    await this.keeper?.start();
     void this.sayGoodbye();
     void this.askAboutEnded();
+  }
+
+  /**
+   * Orders that were written down and not finished, as when the power went. The record may
+   * not know of them: the order is what counts.
+   */
+  private async endOrders(): Promise<void> {
+    for (const order of (await this.keeper?.orders().catch(() => [])) ?? []) {
+      const item = this.state.signIns.find(({ store }) => store !== undefined && order.stores.includes(store));
+      if (order.reason === "removed" && item !== undefined) await this.remove(item.id);
+      else if (item !== undefined) await this.end(item.id, { reason: item.ended?.reason ?? "unknown", wipe: true });
+      // It goes when no record is left that could bring anything back.
+      const left = item === undefined ? undefined : this.find(item.id);
+      if (left === undefined || left.ended?.erased === true) await this.keeper?.finish(order);
+    }
   }
 
   /** Keys that belong to nobody: a sign-in that never finished, a phone restored from another. */
@@ -346,8 +380,11 @@ export class SignIns {
     if (same !== undefined) {
       await this.leaveBehind(same);
       await this.erase(same.id);
+      // What it kept is not erased because somebody entered again: nobody ordered it.
+      if (same.store !== undefined) await this.keeper?.leave(same.store, "enteredAgain");
       void this.sayGoodbye();
     }
+    await this.keeper?.entered(id);
     return { kind: "done", id };
   }
 
@@ -410,7 +447,10 @@ export class SignIns {
           made = undefined;
           throw error;
         });
-        return signed(input, init);
+        const answer = await signed(input, init);
+        const date = Date.parse(answer.headers.get("date") ?? "");
+        if (!Number.isNaN(date)) this.keeper?.heardDate(date);
+        return answer;
       },
       onAccounts: (accounts) => void this.remember(id, accounts),
     };
@@ -557,16 +597,20 @@ export class SignIns {
     await ask(server.jmapSessionUrl).catch(() => undefined);
   }
 
-  private async change(id: string, change: Partial<SignInRecord>): Promise<void> {
+  /** `strict`: rejects, and changes nothing, when it cannot be stored. */
+  private async change(id: string, change: Partial<SignInRecord>, strict = false): Promise<void> {
     const item = this.find(id);
     if (item === undefined) return;
-    const next = { ...item, ...change };
+    if (strict) await this.records.save({ ...item, ...change });
+    // Something else may have changed meanwhile.
+    const next = { ...(this.find(id) ?? item), ...change };
     this.replace(next);
     await this.records.save(next).catch(() => undefined);
   }
 
   /** Keeps names, colours and addresses, to draw the account at once next time. */
   private async remember(id: string, accounts: readonly Account[]): Promise<void> {
+    void this.keeper?.listed(id, accounts.map(({ ref, address }) => ({ id: ref.accountId, address })));
     const item = this.find(id);
     if (item === undefined || JSON.stringify(item.accounts) === JSON.stringify(accounts)) return;
     await this.change(id, { accounts });
@@ -591,19 +635,32 @@ export class SignIns {
 
   private async endOnce(id: string, over: SessionOver): Promise<void> {
     const publish = (ended: Ended): Promise<void> => this.change(id, { ended });
+    this.keeper?.ended(id);
+    const erasure = over.wipe ? await this.order(id, "wipe") : undefined;
     await publish({ reason: over.reason, wipe: over.wipe, erased: false });
-    if (over.wipe && (await this.eraseSecrets(id))) await publish({ reason: over.reason, wipe: over.wipe, erased: true });
+    if (over.wipe && (await this.eraseSecrets(id, erasure))) {
+      await publish({ reason: over.reason, wipe: over.wipe, erased: true });
+      if (erasure !== undefined) await this.keeper?.finish(erasure);
+    }
   }
 
-  private async eraseSecrets(id: string): Promise<boolean> {
+  /** On the disk before anything else says it: a power cut must not leave a key gone and a record as it was. */
+  private async order(id: string, reason: OrderReason): Promise<Erasure | undefined> {
+    const item = this.find(id);
+    return item === undefined ? undefined : this.keeper?.order(ownerOf(item), reason);
+  }
+
+  private async eraseSecrets(id: string, erasure?: Erasure): Promise<boolean> {
     try {
+      // First the mail and what opens it: whatever fails later, nothing can be read.
+      const mail = erasure === undefined || (await this.keeper?.carryOut(erasure)) !== false;
       // A renewal under way would write tokens where they were just erased.
       await this.renewals.get(id)?.catch(() => undefined);
       this.tokens.delete(id);
       await this.phone.keys.erase(id);
       await this.records.eraseTokens(id);
       const erased = await Promise.all([this.phone.files?.erase(safe(id)), this.phone.drafts?.erase(id)]);
-      if (erased.includes(false)) return false;
+      if (erased.includes(false) || !mail) return false;
       return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
     } catch {
       return false;
@@ -611,10 +668,10 @@ export class SignIns {
   }
 
   /** Erases everything of a sign-in and checks. True when nothing is left. */
-  private async erase(id: string): Promise<boolean> {
+  private async erase(id: string, erasure?: Erasure): Promise<boolean> {
     try {
       await this.records.remove(id);
-      const gone = await this.eraseSecrets(id);
+      const gone = await this.eraseSecrets(id, erasure);
       return gone && !(await this.records.remains(id)).record;
     } catch {
       return false;
@@ -628,10 +685,12 @@ export class SignIns {
   async remove(id: string): Promise<boolean> {
     const item = this.find(id);
     if (item === undefined) return true;
+    const erasure = await this.order(id, "removed");
     await this.renewals.get(id)?.catch(() => undefined);
     await this.leaveBehind(item);
-    const gone = await this.erase(id);
+    const gone = await this.erase(id, erasure);
     if (gone) {
+      if (erasure !== undefined) await this.keeper?.finish(erasure);
       this.watchers.delete(id);
       this.publish(this.state.signIns.filter((other) => other.id !== id));
     }
@@ -672,6 +731,16 @@ export class SignIns {
     }
   }
 }
+
+const ownerOf = ({ id, store, server, login, validAt, ended }: SignInRecord): Owner => ({
+  id,
+  store,
+  server: server.issuer,
+  address: login,
+  validAt,
+  ended: ended !== undefined,
+  canHear: ended === undefined || (ended.forgotten !== true && !ended.erased),
+});
 
 /** Told what keeps a mailbox from being used though its session is good. */
 export interface Watcher {
