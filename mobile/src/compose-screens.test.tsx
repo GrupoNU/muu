@@ -234,6 +234,20 @@ describe("a message with a date", () => {
   });
 });
 
+it("says above the list what did not leave, and why, and opens it to correct it", async () => {
+  await renderWith(store, <><ComposeRoute /><ListScreen /></>);
+  await fireEvent.changeText(await screen.findByLabelText("Para"), "lucia@obras.example.com, ines@obras.example.com ");
+  await fireEvent.changeText(screen.getByLabelText("Asunto"), "Sin red");
+  const client = store.client(store.getState().active!)!;
+  const call = jest.spyOn(client, "call").mockRejectedValue(new TypeError("offline"));
+  await press("Enviar");
+  expect(await screen.findByText(/lucia@obras.example.com e ines@obras.example.com/)).toBeTruthy();
+  expect(screen.getByText("Todavía no se envió. Sale cuando vuelva la conexión, con la app abierta.")).toBeTruthy();
+  call.mockRestore();
+  await press(/^Cancelar: /);
+  await waitFor(() => { expect(mockRouter.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/compose" })); });
+});
+
 it("carries the signature of this phone when there is one", async () => {
   const { unmount } = await renderWith(store, <SignatureScreen />);
   await act(async () => { await Promise.resolve(); });

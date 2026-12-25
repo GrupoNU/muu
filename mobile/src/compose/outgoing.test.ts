@@ -97,6 +97,10 @@ it("names the people as the language does, and never by a name that is an addres
     { name: "Lucía Ferreyra", email: "lucia@example.com" },
     { name: "jefe@example.com", email: "otro@evil.example" },
   ];
-  expect(namesOf(draft({ to }), "es")).toBe("Lucía y otro@evil.example");
-  expect(namesOf(draft({ to: [...to, ...to] }), "es")).toBe("Lucía, otro@evil.example y +2");
+  const said = (people: readonly string[]) => mobileLocales.es["phone.out.people"](...people);
+  expect(said(namesOf(draft({ to })))).toBe("Lucía y otro@evil.example");
+  expect(said(namesOf(draft({ to: [...to, ...to] })))).toBe("Lucía, otro@evil.example y +2");
+  expect(said(["Ana", "Inés"])).toBe("Ana e Inés");
+  expect(said(["Ana"])).toBe("Ana");
+  expect(mobileLocales.en["phone.out.people"]("Ana", "Bea", "Carla")).toBe("Ana, Bea and Carla");
 });

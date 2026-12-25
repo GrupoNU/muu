@@ -33,12 +33,12 @@ export function OutgoingBanners() {
 function OutgoingBanner({ item, count = 1 }: { readonly item: Outgoing; readonly count?: number }) {
   const { draft } = item;
   const { colors } = useTheme();
-  const { t, format, region, locale } = useStrings();
+  const { t, format, region } = useStrings();
   const router = useRouter();
   const writing = useWriting();
   const offline = useOffline();
   const progress = useWritten((state) => state.progress);
-  const people = namesOf(draft, locale);
+  const people = format("phone.out.people", ...namesOf(draft));
   const open = (): void => {
     // Out of its way to the server first; `undo` answers when it is really back.
     if (draft.sending !== undefined) takeBack(writing, draft.id, () => { router.push({ pathname: "/compose", params: { draft: draft.id } }); });

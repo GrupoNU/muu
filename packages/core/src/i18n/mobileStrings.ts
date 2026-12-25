@@ -14,6 +14,10 @@ import type { Locale } from "./strings";
 
 type Mobile<T> = { readonly [K in keyof T]: T[K] extends string ? string : T[K] };
 
+/** "Ana, Bea and Carla". Not with Intl.ListFormat: the engine of the phone does not have it. */
+const joined = (names: readonly string[], and: string): string =>
+  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${and} ${names.at(-1) ?? ""}`;
+
 const en = {
   // --- the list ---
   "phone.openMenu": "Open the menu",
@@ -293,6 +297,7 @@ const en = {
   "phone.out.sent": "Sent",
   "phone.out.calling": "Calling it back…",
   "phone.out.callingOffline": "No connection. It may leave before we can call it back.",
+  "phone.out.people": (...names: string[]): string => joined(names, "and"),
   "phone.out.uploading": (people: string): string => `Sending to ${people}`,
   "phone.out.uploadingBody": (done: string, total: string): string => `${done} of ${total}. Go on with yours.`,
   "phone.out.waiting": (count: number): string => (count === 1 ? "1 message ready to go" : `${count} messages ready to go`),
@@ -655,6 +660,8 @@ const es: MobileStrings = {
   "phone.out.sent": "Enviado",
   "phone.out.calling": "Cancelando…",
   "phone.out.callingOffline": "Sin conexión. Puede salir antes de que lleguemos a cancelarlo.",
+  // "Ana e Inés", y "nieve y hielo".
+  "phone.out.people": (...names) => joined(names, /^h?i(?![ae])/i.test(names.at(-1) ?? "") ? "e" : "y"),
   "phone.out.uploading": (people) => `Enviando a ${people}`,
   "phone.out.uploadingBody": (done, total) => `${done} de ${total}. Seguí con lo tuyo.`,
   "phone.out.waiting": (count) => (count === 1 ? "1 correo listo para salir" : `${count} correos listos para salir`),

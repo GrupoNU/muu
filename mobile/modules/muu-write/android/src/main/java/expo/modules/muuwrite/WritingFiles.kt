@@ -98,9 +98,15 @@ internal class WritingFiles(private val context: Context) {
       generateKey()
     }
 
-  /** The names right inside a folder. A write cut short leaves files of its own, that are nobody's. */
+  /**
+   * The names right inside a folder. A write cut short leaves files of its own: up
+   * to Android 10 the good one waits under another name, and it may be the only one.
+   */
   fun list(path: String): List<String> =
-    (if (path.isEmpty()) root else file(path)).list().orEmpty().filterNot { it.endsWith(".new") || it.endsWith(".bak") }
+    (if (path.isEmpty()) root else file(path)).list().orEmpty()
+      .filterNot { it.endsWith(".new") }
+      .map { it.removeSuffix(".bak") }
+      .distinct()
 
   /** True when nothing is left of it, nor of its key when it is a whole folder of a sign-in. */
   fun erase(path: String): Boolean {

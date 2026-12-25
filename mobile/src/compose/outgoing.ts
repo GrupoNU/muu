@@ -88,10 +88,9 @@ type Reason = (typeof REASONS)[number];
 export const reasonKey = (code: string): `phone.out.why.${Reason | "other"}` =>
   code === "forbidden" ? "phone.out.why.readOnly" : `phone.out.why.${REASONS.find((one) => one === code) ?? "other"}`;
 
-/** "Lucía y Tomás", as the language joins them. */
-export function namesOf(draft: LocalDraft, language: string): string {
+/** Who it is for, few enough to be read in a line. */
+export function namesOf(draft: LocalDraft): readonly string[] {
   const name = ({ name: full, email }: Person): string => (full === null || full.trim() === "" || full.includes("@") ? email : (full.trim().split(/\s+/)[0] ?? email));
   const people = allRecipients(draft).map(name);
-  const said = people.length > 3 ? [...people.slice(0, 2), `+${people.length - 2}`] : people;
-  return new Intl.ListFormat(language, { type: "conjunction" }).format(said);
+  return people.length > 3 ? [...people.slice(0, 2), `+${people.length - 2}`] : people;
 }

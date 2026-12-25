@@ -31,6 +31,16 @@ module.exports = defineConfig(
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrors: "none" },
       ],
+      // They are in Node, where the tests run, and not in the engine of the phone,
+      // where the first screen that uses one closes the app.
+      "no-restricted-properties": [
+        "error",
+        ...["ListFormat", "RelativeTimeFormat", "DisplayNames", "DurationFormat", "Segmenter"].map((property) => ({
+          object: "Intl",
+          property,
+          message: "Hermes does not have it.",
+        })),
+      ],
       "@typescript-eslint/no-unnecessary-condition": "off",
       "@typescript-eslint/consistent-type-definitions": "off",
       "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: true }],
