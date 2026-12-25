@@ -234,6 +234,17 @@ describe("a message with a date", () => {
   });
 });
 
+it("says that a mailbox only for reading does not write, and asks its server for nothing", async () => {
+  const account = store.account(store.getState().active)!;
+  jest.spyOn(store, "account").mockReturnValue({ ...account, readOnly: true });
+  const call = jest.spyOn(store.client(account.key)!, "call");
+  mockParams = { account: account.key, email: "x", intent: "reply" };
+  await renderWith(store, <ComposeRoute />);
+  expect(await screen.findByText("Esta casilla es solo para leer")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Enviar" })).toBeNull();
+  expect(call).not.toHaveBeenCalled();
+});
+
 it("says above the list what did not leave, and why, and opens it to correct it", async () => {
   await renderWith(store, <><ComposeRoute /><ListScreen /></>);
   await fireEvent.changeText(await screen.findByLabelText("Para"), "lucia@obras.example.com, ines@obras.example.com ");
