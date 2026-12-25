@@ -254,10 +254,9 @@ func (w *WriteExecutor) reflectAppend(ctx context.Context, accountID, mailboxID 
 
 // SentContainsMessageID reports whether the account's \Sent mailbox already
 // holds a live message with the given RFC 5322 Message-ID — the dedupe
-// question of ADR §4, asked before ever appending a copy and again during
-// crash recovery.
+// question of ADR §4, asked before ever appending a copy.
 //
-// It reads Muu's own store (store.MailboxContainsMessageID), which is exact
+// It reads Muu's own store (store.MailboxHoldsAnother), which is exact
 // for every copy this executor put there and for the draft the §7.5
 // onSuccessUpdateEmail moved there (both reflect synchronously), and lags only
 // by the watcher's latency for copies OTHER software delivered — a
@@ -265,6 +264,13 @@ func (w *WriteExecutor) reflectAppend(ctx context.Context, accountID, mailboxID 
 // the consequence: the worst outcome of that lag is a duplicate \Sent COPY,
 // never a duplicate send.
 func (w *WriteExecutor) SentContainsMessageID(ctx context.Context, accountID int64, messageID string) (bool, error) {
+	return w.SentHoldsAnother(ctx, accountID, messageID, 0)
+}
+
+// SentHoldsAnother is the same question leaving out one message: the email that
+// is being submitted. It is moved to \Sent when it is submitted and not when it
+// leaves, so its being there is no evidence that it was transmitted.
+func (w *WriteExecutor) SentHoldsAnother(ctx context.Context, accountID int64, messageID string, emailID int64) (bool, error) {
 	if messageID == "" {
 		return false, nil
 	}
@@ -275,7 +281,7 @@ func (w *WriteExecutor) SentContainsMessageID(ctx context.Context, accountID int
 		}
 		return false, fmt.Errorf("resolving the Sent mailbox: %w", err)
 	}
-	return w.store.MailboxContainsMessageID(ctx, sent.ID, messageID)
+	return w.store.MailboxHoldsAnother(ctx, sent.ID, messageID, emailID)
 }
 
 // AppendToSent appends the transmitted bytes to the account's \Sent mailbox,

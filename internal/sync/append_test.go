@@ -182,6 +182,17 @@ func TestAppendToSentDedupesByMessageID(t *testing.T) {
 	if found, err := env.exec.SentContainsMessageID(ctx, env.account.ID, "sent-copy@example.test"); err != nil || !found {
 		t.Errorf("SentContainsMessageID = (%v, %v), want true", found, err)
 	}
+	sent, err := env.store.GetMailboxByRole(ctx, env.account.ID, store.RoleSent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, err := env.store.ListMailboxMessages(ctx, store.MailboxListQuery{AccountID: env.account.ID, MailboxID: sent.ID, Limit: 10})
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("messages in Sent = %d, %v", len(copies), err)
+	}
+	if other, err := env.exec.SentHoldsAnother(ctx, env.account.ID, "sent-copy@example.test", copies[0].MessageID); err != nil || other {
+		t.Errorf("SentHoldsAnother leaving out the only one = (%v, %v), want false", other, err)
+	}
 	if found, err := env.exec.SentContainsMessageID(ctx, env.account.ID, "never-sent@example.test"); err != nil || found {
 		t.Errorf("probe for an absent id = (%v, %v), want false", found, err)
 	}
