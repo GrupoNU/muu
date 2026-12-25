@@ -298,6 +298,20 @@ class StoreFoldersTest {
       }
     }
   }
+  @Test
+  fun `tidying keys takes none when it cannot know which ones are needed`() {
+    val gone = phoneWithWriting()
+    gone.disk.delete("one")
+    gone.disk.delete("")
+    gone.folders.forgetUnusedKeys()
+    assertTrue("one" in gone.hardware.keys)
+
+    val phone = phoneWithWriting()
+    val aside = phone.folders.setAside("one", "noRecord")!!
+    phone.disk.plant(".aside/$aside/about", "")
+    phone.folders.forgetUnusedKeys()
+    assertTrue("one" in phone.hardware.keys)
+  }
   // ---- the phone stops after each step
 
   /** Runs `work` once for each step it has and each way of stopping, and looks after starting again. */

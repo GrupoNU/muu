@@ -387,9 +387,16 @@ class StoreFolders(
     return true
   }
 
-  /** Keys that open nothing that is here. A power cut can leave one behind. */
+  /**
+   * Keys that open nothing that is here. A power cut can leave one behind. None goes when
+   * it is not known which ones are needed: without the folder, or with something set aside
+   * that does not say what opens it.
+   */
   fun forgetUnusedKeys() {
-    val used = stores() + asideNames().map(::keyOf) + orders().flatMap { it.targets.stores }
+    if (!disk.exists("")) return
+    val aside = asideNames().map(::keyOf)
+    if ("" in aside) return
+    val used = stores() + aside + orders().flatMap { it.targets.stores }
     for (name in hardware.names()) if (name !in used) hardware.delete(name)
   }
 
