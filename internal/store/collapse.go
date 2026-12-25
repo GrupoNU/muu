@@ -45,11 +45,11 @@ import (
 //	     It is already over the Gmail-class 100 ms bar at 30k and grows linearly
 //	     — the exact failure mode the repertoire exists to make unrepresentable.
 //
-//	B. A bounded window in (date DESC, id DESC) — the order messages_acct_date
+//	B. A bounded window in (date DESC, id DESC) — the order messages_acct_received
 //	   already walks — then DISTINCT ON over THAT window, then a re-sort.
 //	     -> 6.8 ms folder / 6.0 ms text / 5.5 ms account-wide / 6.3 ms on a page
 //	        ~20 deep behind a keyset cursor.
-//	     -> Index Scan using messages_acct_date, 1,001 rows touched, and with a
+//	     -> Index Scan using messages_acct_received, 1,001 rows touched, and with a
 //	        selective term the text path reaches messages_acct_tsv_gin (0.5 ms,
 //	        the same plan family as the uncollapsed search's 0.4 ms).
 //	     CHOSEN: 14x faster than A at 30k, and CONSTANT in the folder's size —
@@ -67,7 +67,7 @@ import (
 // # No new index
 //
 // Every path above is served by an index migration 0002 already creates
-// (messages_acct_date, messages_acct_tsv_gin, message_state_pkey). Migration
+// (messages_acct_received, messages_acct_tsv_gin, message_state_pkey). Migration
 // 0008 was budgeted for this work and is NOT written: adding an index whose
 // only justification is a shape that already has one would, per migration
 // 0004's own rule, hand the planner one more way to compete with the composite
@@ -266,8 +266,8 @@ type CollapsedResult struct {
 // builder here rather than three methods:
 //
 //	Text set        -> the FTS candidate set (composite gin(account_id, tsv))
-//	MailboxID set   -> the folder walk (messages_acct_date + the mailbox predicate)
-//	neither         -> the account-wide walk (messages_acct_date)
+//	MailboxID set   -> the folder walk (messages_acct_received + the mailbox predicate)
+//	neither         -> the account-wide walk (messages_acct_received)
 //
 // # Why the inner window carries the ORDER BY and the outer query re-sorts
 //
@@ -337,12 +337,12 @@ func (s *Store) ListCollapsedMessages(ctx context.Context, q CollapsedQuery) (Co
 	// — instead of a second index walk.
 	sql := `
 		WITH w AS (
-			SELECT m.id, m.date, m.subject, m.from_addr, m.preview, m.thread_id,
+			SELECT m.id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview, m.thread_id,
 			       ms.mailbox_id, ms.flags, ms.keywords
 			  FROM messages m
 			  JOIN message_state ms ON ms.message_id = m.id
 			 WHERE ` + where + `
-			 ORDER BY m.date DESC, m.id DESC
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 			 LIMIT $` + fmt.Sprint(windowArg) + `
 		), d AS (
 			SELECT DISTINCT ON (w.thread_id)
@@ -472,11 +472,11 @@ func (q CollapsedQuery) dedupeClause(args []any) (string, []any) {
 	}
 	if q.Since != nil {
 		args = append(args, *q.Since)
-		conds = append(conds, fmt.Sprintf("p.date >= $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(p.internal_date, p.date) >= $%d", len(args)))
 	}
 	if q.Until != nil {
 		args = append(args, *q.Until)
-		conds = append(conds, fmt.Sprintf("p.date < $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(p.internal_date, p.date) < $%d", len(args)))
 	}
 	if q.UnreadOnly {
 		conds = append(conds, "(ps.flags & 1) = 0")
@@ -496,7 +496,7 @@ func (q CollapsedQuery) dedupeClause(args []any) (string, []any) {
 	// "below". The cursor row itself was the last row an earlier page SCANNED,
 	// so a thread reaching it has been considered.
 	args = append(args, q.After.Date, q.After.MessageID)
-	conds = append(conds, fmt.Sprintf("(p.date, p.id) >= ($%d, $%d)", len(args)-1, len(args)))
+	conds = append(conds, fmt.Sprintf("(COALESCE(p.internal_date, p.date), p.id) >= ($%d, $%d)", len(args)-1, len(args)))
 
 	return `
 		 WHERE NOT EXISTS (
@@ -532,11 +532,11 @@ func (q CollapsedQuery) conditions() (string, []any) {
 	}
 	if q.Since != nil {
 		args = append(args, *q.Since)
-		conds = append(conds, fmt.Sprintf("m.date >= $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) >= $%d", len(args)))
 	}
 	if q.Until != nil {
 		args = append(args, *q.Until)
-		conds = append(conds, fmt.Sprintf("m.date < $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) < $%d", len(args)))
 	}
 	if q.UnreadOnly {
 		// Literal 1: the \Seen bit by definition, matching the partial index
@@ -553,7 +553,7 @@ func (q CollapsedQuery) conditions() (string, []any) {
 		// why the difference decides whether a deep page resumes the index walk
 		// or re-walks everything above it.
 		args = append(args, q.After.Date, q.After.MessageID)
-		conds = append(conds, fmt.Sprintf("(m.date, m.id) < ($%d, $%d)", len(args)-1, len(args)))
+		conds = append(conds, fmt.Sprintf("(COALESCE(m.internal_date, m.date), m.id) < ($%d, $%d)", len(args)-1, len(args)))
 	}
 	return strings.Join(conds, " AND "), args
 }

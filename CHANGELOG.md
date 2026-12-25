@@ -76,6 +76,9 @@ it. Your Mailcow is never modified.
   gives out an id twice; `muuctl epoch renew` does it by hand after putting back a
   copy of the disk. State strings of earlier builds get `cannotCalculateChanges`
   once. Migration 0021 takes about a second for a million messages.
+- **One date for a message.** Lists, `before`, `after` and conversations go by the
+  date a message arrived (`receivedAt`), the one that is shown. They went by the
+  one its sender wrote, and mail from a computer with the wrong year stayed on top.
 - A JMAP conformance suite run in CI, cited clause by clause to the RFCs, with
   every gap listed as an explicit skip and its reason.
 

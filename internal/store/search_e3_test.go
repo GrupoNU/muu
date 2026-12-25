@@ -516,7 +516,7 @@ func TestAddressFiltersReachTheirTrigramIndexes(t *testing.T) {
 			SELECT m.id FROM messages m JOIN message_state ms ON ms.message_id = m.id
 			 WHERE m.account_id = $1 AND ms.deleted_at IS NULL
 			   AND lower(m.cc_addrs) LIKE $2 ESCAPE '\'
-			 ORDER BY m.date DESC, m.id DESC LIMIT 50`,
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC LIMIT 50`,
 			acct.ID, "%copiado7@example.test%")
 
 		if !strings.Contains(plan, "messages_cc_trgm") {
@@ -534,7 +534,7 @@ func TestAddressFiltersReachTheirTrigramIndexes(t *testing.T) {
 			SELECT m.id FROM messages m JOIN message_state ms ON ms.message_id = m.id
 			 WHERE m.account_id = $1 AND ms.deleted_at IS NULL
 			   AND lower(jsonb_path_query_array(m.addresses, '$.bcc[*].email')::text) LIKE $2 ESCAPE '\'
-			 ORDER BY m.date DESC, m.id DESC LIMIT 50`,
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC LIMIT 50`,
 			acct.ID, "%oculto7@example.test%")
 
 		if !strings.Contains(plan, "messages_bcc_trgm") {
@@ -622,13 +622,13 @@ func TestTrigramIndexesDoNotDisturbTheTextSearchPlan(t *testing.T) {
 			 WHERE m.account_id = $1
 			   AND m.tsv @@ websearch_to_tsquery('simple', immutable_unaccent($2))
 			   AND ms.deleted_at IS NULL
-			 ORDER BY m.date DESC, m.id DESC LIMIT 50`,
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC LIMIT 50`,
 		"rare term in a folder": `
 			SELECT m.id FROM messages m JOIN message_state ms ON ms.message_id = m.id
 			 WHERE m.account_id = $1
 			   AND m.tsv @@ websearch_to_tsquery('simple', immutable_unaccent($2))
 			   AND ms.deleted_at IS NULL AND ms.mailbox_id = $3
-			 ORDER BY m.date DESC, m.id DESC LIMIT 50`,
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC LIMIT 50`,
 	}
 
 	for name, q := range plans {

@@ -546,7 +546,7 @@ func TestCompositeGINIndexIsUsableForSearch(t *testing.T) {
 	// and cannot be dropped directly, and a primary key on `id` cannot serve
 	// an account_id predicate anyway.
 	for _, idx := range []string{
-		"messages_acct_date",
+		"messages_acct_received",
 		"messages_acct_sha",
 		"messages_acct_msgid",
 		"messages_reparse",
@@ -564,7 +564,7 @@ func TestCompositeGINIndexIsUsableForSearch(t *testing.T) {
 		SELECT m.id FROM messages m
 		 WHERE m.account_id = $1
 		   AND m.tsv @@ websearch_to_tsquery('simple', immutable_unaccent($2))
-		 ORDER BY m.date DESC LIMIT 50`, c.Account.ID, needleRare)
+		 ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 50`, c.Account.ID, needleRare)
 	if err != nil {
 		t.Fatalf("EXPLAIN: %v", err)
 	}

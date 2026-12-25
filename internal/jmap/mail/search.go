@@ -51,8 +51,8 @@ const DefaultSearchWindow = 200
 // keyset cursor, ORDER BY (date DESC, id DESC).
 //
 //	ONE PAGE, at depth:          plan                      time     buffers
-//	  depth 0      (first page)  Index Scan messages_acct_date   0.92 ms   631
-//	  depth 100,000              Index Scan messages_acct_date   1.55 ms   628
+//	  depth 0      (first page)  Index Scan messages_acct_received   0.92 ms   631
+//	  depth 100,000              Index Scan messages_acct_received   1.55 ms   628
 //
 // Identical buffer counts and sub-2 ms at both ends: the keyset cursor's
 // constant-cost claim is not an argument here, it is a measurement. A page at

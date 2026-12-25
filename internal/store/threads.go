@@ -330,9 +330,10 @@ func ensureThreadRow(ctx context.Context, tx pgx.Tx, accountID, winner int64, me
 
 // threadRootKey derives the durable key of a thread from its OLDEST member.
 //
-// Ordered by (date, id) — the same total order ThreadMembers uses, and for the
-// same reason: two messages with the same date must still yield one answer, or
-// the key would depend on which row the planner happened to return first.
+// Oldest by the Date header, and not by arrival as the lists are (migration 0022):
+// the key has to be the same when the messages are fetched again from a server
+// that gives them another internal date. The id makes the order total: two
+// messages with the same date must still yield one answer.
 func threadRootKey(ctx context.Context, tx pgx.Tx, accountID, threadID int64) (string, error) {
 	var (
 		messageID *string
@@ -473,7 +474,7 @@ func threadsOfMessageIDs(ctx context.Context, tx pgx.Tx, accountID int64, messag
 //
 // This is the query with no perfect index, and it is worth being explicit about
 // why that is acceptable. `$1 = ANY(references_ids)` cannot use a btree; the
-// planner uses messages_acct_date to scope by account and filters. At pilot
+// planner uses messages_acct_received to scope by account and filters. At pilot
 // scale that is nothing. At S3 scale it would be a per-insert account scan,
 // which is why the LIMIT is here and why the GIN index below exists.
 //
@@ -696,8 +697,8 @@ func (s *Store) MessagesByIDs(ctx context.Context, accountID int64, ids []int64)
 //
 // RFC 8621 §3 defines emailIds as "The ids of the Emails in the Thread, sorted
 // by the receivedAt date of the Email, oldest first", so the ordering is part of
-// the contract rather than a convenience. It comes straight off
-// messages_acct_thread (account_id, thread_id, date), so there is no sort node.
+// the contract rather than a convenience. messages_acct_thread finds the members;
+// they are sorted here, because that index has the date of the sender.
 //
 // The id tiebreak makes the order TOTAL: two messages with the same date must
 // still come back in a stable sequence, or a client paging a thread sees rows
@@ -725,7 +726,7 @@ func (s *Store) ThreadMembers(ctx context.Context, accountID int64, threadIDs []
 		   AND m.thread_id = ANY($2)
 		   AND m.account_id = $1
 		   AND ms.deleted_at IS NULL
-		 ORDER BY m.thread_id, m.date, m.id
+		 ORDER BY m.thread_id, COALESCE(m.internal_date, m.date), m.id
 		 LIMIT $3`
 
 	// The limit is the per-thread bound times the number of threads asked for,
