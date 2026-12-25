@@ -26,6 +26,7 @@ import {
   type Quote,
   type Sending,
   type ServerCopy,
+  type SignatureText,
 } from "./draft";
 import type { DraftFiles, FolderEvent } from "./draftFiles";
 import type { FileUpload } from "./fileBody";
@@ -62,7 +63,9 @@ export type WritingEvent =
   | { readonly kind: "back"; readonly id: string }
   | { readonly kind: "tooLate"; readonly id: string }
   | { readonly kind: "refused"; readonly id: string }
-  | { readonly kind: "saved"; readonly id: string };
+  | { readonly kind: "saved"; readonly id: string }
+  /** The app was closed behind the camera, and is back with the picture: the person goes on where they were. */
+  | { readonly kind: "resumed"; readonly id: string };
 
 export interface WritingState {
   readonly loaded: boolean;
@@ -143,10 +146,8 @@ export class Writing {
   private readonly fresh = new Set<string>();
   private uploading: { readonly id: string; readonly file: string; readonly stop: AbortController } | undefined;
   private events = 0;
-  private readonly unsubscribe: () => void;
-
   constructor(private readonly desk: Desk) {
-    this.unsubscribe = desk.files.subscribe((event) => {
+    desk.files.subscribe((event) => {
       this.follow(event);
     });
   }
@@ -158,8 +159,8 @@ export class Writing {
 
   readonly getState = (): WritingState => this.state;
 
+  /** Stops doing things by itself. {@link load} and {@link resume} go on. */
   close(): void {
-    this.unsubscribe();
     for (const timer of this.timers.values()) this.clear(timer);
     this.timers.clear();
     this.uploading?.stop.abort();
@@ -323,11 +324,17 @@ export class Writing {
         ...draft,
         // The app was closed while it was being copied.
         files: draft.files.map((file) =>
-          file.copy === undefined && file.blobId === undefined && file.problem === undefined ? { ...file, problem: "gone" as const } : file,
+          file.copy === undefined && file.blobId === undefined && file.problem === undefined && file.awaited === undefined ? { ...file, problem: "gone" as const } : file,
         ),
       });
     }
     this.patch({ drafts, loaded: true });
+    for (const { id, files } of drafts.values()) {
+      const awaited = files.find((file) => file.awaited !== undefined)?.awaited;
+      if (awaited === undefined) continue;
+      await this.photoTaken(id, await this.desk.files.size(awaited));
+      this.say({ kind: "resumed", id });
+    }
     this.resume();
   }
 
@@ -346,17 +353,22 @@ export class Writing {
 
   /** There is something to do about it without the person. */
   private isPending(draft: LocalDraft): boolean {
-    if (draft.discarded === true) return true;
+    if (draft.discarded === true || draft.refile !== undefined) return true;
     if (draft.sending !== undefined) return draft.sending.stage !== "refused";
     return !this.state.open.has(draft.id) && !isEmptyDraft(draft) && draft.saved?.edits !== draft.edits;
   }
 
   private goOn(id: string): void {
-    const draft = this.find(id);
-    if (draft === undefined) return;
-    void this.queue(id, () =>
-      draft.discarded === true ? this.throwAway(id) : this.find(id)?.sending === undefined ? this.save(id) : this.advance(id),
-    );
+    void this.queue(id, async () => {
+      const draft = this.find(id);
+      if (draft?.discarded === true) return this.throwAway(id);
+      // Among the sent ones it says something that is not true. Before anything else.
+      if (draft?.refile !== undefined && (draft.sending === undefined || draft.sending.stage === "refused")) {
+        await this.settle(id, this.reach(draft));
+        this.went(id);
+      }
+      return draft?.sending === undefined ? this.save(id) : this.advance(id);
+    });
   }
 
   private follow(event: FolderEvent): void {
@@ -400,7 +412,7 @@ export class Writing {
     if (draft === undefined || draft.sending !== undefined || draft.discarded === true) return;
     const next = change(draft);
     if (next === draft) return;
-    this.put({ ...next, edits: draft.edits + 1, updatedAt: this.now() });
+    this.put({ ...next, edits: draft.edits + 1, updatedAt: this.now(), onScreen: true });
     if (!this.timers.has(`store ${id}`)) {
       this.startTimer(`store ${id}`, STORE_MS, () => void this.store(id).catch(() => undefined));
     }
@@ -436,8 +448,11 @@ export class Writing {
       void this.forget(id);
       return;
     }
+    if (draft.onScreen !== undefined) {
+      this.change(id, (one) => without(one, "onScreen"));
+      void this.store(id).catch(() => undefined);
+    }
     if (draft.saved?.edits === draft.edits) return;
-    void this.store(id).catch(() => undefined);
     void this.queue(id, async () => {
       await this.save(id);
       if (this.find(id)?.saved !== undefined) this.say({ kind: "saved", id });
@@ -584,7 +599,12 @@ export class Writing {
       const response = await reach.client.call([
         ["Email/set", { accountId, update: { [refile]: { mailboxIds: { [drafts]: true }, "keywords/$draft": true } } }, "r"],
       ]);
-      if (response.methodResponses[0]?.[0] !== "Email/set") throw new MailApiError("the message could not be put back in Drafts");
+      const [name, answer] = response.methodResponses[0] ?? [];
+      const refused = (answer?.notUpdated as Readonly<Record<string, SetError>> | null | undefined)?.[refile];
+      // One that is not there any more needs no place.
+      if (name !== "Email/set" || (refused !== undefined && refused.type !== "notFound")) {
+        throw new MailApiError("the message could not be put back in Drafts");
+      }
       await this.keep(id, (one) => without(one, "refile"));
     }
   }
@@ -679,6 +699,62 @@ export class Writing {
     this.setFile(id, fileId, end);
     await this.store(id).catch(() => undefined);
     this.upload();
+  }
+
+  /**
+   * The camera is about to open, and the system may close this app behind it. The
+   * picture has its place in the draft, on the phone, before that.
+   */
+  async expectPhoto(id: string, photo: { readonly id: string; readonly path: string; readonly name: string }): Promise<void> {
+    this.edit(id, (draft) => ({
+      ...draft,
+      files: [...draft.files, { id: photo.id, name: photo.name, type: "image/jpeg", size: 0, awaited: photo.path }],
+    }));
+    await this.store(id);
+  }
+
+  /** The camera closed, or the app is back after being closed itself: there is a picture, or there is not (-1). */
+  async photoTaken(id: string, size: number): Promise<void> {
+    const draft = this.find(id);
+    const photo = draft?.files.find(({ awaited }) => awaited !== undefined);
+    if (draft === undefined || photo?.awaited === undefined) return;
+    const { awaited: path, ...rest } = photo;
+    const { each = Infinity, together = Infinity } = this.limits(draft.account);
+    const others = draft.files.reduce((sum, one) => sum + (one.problem === undefined ? one.size : 0), 0);
+    const problem = size > Math.min(each, together) ? "tooLarge" : size > together - others ? "tooMuch" : undefined;
+    this.change(id, (one) => ({
+      ...one,
+      files: one.files.flatMap((file) =>
+        file.id !== photo.id ? [file] : size <= 0 ? [] : [{ ...rest, size, ...(problem === undefined ? { copy: path } : { problem }) }],
+      ),
+    }));
+    if (size <= 0 || problem !== undefined) await this.desk.files.eraseCopy(path);
+    await this.store(id).catch(() => undefined);
+    this.upload();
+  }
+
+  /**
+   * The person chose to write it from another of their accounts. What the first
+   * one had of it goes: on the phone now, and on its server as soon as it can be.
+   */
+  moveTo(id: string, account: AccountRef, identityId: string, signature: SignatureText | undefined): Promise<void> {
+    return this.queue(id, async () => {
+      const before = this.find(id);
+      if (before === undefined || before.sending !== undefined || before.files.length > 0) return;
+      await this.keep(id, (one) => ({
+        ...without(one, "saved", "creating", "old", "refile", "changedElsewhere", "signature"),
+        account,
+        identityId,
+        edits: one.edits + 1,
+        ...(signature === undefined ? {} : { signature }),
+      }));
+      const left: LocalDraft = { ...before, id: this.desk.random(), discarded: true };
+      await this.desk.files.remove(before).catch(() => undefined);
+      if (before.saved === undefined && before.creating === undefined && before.old === undefined) return;
+      this.put(left);
+      await this.store(left.id).catch(() => undefined);
+      this.goOn(left.id);
+    });
   }
 
   detach(id: string, fileId: string): void {
@@ -822,7 +898,7 @@ export class Writing {
     this.stopTimer(`save ${id}`);
     const { sendAt } = options;
     this.change(id, (one) => ({
-      ...without(one, "changedElsewhere"),
+      ...without(one, "changedElsewhere", "onScreen"),
       sending: { stage: "queued", ...(sendAt === undefined ? {} : { sendAt }) },
       updatedAt: this.now(),
     }));
@@ -1093,9 +1169,13 @@ export class Writing {
         // The server had filed it with the sent ones. It is not one of them.
         await this.keep(id, (one) => ({ ...one, refile: emailId }));
         await this.adoptCopy(id, emailId, draft.edits);
-        await this.settle(id, reach).catch(() => undefined);
+        const refiled = await this.settle(id, reach).then(
+          () => true,
+          () => false,
+        );
         const bad = submissions[0]?.recipients.find(({ result }) => result === "refused");
         await this.refuse(id, "notDelivered", bad?.reply);
+        if (!refiled) this.later(id, new ApiError("network", "it is still among the sent ones"));
         return false;
       }
       case "unknown":
@@ -1109,7 +1189,9 @@ export class Writing {
     await this.keep(draft.id, (one) => (sendAt === undefined ? { ...one, refile: emailId } : one));
     await this.adoptCopy(draft.id, emailId, draft.edits);
     await this.giveBack(draft.id);
-    await this.settle(draft.id, reach).catch(() => undefined);
+    await this.settle(draft.id, reach).catch((error: unknown) => {
+      this.later(draft.id, error);
+    });
     return false;
   }
 

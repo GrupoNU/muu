@@ -55,7 +55,7 @@ const message = (html: string, change: Partial<Email> = {}): Email =>
     bodyValues: { h: { value: html, isTruncated: false, isEncodingProblem: false }, t: { value: "Hola\n> antes", isTruncated: false, isEncodingProblem: false } },
     attachments: [],
     ...change,
-  }) as unknown as Email;
+  });
 
 const FROM = { name: "Ana", email: "ana@example.com" };
 const sent = (started: ReturnType<typeof answer>) =>

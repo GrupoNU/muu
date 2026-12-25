@@ -98,6 +98,22 @@ describe("one account in trouble", () => {
   });
 });
 
+describe("what sending needs of an account", () => {
+  it("is its own, and nothing while it cannot be used", async () => {
+    const links = demoConnections(Date.now(), 3);
+    const store = new MailStore();
+    await store.start(links);
+    const [first, second] = store.getState().accounts;
+    expect(store.reach(first!.ref)?.identities.map(({ email }) => email)).toEqual([first!.address]);
+    expect(store.reach(second!.ref)?.identities.map(({ email }) => email)).toEqual([second!.address]);
+    // The same account id at another server is another account.
+    expect(store.reach({ ...first!.ref, server: "https://other.example" })).toBeUndefined();
+    store.setTrouble(first!.ref.signInId, { kind: "blocked", code: "suspended" });
+    expect(store.reach(first!.ref)).toBeUndefined();
+    expect(store.reach(second!.ref)).toBeDefined();
+  });
+});
+
 describe("paging", () => {
   it("brings older conversations without repeating or skipping any", async () => {
     const { store } = await start(120);

@@ -43,6 +43,7 @@ export type FolderEvent =
  */
 export class DraftFiles {
   private readonly gone = new Set<string>();
+  private setting: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<(event: FolderEvent) => void>();
 
   constructor(private readonly files: WritingFiles) {}
@@ -79,6 +80,10 @@ export class DraftFiles {
   /** Where the copy of a file goes. */
   copyPath(draft: Pick<LocalDraft, "account" | "id">, fileId: string): string {
     return `${this.pathOf(draft, "")}.${COPIES}/${safe(fileId)}`;
+  }
+
+  size(path: string): Promise<number> {
+    return this.files.size(path);
   }
 
   async eraseCopy(path: string): Promise<void> {
@@ -133,22 +138,24 @@ export class DraftFiles {
   async adopt(from: string, to: string): Promise<void> {
     const drafts = await this.loadOf(from);
     const rename = (path: string): string => (path.startsWith(`${safe(from)}/`) ? safe(to) + path.slice(safe(from).length) : path);
-    for (const draft of drafts) {
-      const next: LocalDraft = {
-        ...draft,
-        account: { ...draft.account, signInId: to },
-        files: draft.files.map((file) => (file.copy === undefined ? file : { ...file, copy: rename(file.copy) })),
-      };
-      const quote = draft.quoted === true ? await this.quote(draft) : undefined;
-      if (quote !== undefined) await this.saveQuote(next, quote);
-      const copies = this.pathOf(draft, `.${COPIES}`);
-      if (draft.files.some(({ copy }) => copy !== undefined)) await this.files.move(copies, rename(copies));
-      // Last: until here the old one is whole.
-      await this.save(next);
-    }
+    for (const draft of drafts) await this.adoptOne(draft, to, rename).catch(() => undefined);
     const settings = await this.settings(from);
     if (Object.keys(settings.signatures).length > 0) await this.saveSettings(to, settings);
     this.tell({ kind: "moved", from, to });
+  }
+
+  private async adoptOne(draft: LocalDraft, to: string, rename: (path: string) => string): Promise<void> {
+    const next: LocalDraft = {
+      ...draft,
+      account: { ...draft.account, signInId: to },
+      files: draft.files.map((file) => (file.copy === undefined ? file : { ...file, copy: rename(file.copy) })),
+    };
+    const quote = draft.quoted === true ? await this.quote(draft) : undefined;
+    if (quote !== undefined) await this.saveQuote(next, quote);
+    const copies = this.pathOf(draft, `.${COPIES}`);
+    if (draft.files.some(({ copy }) => copy !== undefined)) await this.files.move(copies, rename(copies));
+    // Last: until here the old one is whole.
+    await this.save(next);
   }
 
   /** Everything of a sign-in, with its key. True when nothing is left. */
@@ -168,7 +175,18 @@ export class DraftFiles {
     }
   }
 
-  saveSettings(signInId: string, settings: WritingSettings): Promise<void> {
+  /** Undefined: the account's own again. One at a time: each letter typed is one. */
+  setSignature(signInId: string, accountId: string, text: string | undefined): Promise<void> {
+    this.setting = this.setting
+      .catch(() => undefined)
+      .then(async () => {
+        const { [accountId]: _before, ...others } = (await this.settings(signInId)).signatures;
+        await this.saveSettings(signInId, { signatures: text === undefined ? others : { ...others, [accountId]: text } });
+      });
+    return this.setting;
+  }
+
+  private saveSettings(signInId: string, settings: WritingSettings): Promise<void> {
     if (this.gone.has(signInId)) return Promise.resolve();
     return this.files.seal(`${safe(signInId)}/${SETTINGS}`, JSON.stringify(settings));
   }

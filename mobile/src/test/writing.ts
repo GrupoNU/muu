@@ -4,53 +4,13 @@ import { fetchIdentities, type Identity } from "@muu/core/mail/write";
 import type { Mailbox } from "@muu/core/mail/types";
 
 import type { LocalDraft } from "../compose/draft";
-import { DraftFiles, type WritingFiles } from "../compose/draftFiles";
+import { DraftFiles } from "../compose/draftFiles";
 import { fileBody } from "../compose/fileBody";
+import { MemoryWriting } from "../compose/memoryWriting";
 import { newMessage } from "../compose/quote";
 import { Writing, type Reach } from "../compose/writing";
 import { DemoServer, type DemoServerData } from "../demo/server";
 import type { AccountRef } from "../state/accounts";
-
-/** The private folder, in memory. It outlives the app of a test, as a phone's does. */
-export class MemoryWriting implements WritingFiles {
-  readonly held = new Map<string, string>();
-  /** No room, or no key. */
-  broken = false;
-
-  seal(path: string, text: string): Promise<void> {
-    if (this.broken) return Promise.reject(new Error("no space left"));
-    this.held.set(path, text);
-    return Promise.resolve();
-  }
-
-  unseal(path: string): Promise<string | null> {
-    return Promise.resolve(this.held.get(path) ?? null);
-  }
-
-  list(folder: string): Promise<string[]> {
-    const start = folder === "" ? "" : `${folder}/`;
-    const names = [...this.held.keys()].filter((path) => path.startsWith(start)).map((path) => path.slice(start.length).split("/")[0] ?? "");
-    return Promise.resolve([...new Set(names)]);
-  }
-
-  erase(path: string): Promise<boolean> {
-    for (const held of [...this.held.keys()]) if (held === path || held.startsWith(`${path}/`)) this.held.delete(held);
-    return Promise.resolve(true);
-  }
-
-  move(from: string, to: string): Promise<void> {
-    for (const [path, value] of [...this.held]) {
-      if (path !== from && !path.startsWith(`${from}/`)) continue;
-      this.held.delete(path);
-      this.held.set(to + path.slice(from.length), value);
-    }
-    return Promise.resolve();
-  }
-
-  size(path: string): Promise<number> {
-    return Promise.resolve(this.held.get(path)?.length ?? -1);
-  }
-}
 
 /** Time that only passes when the test says so. */
 export class Clock {
@@ -126,6 +86,9 @@ export class SendingBench {
   /** Loses a request on its way there ("before"), or its answer ("after"). */
   lose: (methods: readonly string[], moment: Moment) => boolean = () => false;
   offline = false;
+  /** Requests that are neither lost nor there: on their way, until {@link arriveLate}. */
+  hold: (methods: readonly string[]) => boolean = () => false;
+  private readonly held: (() => Promise<unknown>)[] = [];
   /** Each method call that reached a server: which one, its name and its arguments. */
   readonly log: { readonly to: string; readonly name: string; readonly args: Record<string, unknown> }[] = [];
   private readonly reaches = new Map<string, Reach>();
@@ -149,6 +112,10 @@ export class SendingBench {
       if (this.offline || this.lose(methods, "before")) throw new TypeError("offline");
       const server = this.servers.get(signInId)?.server;
       if (server === undefined) throw new Error("no such server");
+      if (this.hold(methods)) {
+        this.held.push(() => server.fetch(input, init));
+        throw new TypeError("offline");
+      }
       for (const [name, args] of calls) this.log.push({ to: signInId, name, args });
       if (upload) this.log.push({ to: signInId, name: "upload", args: {} });
       const answer = await server.fetch(input, init);
@@ -163,6 +130,11 @@ export class SendingBench {
     const mailboxes: readonly Mailbox[] = await fetchMailboxes(client, ref.accountId);
     const identities: readonly Identity[] = await fetchIdentities(client, ref.accountId);
     this.reaches.set(ref.signInId, { client, fetchImpl, mailboxes, identities, readOnly: false, undoSeconds: 10, ...change });
+  }
+
+  /** What was held gets there, when nobody waits for it any more. */
+  async arriveLate(): Promise<void> {
+    for (const request of this.held.splice(0)) await request();
   }
 
   disconnect(ref: AccountRef): void {

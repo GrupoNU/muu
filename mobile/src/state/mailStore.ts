@@ -10,18 +10,38 @@ import {
   metadataFromPrefs,
   type Label,
 } from "@muu/core/mail/labelStore";
-import { DEFAULT_PREFS, fetchPrefs, savePrefs, sessionHasPrefs, type ImagesPolicy } from "@muu/core/mail/prefs";
+import {
+  DEFAULT_PREFS,
+  fetchPrefs,
+  savePrefs,
+  sessionHasPrefs,
+  type ImagesPolicy,
+  type Prefs,
+  type SignaturePrefs,
+} from "@muu/core/mail/prefs";
 import { fetchScheduled } from "@muu/core/mail/scheduled";
 import { snoozeMailboxName } from "@muu/core/mail/triage";
 import { isFlagged, isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
 import { inverseActionFor } from "@muu/core/mail/undo";
-import { destroyMessages, fetchIdentities, hasFailures, moveMessages, refetchEmails, setKeyword } from "@muu/core/mail/write";
+import {
+  destroyMessages,
+  fetchIdentities,
+  hasFailures,
+  moveMessages,
+  refetchEmails,
+  setKeyword,
+  type Identity,
+} from "@muu/core/mail/write";
+
+import type { Reach } from "../compose/writing";
 
 import {
+  accountKey,
   accountsOf,
   type Account,
   type AccountBrand,
   type AccountKey,
+  type AccountRef,
   type SignIn,
   type Trouble,
 } from "./accounts";
@@ -56,6 +76,12 @@ export interface AccountMail {
   readonly ownName: string;
   /** Whether images from outside are shown at once, or when the person asks. */
   readonly imagesPolicy: ImagesPolicy;
+  /** The addresses it can write from. Undefined: the server did not say, and nothing can be sent yet. */
+  readonly identities: readonly Identity[] | undefined;
+  /** The signatures the person chose, for new messages and for answers. */
+  readonly signatures: SignaturePrefs;
+  /** For how long a message can be called back. The server holds it. */
+  readonly undoSeconds: number;
 }
 
 export interface UndoOffer {
@@ -415,6 +441,19 @@ export class MailStore {
 
   client(key: AccountKey): JmapClient | undefined {
     return this.runtimes.get(key)?.client;
+  }
+
+  /** What sending needs of one account, by its full name. Undefined while it cannot be used. */
+  reach(ref: AccountRef): Reach | undefined {
+    const key = accountKey(ref);
+    const runtime = this.runtimes.get(key);
+    const mail = this.state.mail[key];
+    const trouble = this.state.trouble[ref.signInId]?.kind;
+    if (runtime === undefined || mail?.identities === undefined) return undefined;
+    if (trouble !== undefined && trouble !== "unreachable") return undefined;
+    const { client, fetchImpl, account } = runtime;
+    const { mailboxes, identities, undoSeconds } = mail;
+    return { client, fetchImpl, readOnly: account.readOnly, mailboxes, identities, undoSeconds };
   }
 
   account(key: AccountKey | undefined): Account | undefined {
@@ -925,30 +964,41 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
   const mailboxes = await fetchMailboxes(client, accountId);
   const session = client.currentSession;
   // Labels and their colours are a nicety: without them the mail still reads.
-  const [{ labels, imagesPolicy }, scheduled, identities] = await Promise.all([
+  const [{ labels, ...prefs }, scheduled, identities] = await Promise.all([
     sessionHasPrefs(session, accountId)
       ? fetchPrefs(client, accountId).then(
           ({ prefs }) => {
             const metadata = metadataFromPrefs(prefs.labels);
             const known = Object.keys(metadata).filter(isLabelKeyword);
-            return { labels: deriveLabels([], { known, metadata }), imagesPolicy: prefs.imagesPolicy };
+            return { ...chosen(prefs), labels: deriveLabels([], { known, metadata }) };
           },
           // Nobody knows what the person chose: ask.
-          () => ({ labels: [], imagesPolicy: "ask" as const }),
+          () => ({ ...chosen(DEFAULT_PREFS), labels: [], imagesPolicy: "ask" as const }),
         )
-      : Promise.resolve({ labels: [], imagesPolicy: DEFAULT_PREFS.imagesPolicy }),
+      : Promise.resolve({ ...chosen(DEFAULT_PREFS), labels: [] }),
     fetchScheduled(client, accountId, { now: Date.now(), undoWindowSeconds: 30 }).then(
       (sends) => sends.length,
       () => 0,
     ),
-    fetchIdentities(client, accountId).catch(() => []),
+    fetchIdentities(client, accountId).catch(() => undefined),
   ]);
   return {
     mailboxes,
     labels,
     snoozeMailboxName: snoozeMailboxName(session),
     scheduled,
-    ownName: identities[0]?.name || account.address,
-    imagesPolicy,
+    ownName: identities?.[0]?.name || account.address,
+    identities,
+    ...prefs,
   };
 }
+
+const chosen = ({
+  imagesPolicy,
+  signatures,
+  undoSendSeconds,
+}: Prefs): Pick<AccountMail, "imagesPolicy" | "signatures" | "undoSeconds"> => ({
+  imagesPolicy,
+  signatures,
+  undoSeconds: undoSendSeconds,
+});

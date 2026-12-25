@@ -21,6 +21,7 @@ import { discoverMuu, type DiscoveryResult, type MuuServer, type SrvResolver } f
 import type { DeviceCrypto } from "@muu/core/signin/proof";
 import type { Pause } from "@muu/core/api/patience";
 
+import type { DraftFiles } from "../compose/draftFiles";
 import type { HeldKey, KeyRing } from "../device/keys";
 import type { Vault } from "../device/vault";
 import { addressOf } from "../net/fetchAdapter";
@@ -38,6 +39,8 @@ export interface Phone {
   readonly vault: Vault;
   /** Attachments and pictures of the mail somebody opened, by sign-in. */
   readonly files?: Pick<MailFiles, "erase" | "clean"> | undefined;
+  /** What somebody was writing, by sign-in. */
+  readonly drafts?: Pick<DraftFiles, "erase" | "adopt"> | undefined;
   /** The system's browser sheet. Resolves to the address it came back with, or undefined when it was closed. */
   readonly openPage: (url: string, redirectUri: string) => Promise<string | undefined>;
   readonly resolveSrv?: SrvResolver;
@@ -337,6 +340,9 @@ export class SignIns {
         : this.state.signIns.map((other) => (other === same ? item : other)),
     );
     if (same !== undefined) {
+      // What they were writing when the session ended is still theirs, unless
+      // the server said to erase it.
+      if (same.ended?.wipe !== true) await this.phone.drafts?.adopt(same.id, id).catch(() => undefined);
       await this.leaveBehind(same);
       await this.erase(same.id);
       void this.sayGoodbye();
@@ -595,7 +601,8 @@ export class SignIns {
       this.tokens.delete(id);
       await this.phone.keys.erase(id);
       await this.records.eraseTokens(id);
-      if ((await this.phone.files?.erase(safe(id))) === false) return false;
+      const erased = await Promise.all([this.phone.files?.erase(safe(id)), this.phone.drafts?.erase(id)]);
+      if (erased.includes(false)) return false;
       return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
     } catch {
       return false;

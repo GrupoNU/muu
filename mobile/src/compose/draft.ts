@@ -25,6 +25,8 @@ export interface DraftFile {
   /** A picture inside the quoted message, that refers to it by this name. */
   readonly cid?: string;
   readonly problem?: FileProblem;
+  /** Where the camera app was asked to leave it. Nobody knows yet whether it did. */
+  readonly awaited?: string;
 }
 
 export interface SignatureText {
@@ -105,6 +107,11 @@ export interface LocalDraft {
   /** Sent, thrown away or changed from another device. */
   readonly changedElsewhere?: true;
   readonly sending?: Sending;
+  /**
+   * Somebody was writing it. When this is found on starting, the system closed the
+   * app in the middle, and the person has to find it again without looking for it.
+   */
+  readonly onScreen?: true;
   /** Thrown away by the person. It is here until its copy on the server is too. */
   readonly discarded?: true;
   readonly updatedAt: number;

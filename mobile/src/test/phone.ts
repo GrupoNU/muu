@@ -3,6 +3,8 @@ import { FakeMuu } from "@muu/core/testing/fakeMuu";
 import { nodeCrypto, softwareKey } from "@muu/core/testing/softwareKey";
 
 import type { Phone } from "../accounts/signIns";
+import { DraftFiles } from "../compose/draftFiles";
+import { MemoryWriting } from "../compose/memoryWriting";
 import { demoServers } from "../demo/data";
 import { DemoServer, type DemoServerData } from "../demo/server";
 import type { HeldKey } from "../device/keys";
@@ -28,6 +30,8 @@ export class TestPhone implements Phone {
   person: (url: string) => Promise<string | undefined> = () => Promise.resolve(undefined);
   readonly pages: string[] = [];
   readonly files = new MemoryFiles();
+  readonly writing = new MemoryWriting();
+  readonly drafts = new DraftFiles(this.writing);
   online = true;
   private readonly servers: readonly FakeMuu[];
 

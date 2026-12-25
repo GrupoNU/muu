@@ -7,16 +7,22 @@ import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from "parse5"
  * It is not HTML on purpose. The editor (modules/muu-write) gets this and gives
  * this back, so no markup, ours or a stranger's, is ever read by it. The HTML
  * that is sent is written here, out of escaped text and a fixed set of tags.
+ *
+ * A line of a list starts with {@link BULLET}, in the text itself: it reads the
+ * same in any field, and in the text version of the message.
  */
 export interface RichText {
   readonly text: string;
   readonly spans: readonly Span[];
 }
 
-export const STYLES = ["bold", "italic", "underline", "link", "color", "bullet"] as const;
+export const STYLES = ["bold", "italic", "underline", "link", "color"] as const;
 export type Style = (typeof STYLES)[number];
 
-/** From `start` up to `end`, in the units of a string. A bullet covers whole lines. */
+/** The same as in RichEditor.kt. */
+export const BULLET = "\u2022 ";
+
+/** From `start` up to `end`, in the units of a string. */
 export interface Span {
   readonly start: number;
   readonly end: number;
@@ -67,7 +73,7 @@ export function readRichText(raw: unknown): RichText {
       if (typeof start !== "number" || typeof end !== "number" || style === undefined || !STYLES.includes(style)) return [];
       const from = Math.max(0, Math.min(start, text.length));
       const to = Math.max(from, Math.min(end, text.length));
-      if (from === to && style !== "bullet") return [];
+      if (from === to) return [];
       return [{ start: from, end: to, style, ...(typeof value === "string" ? { value } : {}) }];
     }),
   };
@@ -89,7 +95,7 @@ const isGood = ({ style, value = "" }: Span): boolean =>
   style === "link" ? LINK.test(value) : style === "color" ? COLOR.test(value) : true;
 
 function lineToHtml(text: string, from: number, to: number, spans: readonly Span[]): string {
-  const mine = spans.filter((span) => span.style !== "bullet" && span.start < to && span.end > from && isGood(span));
+  const mine = spans.filter((span) => span.start < to && span.end > from && isGood(span));
   const cuts = [...new Set([from, to, ...mine.flatMap(({ start, end }) => [Math.max(from, start), Math.min(to, end)])])].sort(
     (a, b) => a - b,
   );
@@ -114,14 +120,12 @@ interface Line {
   readonly bullet: boolean;
 }
 
-function linesOf({ text, spans }: RichText): readonly Line[] {
-  const bullets = spans.filter(({ style }) => style === "bullet");
-  let start = 0;
+function linesOf({ text }: RichText): readonly Line[] {
+  let next = 0;
   return text.split("\n").map((line) => {
-    const from = start;
-    const end = from + line.length;
-    start = end + 1;
-    return { start: from, end, bullet: bullets.some((span) => span.start <= from && span.end >= from && (span.end > from || line === "")) };
+    const start = next;
+    next = start + line.length + 1;
+    return { start, end: start + line.length, bullet: line.startsWith(BULLET) };
   });
 }
 
@@ -131,7 +135,7 @@ export function toHtml(rich: RichText): string {
   for (const { start, end, bullet } of linesOf(rich)) {
     if (bullet !== inList) out += bullet ? "<ul>" : "</ul>";
     inList = bullet;
-    const line = lineToHtml(rich.text, start, end, rich.spans) || "<br>";
+    const line = lineToHtml(rich.text, bullet ? start + BULLET.length : start, end, rich.spans) || "<br>";
     out += bullet ? `<li>${line}</li>` : `<div>${line}</div>`;
   }
   return out + (inList ? "</ul>" : "");
@@ -140,7 +144,7 @@ export function toHtml(rich: RichText): string {
 /** For the text version of the message: links show where they go. */
 export function toText(rich: RichText): string {
   return linesOf(rich)
-    .map(({ start, end, bullet }) => {
+    .map(({ start, end }) => {
       let line = "";
       let at = start;
       const links = rich.spans
@@ -154,7 +158,7 @@ export function toText(rich: RichText): string {
         line += rich.text.slice(at, to) + (same || to < link.end ? "" : ` <${address}>`);
         at = to;
       }
-      return (bullet ? "- " : "") + line + rich.text.slice(at, end);
+      return line + rich.text.slice(at, end);
     })
     .join("\n");
 }
@@ -204,13 +208,14 @@ export function fromHtml(html: string): ReadBack {
     if (LOSES.has(tagName)) simplified = true;
     const block = BLOCKS.has(tagName);
     if (block) breakLine();
+    if (tagName === "li") text += BULLET;
     const start = text.length;
     for (const child of node.childNodes) read(child, inPre || tagName === "pre");
     const attribute = (name: string): string => node.attrs.find((one) => one.name === name)?.value ?? "";
     const css = attribute("style").toLowerCase();
     const end = text.length;
     const add = (style: Style, value?: string): void => {
-      if (end > start || style === "bullet") spans.push({ start, end, style, ...(value === undefined ? {} : { value }) });
+      if (end > start) spans.push({ start, end, style, ...(value === undefined ? {} : { value }) });
     };
     if (tagName === "b" || tagName === "strong" || /font-weight:\s*(?:bold|[6-9]00)/.test(css)) add("bold");
     if (tagName === "i" || tagName === "em" || /font-style:\s*italic/.test(css)) add("italic");
@@ -220,9 +225,8 @@ export function fromHtml(html: string): ReadBack {
     if (color !== undefined && color !== "#000000") add("color", color);
     if (/background|font-family|font-size|text-align/.test(css)) simplified = true;
     if (!block) return;
-    if (tagName === "li") add("bullet");
     // An empty paragraph is a blank line. One that only holds a <br> already made it.
-    if (text.length === start) text += "\n";
+    if (text.length === start && tagName !== "li") text += "\n";
     else breakLine();
   };
   for (const child of body?.childNodes ?? []) read(child, false);

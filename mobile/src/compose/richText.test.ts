@@ -26,9 +26,9 @@ describe("what is written, as HTML", () => {
   });
 
   it("makes one list of the lines with a bullet", () => {
-    const rich = styled("Falta:\npan\nleche\nListo", ["pan\nleche", "bullet"]);
-    expect(toHtml(rich)).toBe("<div>Falta:</div><ul><li>pan</li><li>leche</li></ul><div>Listo</div>");
-    expect(toText(rich)).toBe("Falta:\n- pan\n- leche\nListo");
+    const rich = styled("Falta:\n\u2022 pan\n\u2022 leche\nListo", ["pan", "bold"]);
+    expect(toHtml(rich)).toBe("<div>Falta:</div><ul><li><b>pan</b></li><li>leche</li></ul><div>Listo</div>");
+    expect(toText(rich)).toBe(rich.text);
   });
 
   it("does not let a value out of its attribute", () => {
@@ -51,7 +51,7 @@ describe("a draft from somewhere else", () => {
     ["paragraphs", plain("Hola\n\nChau")],
     ["styles", styled("uno dos tres", ["uno", "bold"], ["dos", "italic"], ["tres", "underline"])],
     ["a link and a colour", styled("ver aquí", ["ver", "color", "#c02b3f"], ["aquí", "link", "https://x.example/"])],
-    ["a list", styled("a\nb\nc", ["b", "bullet"])],
+    ["a list", styled("a\n\u2022 b\nc", ["b", "bold"])],
   ])("reads back %s", (_what, rich) => {
     expect(fromHtml(toHtml(rich))).toEqual({ rich, simplified: false });
   });

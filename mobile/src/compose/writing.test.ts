@@ -166,6 +166,23 @@ describe("calling a message back", () => {
     expect(await bench.inside(ANA, "drafts")).toEqual([]);
   });
 
+  it("goes on putting it back in Drafts until it is there", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.writing.send(id);
+    await rest();
+    // Only the request that moves it: the one that cancels got there.
+    bench.lose = lost("Email/set", "before");
+    bench.writing.undo(id);
+    await rest();
+    expect(bench.writing.find(id)?.refile).toBeDefined();
+    await bench.kill();
+    await bench.clock.pass(MINUTE);
+    expect(await bench.inside(ANA, "sent")).toEqual([]);
+    expect(await bench.inside(ANA, "drafts")).toHaveLength(1);
+    expect(bench.writing.find(id)?.refile).toBeUndefined();
+  });
+
   it("says that it is late when it is", async () => {
     const bench = await SendingBench.open();
     const id = await bench.write(ANA);
@@ -210,6 +227,20 @@ describe("calling a message back", () => {
     expect(bench.writing.find(id)?.subject).toBe("Hola");
   });
 
+  it("leaves nothing for a request that arrives after it was called back", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.hold = (methods) => methods.includes("EmailSubmission/set");
+    bench.writing.send(id);
+    await rest();
+    bench.hold = () => false;
+    bench.writing.undo(id);
+    await bench.clock.pass(3000);
+    expect(bench.writing.getState().event).toMatchObject({ kind: "back" });
+    await bench.arriveLate();
+    expect(await bench.left(ANA)).toBe(0);
+  });
+
   it("before it left the phone asks nobody", async () => {
     const bench = await SendingBench.open();
     bench.offline = true;
@@ -221,6 +252,29 @@ describe("calling a message back", () => {
     expect(bench.writing.getState().event).toMatchObject({ kind: "back" });
     expect(bench.writing.find(id)?.sending).toBeUndefined();
   });
+});
+
+it("asks whether the message is there before making it again", async () => {
+  const bench = await SendingBench.open();
+  const id = await bench.write(ANA);
+  bench.lose = lost("Email/set", "after");
+  bench.writing.send(id);
+  await bench.clock.pass(MINUTE);
+  expect(await bench.left(ANA)).toBe(1);
+  expect(bench.log.filter(({ name, args }) => name === "Email/set" && args.create !== undefined)).toHaveLength(1);
+});
+
+it("sends once although the first request arrives after the second", async () => {
+  const bench = await SendingBench.open();
+  const id = await bench.write(ANA);
+  let once = true;
+  bench.hold = (methods) => methods.includes("EmailSubmission/set") && once && !(once = false);
+  bench.writing.send(id);
+  await bench.clock.pass(3000);
+  await bench.arriveLate();
+  await bench.clock.pass(MINUTE);
+  expect(await bench.submissions(ANA)).toHaveLength(1);
+  expect(bench.writing.find(id)).toBeUndefined();
 });
 
 describe("a message with a date", () => {
@@ -250,6 +304,8 @@ describe("what was written", () => {
 
   it("is on the phone at once when the app leaves the screen", async () => {
     const bench = await SendingBench.open();
+    // Nor does it need a server for it.
+    bench.disconnect(ANA);
     const id = await bench.write(ANA);
     await bench.writing.leaveScreen();
     await bench.kill();
@@ -306,6 +362,18 @@ describe("what was written", () => {
     expect(await bench.inside(ANA, "drafts")).toEqual([]);
     expect(await bench.inside(ANA, "trash")).toHaveLength(1);
     expect([...bench.disk.held.keys()]).toEqual([]);
+  });
+
+  it("never takes away an earlier copy that became a sent message", async () => {
+    const bench = await SendingBench.open();
+    const sent = await bench.write(ANA);
+    bench.writing.send(sent);
+    await bench.clock.pass(MINUTE);
+    const [message] = await bench.inside(ANA, "sent");
+    const id = await bench.write(ANA, { old: [{ emailId: message?.id as string, ours: true }] });
+    await bench.clock.pass(MINUTE);
+    expect(bench.writing.find(id)?.old).toBeUndefined();
+    expect(await bench.inside(ANA, "sent")).toHaveLength(1);
   });
 
   it("does not take a sent message for an old copy of itself", async () => {
@@ -416,6 +484,49 @@ describe("files", () => {
     expect((await bench.inside(ANA, "sent"))[0]?.attachments).toHaveLength(1);
     expect(await bench.left(ANA)).toBe(1);
   });
+});
+
+describe("a picture from the camera", () => {
+  const PHOTO = { id: "p1", name: "foto.jpg" };
+
+  it("is there although the system closed the app behind the camera", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    const path = bench.files.copyPath({ account: ANA, id }, "p1");
+    await bench.writing.expectPhoto(id, { ...PHOTO, path });
+    bench.disk.held.set(path, "JPEG");
+    await bench.kill();
+    expect(bench.writing.getState().event).toMatchObject({ kind: "resumed", id });
+    await rest();
+    expect(bench.writing.find(id)?.files).toMatchObject([{ name: "foto.jpg", size: 4, blobId: expect.any(String) }]);
+  });
+
+  it("leaves nothing when nobody took it", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    const path = bench.files.copyPath({ account: ANA, id }, "p1");
+    await bench.writing.expectPhoto(id, { ...PHOTO, path });
+    bench.disk.held.set(path, "");
+    await bench.kill();
+    expect(bench.writing.find(id)?.files).toEqual([]);
+    expect(bench.disk.held.has(path)).toBe(false);
+  });
+});
+
+it("moves a new message to another account, and leaves nothing of it in the first", async () => {
+  const bench = await SendingBench.open();
+  const id = await bench.write(ANA, { subject: "Cambio de casilla" });
+  await bench.clock.pass(MINUTE);
+  expect(await bench.inside(ANA, "drafts")).toHaveLength(1);
+  await bench.writing.moveTo(id, EVA, "primary", undefined);
+  bench.writing.send(id);
+  await bench.clock.pass(MINUTE);
+  expect(await bench.left(ANA)).toBe(0);
+  expect(await bench.inside(ANA, "drafts")).toEqual([]);
+  expect((await bench.inside(EVA, "sent")).map(({ subject, from }) => [subject, from])).toEqual([
+    ["Cambio de casilla", [{ name: "eva", email: "eva@example.net" }]],
+  ]);
+  expect([...bench.disk.held.keys()]).toEqual([]);
 });
 
 describe("several accounts", () => {
