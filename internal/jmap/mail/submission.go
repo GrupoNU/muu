@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // EmailSubmission and Identity — RFC 8621 §6 and §7 over the outbox queue
@@ -151,7 +152,6 @@ type SubmissionStore interface {
 	// however many were sent after it.
 	ListPendingSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error)
 	SubmissionState(ctx context.Context, accountID int64) (string, error)
-	SubmissionsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SubmissionRow, error)
 
 	// Enqueue refuses an email that has one alive or sent, or whose
 	// Message-ID has, with an *AlreadySubmittedError.
@@ -237,8 +237,8 @@ func RegisterSubmissionMethods(registry *jmap.Registry, deps *Deps) {
 	if registry == nil || deps == nil {
 		panic("mail: RegisterSubmissionMethods requires a registry and deps")
 	}
-	if deps.Submissions == nil || deps.Emails == nil || deps.State == nil {
-		panic("mail: RegisterSubmissionMethods requires Submissions, Emails and State")
+	if deps.Submissions == nil || deps.Emails == nil || deps.State == nil || deps.Changes == nil {
+		panic("mail: RegisterSubmissionMethods requires Submissions, Emails, State and Changes")
 	}
 	if deps.Identities == nil {
 		// §7.1 makes identityId a required property of every submission, and
@@ -1237,59 +1237,15 @@ func (d *Deps) observeCancel(row SubmissionRow) {
 // EmailSubmission/changes
 // ---------------------------------------------------------------------------
 
-// handleSubmissionChanges implements EmailSubmission/changes (RFC 8620 §5.2),
-// on the same cursor grammar and the same three coalescing rules as
-// Email/changes — the feed is the intent rows' updated_at, and the tombstone
-// is destroyed_at.
+// handleSubmissionChanges implements EmailSubmission/changes (RFC 8620 §5.2).
 func (d *Deps) handleSubmissionChanges(ctx context.Context, args json.RawMessage) (any, *jmap.MethodError) {
 	req, caller, merr := parseChanges(ctx, args)
 	if merr != nil {
 		return nil, merr
 	}
-	since, merr := cursorFromState(req.SinceState)
+	resp, _, _, merr := d.changesOf(ctx, caller.AccountID, store.SubmissionChanges, req, EncodeSubmissionID)
 	if merr != nil {
 		return nil, merr
-	}
-
-	limit := defaultChangesLimit
-	if req.MaxChanges != nil {
-		capped := min(*req.MaxChanges, uint64(maxChangesCeiling))
-		limit = int(capped) //nolint:gosec // capped to maxChangesCeiling on the line above
-	}
-
-	rows, err := d.Submissions.SubmissionsChangedSince(ctx, caller.AccountID, since, limit+1)
-	if err != nil {
-		return nil, serverFail("reading submission changes", err)
-	}
-
-	resp := newChangesResponse(req.AccountID, req.SinceState)
-	hasMore := false
-	if len(rows) > limit {
-		rows = rows[:limit]
-		hasMore = true
-	}
-	for _, r := range rows {
-		created := since.IsZero() || r.CreatedAt.After(since)
-		switch {
-		case created && r.Destroyed:
-			// §5.2: created AND destroyed since the old state — omitted.
-		case r.Destroyed:
-			resp.Destroyed = append(resp.Destroyed, EncodeSubmissionID(r.ID))
-		case created:
-			resp.Created = append(resp.Created, EncodeSubmissionID(r.ID))
-		default:
-			resp.Updated = append(resp.Updated, EncodeSubmissionID(r.ID))
-		}
-	}
-	resp.HasMoreChanges = hasMore
-	if hasMore {
-		resp.NewState = stateForCursor(rows[len(rows)-1].UpdatedAt)
-	} else {
-		state, err := d.Submissions.SubmissionState(ctx, caller.AccountID)
-		if err != nil {
-			return nil, serverFail("reading submission state", err)
-		}
-		resp.NewState = state
 	}
 	return resp, nil
 }

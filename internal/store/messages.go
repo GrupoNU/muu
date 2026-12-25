@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -475,40 +474,6 @@ func (s *Store) FindMessageByHash(ctx context.Context, accountID int64, sha256 [
 		return Message{}, notFound(err, "message by hash")
 	}
 	return m, nil
-}
-
-// ChangedSince feeds JMAP Email/changes: the message state rows an account has
-// touched since a cursor, oldest first, bounded by limit.
-//
-// Served by the (account_id, updated_at) index. The cursor is a timestamp
-// rather than a counter because updated_at is what the index orders by; the
-// JMAP layer wraps it in whatever opaque state string it hands clients.
-func (s *Store) ChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]MessageState, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.pool.Query(ctx, `SELECT `+messageStateColumns+`
-		FROM message_state
-		 WHERE account_id = $1 AND updated_at > $2
-		 ORDER BY updated_at, message_id
-		 LIMIT $3`, accountID, since, limit)
-	if err != nil {
-		return nil, fmt.Errorf("reading changes: %w", err)
-	}
-	defer rows.Close()
-
-	var out []MessageState
-	for rows.Next() {
-		st, err := scanMessageState(rows)
-		if err != nil {
-			return nil, fmt.Errorf("reading changes: %w", err)
-		}
-		out = append(out, st)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading changes: %w", err)
-	}
-	return out, nil
 }
 
 // CountMailboxMessages returns the total and unread counts of a mailbox,

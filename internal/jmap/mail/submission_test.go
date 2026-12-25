@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // EmailSubmission and Identity (W3): the handlers over a fake queue, proving
@@ -68,17 +69,7 @@ func (f *fakeSubmissions) ListPendingSubmissions(_ context.Context, _ int64, _ i
 }
 
 func (f *fakeSubmissions) SubmissionState(context.Context, int64) (string, error) {
-	return stateFor(time.Unix(int64(1700000000+f.stateN), 0), int64(len(f.rows))), nil
-}
-
-func (f *fakeSubmissions) SubmissionsChangedSince(_ context.Context, _ int64, since time.Time, _ int) ([]SubmissionRow, error) {
-	var out []SubmissionRow
-	for _, r := range f.rows {
-		if r.UpdatedAt.After(since) {
-			out = append(out, *r)
-		}
-	}
-	return out, nil
+	return settled(testEpoch, int64(f.stateN)), nil
 }
 
 func (f *fakeSubmissions) Enqueue(_ context.Context, _ int64, spec SubmissionSpec) (SubmissionRow, error) {
@@ -767,50 +758,34 @@ func TestSubmissionGetShape(t *testing.T) {
 }
 
 func TestSubmissionChangesClassifies(t *testing.T) {
-	_, subs, deps := submissionDeps(t)
-	wire := enqueueOne(t, deps)
-	_ = wire
+	f, _, deps := submissionDeps(t)
+	deps.Changes = submissionFeed{f, []store.Change{change(1, 0, 5), change(2, 6, 6), gone(change(3, 0, 7))}}
 
-	// From the zero cursor the enqueue is a creation.
 	res, merr := deps.handleSubmissionChanges(callerCtx(), jsonArgs(t, map[string]any{
-		"accountId": testAccountJMAPID(), "sinceState": "0-0",
+		"accountId": testAccountJMAPID(), "sinceState": stateAt(4),
 	}))
 	if merr != nil {
 		t.Fatal(merr)
 	}
 	ch := mustBe[*changesResponse](t, res)
-	if len(ch.Created) != 1 || len(ch.Updated) != 0 {
-		t.Errorf("changes after create: %+v", ch)
+	for what, got := range map[int64][]string{1: ch.Updated, 2: ch.Created, 3: ch.Destroyed} {
+		if len(got) != 1 || got[0] != EncodeSubmissionID(what) {
+			t.Errorf("got %v, want submission %d alone", got, what)
+		}
 	}
+}
 
-	// A tombstoned row created before the cursor reports destroyed; one
-	// created and destroyed inside the window is omitted (§5.2's rules).
-	cursor := subs.rows[1].UpdatedAt.Add(time.Millisecond)
-	subs.rows[1].Destroyed = true
-	subs.rows[1].UpdatedAt = cursor.Add(time.Second)
+// submissionFeed answers for submissions and nothing else.
+type submissionFeed struct {
+	*fakeReaders
+	changes []store.Change
+}
 
-	res, merr = deps.handleSubmissionChanges(callerCtx(), jsonArgs(t, map[string]any{
-		"accountId":  testAccountJMAPID(),
-		"sinceState": stateForCursor(cursor),
-	}))
-	if merr != nil {
-		t.Fatal(merr)
+func (f submissionFeed) ChangesSince(_ context.Context, _ int64, typ store.ChangeType, after store.ChangePosition, limit int) (store.ChangeFeed, error) {
+	if typ != store.SubmissionChanges {
+		return store.ChangeFeed{}, errors.New("asked for another type")
 	}
-	ch = mustBe[*changesResponse](t, res)
-	if len(ch.Destroyed) != 1 {
-		t.Errorf("destroyed = %v", ch)
-	}
-
-	res, merr = deps.handleSubmissionChanges(callerCtx(), jsonArgs(t, map[string]any{
-		"accountId": testAccountJMAPID(), "sinceState": "0-0",
-	}))
-	if merr != nil {
-		t.Fatal(merr)
-	}
-	ch = mustBe[*changesResponse](t, res)
-	if len(ch.Created) != 0 || len(ch.Destroyed) != 0 || len(ch.Updated) != 0 {
-		t.Errorf("created-and-destroyed within the window must be omitted (§5.2): %+v", ch)
-	}
+	return feedOf(f.changes, after, limit), nil
 }
 
 // ---------------------------------------------------------------------------

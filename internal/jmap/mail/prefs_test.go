@@ -488,8 +488,7 @@ func TestPrefsChangesReportsTheSave(t *testing.T) {
 
 	resp = prefsCall(t, f, "Prefs/changes",
 		fmt.Sprintf(`{"accountId":%q,"sinceState":%q}`, f.accountID(), cursor))
-	// The cursor was taken BEFORE the object existed (its count term was 0),
-	// so the singleton is genuinely new to this client and belongs in created.
+	// The state is from before the object was ever saved, so the singleton is genuinely new to this client and belongs in created.
 	created := array(t, resp, "created")
 	if len(created) != 1 || created[0] != "singleton" {
 		t.Errorf("created = %v, want [\"singleton\"] for a cursor predating the object", created)

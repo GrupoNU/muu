@@ -496,18 +496,9 @@ func TestConformanceMailboxQuery(t *testing.T) {
 // RFC 8621 §3.2 — Thread/changes (L3 epic E1 declined it; E4 implements it)
 // ---------------------------------------------------------------------------
 
-// §3.2 makes Thread/changes a standard method, and this server answers it as of
-// L3 epic E4 — migration 0009's threads table supplies the per-conversation
-// created_at and the merge tombstone the E1 decline rested on lacking.
-//
-// What this asserts is the property that survived the change of answer: the
-// method must never be UNREGISTERED. §3.6.1's unknownMethod is a statement
-// about the server that a client generalizes to the whole surface, and it is
-// the one answer that was wrong before and is still wrong now.
-//
-// The behavior itself is covered clause by clause in conformance_e4_test.go,
-// and the one case that is still not exact — a thread destroyed by tombstoning
-// its last message — is registered in the gap list at the bottom of this file.
+// §3.2 makes Thread/changes a standard method. What this asserts is that it is
+// registered, refuses a state that is not its own, and answers one that is;
+// conformance_e4_test.go and exact_changes_test.go have the rest.
 func TestConformanceThreadChangesIsAnswered(t *testing.T) {
 	f, _ := newConformanceFixture(t)
 
@@ -527,7 +518,7 @@ func TestConformanceThreadChangesIsAnswered(t *testing.T) {
 
 	// A cursor this server DID issue is answered, not refused.
 	name, args = dispatchConformance(t, f, "Thread/changes",
-		fmt.Sprintf(`{"accountId":%q,"sinceState":"0-0"}`, f.accountID()))
+		fmt.Sprintf(`{"accountId":%q,"sinceState":%q}`, f.accountID(), f.beginning(t)))
 	if name == "error" {
 		t.Fatalf("Thread/changes refused a valid cursor: %v", args)
 	}

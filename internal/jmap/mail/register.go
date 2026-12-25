@@ -31,12 +31,6 @@ type Deps struct {
 	// Changes feeds Email/changes and Mailbox/changes (J3).
 	Changes ChangesReader
 
-	// ThreadChanges feeds Thread/changes (L3 epic E4). nil makes that method
-	// answer the cannotCalculateChanges refusal it answered through J3, which
-	// is the honest degradation for a deployment whose schema predates
-	// migration 0009 — see handleThreadChanges.
-	ThreadChanges ThreadChangeReader
-
 	// Snippets answers SearchSnippet/get (RFC 8621 §5, L3 epic E3). Required
 	// by RegisterQueryMethods: a search surface that cannot say WHY a message
 	// matched is the half of E3 the plan calls exceeding both references, so
@@ -168,9 +162,10 @@ type Deps struct {
 //
 // RFC 8620 §5.1 defines it as "A (preferably short) string representing the
 // state on the server for all the data of this type in the account", and §5.2
-// makes it the cursor a client passes to /changes. J3 owns /changes; this
-// interface exists now so that the state strings J2 emits are already the ones
-// J3 will have to honor, rather than a stub J3 must replace everywhere.
+// makes it the cursor a client passes to /changes (state.go).
+//
+// It is read before the objects it goes with, never after: a change that lands
+// in between is then told again, and not lost.
 type StateReader interface {
 	MailboxState(ctx context.Context, accountID int64) (string, error)
 	EmailState(ctx context.Context, accountID int64) (string, error)
@@ -248,11 +243,6 @@ func RegisterQueryMethods(registry *jmap.Registry, deps *Deps) {
 	}
 	registry.Register("Mailbox/query", jmap.CapMail, deps.handleMailboxQuery)
 
-	// Thread/changes is registered even though it only ever declines, for the
-	// same reason the /queryChanges pair is: a conforming refusal a client knows
-	// how to recover from beats an unknownMethod it reads as a broken server.
-	// The full decision — why it is declined rather than implemented, and what
-	// would close it — is on handleThreadChanges.
 	registry.Register("Thread/changes", jmap.CapMail, deps.handleThreadChanges)
 
 	// SearchSnippet/get (RFC 8621 §5), added in L3 epic E3. It belongs to the

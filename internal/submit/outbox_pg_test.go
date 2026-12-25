@@ -256,19 +256,23 @@ func TestRecoveryClaimsStrandedRows(t *testing.T) {
 	}
 }
 
-// TestSendIntentLifecycleReads covers the JMAP-facing store reads: get/list,
-// watermark+count movement, the /changes feed, and destroy's tombstone.
+// TestSendIntentLifecycleReads covers the JMAP-facing store reads: get, list, the
+// changes, and destroy's tombstone.
 func TestSendIntentLifecycleReads(t *testing.T) {
 	s := pgStore(t)
 	acct := pgAccount(t, s)
 	ctx := context.Background()
 
-	before, err := s.SendIntentWatermark(ctx, acct.ID)
-	if err != nil {
-		t.Fatal(err)
+	changes := func() store.ChangeFeed {
+		t.Helper()
+		feed, err := s.ChangesSince(ctx, acct.ID, store.SubmissionChanges, store.ChangePosition{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return feed
 	}
-	if !before.IsZero() {
-		t.Fatalf("fresh account has a watermark: %v", before)
+	if got := changes(); len(got.Changes) != 0 || got.Now != 0 {
+		t.Fatalf("a fresh account has changes: %+v", got)
 	}
 
 	in := pgEnqueue(t, s, acct.ID, "life@example.test", time.Now().Add(10*time.Second))
@@ -287,14 +291,8 @@ func TestSendIntentLifecycleReads(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("ListSendIntents = %v, %v", list, err)
 	}
-	if n, err := s.CountSendIntents(ctx, acct.ID); err != nil || n != 1 {
-		t.Fatalf("CountSendIntents = %d, %v", n, err)
-	}
-
-	// The /changes feed sees the enqueue as a creation after the zero cursor.
-	changed, err := s.SendIntentsChangedSince(ctx, acct.ID, time.Time{}, 10)
-	if err != nil || len(changed) != 1 {
-		t.Fatalf("SendIntentsChangedSince = %v, %v", changed, err)
+	if got := changes(); len(got.Changes) != 1 || got.Changes[0].ID != in.ID || got.Now != 1 {
+		t.Fatalf("changes after the enqueue: %+v", got)
 	}
 
 	// Destroy tombstones and (still pending) cancels — the W-A3 deviation.
@@ -306,15 +304,9 @@ func TestSendIntentLifecycleReads(t *testing.T) {
 		t.Errorf("destroy of a pending submission = %+v; want tombstoned AND canceled (W-A3)", destroyed)
 	}
 
-	// The tombstone still counts and still feeds /changes (clients must see
-	// the destroy), and the watermark moved.
-	after, err := s.SendIntentWatermark(ctx, acct.ID)
-	if err != nil || after.IsZero() {
-		t.Fatalf("watermark after destroy = %v, %v", after, err)
-	}
-	changed, err = s.SendIntentsChangedSince(ctx, acct.ID, time.Time{}, 10)
-	if err != nil || len(changed) != 1 || changed[0].DestroyedAt == nil {
-		t.Fatalf("the tombstone left the /changes feed: %v, %v", changed, err)
+	// Clients have to see the destroy.
+	if got := changes(); len(got.Changes) != 1 || !got.Changes[0].Destroyed || got.Now != 2 {
+		t.Fatalf("the tombstone left the changes: %+v", got)
 	}
 }
 

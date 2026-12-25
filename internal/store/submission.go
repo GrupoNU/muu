@@ -201,55 +201,6 @@ func (s *Store) ListPendingSendIntents(ctx context.Context, accountID int64, lim
 	return collectSendIntents(rows)
 }
 
-// CountSendIntents reports how many send intents the account holds, tombstones
-// included — the count half of the EmailSubmission state string.
-func (s *Store) CountSendIntents(ctx context.Context, accountID int64) (int64, error) {
-	var n int64
-	err := s.pool.QueryRow(ctx, `
-		SELECT count(*) FROM intents
-		 WHERE account_id = $1 AND kind = 'send'`, accountID).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("counting send intents: %w", err)
-	}
-	return n, nil
-}
-
-// SendIntentWatermark returns the newest updated_at across the account's send
-// intents, or the zero time when there are none — the watermark half of the
-// EmailSubmission state string and the /changes cursor, mirroring the Email
-// feed's max(message_state.updated_at).
-func (s *Store) SendIntentWatermark(ctx context.Context, accountID int64) (time.Time, error) {
-	var t *time.Time
-	err := s.pool.QueryRow(ctx, `
-		SELECT max(updated_at) FROM intents
-		 WHERE account_id = $1 AND kind = 'send'`, accountID).Scan(&t)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("reading send intent watermark: %w", err)
-	}
-	if t == nil {
-		return time.Time{}, nil
-	}
-	return *t, nil
-}
-
-// SendIntentsChangedSince returns the account's send intents whose updated_at
-// is strictly after the cursor, oldest first — the EmailSubmission/changes
-// feed, ordered like the Email one and for the same §5.2 reason.
-func (s *Store) SendIntentsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SendIntent, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+sendIntentColumns+` FROM intents
-		 WHERE account_id = $1 AND kind = 'send' AND updated_at > $2
-		 ORDER BY updated_at, id
-		 LIMIT $3`, accountID, since, limit)
-	if err != nil {
-		return nil, fmt.Errorf("reading send intent changes: %w", err)
-	}
-	return collectSendIntents(rows)
-}
-
 // ---------------------------------------------------------------------------
 // the executor's queue operations
 // ---------------------------------------------------------------------------
