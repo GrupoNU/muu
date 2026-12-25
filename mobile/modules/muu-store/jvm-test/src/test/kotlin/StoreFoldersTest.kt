@@ -330,6 +330,22 @@ class StoreFoldersTest {
     phone.hardware.silent = false
     assertTrue(phone.folders.carryOut(targets))
   }
+  @Test
+  fun `an account set aside takes its own keys, and no other`() {
+    val phone = phoneWithWriting()
+    phone.folders.account("one", "a2", "help@example.com")
+    val aside = phone.folders.setAsideAccount("one", "a1", "notListed")!!
+    assertEquals(listOf("a1"), (phone.folders.openAside(aside) as Opened.Open).keys.accounts.map { it.id })
+    assertEquals(listOf("a2"), phone.keysOf("one").accounts.map { it.id })
+  }
+  @Test
+  fun `an account is not set aside while nobody knows if its keys open`() {
+    val phone = phoneWithWriting()
+    val before = phone.disk.files()
+    phone.hardware.trouble = { IOException("the Keystore is busy") }
+    assertThrows { phone.folders.setAsideAccount("one", "a1", "notListed") }
+    assertEquals(before, phone.disk.files())
+  }
   // ---- the phone stops after each step
 
   /** Runs `work` once for each step it has and each way of stopping, and looks after starting again. */

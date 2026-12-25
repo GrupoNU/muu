@@ -208,13 +208,14 @@ class StoreFolders(
   fun setAsideAccount(name: String, id: String, reason: String): String? {
     check(name)
     if (orders().any { name in it.targets.stores }) return null
-    val aside = moveAside(name, id, reason)
-    val keys = (open(name) as? Opened.Open)?.keys ?: return aside
+    // Without them nothing is moved: what was written would go without what opens it.
+    val keys = (open(name) as? Opened.Open)?.keys ?: throw IOException("The store does not open")
+    val aside = moveAside(name, id, reason, keys)
     if (keys.account(id) != null) writeKeys(name, name, keys.without(id))
     return aside
   }
 
-  private fun moveAside(name: String, id: String, reason: String): String? {
+  private fun moveAside(name: String, id: String, reason: String, keys: Keys): String? {
     val folder = "$name/${folderOf(id)}"
     if (!disk.exists(folder)) return null
     eraseCopyIn(folder)
@@ -226,8 +227,9 @@ class StoreFolders(
     val aside = newAside()
     val target = "$ASIDE/$aside"
     disk.makeFolder(target)
-    // What opens it goes first. A folder with this and nothing else is of nobody.
-    for (file in listOf(KEYS, SECOND, WHOSE)) disk.read("$name/$file")?.let { disk.write("$target/$file", it) }
+    // What opens it goes first, and opens nothing else. A folder with this alone is of nobody.
+    disk.read("$name/$WHOSE")?.let { disk.write("$target/$WHOSE", it) }
+    writeKeys(target, name, Keys(keys.server, keys.address, listOfNotNull(keys.account(id))))
     disk.write("$target/$ABOUT", aboutOf(reason, name))
     disk.sync(target)
     disk.sync(ASIDE)
