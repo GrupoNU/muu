@@ -166,7 +166,11 @@ function ListScreen() {
       </View>
       <View style={[styles.fill, { paddingLeft: insets.left, paddingRight: insets.right }]}>
         {blocked ? (
-          <TroubleView key={account.ref.signInId} account={account} trouble={trouble} />
+          <>
+            {/* What waits to be sent waits for this too. */}
+            <OutgoingBanners />
+            <TroubleView key={account.ref.signInId} account={account} trouble={trouble} />
+          </>
         ) : (
           <MailList
             bottomSpace={readOnly ? 12 : foot + 76}

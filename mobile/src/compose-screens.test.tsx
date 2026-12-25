@@ -259,6 +259,19 @@ it("says above the list what did not leave, and why, and opens it to correct it"
   await waitFor(() => { expect(mockRouter.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/compose" })); });
 });
 
+it("says it too when the account cannot be opened", async () => {
+  await renderWith(store, <><ComposeRoute /><ListScreen /></>);
+  await fireEvent.changeText(await screen.findByLabelText("Para"), "lucia@obras.example.com ");
+  await fireEvent.changeText(screen.getByLabelText("Asunto"), "En espera");
+  const account = store.account(store.getState().active)!;
+  await act(async () => {
+    store.setTrouble(account.ref.signInId, { kind: "blocked", code: "suspended" });
+    await Promise.resolve();
+  });
+  await press("Enviar");
+  expect(await screen.findByText("Todavía no se envió. Sale cuando vuelva la conexión, con la app abierta.")).toBeTruthy();
+});
+
 it("carries the signature of this phone when there is one", async () => {
   const { unmount } = await renderWith(store, <SignatureScreen />);
   await act(async () => { await Promise.resolve(); });
