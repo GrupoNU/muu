@@ -5,10 +5,10 @@ Architecture. It shares its mail logic with the PWA through
 [`@muu/core`](../packages/core/README.md) and talks standard JMAP to a Muu
 server.
 
-**In development.** It adds real accounts and reads, archives, deletes and
-stars their mail, live while the app is open, with its design, images and
-attachments. It keeps no mail on the phone: storage, writing and notifications
-arrive epic by epic, following
+**In development.** It adds real accounts, reads, archives, deletes and stars
+their mail, live while the app is open, with its design, images and attachments,
+and writes, answers, passes on and schedules it. Of the mail it reads it keeps
+nothing on the phone: storage and notifications arrive epic by epic, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
 in Settings.
@@ -79,6 +79,7 @@ take in.
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation |
 | `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin only, so far |
+| `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads and the encrypted drafts. In Kotlin only, so far |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
 | `src/demo/` | The invented mail, and the JMAP server in memory that serves it |
 | `src/net/` | The platform's `fetch`, adapted to what `@muu/core` expects |
@@ -183,10 +184,54 @@ its beginning, and says so before it.
 **On iOS** none of the native half exists yet. Messages are shown as text and
 attachments are not opened.
 
+### How a message is sent
+
+`src/compose/writing.ts` has every message being written on the phone, until the
+server has it for good. The screens only show it and change it. Its rules matter
+more than its code:
+
+- **Nothing is sent twice.** Sending is two steps that can each be asked about
+  (`@muu/core/mail/delivery`). The message is made in Drafts under a Message-ID
+  that this phone chose, and stored, before asking. Then it is submitted on the
+  condition (`ifInState`) that nothing was submitted since the server was asked
+  whether this one had been. After a lost answer, or the app closed by the system,
+  the same steps find out what there is and go on from there. A message on the
+  server is submitted at most once: what was called back is made again.
+- **Each step is on the phone before it is asked for.** `Sending` in
+  `src/compose/draft.ts` lists them. A new one has to say what may have happened
+  when it is found there later.
+- **Nothing written is lost.** Each change is stored in under half a second, and
+  at once when the app leaves the screen. A draft leaves the phone when the server
+  accepted the message, or when the person throws it away.
+- **What is not known is said.** "Sent" is the server's word. Without it, the
+  screen says that it does not know.
+- **A draft belongs to one account**, by its full name, and goes with it: when the
+  account is removed or erased from afar, its folder and its key go, and nothing
+  can write there again. When the same person enters again, it is theirs again.
+- **The time to undo, and the date of a scheduled message, are the server's.** The
+  clock of the phone only decides how long the button is on the screen.
+
+What is written is text with marks (`richText.ts`), never HTML: the field reads no
+markup, and the HTML that is sent is written here, from escaped text and a fixed
+set of tags. The quoted message is not edited. It goes as it came, through
+`sanitizeForSending`, the same sanitizer as the reader's, without what is only for
+this screen and without the images that tell on the reader; it can be looked at,
+in the same `MailHtml`, or left out.
+
+No permission is asked for. Photos and files come through the system's pickers,
+which give what the person chose and nothing else, and a picture through the
+camera app, that leaves it in a file of ours.
+
+**On iOS** there is no native half yet: the text has no styles, nothing can be
+attached, a date can only be one of the suggested ones, and what is being written
+is in Drafts on the server but not on the phone.
+
 ### Against a real server
 
 `src/accounts/live.test.ts` signs in and handles mail on a server of yours, with
-mailboxes made for it; the file says how to point it at one. To use such a server
+mailboxes made for it, and `src/compose/live.test.ts` writes from one to the other
+and counts what arrives, with requests lost at every step. `src/test/live.ts` says
+how to point them at one. `tools/livegate` raises a whole Mailcow for it. To use such a server
 from a phone when it has no public name, make a test build:
 
 ```sh
