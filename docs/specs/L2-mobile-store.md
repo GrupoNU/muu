@@ -322,8 +322,9 @@ Checked with PostgreSQL 17 against the code of this branch. The cursor of `Email
 | SV-4 | **A restored server is not noticed.** The check is "the client is ahead of everything". One new message after the restore passes it | What was undone by the restore is not told |
 | SV-5 | **After a restore, or a store filled again, ids start again from where they were.** `e4f2` can be another message, and the phone may be about to archive it | By reading: they are the table's own counter |
 | SV-6 | A folder deleted is never reported by `Mailbox/changes` | Documented in the code |
+| SV-7 | **The date it answers is not the one it sorts by.** `receivedAt` is the internal date of IMAP, as RFC 8621 §4.1.1 says; the order, `before` and `after` use the `Date` that the sender wrote (`messages.date`, with the internal one when that is missing or absurd) | By reading: `adapter.go`, `sync/message.go`, `store/search.go`. Found writing v2 |
 
-None of it shows in the web, which asks for the list again with each notice. On a phone with a copy, each one is a message that stays unread, or in the Inbox, for ever.
+Of the first six nothing shows in the web, which asks for the list again with each notice. The seventh does: a message with a date of next year stays on top. On a phone with a copy, each one is a message that stays unread, or in the Inbox, for ever.
 
 **The contract with the server.** It is being built apart: `L2-exact-changes.md`, on its own branch, decides how, and it is what counts when both differ. What this design rests on:
 
@@ -333,13 +334,17 @@ None of it shows in the web, which asks for the list again with each notice. On 
 4. *Ids carry the epoch.* An id of another one is `notFound`, for any client, and never somebody else's message. The same for the ids of folders, conversations and submissions. The state of another epoch is `cannotCalculateChanges`.
 5. *`blobId` depends on the bytes and on nothing else, and its form never changes.* It is what recognizes a message on both sides of an epoch (§7.5): if it changed, nothing would be recognized.
 6. *One submission for each Message-ID* that was not canceled (§8.5).
-7. *`htmlPolicy`*, which changes when the server's sanitizer does (§9). It is not in those two works: slice S0.
+7. *Order, `before` and `after` go by the `receivedAt` that is answered* (SV-7). Without it, no walk by date is right: the oldest `receivedAt` of a page says nothing about where the next one begins.
+8. *`htmlPolicy`*, which changes when the server's sanitizer does (§9).
+
+The last two are not in the works under way: slice S0.
 
 SV-6 is solved here: folders are few, and are asked for whole.
 
 **The app asks for a minimum version of Muu** (D-2). With an older one it works, says that the server should be updated, and defends itself as with any other JMAP server that does not announce all this, without looking inside the state:
 
 - It asks from a state that is at least two minutes old, asks for pages of 4,096 and for the messages in a second request, takes a page that was not the last one for a gap (§7.4), and reconciles once a week. It hears more things twice. What a transaction of more than two minutes changed is found in the weekly pass.
+- It walks a window by position, and not by date (§7.6).
 - **It trusts no id that was not checked:** every action asks first (§8.3), whatever its age.
 
 ### 7.2 One round
@@ -402,13 +407,15 @@ The engine already does nothing to a message by its id alone: to submit, call ba
 | 5 | The other folders, 90 days | |
 | 6 | The rest of the Inbox | |
 
-**The walk.** By date, newest first, and not by position: positions move when mail arrives or leaves. `before` counts seconds, and an import can put thousands of messages in one, so:
+**The walk.** With a server that announces the contract, by date, newest first, and not by position: positions move when mail arrives or leaves. `before` counts seconds, and an import can put thousands of messages in one, so:
 
 1. Ask for a page `before` B, from position 0. If it comes with fewer than were asked for, the window is over.
 2. T is the date of its oldest message. Everything newer than T is complete. **The second T may be cut**: ask for `after` T and `before` T + 1 s, by position, page after page, until one comes short.
 3. B is T, and again. B always goes down, so it ends.
 
-Inside one past second positions almost never move. If they do and a message is missed, nothing is erased for it (§7.4, step 3), and the count below finds that it is missing. `anchor` would not do: this server looks for it only inside the first page. A second with more than 100,000 messages, which is as far as the server lets anybody walk, is cut there, and the screen says that there is more on the server.
+Inside one past second positions almost never move. If they do and a message is missed, nothing is erased for it (§7.4, step 3), and the count below finds that it is missing. `anchor` would not do: this server looks for it only inside the first page. With any other server, by position, each page beginning twenty messages before the end of the last one. If those twenty are not the ones that were there, it goes back a page. It can miss a message, and the two nets are the same: nothing is erased for not having been seen, and the count.
+
+A second with more than 100,000 messages, which is as far as the server lets anybody walk, is cut there, and the screen says that there is more on the server.
 
 Each page is a transaction that also writes how far it got, so that a cut loses one page. At the end of a window its count is compared with the folder's; if they differ, §7.4 for that window.
 
