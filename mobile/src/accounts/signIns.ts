@@ -333,6 +333,10 @@ export class SignIns {
       login: granted.login || pending.address,
       accounts: same?.accounts.map((account) => rekey(account, id)) ?? [],
     };
+    // What they were writing when the session ended is still theirs, unless the
+    // server said to erase it. Before the old sign-in leaves the list: what belongs
+    // to one that is not there is erased on starting.
+    if (same !== undefined && same.ended?.wipe !== true) await this.phone.drafts?.adopt(same.id, id).catch(() => undefined);
     await this.records.add(item, granted, same?.id);
     this.publish(
       same === undefined
@@ -340,9 +344,6 @@ export class SignIns {
         : this.state.signIns.map((other) => (other === same ? item : other)),
     );
     if (same !== undefined) {
-      // What they were writing when the session ended is still theirs, unless
-      // the server said to erase it.
-      if (same.ended?.wipe !== true) await this.phone.drafts?.adopt(same.id, id).catch(() => undefined);
       await this.leaveBehind(same);
       await this.erase(same.id);
       void this.sayGoodbye();

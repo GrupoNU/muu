@@ -273,7 +273,16 @@ describe("a session that ended", () => {
     await phone.drafts.save({ ...draft, subject: "Sin terminar" });
     await signIns.end(id, { reason: "password_changed", wipe: false });
     expect(phone.writing.held.size).toBe(1);
+    // Closed right after the new sign-in takes the place of the old one, the next
+    // start erases what belongs to nobody. By then it has to belong to this one.
+    const folders: string[][] = [];
+    const set = phone.vault.set.bind(phone.vault);
+    jest.spyOn(phone.vault, "set").mockImplementation(async (name, value) => {
+      if (name === "signins") folders.push(await phone.writing.list(""));
+      return set(name, value);
+    });
     await enter();
+    expect(folders[0]).toEqual([safe(id), safe(signIns.getState().signIns[0]?.id ?? "")]);
     const again = signIns.getState().signIns[0]?.id ?? "";
     expect(again).not.toBe(id);
     expect(await phone.drafts.load([again])).toMatchObject([{ subject: "Sin terminar", account: { signInId: again } }]);
