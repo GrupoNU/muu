@@ -423,6 +423,31 @@ describe("files", () => {
     expect([...bench.disk.held.keys()]).toEqual([]);
   });
 
+  it("are in the draft of the server too, although they went up after it was saved", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    bench.lose = (methods, moment) => moment === "before" && methods.includes("upload");
+    await bench.writing.attach(id, PLAN, copyIn(bench));
+    await bench.clock.pass(MINUTE);
+    expect(await bench.inside(ANA, "drafts")).toMatchObject([{ attachments: [] }]);
+    bench.writing.leave(id);
+    bench.lose = () => false;
+    await bench.clock.pass(2 * MINUTE);
+    expect(await bench.inside(ANA, "drafts")).toMatchObject([{ attachments: [{ name: "plano.pdf" }] }]);
+    // Safe there, its copy is no longer needed here.
+    expect([...bench.disk.held.keys()].filter((path) => path.includes("files"))).toEqual([]);
+    expect(bench.writing.find(id)?.onScreen).toBeUndefined();
+    // A week later, from the same phone: the file comes from the draft.
+    bench.servers.get("ana")?.server.forgetUploads();
+    bench.writing.reopen(id);
+    bench.writing.edit(id, (draft) => ({ ...draft, subject: "Ahora sí" }));
+    await bench.clock.pass(MINUTE);
+    expect(await bench.inside(ANA, "drafts")).toMatchObject([{ subject: "Ahora sí", attachments: [{ name: "plano.pdf" }] }]);
+    bench.writing.send(id);
+    await bench.clock.pass(MINUTE);
+    expect((await bench.inside(ANA, "sent"))[0]?.attachments).toHaveLength(1);
+  });
+
   it("go up again after the app was closed in the middle", async () => {
     const bench = await SendingBench.open();
     const id = await bench.write(ANA);

@@ -114,8 +114,19 @@ interface Trouble {
     return draft.id;
   };
 
+  /** The same, for a server that somebody is killing meanwhile, which is worth trying. */
+  const inside: typeof look = async (...what) => {
+    for (let tries = 0; ; tries += 1) {
+      try {
+        return await look(...what);
+      } catch (error) {
+        if (tries === 10) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+  };
   /** Everything in one folder that starts with a subject. */
-  const inside = async (account: Account, role: string, subject: string): Promise<readonly Email[]> => {
+  const look = async (account: Account, role: string, subject: string): Promise<readonly Email[]> => {
     const client = store.client(account.key)!;
     const { accountId } = account.ref;
     const mailbox = store.mailboxes(account.key).find((one) => one.role === role)?.id;

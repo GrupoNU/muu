@@ -412,10 +412,14 @@ export class Writing {
     if (draft === undefined || draft.sending !== undefined || draft.discarded === true) return;
     const next = change(draft);
     if (next === draft) return;
-    this.put({ ...next, edits: draft.edits + 1, updatedAt: this.now(), onScreen: true });
+    this.put({ ...next, edits: draft.edits + 1, updatedAt: this.now(), ...(this.state.open.has(id) ? { onScreen: true } : {}) });
     if (!this.timers.has(`store ${id}`)) {
       this.startTimer(`store ${id}`, STORE_MS, () => void this.store(id).catch(() => undefined));
     }
+    this.saveSoon(id);
+  }
+
+  private saveSoon(id: string): void {
     const since = this.dirtySince.get(id) ?? this.now();
     this.dirtySince.set(id, since);
     this.startTimer(`save ${id}`, Math.max(0, Math.min(SAVE_QUIET_MS, since + SAVE_MOST_MS - this.now())), () => {
@@ -535,12 +539,33 @@ export class Writing {
     this.dirtySince.delete(id);
     const made = await this.make(id, reach, newMessageId(this.desk.random(), draft, this.identityOf(draft, reach.identities)));
     if (typeof made !== "string") {
+      if (made.type === "blobNotFound" && (await this.recoverFiles(id, reach))) {
+        this.upload();
+        this.saveSoon(id);
+      }
       // Not a reason to stop writing: it is safe on the phone, and sending will say why.
       return;
     }
     await this.adoptCopy(id, made, draft.edits);
     await this.takeAway(id, reach);
     this.went(id);
+    if (!this.state.open.has(id)) await this.dropCopies(id);
+  }
+
+  /** What the draft on the server holds does not take room here, once nobody is writing it. */
+  private async dropCopies(id: string): Promise<void> {
+    const draft = this.find(id);
+    if (draft === undefined || draft.sending !== undefined || draft.saved?.edits !== draft.edits) return;
+    const held = draft.files.filter(({ copy, blobId }) => copy !== undefined && blobId !== undefined);
+    if (held.length === 0) return;
+    await this.keep(id, (one) => ({
+      ...one,
+      files: one.files.map((file) => {
+        const { copy: _copy, ...rest } = file;
+        return held.some((other) => other.id === file.id) ? rest : file;
+      }),
+    }));
+    for (const { copy } of held) if (copy !== undefined) await this.desk.files.eraseCopy(copy);
   }
 
   /** Makes the message on the server. Its Message-ID is on the phone before anything is asked. */
@@ -838,10 +863,18 @@ export class Writing {
       return;
     }
     this.tries.delete(file.id);
-    this.setFile(draft.id, file.id, end);
-    await this.store(draft.id).catch(() => undefined);
-    const now = this.find(draft.id);
-    if (now?.sending !== undefined) this.goOn(draft.id);
+    if (this.find(draft.id)?.sending !== undefined) {
+      this.setFile(draft.id, file.id, end);
+      await this.store(draft.id).catch(() => undefined);
+      this.goOn(draft.id);
+    } else {
+      // One more change: the draft on the server may have been made without it.
+      const change = end;
+      this.edit(draft.id, (one) => ({
+        ...one,
+        files: one.files.map((other) => (other.id === file.id ? { ...other, ...change } : other)),
+      }));
+    }
     this.upload();
   }
 
