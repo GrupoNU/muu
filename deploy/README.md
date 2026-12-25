@@ -1842,7 +1842,8 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. The
-  query below says which ones go before it: 0020 is what lets an email be sent
+  query below says which ones go before it: 0023 notes which messages have a date,
+  0020 is what lets an email be sent
   only once, and 0019 only adds the tables of phone notifications, which nothing
   older knows. All can be undone in place, keeping everything written since,
   except the notification subscriptions of phones. No `muuctl` command is
@@ -1851,7 +1852,9 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0020_send_once.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0023_send_scheduled.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 23;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0020_send_once.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 20;'
     sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0019_push.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 19;'

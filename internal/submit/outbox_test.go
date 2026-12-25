@@ -676,6 +676,30 @@ func TestOutboxTakesNothingInSentForProof(t *testing.T) {
 	}
 }
 
+type fakeDrafts struct{ retired []int64 }
+
+func (d *fakeDrafts) RetireDraft(_ context.Context, _, emailID int64) error {
+	d.retired = append(d.retired, emailID)
+	return nil
+}
+
+// A retry moves the release of a message away from its creation, and does not make
+// a scheduled one of it: what is retired is the draft of one that has a date.
+func TestOutboxRetiresTheDraftOfAScheduledSendOnly(t *testing.T) {
+	for _, scheduled := range []bool{false, true} {
+		env := newOutboxEnv(t)
+		drafts := &fakeDrafts{}
+		env.outbox.drafts = drafts
+		in := env.due()
+		env.queue.rows[in.ID].Scheduled = scheduled
+		env.queue.rows[in.ID].CreatedAt = time.Now().Add(-time.Hour)
+		env.tick()
+		if got := len(drafts.retired); got != map[bool]int{false: 0, true: 1}[scheduled] {
+			t.Errorf("scheduled=%v: %d drafts retired", scheduled, got)
+		}
+	}
+}
+
 func TestOutboxTransientGivesUpAtTheAttemptCap(t *testing.T) {
 	env := newOutboxEnv(t)
 	in := env.due()

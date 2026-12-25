@@ -516,11 +516,9 @@ func (o *Outbox) postSend(ctx context.Context, in *store.SendIntent, log *slog.L
 //   - the submission was SCHEDULED. An ordinary send's draft was already moved
 //     to Sent by the implicit Email/set; destroying "it" would destroy the
 //     sent message.
-//   - the intent still names a draft. RetireDraft sees to it that it is one: a
-//     retry moves not_before too, and an ordinary send that needed one looks
-//     here like a scheduled one.
+//   - the intent still names a draft. RetireDraft sees to it that it is one.
 func (o *Outbox) retireScheduledDraft(ctx context.Context, in *store.SendIntent, log *slog.Logger) {
-	if o.drafts == nil || in.EmailID == 0 || !ScheduledIntent(*in) {
+	if o.drafts == nil || in.EmailID == 0 || !in.Scheduled {
 		return
 	}
 	if err := o.drafts.RetireDraft(ctx, in.AccountID, in.EmailID); err != nil {
@@ -529,27 +527,6 @@ func (o *Outbox) retireScheduledDraft(ctx context.Context, in *store.SendIntent,
 			"account_id", in.AccountID, "email_id", in.EmailID, "error", err)
 	}
 }
-
-// ScheduledIntent reports whether a send intent is a FUTURE release rather
-// than an ordinary undo-window send.
-//
-// The test is the same one the JMAP layer applies (scheduledSubmission): a
-// not_before more than the maximum undo window past the row's creation. It is
-// derived from the ROW rather than passed as a flag because the row is what
-// survives a restart — a boolean in the payload would have to be written by
-// the enqueuing code and trusted by the executor, and the two would drift the
-// first time somebody enqueued through another path.
-//
-// maxUndoWindow is duplicated here rather than imported: internal/submit must
-// not depend on internal/jmap (the dependency runs the other way), and the
-// pair is pinned by a test in cmd/muud — the same arrangement the three
-// submission-result constants already have.
-func ScheduledIntent(in store.SendIntent) bool {
-	return in.NotBefore.After(in.CreatedAt.Add(maxUndoWindow))
-}
-
-// maxUndoWindow mirrors mail.MaxUndoWindow. See ScheduledIntent.
-const maxUndoWindow = 30 * time.Second
 
 // prepare derives the transmitted bytes and the envelope from the intent —
 // the deterministic function message.go documents.

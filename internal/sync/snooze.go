@@ -372,9 +372,7 @@ func (w *WriteExecutor) expungeFromSnoozed(ctx context.Context, accountID int64,
 // put a warning in the log for a state that is correct.
 //
 // One that is not in Drafts stays where it is: it is the message that was sent,
-// filed by the client when it submitted it, or something the user moved. The
-// outbox tells a scheduled send by how far its release is from its creation, and
-// so is that of an ordinary one after a retry.
+// filed by the client when it submitted it, or something the user moved.
 func (w *WriteExecutor) RetireDraft(ctx context.Context, accountID, messageID int64) error {
 	_, mb, err := w.target(ctx, accountID, messageID)
 	if err == nil && mb.Role == store.RoleDrafts {

@@ -317,6 +317,56 @@ func TestMigration20TakesADatabaseThatHasRepeatedOnes(t *testing.T) {
 	}
 }
 
+// Whether it has a date is written when it is made. A retry changes when it goes,
+// and not that.
+func TestASubmissionSaysWhetherItIsScheduled(t *testing.T) {
+	s, db, accountID := onceAccount(t)
+	ctx := context.Background()
+	later := time.Now().Add(20 * time.Minute)
+	for i, c := range []struct {
+		after time.Duration
+		want  bool
+	}{{0, false}, {10 * time.Second, false}, {store.LongestUndoWindow, false}, {time.Minute, true}, {24 * time.Hour, true}} {
+		in, err := enqueue(s, accountID, int64(i+1), time.Now().Add(c.after))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FailIntent(ctx, in.ID, "a 4xx", &later); err != nil {
+			t.Fatal(err)
+		}
+		again, err := s.GetSendIntent(ctx, accountID, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.Scheduled != c.want || again.Scheduled != c.want {
+			t.Errorf("released after %s: scheduled = %t, and %t after a retry; want %t", c.after, in.Scheduled, again.Scheduled, c.want)
+		}
+	}
+
+	// What was waiting before the column existed is told apart by the old rule.
+	if err := store.MigrateDownTo(ctx, db, 22); err != nil {
+		t.Fatal(err)
+	}
+	var ids [3]int64
+	for i, c := range []struct{ state, after string }{{"queued", "1 day"}, {"queued", "10 seconds"}, {"done", "1 day"}} {
+		if err := db.QueryRowContext(ctx, `
+			INSERT INTO intents (account_id, kind, email_id, state, not_before)
+			VALUES ($1, 'send', $2, $3, now() + $4::text::interval) RETURNING id`,
+			accountID, 100+i, c.state, c.after).Scan(&ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, false, false} {
+		in, err := s.GetSendIntent(ctx, accountID, ids[i])
+		if err != nil || in.Scheduled != want {
+			t.Errorf("after the migration, number %d: scheduled = %t, %v; want %t", i, in.Scheduled, err, want)
+		}
+	}
+}
+
 func TestPendingSubmissionsAreFoundUnderAnyNumberOfSentOnes(t *testing.T) {
 	s, db, accountID := onceAccount(t)
 	ctx := context.Background()

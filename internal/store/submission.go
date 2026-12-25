@@ -58,6 +58,10 @@ type SendIntent struct {
 	LastError string
 	NotBefore time.Time
 
+	// Scheduled says that it was made with a date, farther than the longest
+	// time to undo (migration 0023). NotBefore does not: a retry moves it.
+	Scheduled bool
+
 	// AcceptedAt is when the SMTP 250 to DATA was read; nil means the message
 	// has never been accepted by the submission server. THE column the
 	// never-retry-after-250 rule branches on.
@@ -83,7 +87,7 @@ func (s SendIntent) Accepted() bool { return s.AcceptedAt != nil }
 
 const sendIntentColumns = `id, account_id, email_id, message_rfc_id, payload,
 	state, attempts, last_error, not_before, accepted_at, accepted_reply,
-	appended_at, canceled_at, destroyed_at, created_at, updated_at`
+	appended_at, canceled_at, destroyed_at, created_at, updated_at, scheduled`
 
 // EnqueueSendIntent queues one submission for the outbox executor.
 //
@@ -121,12 +125,17 @@ func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64,
 
 const mostEnqueueTries = 5
 
+// LongestUndoWindow is where a date begins: a submission released later than this
+// after it was made is a scheduled one. It is mail.MaxUndoWindow, which this
+// package cannot import; a test in internal/jmap/mail holds the two together.
+const LongestUndoWindow = 30 * time.Second
+
 func (s *Store) insertSendIntent(ctx context.Context, accountID, emailID int64, messageRFCID string, payload []byte, notBefore time.Time) (SendIntent, error) {
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO intents (account_id, kind, payload, not_before, email_id, message_rfc_id)
-		VALUES ($1, 'send', $2, $3, $4, $5)
+		INSERT INTO intents (account_id, kind, payload, not_before, email_id, message_rfc_id, scheduled)
+		VALUES ($1, 'send', $2, $3, $4, $5, $3::timestamptz > now() + make_interval(secs => $6))
 		RETURNING `+sendIntentColumns,
-		accountID, jsonOrEmptyObject(payload), notBefore, emailID, messageRFCID)
+		accountID, jsonOrEmptyObject(payload), notBefore, emailID, messageRFCID, LongestUndoWindow.Seconds())
 
 	in, err := scanSendIntent(row)
 	if err != nil {
@@ -528,7 +537,7 @@ func scanSendIntent(row scanner) (SendIntent, error) {
 	err := row.Scan(&in.ID, &in.AccountID, &emailID, &messageRFCID, &in.Payload,
 		&in.State, &in.Attempts, &lastError, &in.NotBefore,
 		&in.AcceptedAt, &acceptedReply, &in.AppendedAt,
-		&in.CanceledAt, &in.DestroyedAt, &in.CreatedAt, &in.UpdatedAt)
+		&in.CanceledAt, &in.DestroyedAt, &in.CreatedAt, &in.UpdatedAt, &in.Scheduled)
 	if emailID != nil {
 		in.EmailID = *emailID
 	}
