@@ -111,6 +111,14 @@ What is against it is real: **one person maintains it**, it publishes a version 
 
 **Recommended: built by us, before any build that somebody else installs.** The checksum is the first step and stays afterwards: our own file is taken by checksum too. Until then, for development only, `openssl-3.5.10-1.aar` with SHA-256 `9b1b92af54257af838911e10d3a34becc9a7ad06aa9ba018f3e48bef4ce5a4a9`, compared by our build script before Gradle starts; another file stops the build.
 
+**It is a slice of its own (O), and a duty that does not end:**
+
+- *Who:* the maintainers who publish the app. Two of them can do it, by a runbook that comes with the slice.
+- *What tells them:* a job in this repository, once a week, that compares the newest version of the line with ours and opens an issue. Nobody has to remember to look.
+- *When:* a fix of a flaw rated high or critical, or of any rating in what SQLCipher uses (AES, SHA-2, HMAC, PBKDF2, random numbers), is in a published version of the app within a week. The others, with the next version of the app, and a month at most.
+- *What is published:* the script, the version, the key that signed the source, and the checksum of each file. A second build on another machine has to give the same files; if it cannot, the slice says what differs and why.
+- *The end:* the 3.5 line has support until 2030-04-08. Moving to the next one begins a year before.
+
 *2. No extensions.* The library turns their loading on in every connection, after the key (`cpp/OPBridge.cpp`, line 183), for SQL too. There is no `PRAGMA` that turns it off, and `SQLITE_OMIT_LOAD_EXTENSION` takes out of SQLite two functions that the library calls, so it would not link. What is left is **a patch of two places**: 0 in that line, and an error in `opsqlite_load_extension`, which turns it on again. It is applied on installing, fails if the file is not the one it was made for, and is offered upstream as a setting. On the phone `SELECT load_extension('x')` has to answer "not authorized".
 
 *3. iOS.* To fix the pod, there has to be a version worth fixing, and the index has none with support. So: SQLCipher over Apple's CommonCrypto, as expo-sqlite does, with a patch to the podspec. If that does not work on the first Mac, the pod fixed to its tag 4.1.1000 (OpenSSL 4.1 has support until 2027-11-23), by commit. No build for iOS before that is decided.
@@ -265,8 +273,11 @@ The files somebody attaches to a message stay in clear, as now, and only while t
 |---|---|---|
 | The person takes the account off the phone | Erased | Erased, after saying how many messages have not left |
 | The server answers `wipe: true` (contract §9) | Erased | Erased |
-| The session ended without that order, or 90 days without reaching the server | Kept, closed and not shown (D-9) | Kept. It goes out when the person enters again |
+| The session ended without that order | Kept, closed and not shown | Kept. It goes out when the person enters again |
+| 90 days without reaching the server | **Erased** | Kept, closed and not shown, the same |
 | Anything that is only deduced: no key, no record, not listed, another address, an unknown error | It may be erased | **Set aside** (§6.5) |
+
+**The 90 days** count from the last answer of that server, whatever it said: asking for a session that ended (contract §9) counts, so its copy stays while the phone goes on asking and being answered. They are looked at on starting, before the databases are opened. The copy goes with `files/`, and what is unsent keeps its key and its folder. A clock put forward costs a download, and nothing else.
 
 A notice (`session.revoked`) erases nothing. It is a reason to ask the server, which is who gives the order.
 
@@ -355,7 +366,7 @@ Of the first six nothing shows in the web, which asks for the list again with ea
 7. *Order, `before` and `after` go by the `receivedAt` that is answered* (SV-7). Without it, no walk by date is right: the oldest `receivedAt` of a page says nothing about where the next one begins.
 8. *`htmlPolicy`*, which changes when the server's sanitizer does (§9).
 
-The last two are not in the works under way: slice S0.
+The seventh goes with the first five, on the server's branch. The last is slice S0.
 
 SV-6 is solved here: folders are few, and are asked for whole.
 
@@ -624,31 +635,32 @@ Sizes as in the plan: S is days, M one or two weeks, L two to four.
 
 | | What | Size | Needs | Review |
 |---|---|---|---|---|
-| **A** | *Apart:* exact changes, epoch, ids that carry it (`L2-exact-changes.md`) | — | — | Reinforced |
-| **B** | *Apart:* one submission for each Message-ID, chosen when Send is pressed (compose epic) | — | — | Reinforced |
-| **S0** | Server: one `receivedAt` for answering, sorting and filtering (SV-7), with its index over a store already full; `htmlPolicy`; the minimum version | M | A, to not touch the same queries twice | Reinforced |
+| **A** | *Apart:* exact changes, epoch, ids that carry it (`L2-exact-changes.md`), and one `receivedAt` for answering, sorting and filtering (SV-7) | — | — | Reinforced |
+| **B** | *Apart:* one submission for each Message-ID, chosen when Send is pressed; "Delete" as a move to Trash (compose epic) | — | — | Reinforced |
+| **S0** | Server: `htmlPolicy`, and the minimum version | S | A | Reinforced |
 | **G** | The benchmark on the A01. It decides D-1 | S | — | |
-| **S1** | The library with its three conditions, the interface, native keys and folders, erasing, setting aside. Nothing is stored yet | L | G | Reinforced |
+| **S1** | The library, with OpenSSL by checksum, extensions off and iOS decided; the interface, native keys and folders, erasing, setting aside. Nothing is stored yet | L | G | Reinforced |
+| **O** | OpenSSL built by us (§3.3). **Nobody outside of the maintainers installs the app before it** | M | S1 | Reinforced |
 | **S2** | `own.db`: the outbox and settings move in; entering again | M | S1, B | Reinforced |
 | **S3** | `mail.db`: schema, queries, `convo`, all inboxes. The list reads from it | M | S1 | |
 | **S4** | Rounds, gap, epoch, walks, first time, windows, and the defence against other servers | L | S3, A, S0 | Reinforced |
-| **S5** | Actions without a connection, undo, delete as a move | M | S2, S4 | Reinforced |
+| **S5** | Actions without a connection, undo | M | S2, S4 | Reinforced |
 | **S6** | Bodies and attachments; the reader without a connection | M | S4, S0 | Reinforced |
 | **S7** | Local search | S | S4; better after S6 | |
 | **S8** | Full disk, damage, small phone; measured on the A01 and on a recent one | M | All | Reinforced |
 
 - G, S0 (once A is there) and what of S1 does not depend on the library (keys, folders, erasing, setting aside) can go at the same time.
-- S1 grew: setting aside, and building OpenSSL.
+- S1 grew with setting aside. O does not hold up any other: it holds up the first build that is given to somebody.
 - S2 goes before S3 although it does not need it, because it is the one that cannot be redone: unsent writing gets its rules before there is a copy to look after. It is not published without the messages of §6.5: a rule that sets aside, without a screen that says it, is a loss with another name.
 - S4 can be written against a server in memory that has the contract, and one that has the defects of today. It is not finished until A and S0 are in a server.
 - Between S3 and S4 the app is usable, and stores nothing new after the first page.
-- **"Delete" as a move to Trash does not have to wait for S5.** It is a small change to today's list, and closes a deletion for good.
+- "Delete" as a move to Trash is in B and not in S5, because it already closes a deletion for good. S5 rests on it.
 
 ## 15. Acceptance
 
 Each one has a test with its name. "Phone" means on a device or an emulator; the rest run in Node, over the same SQL and a server in memory that can fail at any request. Those with + are new in v2.
 
-**Exact (A, S0, S4)**
+**Exact (A, S4)**
 1. Ten messages changed in one transaction are heard with pages of 1, 4 and 10. The transaction that ends last is heard. So is the change between the rows and the state. *(The three fail today.)*
 2. A store restored, by dump and by copying the disk with `muuctl`'s order, has another epoch. The old state answers `cannotCalculateChanges`, and an old id `notFound`.
 3. For any sequence of 500 changes, cuts, repeated answers and restarts, after a round without failures the phone has what the server has in every window. Property test, 1,000 seeds.
@@ -693,7 +705,9 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 **Bad days (S8)** — phone
 35. A full disk while writing: the draft is stored thanks to the reserve; the mail gives room.
 36. `mail.db` with 64 bytes turned over in any page: noticed, and filled again; the third time in a week, not. `own.db` the same: every row in other pages is rescued.
-37. A body stored with another `htmlPolicy` is never shown. The sanitizer's corpus passes over bodies read from the store.
+37. + Ninety days without the server: the copy is gone and what is unsent is there. With a session that ended and is still answered about, both are there.
+38. + O: a second build gives the files with the published checksums, and the app takes no other.
+39. A body stored with another `htmlPolicy` is never shown. The sanitizer's corpus passes over bodies read from the store.
 
 ## 16. Decisions for the maintainers
 
@@ -701,7 +715,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 | # | Question | Decided |
 |---|---|---|
-| **D-1** | The library | op-sqlite, if the A01 agrees, with OpenSSL fixed by checksum or built by us, extensions off, and the iOS pod fixed. §3.3 says how, and recommends building OpenSSL |
+| **D-1** | The library | op-sqlite, if the A01 agrees, with extensions off and iOS decided before its first build (§3.3). OpenSSL, in D-10 |
 | **D-2** | The server changes first | Yes, and the app asks for a minimum version |
 | **D-3** | Unsent writing when an order to erase arrives | Erased. **Only with `wipe: true`** or when the person takes the account off |
 | **D-4** | How much to download with mobile data | 5,000 headers and the bodies of 7 days; the rest with Wi-Fi or by asking |
@@ -709,13 +723,8 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | **D-6** | Seal the files that are being attached | Not now, and §5.4 says it |
 | **D-7** | Compress the answers of the API | Yes, reviewed apart: compressing, in the same answer, what a stranger wrote and what is private tells something to whoever sees the sizes |
 | **D-8** | StrongBox for the key of the store | No: the TEE. It is needed on every start, and when it fails nothing can be sent. Against a copy of the files both are worth the same |
-
-**Left to decide:**
-
-| # | Question | Recommended |
-|---|---|---|
-| **D-9** | Whether the copy (`mail.db`, `files/`, never `own.db`) is erased after 90 days without the server | **Yes, only then.** It is a phone that may be lost, and the mail can be downloaded again. A week after a session ends, as was also proposed, is too soon: whoever changed their password and enters again would download everything. Either way the app contract, rule 1, says that nothing is erased without `wipe: true`: it has to say first that the copy is not included. The same phrase covers what §4.1 and §10.3 erase of the copy, so **that change of the contract is needed by S1 whatever is decided here** |
-| **D-10** | Who builds OpenSSL | Us, before a build that somebody else installs (§3.3) |
+| **D-9** | The downloaded copy, after 90 days without the server | Erased. Unsent writing keeps its own rule (§6.1, §6.5). The app contract, rule 1, says it |
+| **D-10** | Who builds OpenSSL | We do, before anybody outside of the maintainers installs the app. By checksum until then (slice O) |
 
 ## 17. What was not verified
 
@@ -757,4 +766,4 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | The server's contract | A counter for each account, which cut transactions too | Properties, built apart; ids with the epoch (§7.1) |
 | Found while writing v2 | — | The server sorts by another date than the one it answers (SV-7); `expo-secure-store` erases what it cannot read (§6.3) |
 | Library | Chosen | With three conditions (§3.3) |
-| Acceptance | 23 | 37, and one that promised more than it could prove was corrected (10) |
+| Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |

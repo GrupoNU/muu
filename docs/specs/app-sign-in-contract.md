@@ -13,11 +13,17 @@
 
 ## Two rules before anything else
 
-1. **Nothing the phone keeps is ever erased unless an answer carries `wipe: true`**
-   (`muu_wipe` at `/oauth/token`). Not for a session that ended, whatever the reason, not for
-   a token refused, not for an account suspended. "Sign in again" means exactly that: the
-   mail stays, and so does what was not sent yet. The person taking the account out of the
-   app is not an answer, and erases it.
+1. **Nothing that exists only on the phone is ever erased unless an answer carries `wipe: true`**
+   (`muu_wipe` at `/oauth/token`): what somebody was writing, what was not sent yet, the actions
+   that are waiting. Not for a session that ended, whatever the reason, not for a token refused,
+   not for an account suspended or missing from the session, not for an error or a key that is
+   not there. The person taking the account out of the app is not an answer, and erases it.
+   An app that cannot place or open such writing any more sets it aside, tells the person, and lets
+   it go only when they say so, or thirty days after telling them.
+   **The downloaded copy of the mail is a cache, and this rule does not cover it.** The app may
+   erase it when it is damaged, when it is in doubt, or after 90 days without reaching the
+   server. "Sign in again" is not one of those reasons: the mail stays, and so does what was not
+   sent yet.
 2. **Only an answer ends a session.** No network, a timeout, a 429 or any 5xx decide nothing:
    keep the tokens, wait and repeat. Wherever this document says that a refresh *fails*, it
    means that the server answered `invalid_grant`, or `dpop_key_mismatch`.
@@ -288,11 +294,11 @@ proves the key of the session.
 
 - **`wipe: true`**, received over valid TLS from the host of the sign-in: erase what the phone
   keeps of that sign-in — database, keys, attachments — and only then say so. Missing means `false`.
-- Otherwise keep everything, stop showing the mail, and ask the person to sign in again. When they
-  do, it is a new session: what was waiting to be sent goes out with it, and what follows does not
+- Otherwise keep everything (rule 1 says what is a cache), stop showing the mail, and ask the
+  person to sign in again. When they do, it is a new session: what was waiting to be sent goes out with it, and what follows does not
   apply any more to the old one.
 - **Go on asking.** Keep the last access token, the refresh token and the key of a session that ended
-  without `wipe: true`, for as long as the phone keeps mail of that account. Each time the app is
+  without `wipe: true`, for as long as the phone keeps anything of that account. Each time the app is
   opened, and at most once an hour while it stays open, repeat `GET /.well-known/jmap` with that
   token and a new proof. The person may have changed their password first, which ends the session, and
   told the phone to erase its mail afterwards: then this answer comes with `"wipe": true`, and is
@@ -305,5 +311,5 @@ proves the key of the session.
   `account_suspended`, `account_deleted`, `account_disabled`, `credential_revoked`,
   `password_changed`, `app_password_revoked`, `refresh_reuse`, `code_reuse`, `idle_expired`,
   `max_lifetime`; anything else is unknown.
-- After 90 days without reaching the server, lock what the phone keeps until the person signs
-  in again: an order to erase may have been waiting, and is not kept for ever.
+- After 90 days without reaching the server, erase the downloaded copy, and lock the rest until the
+  person signs in again: an order to erase may have been waiting, and is not kept for ever.
