@@ -449,7 +449,7 @@ export class SignIns {
         });
         const answer = await signed(input, init);
         const date = Date.parse(answer.headers.get("date") ?? "");
-        if (!Number.isNaN(date)) this.keeper?.heardDate(date);
+        if (!Number.isNaN(date)) this.keeper?.heardDate(id, date);
         return answer;
       },
       onAccounts: (accounts) => void this.remember(id, accounts),

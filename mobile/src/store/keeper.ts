@@ -58,8 +58,11 @@ export class Keeper {
   private readonly valid = new Set<string>();
   /** Accounts that their session did not list, and since when, by sign-in and id. */
   private readonly missing = new Map<string, number>();
-  /** By how much the phone's clock is ahead of a server's, when it is a day or more. Never above zero. */
-  private clockError = 0;
+  /**
+   * By how much the phone's clock is ahead of the server of each sign-in, when it is a day
+   * or more. Never above zero.
+   */
+  private readonly clocks = new Map<string, number>();
   /** One thing at a time. */
   private line: Promise<unknown> = Promise.resolve();
 
@@ -74,8 +77,14 @@ export class Keeper {
     return this.options.stores;
   }
 
-  private now(): number {
-    return this.options.now() + this.clockError;
+  /**
+   * The time, for what belongs to a sign-in, by its own server. For what belongs to none,
+   * the phone's clock is wrong only if every server that answered says so: one with a slow
+   * clock does not hold up the rest.
+   */
+  private now(signInId?: string): number {
+    const errors = signInId === undefined ? [...this.clocks.values()] : [this.clocks.get(signInId) ?? 0];
+    return this.options.now() + (errors.length === 0 ? 0 : Math.max(...errors));
   }
 
   private inLine<T>(work: () => Promise<T>): Promise<T> {
@@ -135,7 +144,7 @@ export class Keeper {
     const store = this.options.random();
     await this.stores.create(store, owner.server, owner.address);
     // If the record cannot be written, the next start finds a store that is nobody's, and empty.
-    if (this.active(signInId) !== undefined) await this.options.remember(signInId, { store, validAt: this.now() });
+    if (this.active(signInId) !== undefined) await this.options.remember(signInId, { store, validAt: this.now(signInId) });
     if (!this.has(signInId, store)) {
       await this.stores.setAside(store, null, "noRecord");
       return undefined;
@@ -155,8 +164,8 @@ export class Keeper {
   /** A phone that has not talked to its server for so long may be a lost one, and mail can be downloaded again. */
   private async eraseOldCopy({ id, store, validAt }: Owner): Promise<void> {
     if (store === undefined) return;
-    if (validAt === undefined) await this.options.remember(id, { validAt: this.now() });
-    else if (this.now() - validAt >= COPY_DAYS * DAY_MS) await this.stores.eraseCopy(store, null);
+    if (validAt === undefined) await this.options.remember(id, { validAt: this.now(id) });
+    else if (this.now(id) - validAt >= COPY_DAYS * DAY_MS) await this.stores.eraseCopy(store, null);
   }
 
   /** Somebody signed in. */
@@ -185,7 +194,7 @@ export class Keeper {
       attempt(async () => {
         const owner = this.owner(signInId);
         if (owner === undefined || owner.ended) return;
-        if (this.now() - (owner.validAt ?? 0) >= DAY_MS) await this.options.remember(signInId, { validAt: this.now() });
+        if (this.now(signInId) - (owner.validAt ?? 0) >= DAY_MS) await this.options.remember(signInId, { validAt: this.now(signInId) });
         const { opened, store } = (await this.ready(signInId)) ?? {};
         if (opened?.status !== "open" || store === undefined) return;
 
@@ -221,12 +230,13 @@ export class Keeper {
    * The date of a server's answer. A phone whose clock is ahead would end things too soon.
    * It only ever puts things off: a server with a wrong clock must not end them either.
    */
-  heardDate(date: number): void {
+  heardDate(signInId: string, date: number): void {
     const error = date - this.options.now();
-    const next = error <= -DAY_MS ? error : 0;
-    const far = Math.abs(next - this.clockError) >= DAY_MS;
-    this.clockError = next;
-    if (far) void this.inLine(() => attempt(() => this.endAsides()));
+    const before = this.now();
+    // What the server of a sign-in that left said stands only until another one speaks.
+    for (const id of this.clocks.keys()) if (this.owner(id) === undefined) this.clocks.delete(id);
+    this.clocks.set(signInId, error <= -DAY_MS ? error : 0);
+    if (Math.abs(this.now() - before) >= DAY_MS) void this.inLine(() => attempt(() => this.endAsides()));
   }
 
   // -------------------------------------------------------------------------

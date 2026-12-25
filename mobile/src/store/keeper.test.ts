@@ -256,6 +256,33 @@ describe("a sign-in that leaves while its store is being looked at", () => {
   });
 });
 
+describe("a server with a slow clock", () => {
+  const SLOW = "https://slow.example";
+
+  it("does not keep the copy of another account", async () => {
+    const store = await writing();
+    owners = [owner({ store, validAt: now }), owner({ id: "slow", server: SLOW })];
+    now += 91 * DAY;
+    keeper.heardDate("slow", now - 1000 * DAY);
+    await keeper.start();
+    expect(stores.copies()).toEqual([]);
+  });
+
+  it("does not hold up what was set aside when another one agrees with the phone", async () => {
+    await writing();
+    owners = [];
+    await restart();
+    owners = [owner({ id: "slow", server: SLOW }), owner({ id: "good", server: "https://good.example" })];
+    for (const day of [91, 1]) {
+      now += day * DAY;
+      keeper.heardDate("good", now);
+      keeper.heardDate("slow", now - 1000 * DAY);
+      await keeper.start();
+    }
+    expect(stores.writing()).toEqual([]);
+  });
+});
+
 describe("what was set aside", () => {
   async function lostRecord(): Promise<string> {
     await writing();
@@ -354,7 +381,7 @@ describe("what was set aside", () => {
     for (const day of [366, 367, 368]) {
       now = real + day * DAY;
       await restart();
-      keeper.heardDate(real + 2 * DAY);
+      keeper.heardDate("any", real + 2 * DAY);
       await keeper.asides();
     }
     expect(stores.writing()).toHaveLength(1);
@@ -365,7 +392,7 @@ describe("what was set aside", () => {
     // An app that stays open for days, with a server whose clock runs fast.
     for (let day = 1; day <= 3; day += 1) {
       now += DAY;
-      keeper.heardDate(now + (500 + 2 * day) * DAY);
+      keeper.heardDate("any", now + (500 + 2 * day) * DAY);
       await keeper.asides();
     }
     expect(stores.writing()).toHaveLength(1);
