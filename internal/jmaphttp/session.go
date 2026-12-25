@@ -1,6 +1,7 @@
 package jmaphttp
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"github.com/GrupoNU/muu/internal/branding"
 	"github.com/GrupoNU/muu/internal/jmap"
 	"github.com/GrupoNU/muu/internal/jmap/mail"
+	"github.com/GrupoNU/muu/internal/mailhtml"
 	"github.com/GrupoNU/muu/internal/session"
 	"github.com/GrupoNU/muu/internal/version"
 )
@@ -32,7 +34,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	// §2: "it is RECOMMENDED to disable HTTP caching altogether" for the
 	// session — clients refetch only on a sessionState change.
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	writeJSON(w, http.StatusOK, s.sessionObject(s.sessionBase(r, id), id))
+	writeJSON(w, http.StatusOK, s.sessionObject(r.Context(), s.sessionBase(r, id), id))
 }
 
 // sessionObject builds the RFC 8620 §2 Session object for one authenticated
@@ -60,7 +62,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 //     read-only" is simply true again. Muu's vendor extension below carries
 //     the same fact under a name the PWA can act on without inferring
 //     product behavior from a standards flag.
-func (s *Server) sessionObject(base string, id *Identity) map[string]any {
+func (s *Server) sessionObject(ctx context.Context, base string, id *Identity) map[string]any {
+	epoch := s.epoch(ctx)
 	capabilities := map[string]any{
 		jmap.CapCore: s.cfg.Limits.CoreCapability(),
 		// §1.3.1 of RFC 8621: the mail capability's value in the SESSION
@@ -153,6 +156,12 @@ func (s *Server) sessionObject(base string, id *Identity) map[string]any {
 		primaryAccounts[jmap.CapPush] = id.AccountID
 	}
 
+	if s.cfg.Epochs != nil {
+		capabilities[jmap.CapSync] = map[string]any{"epoch": epoch, "htmlPolicy": mailhtml.PolicyVersion}
+		accountCapabilities[jmap.CapSync] = map[string]any{}
+		primaryAccounts[jmap.CapSync] = id.AccountID
+	}
+
 	// Only what this caller may use, by the same rule the engine applies to
 	// "using": advertised == accepted, per caller.
 	for _, set := range []map[string]any{capabilities, accountCapabilities, primaryAccounts} {
@@ -189,7 +198,7 @@ func (s *Server) sessionObject(base string, id *Identity) map[string]any {
 		"downloadUrl":    base + "/jmap/download/{accountId}/{blobId}/{name}?type={type}",
 		"uploadUrl":      base + "/jmap/upload/{accountId}",
 		"eventSourceUrl": base + "/jmap/eventsource?types={types}&closeafter={closeafter}&ping={ping}",
-		"state":          s.sessionState0(base, id),
+		"state":          s.sessionState0(base, id, epoch),
 	}
 }
 
@@ -537,16 +546,41 @@ func (s *Server) sessionBase(r *http.Request, id *Identity) string {
 // responses (Response.sessionState, §3.4 — "the current value of the 'state'
 // string on the Session object").
 func (s *Server) sessionState(r *http.Request, id *Identity) string {
-	return s.sessionState0(s.sessionBase(r, id), id)
+	return s.sessionState0(s.sessionBase(r, id), id, s.epoch(r.Context()))
+}
+
+// EpochSource tells the epoch of the store. *store.Store is one.
+type EpochSource interface {
+	EpochID(ctx context.Context) (string, error)
+}
+
+// epoch asks for the epoch each time, because an operator may renew it while the
+// server runs, and a client has to hear of it in its next answer. If it cannot be
+// read it is the last one known: the state must not change over a database that
+// was away for a second.
+func (s *Server) epoch(ctx context.Context) string {
+	if s.cfg.Epochs == nil {
+		return ""
+	}
+	epoch, err := s.cfg.Epochs.EpochID(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("jmap: reading the epoch of the store failed", "error", err)
+		}
+		last, _ := s.lastEpoch.Load().(string)
+		return last
+	}
+	s.lastEpoch.Store(epoch)
+	return epoch
 }
 
 // sessionState0 fingerprints everything the Session object is built from, so
 // the string changes exactly when the object would (§2: "If the value of any
 // other property on the Session object changes, this string will change"):
 // the account row (email/state/updatedAt), the URLs' base, the advertised
-// limits, the capabilities this caller may use, and the server build (a deploy
-// may change capabilities).
-func (s *Server) sessionState0(base string, id *Identity) string {
+// limits, the capabilities this caller may use, the epoch of the store, and the
+// server build (a deploy may change capabilities, and the HTML policy).
+func (s *Server) sessionState0(base string, id *Identity, epoch string) string {
 	h := sha256.New()
 	var usable []string
 	for _, uri := range supportedCapabilities(&s.cfg) {
@@ -554,7 +588,7 @@ func (s *Server) sessionState0(base string, id *Identity) string {
 			usable = append(usable, uri)
 		}
 	}
-	_, _ = fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%d\x00%+v\x00%s\x00%s",
+	_, _ = fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%d\x00%+v\x00%s\x00%s\x00%s\x00%s",
 		base,
 		id.Account.ID,
 		id.Account.Email,
@@ -563,6 +597,7 @@ func (s *Server) sessionState0(base string, id *Identity) string {
 		s.cfg.Limits,
 		usable,
 		version.Get().Version,
+		epoch, mailhtml.PolicyVersion,
 	)
 	if s.cfg.Push != nil && id.HasScope(capabilityScopes[jmap.CapPush]) {
 		_, _ = fmt.Fprintf(h, "\x00%s\x00%v", s.cfg.Push.ApplicationServerKey(), s.cfg.Push.SessionCapabilities())

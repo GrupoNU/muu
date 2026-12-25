@@ -282,7 +282,7 @@ func TestSessionObjectListsOnlyWhatTheCallerMayUse(t *testing.T) {
 	t.Parallel()
 	s := everyMethod(t)
 	object := func(id *Identity) (sets [3]map[string]any, state string) {
-		obj := s.sessionObject("https://mail.example.test", id)
+		obj := s.sessionObject(t.Context(), "https://mail.example.test", id)
 		body, err := json.Marshal(obj)
 		if err != nil {
 			t.Fatal(err)
@@ -675,7 +675,7 @@ func TestReadOnlyUnderADeviceSession(t *testing.T) {
 	if s.sessionState(request, after) == stateBefore {
 		t.Error("the session's state did not change: the phone would not notice")
 	}
-	obj, err := json.Marshal(s.sessionObject("https://mail.example.test", after))
+	obj, err := json.Marshal(s.sessionObject(t.Context(), "https://mail.example.test", after))
 	if err != nil || !strings.Contains(string(obj), `"isReadOnly":true`) {
 		t.Errorf("the session object does not say it is read-only (%v)", err)
 	}

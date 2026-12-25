@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/accounts"
@@ -104,6 +105,9 @@ type Config struct {
 	// accepted in "using" is the J1 truthfulness rule, applied to a whole
 	// capability.
 	Submission bool
+
+	// Epochs, when set, advertises jmap.CapSync with the epoch of the store.
+	Epochs EpochSource
 
 	// Prefs advertises and accepts Muu's vendor preference capability
 	// (jmap.CapPrefs, L3 epic E0). Same rule as Submission: it must be set
@@ -324,10 +328,12 @@ type Server struct {
 	auth     *Authenticator
 	registry *jmap.Registry
 	engine   *jmap.Engine
-	cors     *corsPolicy
-	gate     *concurrencyGate
-	blobs    BlobReader
-	uploader BlobUploader
+	// lastEpoch is the last epoch that was read (session.go epoch).
+	lastEpoch atomic.Value
+	cors      *corsPolicy
+	gate      *concurrencyGate
+	blobs     BlobReader
+	uploader  BlobUploader
 	// uploadGate enforces maxConcurrentUpload per user, exactly as gate does
 	// maxConcurrentRequests.
 	uploadGate *concurrencyGate
@@ -540,6 +546,9 @@ func supportedCapabilities(cfg *Config) []string {
 	}
 	if cfg.Push != nil {
 		caps = append(caps, jmap.CapPush, jmap.CapWebPushVAPID)
+	}
+	if cfg.Epochs != nil {
+		caps = append(caps, jmap.CapSync)
 	}
 	return caps
 }

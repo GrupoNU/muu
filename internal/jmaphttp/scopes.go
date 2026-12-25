@@ -141,6 +141,7 @@ var capabilityScopes = map[string]string{
 	jmap.CapPrefs:      session.ScopeMail,
 	jmap.CapTriage:     session.ScopeMail,
 	jmap.CapFilters:    session.ScopeMail,
+	jmap.CapSync:       session.ScopeMail,
 
 	// Server push (docs/specs/L2-push.md §5.1): only a phone's session, and
 	// only if it was granted.
