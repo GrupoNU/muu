@@ -264,6 +264,55 @@ it("asks whether the message is there before making it again", async () => {
   expect(bench.log.filter(({ name, args }) => name === "Email/set" && args.create !== undefined)).toHaveLength(1);
 });
 
+it("asks the server for nothing that the phone could not write down first", async () => {
+  const bench = await SendingBench.open();
+  const id = await bench.write(ANA);
+  // The phone runs out of room just after the message was made.
+  bench.lose = (methods, moment) => {
+    if (moment === "after" && methods.includes("Email/set")) bench.disk.broken = true;
+    return false;
+  };
+  bench.writing.send(id);
+  await bench.clock.pass(5 * MINUTE);
+  expect(await bench.submissions(ANA)).toEqual([]);
+  // And closed there, it goes on from what it had written.
+  bench.disk.broken = false;
+  bench.lose = () => false;
+  await bench.kill();
+  await bench.clock.pass(5 * MINUTE);
+  expect(await bench.submissions(ANA)).toHaveLength(1);
+  expect(await bench.inside(ANA, "drafts")).toEqual([]);
+});
+
+it("finds the message among the sent ones before making another", async () => {
+  const bench = await SendingBench.open();
+  const id = await bench.write(ANA);
+  bench.writing.send(id);
+  await rest();
+  const { sending } = bench.writing.find(id) ?? {};
+  if (sending?.stage !== "submitted") throw new Error("not there yet");
+  // What the phone would have, had it lost the last two things it wrote.
+  const { messageId } = sending;
+  const [path = "", text = ""] = [...bench.disk.held].find(([name]) => name.endsWith(".draft")) ?? [];
+  bench.disk.held.set(path, JSON.stringify({ ...(JSON.parse(text) as object), sending: { stage: "creating", messageId } }));
+  await bench.kill();
+  await bench.clock.pass(5 * MINUTE);
+  expect(await bench.submissions(ANA)).toHaveLength(1);
+});
+
+it("does not say that it is back when nobody knows whether it left", async () => {
+  const bench = await SendingBench.open();
+  const id = await bench.write(ANA);
+  bench.lose = lost("EmailSubmission/set", "after");
+  bench.writing.send(id);
+  await rest();
+  // Somebody took the record away, and the message is with the sent ones.
+  bench.servers.get("ana")?.server.forgetSubmissions();
+  bench.writing.undo(id);
+  await bench.clock.pass(3000);
+  expect(bench.writing.find(id)?.sending).toMatchObject({ stage: "refused", code: "unknownFate" });
+});
+
 it("sends once although the first request arrives after the second", async () => {
   const bench = await SendingBench.open();
   const id = await bench.write(ANA);
@@ -474,6 +523,24 @@ describe("files", () => {
     expect(copy).not.toHaveBeenCalled();
     expect(bench.writing.find(id)?.files).toMatchObject([{ problem }]);
     expect(bench.writing.send(id)).toBe("files");
+  });
+
+  it("that turn out to be unreadable after Send stop the message, and say so", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    // Whoever offers it is slow, and then has nothing.
+    let give = (_error: Error): void => undefined;
+    const attached = bench.writing.attach(id, PLAN, () => new Promise((_resolve, reject) => { give = reject; }));
+    expect(bench.writing.send(id)).toBeUndefined();
+    await rest();
+    expect(await bench.left(ANA)).toBe(0);
+    give(new Error("gone"));
+    await attached;
+    await rest();
+    expect(bench.writing.find(id)?.sending).toMatchObject({ stage: "refused", code: "files" });
+    expect(bench.writing.find(id)?.files).toMatchObject([{ problem: "unreadable" }]);
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(0);
   });
 
   it("that do not fit together are named too", async () => {

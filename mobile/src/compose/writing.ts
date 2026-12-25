@@ -722,8 +722,14 @@ export class Writing {
       return;
     }
     this.setFile(id, fileId, end);
+    await this.fileSettled(id);
+  }
+
+  /** A file is here, or it is known that it will not be. A message that was sent meanwhile waits for this. */
+  private async fileSettled(id: string): Promise<void> {
     await this.store(id).catch(() => undefined);
     this.upload();
+    if (this.find(id)?.sending !== undefined) this.goOn(id);
   }
 
   /**
@@ -754,8 +760,7 @@ export class Writing {
       ),
     }));
     if (size <= 0 || problem !== undefined) await this.desk.files.eraseCopy(path);
-    await this.store(id).catch(() => undefined);
-    this.upload();
+    await this.fileSettled(id);
   }
 
   /**
@@ -878,12 +883,6 @@ export class Writing {
     this.upload();
   }
 
-  /** The person asked to try again with a file that could not be uploaded. */
-  retryUploads(): void {
-    for (const name of [...this.timers.keys()]) if (name.startsWith("upload ")) this.stopTimer(name);
-    this.upload();
-  }
-
   /**
    * The server let go of a file it had: it keeps loose ones for a day. Ours goes
    * up again; without one, it is taken out of the copy in Drafts.
@@ -971,6 +970,9 @@ export class Writing {
       const draft = this.find(id);
       const { sending } = draft ?? {};
       if (draft === undefined || sending === undefined) return;
+      // The step before could not be written down. Nothing more is asked until it
+      // is: closed here, the app would go back to an older one, and repeat this.
+      if (this.state.unstored.has(id)) await this.store(id);
       switch (sending.stage) {
         case "refused":
           return;
@@ -1052,11 +1054,15 @@ export class Writing {
       return this.giveBack(id, (one) => (asked ? { ...one, creating: messageId } : one));
     }
     const reach = this.reach(draft);
-    const drafts = this.folder(reach, "drafts");
     let emailId: string | undefined;
-    // Asked for before, without an answer: it may be there.
-    if (!this.fresh.delete(messageId) && drafts !== undefined) {
-      emailId = (await findByMessageId(reach.client, draft.account.accountId, drafts, messageId))[0]?.id;
+    // Asked for before, without an answer: it may be there. Among the sent ones
+    // too, for a phone that knows less than what happened.
+    if (!this.fresh.delete(messageId)) {
+      for (const role of ["drafts", "sent"] as const) {
+        const mailbox = this.folder(reach, role);
+        if (mailbox === undefined || emailId !== undefined) continue;
+        emailId = (await findByMessageId(reach.client, draft.account.accountId, mailbox, messageId))[0]?.id;
+      }
     }
     if (emailId === undefined) {
       const result = await this.create(draft, reach, messageId);
@@ -1142,11 +1148,20 @@ export class Writing {
     if (submissionId === undefined) {
       // A request on its way could still arrive. Without the message, it finds
       // nothing to send. Then look again, for one that got there first.
-      if (await this.isStillDraft(reach, draft, emailId)) {
-        await destroyMessages(reach.client, account.accountId, [emailId]);
+      const look = async (): Promise<Email | undefined> =>
+        (await refetchEmails(reach.client, account.accountId, [emailId], ["id", "keywords"]))[0];
+      // Into Trash, and out of it: from there it could be sent all the same.
+      for (let times = 0; times < 2 && (await look())?.keywords?.$draft === true; times += 1) {
         await destroyMessages(reach.client, account.accountId, [emailId]);
       }
       submissionId = await find();
+      const left = submissionId === undefined ? await look() : undefined;
+      if (left?.keywords?.$draft === true) throw new MailApiError("the message could not be taken away");
+      if (left !== undefined) {
+        // There is no record, and it is not a draft any more: it may have left.
+        await this.refuse(id, "unknownFate");
+        return false;
+      }
     }
     if (submissionId === undefined) return this.giveBack(id);
     const found = submissionId;
@@ -1284,6 +1299,3 @@ function newMessageId(random: string, { account }: LocalDraft, identity: Identit
 class Gone extends Error {}
 /** Its account cannot be asked now. Whatever makes that change calls `resume`. */
 class Unreachable extends Error {}
-
-/** For a request that fails on the phone and not on the server. */
-export const isOffline = (error: unknown): boolean => error instanceof ApiError && error.kind === "network";

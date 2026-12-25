@@ -106,6 +106,11 @@ export class DemoServer {
     for (const { uploads } of this.accounts.values()) uploads.clear();
   }
 
+  /** The record of what was submitted is gone. What was sent, was sent. */
+  forgetSubmissions(): void {
+    for (const state of this.accounts.values()) state.submissions = [];
+  }
+
   /** The transport: what a real server is reached through. */
   readonly fetch: typeof fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
