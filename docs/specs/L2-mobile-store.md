@@ -794,5 +794,6 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | "I cannot read it" | A folder that cannot be listed is an error, and never an empty one. Without that, setting aside would erase a store that a bad moment made look empty |
 | An empty store | One with nothing written in it is not set aside: it is deleted, key and all. It is what a cut while making it leaves |
 | The key of something set aside | It may be the one of a store that is in use. An order that erases one leaves the key while anything else needs it, and says that it is done by looking |
+| **The library makes the folder of a database that is not there** | Seen on the emulator, when the keeper set a folder aside under an open database: the next opening made another in its place. An opening that arrives after an order would bring back an account's folder. So S2 opens databases only in the keeper's line, after `open` said that the store is there, and an order closes them first. With a test |
 | Entering again, until S2 | The old store is set aside. Nothing is in it yet |
 | The three conditions of the library | Extensions off by a patch of two lines (`tools/patch-native.mjs`); OpenSSL by checksum, in Gradle and in the build script (`tools/openssl.json`); iOS has no native half, and nothing to fix yet |
