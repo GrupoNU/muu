@@ -259,8 +259,8 @@ func (t *fakeTransport) deliveries(msgID string) int {
 
 // fakeSent models the \Sent mailbox: a Message-ID set plus scripted failures.
 type fakeSent struct {
-	mu        sync.Mutex
-	contains  map[string]bool
+	mu       sync.Mutex
+	contains map[string]bool
 	// filed is the submitted email itself, moved there by §7.5.
 	filed     map[string]int64
 	appendErr error
