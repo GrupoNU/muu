@@ -2,7 +2,7 @@ import { JmapClient } from "@muu/core/api/jmap";
 import { ApiError, apiErrorFromThrown, type ApiErrorKind } from "@muu/core/api/errors";
 import { isTemporary, pauseBeforeReopening } from "@muu/core/api/patience";
 import { fetchBranding } from "@muu/core/branding/branding";
-import { type MessageAction } from "@muu/core/mail/actions";
+import { deletion, type MessageAction } from "@muu/core/mail/actions";
 import { fetchEmailsByIds, fetchMailboxes, queryEmails } from "@muu/core/mail/api";
 import { isLabelKeyword } from "@muu/core/mail/labels";
 import {
@@ -24,7 +24,7 @@ import { snoozeMailboxName } from "@muu/core/mail/triage";
 import { isFlagged, isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
 import { inverseActionFor } from "@muu/core/mail/undo";
 import {
-  destroyMessages,
+  deleteMessages,
   fetchIdentities,
   hasFailures,
   moveMessages,
@@ -693,6 +693,16 @@ export class MailStore {
     return this.state.list.rows.filter((row) => this.state.selection.has(row.key));
   }
 
+  /** How many messages deleting these erases: those in Trash, for somebody looking at it. Ask first. */
+  erases(rows: readonly Row[]): number {
+    const { view } = this.state;
+    if (view.kind !== "mailbox") return 0;
+    return rows.reduce((sum, row) => {
+      const folder = mailboxOf(view, this.mailboxes(row.account));
+      return folder?.role === "trash" ? sum + row.messages.filter((email) => email.mailboxIds?.[folder.id] === true).length : sum;
+    }, 0);
+  }
+
   /**
    * Applies an action at once on screen, then on the server.
    *
@@ -771,22 +781,23 @@ export class MailStore {
       case "delete": {
         const origin = mailboxOf(view, mailboxes) ?? folderOf(row.latest, mailboxes);
         const archive = byRole(mailboxes, "archive");
+        const forever = view.kind === "mailbox" && origin?.role === "trash";
         if (origin === undefined || (action === "archive" && archive === undefined)) return undefined;
         // Only what is in this folder moves: my own replies stay in Sent.
         const here = ids(row.messages.filter((email) => email.mailboxIds?.[origin.id] === true));
         const message: MessageAction =
           action === "archive"
             ? { kind: "archive", ids: here, mailboxId: archive?.id ?? "" }
-            : { kind: "delete", ids: here };
+            : deletion(here, byRole(mailboxes, "trash")?.id, forever);
         const inverse = inverseActionFor(message, origin.id, {
-          wasPermanent: action === "delete" && origin.role === "trash",
+          wasPermanent: action === "delete" && forever,
         });
         return {
           row,
           run: () =>
-            message.mailboxId === undefined
-              ? destroyMessages(client, accountId, here)
-              : moveMessages(client, accountId, here, message.mailboxId),
+            action === "delete"
+              ? deleteMessages(client, accountId, here, { trashMailboxId: message.mailboxId, forever })
+              : moveMessages(client, accountId, here, message.mailboxId ?? ""),
           ...(inverse?.mailboxId !== undefined
             ? { undo: () => moveMessages(client, accountId, inverse.ids, inverse.mailboxId ?? "") }
             : {}),

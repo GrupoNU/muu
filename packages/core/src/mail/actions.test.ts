@@ -68,9 +68,9 @@ describe("patchFor", () => {
   });
 
   /*
-   * REGRESSION. A delete carries no destination on purpose — the server owns
-   * the W-A2 semantics — and an earlier version let it fall through to the
-   * move branch, which returns {} for a missing mailboxId. The consequence was
+   * REGRESSION. A delete may carry no destination, when it is for good, and an
+   * earlier version let it fall through to the move branch, which returns {} for
+   * a missing mailboxId. The consequence was
    * not a cosmetic one: `planAction` skips empty patches, so `delete` painted
    * nothing AND never issued the request. The key pressed, and nothing at all
    * happened.

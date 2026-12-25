@@ -12,6 +12,7 @@ import { Text } from "../ui/Text";
 import { useMail, useMailStore } from "./MailProvider";
 import { MailRow } from "./MailRow";
 import { Empty, InboxZero } from "./notices";
+import { useAct } from "./useAct";
 
 export interface MailListProps {
   readonly header: ReactElement;
@@ -38,9 +39,12 @@ export function MailList({ header, bottomSpace, onOpen }: MailListProps) {
     },
     [store],
   );
+  const act = useAct();
   const handleAction = useCallback(
-    (action: RowAction, row: Row) => void store.act(action, [row]),
-    [store],
+    (action: RowAction, row: Row) => {
+      act(action, [row]);
+    },
+    [act],
   );
 
   const renderItem = useCallback(

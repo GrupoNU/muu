@@ -74,6 +74,7 @@ function renderComposer(
           identity={identity}
           draftsMailboxId="mbDrafts"
           sentMailboxId="mbSent"
+          trashMailboxId="mbTrash"
           sessionCapabilities={{
             "urn:ietf:params:jmap:core": { maxSizeUpload: 1000 },
             "urn:ietf:params:jmap:mail": { maxSizeAttachmentsPerEmail: 2000 },

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStrings } from "../i18n/useStrings";
 import { useMail, useMailFiles, useMailStore, useOffline } from "../mail/MailProvider";
 import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
+import { useAct } from "../mail/useAct";
 import { MessageView } from "../reader/MessageView";
 import { MoreSheet } from "../reader/MoreSheet";
 import { Nearness, NearnessProvider } from "../reader/nearness";
@@ -34,6 +35,7 @@ export default function ConversationScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const store = useMailStore();
+  const actOn = useAct();
   const offline = useOffline();
   const mail = useMail((state) => state.mail[account]);
   const view = useMail((state) => state.view);
@@ -89,11 +91,10 @@ export default function ConversationScreen() {
 
   const row = makeRow(account, latest, messages);
   const act = (action: RowAction): void => {
-    void store.act(action, [row]);
+    actOn(action, [row]);
   };
   const leave = (action: RowAction): void => {
-    act(action);
-    back();
+    actOn(action, [row], back);
   };
   // The draft of an answer is in its conversation too: that one is gone on with, not answered.
   const answered = messages.filter((email) => email.keywords?.$draft !== true).at(-1) ?? newest;

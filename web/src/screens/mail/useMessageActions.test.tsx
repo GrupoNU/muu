@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { deletion } from "@muu/core/mail/actions";
 import { JmapClient } from "@muu/core/api/jmap";
 import { KEYWORD_SEEN, type Email } from "@muu/core/mail/types";
 import { useMessageActions } from "./useMessageActions";
@@ -233,12 +234,12 @@ describe("rollback", () => {
 });
 
 describe("the calls it makes", () => {
-  it("maps delete onto destroy, letting the SERVER own the W-A2 semantics", async () => {
+  it.each([false, true])("moves what is deleted to Trash by name, and destroys only what is for good: %s", async (forever) => {
     const requests: { methodCalls: [string, Record<string, unknown>, string][] }[] = [];
     const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
       requests.push(JSON.parse(typeof init?.body === "string" ? init.body : "{}"));
       return Promise.resolve(
-        new Response(JSON.stringify({ methodResponses: [["Email/set", { destroyed: ["e1"] }, "s"]], sessionState: "s" }), {
+        new Response(JSON.stringify({ methodResponses: [["Email/set", forever ? { destroyed: ["e1"] } : { updated: { e1: null } }, "s"]], sessionState: "s" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -250,7 +251,7 @@ describe("the calls it makes", () => {
       useMessageActions({ client, accountId: "a1", currentMailboxId: "inbox" }),
     );
     await act(async () => {
-      await result.current.run({ kind: "delete", ids: ["e1"] }, [email("e1")]);
+      await result.current.run(deletion(["e1"], "trash", forever), [email("e1")]);
     });
 
     // The first captured request may be the client's own session fetch, so the
@@ -258,10 +259,11 @@ describe("the calls it makes", () => {
     const call = requests
       .flatMap((request) => request.methodCalls)
       .find((invocation) => invocation[0] === "Email/set");
-    expect(call?.[1].destroy).toEqual(["e1"]);
-    // NOT a client-side move to Trash: the server decides which of the two
-    // semantics applies, and duplicating that rule here would drift from it.
-    expect(call?.[1]).not.toHaveProperty("update");
+    // A destroy repeated after a lost answer erases what the first one moved.
+    expect(call?.[1]).toEqual({
+      accountId: "a1",
+      ...(forever ? { destroy: ["e1"] } : { update: { e1: { mailboxIds: { trash: true } } } }),
+    });
   });
 
   it("makes no request for an empty target list", async () => {
