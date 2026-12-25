@@ -235,7 +235,7 @@ func TestScheduledSendCapIsTheCanonsHundred(t *testing.T) {
 	for i := 1; i <= MaxScheduledPerAccount(); i++ {
 		id := int64(1000 + i)
 		subs.rows[id] = &SubmissionRow{
-			ID: id, EmailID: 10, UndoStatus: "pending",
+			ID: id, EmailID: 5000 + id, UndoStatus: "pending",
 			SendAt: future, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
 	}

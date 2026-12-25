@@ -312,6 +312,12 @@ it. Your Mailcow is never modified.
   `muud` before this release starts on the new table but cannot open a portal
   session: to go back, follow "Rolling back" in
   [`deploy/README.md`](deploy/README.md).
+- **Migration 0020 lets an email be sent once.** A second `EmailSubmission` of an
+  email that has one waiting, being sent or sent is refused with `alreadyExists`
+  and the id of the one there is. After canceling it, or when the mail server
+  refused it, the email can be submitted again. A database that already has several
+  for one email is taken as it is: what was sent stays sent, and what was waiting
+  still goes out.
 
 ### Known limitations
 

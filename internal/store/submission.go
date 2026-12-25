@@ -25,6 +25,17 @@ import (
 // already happened). RFC 8621 §7.5 names this condition cannotUnsend.
 var ErrSubmissionNotCancelable = errors.New("store: the submission is no longer cancelable")
 
+// AlreadySubmittedError means the email has a submission that is waiting, being
+// sent or sent, which is the one it may have (migration 0020).
+type AlreadySubmittedError struct {
+	// IntentID is that submission, or 0 when it stopped counting meanwhile.
+	IntentID int64
+}
+
+func (e *AlreadySubmittedError) Error() string {
+	return fmt.Sprintf("store: the email was already submitted (intent %d)", e.IntentID)
+}
+
 // SendIntent is one 'send' row of intents with its execution phase.
 type SendIntent struct {
 	ID        int64
@@ -78,6 +89,10 @@ const sendIntentColumns = `id, account_id, email_id, message_rfc_id, payload,
 // notBefore is the undo window's end (W-A3): the executor's claim query only
 // takes rows whose not_before has passed, so the window needs no timer — it is
 // a property of the row.
+//
+// An email with a submission that is alive or was sent gets no other: the answer
+// is an *AlreadySubmittedError. The database decides it (intents_send_once), so
+// that of two requests at the same moment one is refused.
 func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64, messageRFCID string, payload []byte, notBefore time.Time) (SendIntent, error) {
 	if notBefore.IsZero() {
 		notBefore = time.Now()
@@ -90,9 +105,26 @@ func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64,
 
 	in, err := scanSendIntent(row)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return SendIntent{}, s.alreadySubmitted(ctx, accountID, emailID)
+		}
 		return SendIntent{}, fmt.Errorf("enqueuing send intent: %w", err)
 	}
 	return in, nil
+}
+
+// alreadySubmitted names the submission that keeps another one out.
+func (s *Store) alreadySubmitted(ctx context.Context, accountID, emailID int64) error {
+	var id int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT id FROM intents
+		 WHERE account_id = $1 AND email_id = $2 AND kind = 'send' AND NOT repeated
+		   AND (accepted_at IS NOT NULL OR state IN ('queued', 'in_flight', 'done'))`,
+		accountID, emailID).Scan(&id)
+	if err != nil && !isNoRows(err) {
+		return fmt.Errorf("reading the submission of email %d: %w", emailID, err)
+	}
+	return &AlreadySubmittedError{IntentID: id}
 }
 
 // GetSendIntent reads one send intent, scoped to the account.

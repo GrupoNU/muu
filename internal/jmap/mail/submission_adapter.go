@@ -111,6 +111,10 @@ func (a *SubmissionAdapter) Enqueue(ctx context.Context, accountID int64, spec S
 	}
 	in, err := a.store.EnqueueSendIntent(ctx, accountID, spec.EmailID, spec.MessageRFCID, payload, notBefore)
 	if err != nil {
+		var already *store.AlreadySubmittedError
+		if errors.As(err, &already) {
+			return SubmissionRow{}, &AlreadySubmittedError{ID: already.IntentID}
+		}
 		return SubmissionRow{}, err
 	}
 	a.notify(accountID)

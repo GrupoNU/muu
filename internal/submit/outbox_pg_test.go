@@ -78,12 +78,17 @@ func pgAccount(t *testing.T, s *store.Store) store.Account {
 
 func pgEnqueue(t *testing.T, s *store.Store, accountID int64, msgID string, notBefore time.Time) store.SendIntent {
 	t.Helper()
+	return pgEnqueueEmail(t, s, accountID, 7, msgID, notBefore)
+}
+
+func pgEnqueueEmail(t *testing.T, s *store.Store, accountID, emailID int64, msgID string, notBefore time.Time) store.SendIntent {
+	t.Helper()
 	payload, _ := json.Marshal(IntentEnvelope{
 		IdentityID: "primary",
 		MailFrom:   "muu-test@example.test",
 		RcptTo:     []string{"dest@example.test"},
 	})
-	in, err := s.EnqueueSendIntent(context.Background(), accountID, 7, msgID, payload, notBefore)
+	in, err := s.EnqueueSendIntent(context.Background(), accountID, emailID, msgID, payload, notBefore)
 	if err != nil {
 		t.Fatalf("EnqueueSendIntent: %v", err)
 	}
@@ -123,15 +128,15 @@ func TestSkipLockedSingleExecution(t *testing.T) {
 
 	// One shared transport counts the wire; each executor gets its own
 	// RawSource keyed to the intent it happens to claim, so the draft's
-	// Message-ID matches its row. One draft per intent via distinct email
-	// ids would need real messages; instead every intent shares email id 7
-	// and the raws map serves per-message bytes by intent's own Message-ID —
-	// achieved by preparing the raw at execution time from the row's
-	// MessageRFCID (PrepareTransmission adds it when the draft lacks one).
+	// Message-ID matches its row. The bytes are the same for every email, and
+	// carry no Message-ID: PrepareTransmission adds the row's MessageRFCID.
 	transport := newFakeTransport()
-	raws := &fakeRaws{raw: map[int64][]byte{7: []byte(
-		"Date: Sat, 15 Aug 2026 10:00:00 +0000\r\n" +
-			"From: muu-test@example.test\r\nTo: dest@example.test\r\nSubject: race\r\n\r\nhello\r\n")}}
+	raws := &fakeRaws{raw: map[int64][]byte{}}
+	for i := range msgIDs {
+		raws.raw[int64(100+i)] = []byte(
+			"Date: Sat, 15 Aug 2026 10:00:00 +0000\r\n" +
+				"From: muu-test@example.test\r\nTo: dest@example.test\r\nSubject: race\r\n\r\nhello\r\n")
+	}
 
 	newExec := func() *Outbox {
 		ob, err := NewOutbox(s, transport, newFakeSent(), raws, Options{
@@ -144,8 +149,8 @@ func TestSkipLockedSingleExecution(t *testing.T) {
 	}
 	a, b := newExec(), newExec()
 
-	for _, id := range msgIDs {
-		pgEnqueue(t, s, acct.ID, id, time.Now().Add(-time.Second))
+	for i, id := range msgIDs {
+		pgEnqueueEmail(t, s, acct.ID, int64(100+i), id, time.Now().Add(-time.Second))
 	}
 
 	// Both executors sweep the queue concurrently, several passes each so a

@@ -75,6 +75,14 @@ func DecodeSubmissionID(s string) (int64, error) {
 // cancelable — RFC 8621 §7.5's cannotUnsend SetError condition.
 var ErrCannotUnsend = errors.New("mail: the submission can no longer be canceled")
 
+// AlreadySubmittedError means the email has a submission that is waiting, being
+// sent or sent: ID, or 0 when that one stopped counting meanwhile.
+type AlreadySubmittedError struct{ ID int64 }
+
+func (e *AlreadySubmittedError) Error() string {
+	return fmt.Sprintf("mail: the email was already submitted (%d)", e.ID)
+}
+
 // SubmissionObserver receives one call per submission canceled through this
 // layer (W4b metrics). It is the mirror of internal/submit's Observer, and
 // exists for the same reason: this package must not import the metrics
@@ -145,6 +153,8 @@ type SubmissionStore interface {
 	SubmissionState(ctx context.Context, accountID int64) (string, error)
 	SubmissionsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SubmissionRow, error)
 
+	// Enqueue refuses an email that has one alive or sent, with an
+	// *AlreadySubmittedError.
 	Enqueue(ctx context.Context, accountID int64, spec SubmissionSpec) (SubmissionRow, error)
 	// Cancel implements undoStatus -> "canceled". ErrNotFound for an unknown
 	// or foreign id; ErrCannotUnsend when the executor won the race.
@@ -440,6 +450,7 @@ const (
 	setErrInvalidRecipients = "invalidRecipients"
 	setErrTooManyRecipients = "tooManyRecipients"
 	setErrCannotUnsend      = "cannotUnsend"
+	setErrAlreadyExists     = "alreadyExists"
 )
 
 // maxRecipients bounds one submission's envelope. Postfix's own default
@@ -1014,6 +1025,21 @@ func (d *Deps) applySubmissionCreate(ctx context.Context, caller jmap.Caller, ra
 
 	row, err := d.Submissions.Enqueue(ctx, caller.AccountID, spec)
 	if err != nil {
+		// An email is sent once (migration 0020). §7 lets a server have several
+		// submissions of one email, and asks for none; here a second one is a
+		// request that was repeated, and the person's mail twice on somebody's
+		// screen. alreadyExists is RFC 8620 §5.4's word for it, with the id of
+		// the record there is: whoever lost the answer to the first request
+		// reads there what became of it.
+		var already *AlreadySubmittedError
+		if errors.As(err, &already) {
+			se := &setError{Type: setErrAlreadyExists,
+				Description: "this message was already sent, or is waiting to be"}
+			if already.ID != 0 {
+				se.ExistingID = EncodeSubmissionID(already.ID)
+			}
+			return zero, se
+		}
 		return zero, &setError{Type: setErrServerFail, Description: "enqueuing the submission failed"}
 	}
 	return row, nil

@@ -85,6 +85,11 @@ func (f *fakeSubmissions) Enqueue(_ context.Context, _ int64, spec SubmissionSpe
 	if f.enqErr != nil {
 		return SubmissionRow{}, f.enqErr
 	}
+	for _, r := range f.rows {
+		if r.EmailID == spec.EmailID && r.UndoStatus != "canceled" && !r.Failed {
+			return SubmissionRow{}, &AlreadySubmittedError{ID: r.ID}
+		}
+	}
 	f.next++
 	f.stateN++
 	f.windows = append(f.windows, spec.UndoWindow)
@@ -258,6 +263,41 @@ func TestSubmissionCreateDerivesEnvelopePerRFC(t *testing.T) {
 	}
 	if _, ok := obj["sendAt"]; !ok {
 		t.Error("created answer lacks sendAt")
+	}
+}
+
+// An email is sent once. The refusal names the submission there is, which is how
+// a client that lost the answer to its first request learns what became of it.
+func TestSubmissionOfAnEmailThatHasOneIsRefused(t *testing.T) {
+	_, subs, deps := submissionDeps(t)
+	submit := func() *setResponse {
+		t.Helper()
+		results, merr := deps.handleSubmissionSet(callerCtx(), submissionCreateArgs(t,
+			map[string]any{"identityId": identityID, "emailId": EncodeEmailID(10)},
+			map[string]any{"onSuccessUpdateEmail": map[string]any{"#s1": map[string]any{"keywords/$draft": nil}}}))
+		if merr != nil {
+			t.Fatalf("EmailSubmission/set: %v", merr)
+		}
+		resp := firstResult(t, results)
+		if len(resp.NotCreated) > 0 && len(results) != 1 {
+			t.Error("a refused submission changed its email")
+		}
+		return resp
+	}
+	if resp := submit(); resp.Created["s1"] == nil {
+		t.Fatalf("the first one was refused: %+v", resp.NotCreated)
+	}
+	serr, refused := submit().NotCreated["s1"]
+	if !refused || serr.Type != "alreadyExists" || serr.ExistingID != EncodeSubmissionID(1) {
+		t.Fatalf("the second one = %+v (refused %v), want alreadyExists with the id of the first", serr, refused)
+	}
+	if len(subs.rows) != 1 {
+		t.Errorf("%d submissions, want 1", len(subs.rows))
+	}
+	// Called back, it can be sent again.
+	subs.rows[1].UndoStatus = "canceled"
+	if resp := submit(); resp.Created["s1"] == nil {
+		t.Errorf("after canceling it: %+v", resp.NotCreated)
 	}
 }
 
