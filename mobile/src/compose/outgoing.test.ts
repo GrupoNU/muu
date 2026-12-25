@@ -2,7 +2,7 @@ import { mobileLocales } from "@muu/core/i18n/mobileStrings";
 
 import { ANA } from "../test/writing";
 import type { LocalDraft, Sending } from "./draft";
-import { namesOf, outgoingOf, reasonKey } from "./outgoing";
+import { namesOf, onlyHere, outgoingOf, reasonKey } from "./outgoing";
 import { newMessage } from "./quote";
 import type { WritingState } from "./writing";
 
@@ -49,6 +49,16 @@ describe("what is said of a message on its way", () => {
     expect(kinds(draft({ saved: { emailId: "e", ours: true, edits: 1 }, onScreen: true }))).toEqual(["unfinished"]);
     expect(kinds(draft({ discarded: true }))).toEqual([]);
   });
+});
+
+it("counts what goes with an account taken off the phone", () => {
+  const count = (change: Partial<LocalDraft>, who = "ana") => onlyHere(state(draft(change)), who);
+  expect(count({})).toBe(1);
+  expect(count({}, "eva")).toBe(0);
+  expect(count({ sending: { stage: "queued" } })).toBe(1);
+  expect(count({ sending: { stage: "submitted", ...MADE, submissionId: "s" } })).toBe(0);
+  expect(count({ saved: { emailId: "e", ours: true, edits: 1 } })).toBe(0);
+  expect(count({ edits: 0 })).toBe(0);
 });
 
 it("has words for every reason, and says of a new one only that it was not taken", () => {

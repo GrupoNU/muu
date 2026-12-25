@@ -315,6 +315,10 @@ const en = {
   "phone.out.why.overQuota": "The mailbox is at a limit of the server.",
   "phone.out.why.other": "The server did not take it.",
   "phone.out.fix": "Open it",
+  "phone.out.lostWithAccount": (count: number): string =>
+    count === 1
+      ? "There is 1 message that was not sent and is only on this phone. It goes too."
+      : `There are ${count} messages that were not sent and are only on this phone. They go too.`,
   "phone.out.unfinished": "You were writing a message",
   "phone.out.unfinishedBody": (subject: string): string => (subject === "" ? "It is kept on this phone." : `“${subject}”. It is kept on this phone.`),
   "phone.scheduledBody": "It leaves by itself, even with your phone off.",
@@ -672,6 +676,10 @@ const es: MobileStrings = {
   "phone.out.why.overQuota": "La casilla llegó a un límite del servidor.",
   "phone.out.why.other": "El servidor no lo aceptó.",
   "phone.out.fix": "Abrirlo",
+  "phone.out.lostWithAccount": (count) =>
+    count === 1
+      ? "Hay 1 correo que no se envió y está solo en este teléfono. También se va."
+      : `Hay ${count} correos que no se enviaron y están solo en este teléfono. También se van.`,
   "phone.out.unfinished": "Estabas escribiendo un correo",
   "phone.out.unfinishedBody": (subject) => (subject === "" ? "Está guardado en este teléfono." : `“${subject}”. Está guardado en este teléfono.`),
   "phone.scheduledBody": "Sale solo, aunque tengas el teléfono apagado.",

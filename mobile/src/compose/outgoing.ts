@@ -55,6 +55,14 @@ export function outgoingOf(state: WritingState, now: number): readonly Outgoing[
   return out;
 }
 
+/** How many messages of a sign-in are only on this phone: taking the account off it loses them. */
+export const onlyHere = ({ drafts }: WritingState, signInId: string): number =>
+  [...drafts.values()].filter(({ account, sending, saved, edits, discarded, ...draft }) => {
+    if (account.signInId !== signInId || discarded === true) return false;
+    if (sending !== undefined && sending.stage !== "refused") return sending.stage !== "submitted" && sending.stage !== "gone";
+    return saved?.edits !== edits && !isEmptyDraft({ ...draft, account, edits });
+  }).length;
+
 const REASONS = [
   "readOnly", "files", "changedElsewhere", "unknownFate", "notDelivered", "tooManyRecipients", "invalidRecipients", "tooLarge", "blobNotFound", "overQuota",
 ] as const;
