@@ -124,8 +124,18 @@ node modules/muu-store/jvm-test/mutate.mjs         # breaks each rule, and expec
 node modules/muu-store/android-test/run.mjs        # the real Keystore; kills the process at each step
 ```
 
-`src/store/db.ts` is the one way to open a database. The library behind it is not chosen
-yet, and nothing in the app opens one.
+`tools/store-check` puts the library to the test inside the app, with invented data, on an
+emulator that can be thrown away:
+
+```sh
+EXPO_PUBLIC_MUU_STORE_CHECK=1 npm run apk -- --abi x86_64
+node tools/store-check/run.mjs --serial emulator-5554
+```
+
+The library of the databases is in `src/store/opSqlite.ts` and nowhere else. `npm ci` changes
+two places of its native code (`tools/patch-native.mjs`), so that no database can load code,
+and OpenSSL, which encrypts, is one file by its checksum (`tools/openssl.json`). To change
+either version, look at what changed first; then the checksums are the ones of Maven Central.
 
 ### How the demonstration works
 
@@ -337,6 +347,7 @@ React's version so that `npm ci` accepts it.
 | `react-native-svg` | Icons and logos, sharp at any size and in any colour |
 | `expo-localization` | The phone's languages and region |
 | `parse5` | The HTML parser of the sanitizer: the standard's algorithm, the same one a browser runs. MIT, with `entities` (BSD-2-Clause) |
+| `@op-engineering/op-sqlite` | SQLite with SQLCipher, for the mail that is kept. MIT; it brings SQLCipher (BSD-3-Clause) and OpenSSL (Apache-2.0) |
 | `expo-network` | Whether there is a connection |
 | `expo-secure-store` | The tokens, in the Keychain or encrypted with the Android Keystore |
 | `expo-web-browser` | The sign-in page in the system's own browser sheet, which the app cannot read |

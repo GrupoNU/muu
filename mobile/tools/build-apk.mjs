@@ -19,7 +19,9 @@
  *   MUU_GRADLE_HEAP          Gradle's heap; default 2g.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -62,6 +64,29 @@ for (const name of ["JAVA_HOME", "ANDROID_HOME"]) {
 }
 mkdirSync(out, { recursive: true });
 
+/**
+ * The library that encrypts the mail was built by somebody else. Gradle takes one file and
+ * no other (tools/withCheckedOpenssl.js). This looks again at what it has, because a
+ * check that somebody turned off says nothing.
+ */
+function checkOpenssl() {
+  const { group, name, version, sha256 } = JSON.parse(readFileSync(join(root, "tools", "openssl.json"), "utf8"));
+  const cache = join(process.env.GRADLE_USER_HOME ?? join(homedir(), ".gradle"), "caches", "modules-2", "files-2.1", group, name);
+  const versions = existsSync(cache) ? readdirSync(cache) : [];
+  const files = versions.includes(version) ? readdirSync(join(cache, version), { recursive: true }).map(String) : [];
+  let seen = 0;
+  for (const file of files) {
+    const expected = sha256[file.split(/[\\/]/).at(-1)];
+    const path = join(cache, version, file);
+    if (!statSync(path).isFile()) continue;
+    if (createHash("sha256").update(readFileSync(path)).digest("hex") !== expected) throw new Error(`${path} is not the file of tools/openssl.json. Nothing was built with it.`);
+    seen += 1;
+  }
+  return seen;
+}
+checkOpenssl();
+run("node", [join("tools", "patch-native.mjs"), "--check"]);
+
 const key = join(out, "debug.keystore");
 if (!existsSync(key)) {
   const keytool = join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "keytool.exe" : "keytool");
@@ -95,10 +120,13 @@ run(
     "--init-script",
     `"${join(root, "tools", "cxx.init.gradle")}"`,
     ...values.exclude.flatMap((task) => ["-x", `"${task}"`]),
+    ...(process.env.EXPO_PUBLIC_MUU_STORE_CHECK ? ["-PmuuStoreCheck=1"] : []),
     ...(compileSdk ? [`-Pandroid.compileSdkVersion=${compileSdk}`] : []),
   ],
   android,
 );
+
+if (checkOpenssl() === 0) throw new Error("Gradle used an OpenSSL that is not where it keeps its files.");
 
 const apk = join(out, `muu-${values.abi.replaceAll(",", "+")}.apk`);
 copyFileSync(join(android, "app", "build", "outputs", "apk", "release", "app-release.apk"), apk);

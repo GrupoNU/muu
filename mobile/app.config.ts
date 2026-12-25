@@ -64,6 +64,7 @@ const config: ExpoConfig = {
     ["expo-secure-store", { faceIDPermission: false, configureAndroidBackup: false }],
     "expo-web-browser",
     "./tools/withNoBackup.js",
+    "./tools/withCheckedOpenssl.js",
     // Test builds only: tools/test-tunnel/wire.ts.
     ...(process.env.EXPO_PUBLIC_MUU_TEST_TUNNEL ? ["./tools/test-tunnel/withTunnel.js"] : []),
     "expo-status-bar",

@@ -29,3 +29,12 @@ allprojects { project ->
     }
   }
 }
+
+// The build of tools/store-check, whose files have to be looked at from outside.
+if (gradle.startParameter.projectProperties.containsKey("muuStoreCheck")) {
+  allprojects { project ->
+    project.plugins.withId("com.android.application") {
+      project.android.buildTypes.release.debuggable true
+    }
+  }
+}

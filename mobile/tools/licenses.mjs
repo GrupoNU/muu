@@ -37,6 +37,20 @@ const EXTRA = [
     textOf: "typescript",
     file: "LICENSE.txt",
   },
+  {
+    name: "SQLCipher (Zetetic LLC)",
+    version: "4.21.0",
+    license: "BSD-3-Clause",
+    textOf: "@op-engineering/op-sqlite",
+    file: "cpp/sqlcipher/LICENSE.txt",
+  },
+  {
+    name: "OpenSSL",
+    version: "3.5.10",
+    license: "Apache-2.0",
+    textOf: "typescript",
+    file: "LICENSE.txt",
+  },
 ];
 
 function npx(args) {
