@@ -48,7 +48,7 @@ Schema base = el validado en S3 (`spikes/s3-fts/schema.sql` + `indexes.sql`) con
 - `messages` — inmutable post-parse: identidad, headers, fechas, estructura MIME, `tsv` (índice compuesto `gin(account_id, tsv)` vía `btree_gin` — S3 H2), referencias a blobs, `parse_status`.
 - `message_state` — fila angosta y caliente: `(message_id PK, account_id, mailbox_id, uid, flags, keywords, modseq_seen, updated_at)`. Todos los flag updates y moves pegan acá; el tsv jamás se reescribe.
 - `mailboxes` — incluye `uidvalidity`, `highestmodseq` local, roles SPECIAL-USE (S1 H validó el mapeo), estado de backfill por fases.
-- `sync_log` — por cuenta: checkpoints, errores, breaker state. Es también la fuente de `Email/changes` para JMAP.
+- `sync_log` — por cuenta: checkpoints, errores, breaker state. (La fuente de `Email/changes` son los números de cambio: `L2-exact-changes.md`, 2026-12-25.)
 - Config PG obligatoria (S3 H2-H4, no negociable): `btree_gin`, `plan_cache_mode=force_custom_plan` en conexiones de búsqueda, `STATISTICS 4000` en `tsv`, `fastupdate=on` (default). Pool separado con `statement_timeout` para rank/count (S3 H5).
 
 **IDs estables (S2 H8 — sin OBJECTID):** `message_id` interno = surrogate; identidad de contenido = `sha256` del blob crudo (dedupe + sobrevive moves); identidad IMAP = `(mailbox_id, uidvalidity, uid)` en `message_state`. Un move = UPDATE de `message_state`, el contenido no se toca. Threading propio por `References`/`In-Reply-To` + fallback por subject normalizado (algoritmo JWZ simplificado; el detalle en la L2 de JMAP `Thread/*`).

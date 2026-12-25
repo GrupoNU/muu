@@ -1,6 +1,6 @@
 # L2 — Exact changes
 
-> **Status:** v1. **Level:** L2.
+> **Status:** v1, built. **Level:** L2.
 > **Base:** `L2-jmap-server.md`, `L2-sync-engine.md`, RFC 8620 §5.1–§5.3 and §7.1, RFC 8621 §2.2 and §3.
 > **Why now:** the phone app is about to keep its own copy of the mail. A client with a copy that misses one change shows a message unread, or in the Inbox, for ever.
 
@@ -70,7 +70,8 @@ A row that changes again while a client is in the middle moves to a later positi
 
 - `created` if `created_seq` is after the number the client began at, for all the pages. Something told as created that changes before the last page is told as created again, which is harmless; calling `updated` what the client never saw is not.
 - **What was created and destroyed since the state is told as `destroyed`**, not left out. §5.2 says that the server SHOULD leave it out and MAY tell it. A client that found the message in a list, with a `/get` or a query after the state it follows from, would otherwise keep it for ever.
-- A conversation is `destroyed` when it has no message left.
+- A message that was taken for deleted and turns up in another folder is `created` again: whoever was told that it was gone does not have it.
+- A conversation is `destroyed` when it has no message left. One that gets a message afterwards is `updated`, which is the one case where a client hears of it under a name it may have dropped; `Thread/get` answers it either way.
 
 ### 3.5 One read
 
@@ -86,9 +87,9 @@ Who waits, and for what:
 
 - **The lock comes last.** Storing 100 messages writes `messages` (the text index, nearly all of the time) before it needs a number. Threading changes `messages.thread_id` during the whole transaction; its numbers are given by a **deferred** trigger, at the commit.
 - **Large writes are cut**: flags, expunges, a folder emptied, 500 rows per transaction. They were all repeatable already: the sync engine writes its cursor after them.
-- **The order is: the counter, then rows.** Every writer of mail takes the lock before it touches a row that others may want, so two of them cannot wait for each other. A writer that does not (somebody in `psql`) is still exact; it may be the victim of a deadlock, which PostgreSQL breaks in a second. The outbox and the settings do the opposite, rows and then counter: their writers take one row, or skip the locked ones.
+- **The order is: the account, its counter, then rows.** Who deletes an account does the same. Every writer of mail takes the lock before it touches a row that others may want, so two of them cannot wait for each other. A writer that does not (somebody in `psql`) is still exact; it may be the victim of a deadlock, which PostgreSQL breaks in a second. The outbox and the settings do the opposite, rows and then counter: their writers take one row, or skip the locked ones.
 
-What this costs is measured in §9.
+What this costs is measured in §10.
 
 ## 5. What stays of the dead
 
@@ -162,15 +163,50 @@ No client of ours keeps a state between runs today: the webmail and the app ask 
 
 Held by tests: `blobId` is the digest of the bytes, so the same bytes stored twice, or after a renewal, have the same one. `sessionState` changes with the epoch.
 
-## 9. The migration, 0021
+## 9. One `receivedAt` (0022)
+
+A walk by date is how a client with a copy fills it, and it did not work either. `Email/get` answered the internal date of IMAP, as RFC 8621 §4.1.1 says; the order of a list, `before`, `after` and the order of a conversation went by the `Date` header. §4.4.1, §4.4.2 and §3 name `receivedAt` in the four. A message written on a computer with the wrong year stayed on top, and a walk with pages of 4 found 10 messages of 25.
+
+Now all of them are the expression that `Email/get` answers, `COALESCE(internal_date, date)`: the internal date, and the header only for a message that came without one. `sentAt` stays the header, and nothing sorts by it (`unsupportedSort`, as before; the `sentAt` of a submission is another thing).
+
+- **An index on the expression, not a column**, because a column rewrites every message with its text and its GIN indexes. The queries have to spell the expression as the index does; the plan tests hold them to it.
+- **The key of a conversation** (`threads.root_message_id`) still comes from its oldest message by the header. It has to be the same when the mail is fetched again from a server that gives it other dates.
+- **Imports.** `imapsync` and Dovecot's own tools keep the internal date, and nothing is seen. Where an import did not, every message arrived the day of the import, for IMAP and for any other client: the list shows them together at that date, with that date on each — it already did, but sorted them by another one. The header is in the message (`sentAt`), and a server cannot tell such an import from mail that did arrive that day. The remedy is to import again with the dates.
+
+## 10. The migrations
 
 No row of mail is rewritten: columns with a constant default, empty tables, and one partial index that starts empty. What exists has number 0, "before everything".
 
-0020 belongs to another branch. **The runner (goose) refuses a gap that is filled later**: a database at 21 that meets 0020 answers `detected 1 missing (out-of-order) migration`, and `muud` does not start. That is right, and is not relaxed here. 0020 has to be merged before a version with 0021 is installed anywhere.
+**The runner (goose) refuses a gap that is filled later**: a database at 21 that met 0020 for the first time would answer `detected 1 missing (out-of-order) migration`, and `muud` would not start. That is right, and is not relaxed here. 0020 was on another branch while this was written, and was merged first.
 
-Times and throughput: to be filled with what is measured.
+### What it takes
 
-## 10. Acceptance
+PostgreSQL 17 with 128 MB of shared buffers, on a virtual machine of 8 processors that was busy with other work. Messages with a text of 1 KB and their GIN index, 4 accounts.
+
+| | 30,000 messages | 1,000,000 messages |
+|---|---|---|
+| 0021 | 0.5 s | 0.9 s |
+| 0022 | 1.0 s | 3.8 s |
+
+`muud` logs `applying database migrations` and `database migrations applied`, and serves after it. There is nothing to answer or to run. On the first request each client gets another `sessionState`, and `cannotCalculateChanges` if it asks with an old state.
+
+The lists and searches of 1,000,000 messages take the same with the index of 0022 as with the one before: a folder 3.2 → 3.4 ms, a folder before a date 4.4 → 3.6 ms, a page of 1,000 of the account 7.4 → 7.9 ms, a search 1.3 → 1.5 ms and 2.4 → 2.1 ms.
+
+### What the queue costs
+
+An account that fills with two folders at once, in batches of 100 with a text of 3 KB and four answers in each five messages, while somebody marks a message every 20 ms. Three runs of each, one after the other, on that same busy machine:
+
+| | Before | After |
+|---|---|---|
+| Messages stored in a second | 36, 46, 66 | 77, 71, 85 |
+| Marking one message meanwhile, median | 18, 10, 8 ms | 13, 18, 12 ms |
+| The same, 95 of 100 | 176, 96, 95 ms | 177, 180, 111 ms |
+| 4,000 flags at once, each | 0.17, 0.22, 0.18 ms | 0.11 ms, in one statement |
+| Emptying a folder, each message | 0.05–0.1 ms | 0.17–0.2 ms |
+
+It does not fill more slowly: a write for each message in `threads`, and its index, are not needed any more. Marking a message is a few milliseconds slower in the middle, and within what the machine varies by itself at the end; the target of 100 ms holds in the middle and not at the end, before and after.
+
+## 11. Acceptance
 
 | | |
 |---|---|
@@ -180,4 +216,5 @@ Times and throughput: to be filled with what is measured.
 | A-4 | The table of §6.2, and a real dump restored over the same server |
 | A-5 | No id given after a renewal was ever given before |
 | A-6 | A flag while a large account fills: under 100 ms |
-| A-7 | The webmail and the app pass their tests unchanged |
+| A-7 | The webmail and the app do not change |
+| A-8 | Lists, searches, collapsed or not, filters and conversations go by the `receivedAt` that is answered, and a walk by date finds everything |

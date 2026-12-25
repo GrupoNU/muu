@@ -1839,7 +1839,9 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. The
-  query below says which ones go before it: 0020 is what lets an email be sent
+  query below says which ones go before it: 0022 and 0021 are what tells a client
+  with a copy of the mail of every change (without them it compares its copy once,
+  and again after upgrading), 0020 is what lets an email be sent
   only once, and 0019 only adds the tables of phone notifications, which nothing
   older knows. All can be undone in place, keeping everything written since,
   except the notification subscriptions of phones. No `muuctl` command is
@@ -1848,7 +1850,11 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0020_send_once.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0022_received_at.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 22;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0021_exact_changes.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 21;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0020_send_once.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 20;'
     sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0019_push.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 19;'
@@ -1860,11 +1866,6 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   Then set `MUU_VERSION` back, `git checkout` the old tag and `docker compose
   up -d`. Portal sessions stay open; phones have to sign in again.
-
-- **Undoing migration 0021 without a restore** goes before the two above, with the
-  same commands and `0021_exact_changes.sql` / `21` in the first lines. It forgets
-  the numbers of the changes and the epoch: clients that keep a copy of the mail
-  compare it once with the older release, and again after upgrading.
 
 To see whether a release added migrations, compare
 `internal/store/migrations/` between the two tags, or the schema version in the

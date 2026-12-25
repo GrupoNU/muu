@@ -75,7 +75,8 @@ it. Your Mailcow is never modified.
   (`htmlPolicy`). A store that is restored or moved gets another epoch, and never
   gives out an id twice; `muuctl epoch renew` does it by hand after putting back a
   copy of the disk. State strings of earlier builds get `cannotCalculateChanges`
-  once. Migration 0021 takes about a second for a million messages.
+  once. Migrations 0021 and
+  0022 take five seconds for a million messages.
 - **One date for a message.** Lists, `before`, `after` and conversations go by the
   date a message arrived (`receivedAt`), the one that is shown. They went by the
   one its sender wrote, and mail from a computer with the wrong year stayed on top.
