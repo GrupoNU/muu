@@ -235,6 +235,27 @@ describe("a store is a name of ours", () => {
   });
 });
 
+describe("a sign-in that leaves while its store is being looked at", () => {
+  it.each(["open", "create", "account"] as const)("gets none, and leaves none behind (at %s)", async (call) => {
+    const store = await writing();
+    if (call === "create") owners = [{ ...owner(), store: undefined }];
+    const real = stores[call] as (...what: string[]) => Promise<unknown>;
+    Object.assign(stores, {
+      [call]: async (...what: string[]) => {
+        const said = await real(...what);
+        // The person takes the account off right now, and its order was carried out.
+        owners = [];
+        stores.held.delete(store);
+        stores.keys.delete(store);
+        return said;
+      },
+    });
+    await keeper.listed("s1", [{ id: "a1", address: ANA }, { id: "a2", address: ANA }]);
+    expect([...stores.held.keys()]).toEqual([]);
+    expect([...stores.keys]).toEqual([]);
+  });
+});
+
 describe("what was set aside", () => {
   async function lostRecord(): Promise<string> {
     await writing();

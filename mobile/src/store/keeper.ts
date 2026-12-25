@@ -107,29 +107,49 @@ export class Keeper {
       });
       for (const owner of this.owners()) {
         if (owner.ended) await attempt(() => this.eraseOldCopy(owner));
-        else await attempt(() => this.ready(owner));
+        else await attempt(() => this.ready(owner.id));
       }
       await attempt(() => this.endAsides());
       await attempt(() => this.stores.forgetUnusedKeys());
     });
   }
 
-  /** Has a store of its own, that opens. */
-  private async ready(owner: Owner): Promise<OpenedStore> {
+  /**
+   * A store of its own, that opens. The person can take the account off at any moment, and
+   * between any two answers of the phone: a store is made only for a sign-in that is there,
+   * and if it left meanwhile, nothing stays.
+   */
+  private async ready(signInId: string): Promise<{ readonly opened: OpenedStore; readonly store: string } | undefined> {
+    const owner = this.active(signInId);
+    if (owner === undefined) return undefined;
     if (owner.store !== undefined) {
       const opened = await this.stores.open(owner.store);
       if (opened.status === "open") {
         await this.eraseOldCopy(owner);
-        return opened;
+        return this.has(signInId, owner.store) ? { opened, store: owner.store } : undefined;
       }
-      if (opened.status === "erasing") return opened;
+      if (opened.status === "erasing") return undefined;
       if (opened.status === "lost") await this.stores.setAside(owner.store, null, "keyLost");
     }
+    if (this.active(signInId)?.store !== owner.store) return undefined;
     const store = this.options.random();
     await this.stores.create(store, owner.server, owner.address);
     // If the record cannot be written, the next start finds a store that is nobody's, and empty.
-    await this.options.remember(owner.id, { store, validAt: this.now() });
-    return this.stores.open(store);
+    if (this.active(signInId) !== undefined) await this.options.remember(signInId, { store, validAt: this.now() });
+    if (!this.has(signInId, store)) {
+      await this.stores.setAside(store, null, "noRecord");
+      return undefined;
+    }
+    return { opened: await this.stores.open(store), store };
+  }
+
+  private active(signInId: string): Owner | undefined {
+    const owner = this.owner(signInId);
+    return owner === undefined || owner.ended ? undefined : owner;
+  }
+
+  private has(signInId: string, store: string): boolean {
+    return this.active(signInId)?.store === store;
   }
 
   /** A phone that has not talked to its server for so long may be a lost one, and mail can be downloaded again. */
@@ -142,8 +162,7 @@ export class Keeper {
   /** Somebody signed in. */
   entered(signInId: string): Promise<void> {
     return this.inLine(async () => {
-      const owner = this.owner(signInId);
-      if (owner !== undefined) await attempt(() => this.ready(owner));
+      await attempt(() => this.ready(signInId));
     });
   }
 
@@ -167,9 +186,8 @@ export class Keeper {
         const owner = this.owner(signInId);
         if (owner === undefined || owner.ended) return;
         if (this.now() - (owner.validAt ?? 0) >= DAY_MS) await this.options.remember(signInId, { validAt: this.now() });
-        const opened = await this.ready(owner);
-        const store = this.owner(signInId)?.store;
-        if (opened.status !== "open" || store === undefined) return;
+        const { opened, store } = (await this.ready(signInId)) ?? {};
+        if (opened?.status !== "open" || store === undefined) return;
 
         for (const { id } of opened.accounts) {
           const key = `${signInId} ${id}`;
@@ -185,6 +203,7 @@ export class Keeper {
           }
         }
         for (const { id, address } of accounts) {
+          if (!this.has(signInId, store)) return;
           const known = opened.accounts.find((account) => account.id === id);
           if (known !== undefined && !sameText(known.address, address)) await this.stores.setAside(store, id, "otherAddress");
           await attempt(() => this.stores.account(store, id, address));
