@@ -110,6 +110,9 @@ async function openOnce(driver: Driver, folder: string, key: string, kind: Kind,
     connection = await driver(folder, `${kind}.db`, key);
     // Before anything is written: without SQLCipher a key is ignored, and not a word said.
     if (typeof (await ask(connection, "cipher_version")) !== "string") throw new StoreError("unsafe");
+    // Searches and writing come from more than one thread, and anything else corrupts memory.
+    const compiled = await connection.all("PRAGMA compile_options");
+    if (!compiled.some((row) => Object.values(row)[0] === "THREADSAFE=1")) throw new StoreError("unsafe");
     for (const [name, value, answer] of settings(kind, small)) {
       await connection.all(`PRAGMA ${name} = ${value}`);
       if (answer !== undefined && (await ask(connection, name)) !== answer) throw new StoreError("unsafe");

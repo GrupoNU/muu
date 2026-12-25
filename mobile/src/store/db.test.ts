@@ -31,6 +31,17 @@ it.each(["synchronous", "journal_mode", "temp_store", "auto_vacuum"])("does not 
   expect(await troubleOf(openDatabase(nodeDriver({ ignore }), { folder, key: KEY, kind: "own" }))).toBe("unsafe");
 });
 
+it("does not go on with a library that lets two threads into one connection", async () => {
+  const driver: Driver = async (...where) => {
+    const connection = await nodeDriver()(...where);
+    return {
+      ...connection,
+      all: (sql, params) => (sql === "PRAGMA compile_options" ? Promise.resolve([{ compile_options: "ENABLE_FTS5" }, { compile_options: "THREADSAFE=2" }]) : connection.all(sql, params)),
+    };
+  };
+  expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("unsafe");
+});
+
 it("writes nothing with a library that has no encryption", async () => {
   expect(await troubleOf(openDatabase(nodeDriver({ cipher: false }), { folder, key: KEY, kind: "own" }))).toBe("unsafe");
   expect(existsSync(join(folder, "own.db")) ? statSync(join(folder, "own.db")).size : 0).toBe(0);
