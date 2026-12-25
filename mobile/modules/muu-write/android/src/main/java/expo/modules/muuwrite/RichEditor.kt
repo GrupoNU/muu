@@ -24,6 +24,7 @@ import expo.modules.kotlin.views.ExpoView
 /** Starts a line of a list. The same as in src/compose/richText.ts. */
 private const val BULLET = "\u2022 "
 private const val LINE_SPACING = 1.25f
+private const val KEYBOARD_DELAY_MS = 300L
 
 /** Ours, to tell them from those of the keyboard, which marks what it is still guessing. */
 private interface Mine
@@ -95,7 +96,11 @@ class RichEditor(context: Context, appContext: AppContext) : ExpoView(context, a
 
   fun takeFocus() {
     input.requestFocus()
-    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, 0)
+    // Not at once: while the screen is still coming in, Android takes the request and does nothing.
+    input.postDelayed(
+      { (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, 0) },
+      KEYBOARD_DELAY_MS
+    )
   }
 
   /** On what is selected, or on what comes next. */

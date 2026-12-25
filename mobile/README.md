@@ -277,7 +277,10 @@ bringing its own protocol, and what is needed is a hundred lines of each system'
 own calls. The WebView is ours too. `react-native-webview` is a way to bring a web
 page into an app, with its scripts, its files and its downloads, and when
 JavaScript is slow to say whether a link may be followed, it follows it. What a
-message needs is what is left after taking all that away. `react-dom` is only a peer of the router's web half, and is pinned to
+message needs is what is left after taking all that away. Writing has no package either
+(`modules/muu-write`): the pickers of Expo ask for the camera, the microphone and
+all the photos, and the rich text fields there are read HTML. What it uses,
+OkHttp and `androidx.activity`, React Native brings already. `react-dom` is only a peer of the router's web half, and is pinned to
 React's version so that `npm ci` accepts it.
 
 | Package | Why |

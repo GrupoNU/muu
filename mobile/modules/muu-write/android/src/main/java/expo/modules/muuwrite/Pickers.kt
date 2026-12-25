@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -143,12 +144,19 @@ internal class Pickers(private val files: WritingFiles) {
   /** A day and then an hour, in the system's own dialogs. Null when the person goes back on it. */
   fun pickMoment(activity: Activity, start: Double, promise: Promise) {
     val moment = Calendar.getInstance().apply { timeInMillis = start.toLong() }
+    val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    // The phone's own look, and not that of the libraries this app is built with.
+    val theme =
+      if (night == Configuration.UI_MODE_NIGHT_YES) android.R.style.Theme_DeviceDefault_Dialog_Alert
+      else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
     val date = DatePickerDialog(
       activity,
+      theme,
       { _, year, month, day ->
         var chosen = false
         val time = TimePickerDialog(
           activity,
+          theme,
           { _, hour, minute ->
             chosen = true
             moment.set(year, month, day, hour, minute, 0)

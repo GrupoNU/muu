@@ -1,8 +1,8 @@
 import { mobileLocales } from "@muu/core/i18n/mobileStrings";
 
-import { ANA } from "../test/writing";
+import { ANA, rest, SendingBench } from "../test/writing";
 import type { LocalDraft, Sending } from "./draft";
-import { namesOf, onlyHere, outgoingOf, reasonKey } from "./outgoing";
+import { namesOf, onlyHere, outgoingOf, reasonKey, takeBack } from "./outgoing";
 import { newMessage } from "./quote";
 import type { WritingState } from "./writing";
 
@@ -59,6 +59,29 @@ it("counts what goes with an account taken off the phone", () => {
   expect(count({ sending: { stage: "submitted", ...MADE, submissionId: "s" } })).toBe(0);
   expect(count({ saved: { emailId: "e", ours: true, edits: 1 } })).toBe(0);
   expect(count({ edits: 0 })).toBe(0);
+});
+
+it("waits for the answer to this call, and not to an earlier one", async () => {
+  const bench = await SendingBench.open();
+  const id = await bench.write(ANA);
+  const back = jest.fn();
+  bench.writing.send(id);
+  await rest();
+  takeBack(bench.writing, id, back);
+  await rest();
+  expect(back).toHaveBeenCalledTimes(1);
+  bench.writing.send(id);
+  await rest();
+  // Nobody knows whether this one is in time.
+  bench.offline = true;
+  takeBack(bench.writing, id, back);
+  await rest();
+  expect(back).toHaveBeenCalledTimes(1);
+  bench.clock.now += 20_000;
+  bench.offline = false;
+  await bench.clock.pass(5000);
+  expect(back).toHaveBeenCalledTimes(1);
+  expect(await bench.left(ANA)).toBe(1);
 });
 
 it("has words for every reason, and says of a new one only that it was not taken", () => {

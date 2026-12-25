@@ -9,7 +9,7 @@ import { MARGIN } from "../theme/tokens";
 import { Icon } from "../ui/Icon";
 import type { IconName } from "../ui/iconPaths";
 import { Text } from "../ui/Text";
-import { namesOf, outgoingOf, reasonKey, type Outgoing } from "./outgoing";
+import { namesOf, outgoingOf, reasonKey, takeBack, type Outgoing } from "./outgoing";
 
 /** Above the list: messages that did not leave yet, and why. */
 export function OutgoingBanners() {
@@ -105,20 +105,6 @@ function OutgoingBanner({ item, count = 1 }: { readonly item: Outgoing; readonly
       )}
     </View>
   );
-}
-
-/**
- * Calls a message back and says when it really is. That it was too late is said
- * by the bar at the bottom, wherever the person is by then.
- */
-export function takeBack(writing: ReturnType<typeof useWriting>, id: string, then: () => void): void {
-  const stop = writing.subscribe(() => {
-    const { event } = writing.getState();
-    if (event?.id !== id) return;
-    stop();
-    if (event.kind === "back") then();
-  });
-  writing.undo(id);
 }
 
 const styles = StyleSheet.create({

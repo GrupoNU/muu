@@ -1,5 +1,5 @@
 import { allRecipients, isEmptyDraft, type LocalDraft, type Person } from "./draft";
-import type { WritingState } from "./writing";
+import type { Writing, WritingState } from "./writing";
 
 /** What to say of a message that is on its way, or should be. */
 export type Outgoing =
@@ -62,6 +62,22 @@ export const onlyHere = ({ drafts }: WritingState, signInId: string): number =>
     if (sending !== undefined && sending.stage !== "refused") return sending.stage !== "submitted" && sending.stage !== "gone";
     return saved?.edits !== edits && !isEmptyDraft({ ...draft, account, edits });
   }).length;
+
+/**
+ * Calls a message back, and does `then` when it really is. That it was too late is
+ * said by the bar at the bottom, wherever the person is by then.
+ */
+export function takeBack(writing: Writing, id: string, then: () => void): void {
+  // The same message may have been called back before: that answer is not this one.
+  const before = writing.getState().event?.count ?? 0;
+  const stop = writing.subscribe(() => {
+    const { event } = writing.getState();
+    if (event === undefined || event.count <= before || event.id !== id) return;
+    stop();
+    if (event.kind === "back") then();
+  });
+  writing.undo(id);
+}
 
 const REASONS = [
   "readOnly", "files", "changedElsewhere", "unknownFate", "notDelivered", "tooManyRecipients", "invalidRecipients", "tooLarge", "blobNotFound", "overQuota",

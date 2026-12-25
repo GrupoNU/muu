@@ -17,7 +17,7 @@ jest.mock("expo-router", () => ({
   useRouter: () => mockRouter,
   useLocalSearchParams: () => mockParams,
   useFocusEffect: () => undefined,
-  usePathname: () => "/",
+  usePathname: () => "/conversation",
 }));
 jest.mock("expo-network", () => ({ useNetworkState: () => mockNetwork }));
 jest.mock("expo-localization", () => ({
@@ -82,6 +82,21 @@ describe("a new message", () => {
     await press("Deshacer");
     await waitFor(() => { expect(mockRouter.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/compose" })); });
     expect((await inside("sent")).some(({ subject }) => String(subject).startsWith("Para el lunes"))).toBe(false);
+  });
+
+  it("says that it did not leave when there is no connection, and never that it was sent", async () => {
+    await renderWith(store, <><ComposeRoute /><SendBar /></>);
+    await fireEvent.changeText(await screen.findByLabelText("Para"), "lucia@obras.example.com ");
+    await fireEvent.changeText(screen.getByLabelText("Asunto"), "Sin red");
+    const client = store.client(store.getState().active!)!;
+    const call = jest.spyOn(client, "call").mockRejectedValue(new TypeError("offline"));
+    await press("Enviar");
+    expect(await screen.findByText("Todavía no se envió. Sale cuando vuelva la conexión")).toBeTruthy();
+    expect(screen.queryByText("Enviado")).toBeNull();
+    call.mockRestore();
+    await press("Deshacer");
+    await waitFor(() => { expect(mockRouter.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/compose" })); });
+    expect((await inside("sent")).some(({ subject }) => subject === "Sin red")).toBe(false);
   });
 
   it("does not leave without anybody, nor with an address that is not one", async () => {

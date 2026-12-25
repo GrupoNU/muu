@@ -1,5 +1,5 @@
 import { usePathname, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -7,12 +7,14 @@ import { useStrings } from "../i18n/useStrings";
 import { useOffline, useWriting, useWritten } from "../mail/MailProvider";
 import { useTheme } from "../theme/ThemeProvider";
 import { Text } from "../ui/Text";
-import { takeBack } from "./OutgoingBanners";
+import { takeBack } from "./outgoing";
 import { formatDay } from "./ScheduleDialog";
 import type { WritingState } from "./writing";
 
 /** How long what happened stays on the screen. */
 const SAID_MS = 4000;
+/** And one that is waiting for a connection, away from the list. */
+const HELD_MS = 8000;
 
 /** The message sent last, while it can be called back or is being. */
 function current({ drafts }: WritingState) {
@@ -21,11 +23,20 @@ function current({ drafts }: WritingState) {
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];
 }
 
-/** Whether the bar is on the screen, for what has to move out of its way. */
-export function useSendBar(): boolean {
-  const draft = useWritten(current);
-  return draft !== undefined && draft.sending?.stage !== "queued";
+let visible = false;
+const watchers = new Set<() => void>();
+const watch = (watcher: () => void): (() => void) => {
+  watchers.add(watcher);
+  return () => watchers.delete(watcher);
+};
+function setVisible(now: boolean): void {
+  if (now === visible) return;
+  visible = now;
+  for (const watcher of watchers) watcher();
 }
+
+/** Whether the bar is on the screen, for what has to move out of its way. */
+export const useSendBar = (): boolean => useSyncExternalStore(watch, () => visible);
 
 /**
  * Over every screen but the one where messages are written: what was just sent,
@@ -46,6 +57,7 @@ export function SendBar() {
   const waiting = useWritten((state) => draft !== undefined && state.waiting.has(draft.id));
   const [now, setNow] = useState(0);
   const [seen, setSeen] = useState(0);
+  const [heldSeen, setHeldSeen] = useState<string>();
 
   useEffect(() => {
     if (until === undefined) return undefined;
@@ -86,16 +98,31 @@ export function SendBar() {
   const { sending, id } = draft ?? {};
   const calling = sending?.stop === true;
   // Waiting for a connection or for its files is said above the list, with its own way back.
-  const going = sending !== undefined && sending.stage !== "queued" && !(waiting && !calling);
+  const held = sending !== undefined && !calling && (sending.stage === "queued" || waiting);
+  const going = sending !== undefined && !held;
   const open = until === undefined || now < until;
+  // The list says it for as long as it lasts. Anywhere else, only when it has just been sent.
+  const heldHere = held && path !== "/" && heldSeen !== id;
   const text = calling
     ? t(offline ? "phone.out.callingOffline" : "phone.out.calling")
-    : going && open
-      ? t("phone.out.sending")
-      : said;
-  if (text === undefined || path === "/compose") return null;
+    : heldHere
+      ? t(waiting ? "phone.out.held" : "phone.out.sending")
+      : going && open
+        ? t("phone.out.sending")
+        : said;
+  const shown = text !== undefined && path !== "/compose";
+  useEffect(() => {
+    setVisible(shown);
+    return () => { setVisible(false); };
+  }, [shown]);
+  useEffect(() => {
+    if (!heldHere || path === "/compose") return undefined;
+    const timer = setTimeout(() => { setHeldSeen(id); }, HELD_MS);
+    return () => { clearTimeout(timer); };
+  }, [heldHere, path, id]);
+  if (!shown) return null;
   const action =
-    going && open && !calling
+    (heldHere || (going && open)) && !calling
       ? { label: t("action.undo"), press: () => { if (id !== undefined) takeBack(writing, id, () => { router.push({ pathname: "/compose", params: { draft: id } }); }); } }
       : event?.kind === "scheduled" && text === said
         ? { label: t("phone.scheduledView"), press: () => { setSeen(event.count); router.push("/scheduled"); } }
