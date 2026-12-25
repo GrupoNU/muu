@@ -25,8 +25,9 @@ import (
 // already happened). RFC 8621 §7.5 names this condition cannotUnsend.
 var ErrSubmissionNotCancelable = errors.New("store: the submission is no longer cancelable")
 
-// AlreadySubmittedError means the email has a submission that is waiting, being
-// sent or sent, which is the one it may have (migration 0020).
+// AlreadySubmittedError means the email, or another one with its Message-ID, has a
+// submission that is waiting, being sent or sent, which is the one it may have
+// (migration 0020).
 type AlreadySubmittedError struct {
 	// IntentID is that submission, or 0 when it stopped counting meanwhile.
 	IntentID int64
@@ -90,9 +91,11 @@ const sendIntentColumns = `id, account_id, email_id, message_rfc_id, payload,
 // takes rows whose not_before has passed, so the window needs no timer — it is
 // a property of the row.
 //
-// An email with a submission that is alive or was sent gets no other: the answer
-// is an *AlreadySubmittedError. The database decides it (intents_send_once), so
-// that of two requests at the same moment one is refused.
+// An email with a submission that is alive or was sent gets no other, and neither
+// does another email with the same Message-ID: the answer is an
+// *AlreadySubmittedError. The database decides it (intents_send_once and
+// intents_send_message_once), so that of two requests at the same moment one is
+// refused.
 func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64, messageRFCID string, payload []byte, notBefore time.Time) (SendIntent, error) {
 	if notBefore.IsZero() {
 		notBefore = time.Now()
@@ -106,7 +109,7 @@ func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64,
 	in, err := scanSendIntent(row)
 	if err != nil {
 		if isUniqueViolation(err) {
-			return SendIntent{}, s.alreadySubmitted(ctx, accountID, emailID)
+			return SendIntent{}, s.alreadySubmitted(ctx, accountID, emailID, messageRFCID)
 		}
 		return SendIntent{}, fmt.Errorf("enqueuing send intent: %w", err)
 	}
@@ -114,13 +117,16 @@ func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64,
 }
 
 // alreadySubmitted names the submission that keeps another one out.
-func (s *Store) alreadySubmitted(ctx context.Context, accountID, emailID int64) error {
+func (s *Store) alreadySubmitted(ctx context.Context, accountID, emailID int64, messageRFCID string) error {
 	var id int64
 	err := s.pool.QueryRow(ctx, `
 		SELECT id FROM intents
-		 WHERE account_id = $1 AND email_id = $2 AND kind = 'send' AND NOT repeated
-		   AND (accepted_at IS NOT NULL OR state IN ('queued', 'in_flight', 'done'))`,
-		accountID, emailID).Scan(&id)
+		 WHERE account_id = $1 AND kind = 'send'
+		   AND ((email_id = $2 AND NOT email_repeated) OR (message_rfc_id = $3 AND $3 <> '' AND NOT message_repeated))
+		   AND (accepted_at IS NOT NULL OR state IN ('queued', 'in_flight', 'done'))
+		 ORDER BY email_id = $2 DESC, id
+		 LIMIT 1`,
+		accountID, emailID, messageRFCID).Scan(&id)
 	if err != nil && !isNoRows(err) {
 		return fmt.Errorf("reading the submission of email %d: %w", emailID, err)
 	}

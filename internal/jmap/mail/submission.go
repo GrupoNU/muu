@@ -75,8 +75,8 @@ func DecodeSubmissionID(s string) (int64, error) {
 // cancelable — RFC 8621 §7.5's cannotUnsend SetError condition.
 var ErrCannotUnsend = errors.New("mail: the submission can no longer be canceled")
 
-// AlreadySubmittedError means the email has a submission that is waiting, being
-// sent or sent: ID, or 0 when that one stopped counting meanwhile.
+// AlreadySubmittedError means the email, or another one with its Message-ID, has a
+// submission that is waiting, being sent or sent: ID, or 0 when that one stopped counting meanwhile.
 type AlreadySubmittedError struct{ ID int64 }
 
 func (e *AlreadySubmittedError) Error() string {
@@ -153,8 +153,8 @@ type SubmissionStore interface {
 	SubmissionState(ctx context.Context, accountID int64) (string, error)
 	SubmissionsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SubmissionRow, error)
 
-	// Enqueue refuses an email that has one alive or sent, with an
-	// *AlreadySubmittedError.
+	// Enqueue refuses an email that has one alive or sent, or whose
+	// Message-ID has, with an *AlreadySubmittedError.
 	Enqueue(ctx context.Context, accountID int64, spec SubmissionSpec) (SubmissionRow, error)
 	// Cancel implements undoStatus -> "canceled". ErrNotFound for an unknown
 	// or foreign id; ErrCannotUnsend when the executor won the race.
@@ -1031,6 +1031,10 @@ func (d *Deps) applySubmissionCreate(ctx context.Context, caller jmap.Caller, ra
 		// screen. alreadyExists is RFC 8620 §5.4's word for it, with the id of
 		// the record there is: whoever lost the answer to the first request
 		// reads there what became of it.
+		//
+		// It may be a submission of another email, that has the Message-ID of this
+		// one: the same message, made again by a client that forgot the first.
+		// Which of the two it was is seen in its emailId.
 		var already *AlreadySubmittedError
 		if errors.As(err, &already) {
 			se := &setError{Type: setErrAlreadyExists,

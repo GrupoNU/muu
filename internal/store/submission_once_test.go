@@ -31,6 +31,10 @@ func onceAccount(t *testing.T) (*store.Store, *sql.DB, int64) {
 	return s, db, oldAccount(t, db)
 }
 
+func enqueueAs(s *store.Store, accountID, emailID int64, messageID string) (store.SendIntent, error) {
+	return s.EnqueueSendIntent(context.Background(), accountID, emailID, messageID, nil, time.Now().Add(time.Hour))
+}
+
 func enqueue(s *store.Store, accountID, emailID int64, at time.Time) (store.SendIntent, error) {
 	return s.EnqueueSendIntent(context.Background(), accountID, emailID, fmt.Sprintf("%d@example.test", emailID), nil, at)
 }
@@ -83,6 +87,53 @@ func TestAnEmailIsSubmittedOnceHoweverManyAskAtTheSameTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := enqueue(s, other.ID, 7, time.Now()); err != nil {
+		t.Errorf("another account: %v", err)
+	}
+}
+
+// The same message under another email id: made again by a client whose own memory
+// went back to before it was sent.
+func TestAMessageIsSubmittedOnceUnderAnyEmail(t *testing.T) {
+	s, _, accountID := onceAccount(t)
+	ctx := context.Background()
+	first, err := enqueueAs(s, accountID, 1, "one@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var already *store.AlreadySubmittedError
+	if _, err := enqueueAs(s, accountID, 2, "one@example.test"); !errors.As(err, &already) || already.IntentID != first.ID {
+		t.Fatalf("the same Message-ID under another email = %v, want a refusal that names %d", err, first.ID)
+	}
+
+	// The email's own one comes first in the answer, when each has another.
+	second, err := enqueueAs(s, accountID, 2, "two@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enqueueAs(s, accountID, 2, "one@example.test"); !errors.As(err, &already) || already.IntentID != second.ID {
+		t.Errorf("both taken = %v, want a refusal that names %d", err, second.ID)
+	}
+
+	// None is not one that repeats.
+	for email := int64(10); email < 13; email++ {
+		if _, err := enqueueAs(s, accountID, email, ""); err != nil {
+			t.Errorf("without a Message-ID: %v", err)
+		}
+	}
+
+	// Called back, the message may be made and submitted again.
+	if _, err := s.CancelSendIntent(ctx, accountID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enqueueAs(s, accountID, 3, "one@example.test"); err != nil {
+		t.Errorf("after canceling the first: %v", err)
+	}
+	// Another person's mail is another person's.
+	other, err := s.CreateAccount(ctx, store.Account{Email: "bea@example.test", IMAPHost: "dovecot.internal", IMAPPort: 143})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enqueueAs(s, other.ID, 1, "one@example.test"); err != nil {
 		t.Errorf("another account: %v", err)
 	}
 }
@@ -156,12 +207,13 @@ func TestMigration20TakesADatabaseThatHasRepeatedOnes(t *testing.T) {
 	if err := store.MigrateDownTo(ctx, db, 19); err != nil {
 		t.Fatal(err)
 	}
+	message := "m@example.test"
 	old := func(email int64, state string, accepted bool) (id int64) {
 		t.Helper()
 		if err := db.QueryRowContext(ctx, `
 			INSERT INTO intents (account_id, kind, email_id, message_rfc_id, state, accepted_at, not_before)
-			VALUES ($1, 'send', $2, 'm@example.test', $3, CASE WHEN $4 THEN now() END, now() + interval '1 day') RETURNING id`,
-			accountID, email, state, accepted).Scan(&id); err != nil {
+			VALUES ($1, 'send', $2, $5, $3, CASE WHEN $4 THEN now() END, now() + interval '1 day') RETURNING id`,
+			accountID, email, state, accepted, message).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -173,6 +225,13 @@ func TestMigration20TakesADatabaseThatHasRepeatedOnes(t *testing.T) {
 	old(2, "queued", false)
 	old(3, "canceled", false)
 	old(3, "failed", false)
+	// One message under two emails, and one that says no Message-ID.
+	message = "twice@example.test"
+	twice := old(4, "done", true)
+	old(5, "done", true)
+	message = ""
+	old(6, "done", true)
+	old(7, "done", true)
 	if _, err := db.ExecContext(ctx, `INSERT INTO intents (account_id, kind) VALUES ($1, 'flag'), ($1, 'flag')`, accountID); err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +265,13 @@ func TestMigration20TakesADatabaseThatHasRepeatedOnes(t *testing.T) {
 	}
 	if _, err := enqueue(s, accountID, 2, time.Now()); !errors.As(err, &already) {
 		t.Errorf("a third one of a waiting email = %v, want a refusal", err)
+	}
+	if _, err := enqueueAs(s, accountID, 9, "twice@example.test"); !errors.As(err, &already) || already.IntentID != twice {
+		t.Errorf("a third one of a sent message = %v, want a refusal that names %d", err, twice)
+	}
+	// The second email is guarded by its id, although its message was the extra one.
+	if _, err := enqueueAs(s, accountID, 5, "new@example.test"); !errors.As(err, &already) {
+		t.Errorf("a second one of the other email = %v, want a refusal", err)
 	}
 	if _, err := enqueue(s, accountID, 3, time.Now()); err != nil {
 		t.Errorf("an email that never left = %v", err)
