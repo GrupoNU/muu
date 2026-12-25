@@ -14,6 +14,8 @@ class FakeServer {
   weather: (names: readonly string[], before: boolean) => void = () => undefined;
   readonly calls: JmapInvocation[] = [];
   refuse: Args | undefined;
+  /** The Message-ID of every email there ever was, as the submissions remember it. */
+  readonly messages = new Map<string, string>();
   /** The most it lists, newest first. The real one says 500. */
   most = 500;
 
@@ -49,7 +51,8 @@ class FakeServer {
       case "Email/set": {
         const { message } = args.create as { message: { messageId: string[]; mailboxIds: Args } };
         if (this.refuse !== undefined) return [name, { notCreated: { message: this.refuse } }, id];
-        const emailId = `e${String(this.emails.size + 1)}`;
+        const emailId = `e${String(this.messages.size + 1)}`;
+        this.messages.set(emailId, message.messageId[0] ?? "");
         this.emails.set(emailId, {
           messageId: message.messageId[0] ?? "",
           draft: true,
@@ -58,7 +61,7 @@ class FakeServer {
         return [name, { created: { message: { id: emailId } } }, id];
       }
       case "Email/query":
-        return [name, { ids: [...this.emails.keys()].reverse().slice(args.position as number, (args.position as number) + (args.limit as number)) }, id];
+        return [name, { ids: [...this.emails].filter(([, email]) => email.mailbox === (args.filter as { inMailbox: string }).inMailbox).map(([one]) => one).reverse().slice(args.position as number, (args.position as number) + (args.limit as number)) }, id];
       case "Email/get": {
         // The query before it, when it takes its ids from there.
         const ids = (args.ids ?? (done.at(-1)?.[1] as { ids: string[] }).ids) as string[];
@@ -86,7 +89,10 @@ class FakeServer {
         }
         if (args.create === undefined) return [name, { updated: args.update }, id];
         const { send } = args.create as { send: { emailId: string; sendAt?: string } };
-        const earlier = this.submissions.find((one) => one.emailId === send.emailId && one.undoStatus !== "canceled");
+        const messageOf = (one: string): string | undefined => this.messages.get(one);
+        const earlier = this.submissions.find(
+          (one) => (one.emailId === send.emailId || messageOf(one.emailId) === messageOf(send.emailId)) && one.undoStatus !== "canceled",
+        );
         if (earlier !== undefined) return [name, { notCreated: { send: { type: "alreadyExists", existingId: earlier.id } } }, id];
         const submission = { id: `s${String(this.submissions.length + 1)}`, emailId: send.emailId, undoStatus: "pending" };
         this.submissions.push(submission);
@@ -174,6 +180,34 @@ describe("submitting once", () => {
     server.most = 1;
     expect(await submitOnce(server.client, "a1", REQUEST)).toMatchObject({ kind: "submitted", submission: { id: "s1" } });
     expect(server.submissions).toHaveLength(2);
+  });
+
+  describe("when it made the message before, and forgot", () => {
+    const again = async () => {
+      const server = await withMessage();
+      server.submissions.push({ id: "s1", emailId: "e1", undoStatus: "final" });
+      const made = await createMessage(server.client, "a1", SPEC);
+      return { server, request: { ...REQUEST, emailId: made.kind === "created" ? made.emailId : "" } };
+    };
+
+    it("finds the submission of the first one", async () => {
+      const { server, request } = await again();
+      expect(request.emailId).toBe("e2");
+      expect(await submitOnce(server.client, "a1", request)).toMatchObject({ kind: "submitted", submission: { id: "s1", emailId: "e1" } });
+      expect(server.submissions).toHaveLength(1);
+    });
+
+    it("knows it by the copy in Sent when its email is gone, and says nothing when there is none", async () => {
+      const { server, request } = await again();
+      server.emails.delete("e1");
+      server.emails.set("copy", { messageId: "one@example.com", draft: false, mailbox: "sent" });
+      expect(await submitOnce(server.client, "a1", request)).toMatchObject({ kind: "submitted", submission: { id: "s1" } });
+      server.emails.delete("copy");
+      expect(await submitOnce(server.client, "a1", request)).toEqual({ kind: "lost" });
+      server.emails.set("e1", { messageId: "another@example.com", draft: true, mailbox: "drafts" });
+      expect(await submitOnce(server.client, "a1", request)).toEqual({ kind: "lost" });
+      expect(server.submissions).toHaveLength(1);
+    });
   });
 
   // The server was restored from a backup, and gives its numbers out again.
@@ -296,7 +330,7 @@ describe("what became of it", () => {
   it("is that of the message that was sent, and of no other", async () => {
     const server = await withMessage();
     const { emails, submissions, client } = server;
-    const made = { submissionId: "s1", emailId: "e1", messageId: "one@example.com", sentMailboxId: "sent" };
+    const made = { submissionId: "s1", emailId: "e1", messageId: "one@example.com" };
     submissions.push({ id: "s1", emailId: "e1", undoStatus: "pending" });
     expect(await ownSubmission(client, "a1", made)).toMatchObject({ id: "s1" });
     // Both numbers given out again: the submission and the email, of somebody else's.
@@ -308,14 +342,13 @@ describe("what became of it", () => {
     expect(await ownSubmission(client, "a1", made)).toBeUndefined();
   });
 
-  it("is known by the copy in Sent once the draft of a dated one is gone", async () => {
+  it("is still known when its email is gone, as the draft of a dated one is once it left", async () => {
     const server = await withMessage();
-    const made = { submissionId: "s1", emailId: "e1", messageId: "one@example.com", sentMailboxId: "sent" };
     server.submissions.push({ id: "s1", emailId: "e1", undoStatus: "final" });
     server.emails.clear();
-    expect(await ownSubmission(server.client, "a1", made)).toBeUndefined();
-    server.emails.set("e5", { messageId: "one@example.com", draft: false, mailbox: "sent" });
+    const made = { submissionId: "s1", emailId: "e1", messageId: "one@example.com" };
     expect(await ownSubmission(server.client, "a1", made)).toMatchObject({ id: "s1" });
+    expect(await submitOnce(server.client, "a1", REQUEST)).toMatchObject({ kind: "submitted", submission: { id: "s1" } });
   });
 
   it("finds what is waiting under any number of sent ones", async () => {

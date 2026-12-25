@@ -47,7 +47,8 @@ export type Sending = {
   /** The person wants it back. What has not left does not leave. */
   readonly stop?: true;
 } & (
-  | { readonly stage: "queued" }
+  /** The Message-ID it goes under, from the press of the button to the end, however many tries it takes. */
+  | { readonly stage: "queued"; readonly messageId: string }
   /** It may be in Drafts, under this Message-ID, and nowhere else. */
   | { readonly stage: "creating"; readonly messageId: string }
   /** It is in Drafts, and it may have been submitted. */

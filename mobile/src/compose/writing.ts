@@ -988,9 +988,13 @@ export class Writing {
     if (draft.changedElsewhere === true && options.anyway !== true) return "changedElsewhere";
     this.stopTimer(`save ${id}`);
     const { sendAt } = options;
+    // Chosen now, and the same in every try. Should this phone ever go back to
+    // here, it finds by it that the message was sent, or the server does.
+    const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, this.desk.reach(draft.account)?.identities ?? []));
+    this.fresh.add(messageId);
     this.change(id, (one) => ({
       ...without(one, "changedElsewhere", "onScreen"),
-      sending: { stage: "queued", ...(sendAt === undefined ? {} : { sendAt }) },
+      sending: { stage: "queued", messageId, ...(sendAt === undefined ? {} : { sendAt }) },
       updatedAt: this.now(),
     }));
     this.mark("open", id, false);
@@ -1094,10 +1098,13 @@ export class Writing {
   }
 
   /** Everything it needs is there, and it can be made. */
-  private async begun(draft: LocalDraft, sending: Sending): Promise<boolean> {
+  private async begun(draft: LocalDraft, sending: Sending & { readonly stage: "queued" }): Promise<boolean> {
     const { id } = draft;
     // Nothing was asked of the server yet.
-    if (sending.stop === true) return this.giveBack(id);
+    if (sending.stop === true) {
+      this.fresh.delete(sending.messageId);
+      return this.giveBack(id);
+    }
     if (draft.files.some(({ problem }) => problem !== undefined)) {
       await this.refuse(id, "files");
       return false;
@@ -1117,10 +1124,8 @@ export class Writing {
       await this.refuse(id, "changedElsewhere");
       return false;
     }
-    const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, reach.identities));
-    this.fresh.add(messageId);
     await this.keep(id, (one) =>
-      one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "creating", messageId } },
+      one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "creating", messageId: sending.messageId } },
     );
     return true;
   }
@@ -1149,8 +1154,10 @@ export class Writing {
       if (result.kind === "refused") {
         const { type, description } = result.error;
         if (type === "blobNotFound" && (await this.recoverFiles(id, reach))) {
+          // It was refused, so it is not there.
+          this.fresh.add(messageId);
           await this.keep(id, (one) =>
-            one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "queued" } },
+            one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "queued", messageId } },
           );
           return true;
         }
@@ -1224,7 +1231,9 @@ export class Writing {
       const { sendAt: _asked, ...rest } = common(one.sending ?? sending);
       return {
         ...one,
-        sending: { ...rest, ...(dated ? { sendAt } : {}), stage: "submitted", messageId, emailId, submissionId: submission.id },
+        // It had been sent already, from another draft: this one is one too many.
+        ...(submission.emailId === emailId ? {} : { old: [...(one.old ?? []), { emailId, messageId, ours: true }] }),
+        sending: { ...rest, ...(dated ? { sendAt } : {}), stage: "submitted", messageId, emailId: submission.emailId, submissionId: submission.id },
       };
     });
     this.went(id);
@@ -1273,7 +1282,7 @@ export class Writing {
     const { emailId, submissionId, messageId, sendAt } = sending;
     const reach = this.reach(draft);
     const { accountId } = draft.account;
-    const own = await ownSubmission(reach.client, accountId, { submissionId, emailId, messageId, sentMailboxId: this.folder(reach, "sent") });
+    const own = await ownSubmission(reach.client, accountId, { submissionId, emailId, messageId });
     if (own === undefined) {
       // Neither its outcome is this one's, nor calling it back.
       await this.refuse(id, "unknownFate");

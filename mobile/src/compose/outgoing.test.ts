@@ -23,7 +23,7 @@ const file = { id: "f1", name: "a.pdf", type: "application/pdf", size: 3 };
 
 describe("what is said of a message on its way", () => {
   it.each<[string, Sending | undefined, readonly string[]]>([
-    ["nothing left the phone", { stage: "queued" }, ["waiting"]],
+    ["nothing left the phone", { stage: "queued", messageId: "m@example.com" }, ["waiting"]],
     ["at most it is a draft", { stage: "creating", messageId: "m" }, ["waiting"]],
     ["it may have left", { stage: "submitting", ...MADE }, ["checking"]],
     ["it was refused", { stage: "refused", code: "tooLarge" }, ["refused"]],
@@ -38,7 +38,7 @@ describe("what is said of a message on its way", () => {
   });
 
   it("names its files while they go up", () => {
-    expect(kinds(draft({ sending: { stage: "queued" }, files: [file] }))).toEqual(["uploading"]);
+    expect(kinds(draft({ sending: { stage: "queued", messageId: "m@example.com" }, files: [file] }))).toEqual(["uploading"]);
   });
 
   it("offers what was being written when the app was closed, and not what is on the screen or in Drafts", () => {
@@ -55,7 +55,7 @@ it("counts what goes with an account taken off the phone", () => {
   const count = (change: Partial<LocalDraft>, who = "ana") => onlyHere(state(draft(change)), who);
   expect(count({})).toBe(1);
   expect(count({}, "eva")).toBe(0);
-  expect(count({ sending: { stage: "queued" } })).toBe(1);
+  expect(count({ sending: { stage: "queued", messageId: "m@example.com" } })).toBe(1);
   expect(count({ sending: { stage: "submitted", ...MADE, submissionId: "s" } })).toBe(0);
   expect(count({ saved: { emailId: "e", ours: true, edits: 1 } })).toBe(0);
   expect(count({ edits: 0 })).toBe(0);

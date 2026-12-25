@@ -31,6 +31,8 @@ export interface DemoSubmission {
   readonly id: string;
   readonly emailId: string;
   readonly sendAt: string;
+  /** Of the email, that may be gone by the time somebody asks. */
+  readonly messageId?: string;
   readonly canceled?: boolean;
   /** Not taken by the mail server, and why. */
   readonly refusal?: string;
@@ -243,13 +245,14 @@ export class DemoServer {
   }
 
   private submissionsOf(state: AccountState) {
-    return state.submissions.map(({ id, emailId, sendAt, canceled, refusal }) => {
+    return state.submissions.map(({ id, emailId, messageId, sendAt, canceled, refusal }) => {
       const undoStatus = canceled === true ? "canceled" : Date.parse(sendAt) > this.clock() ? "pending" : "final";
       const people = state.emails.get(emailId)?.to ?? [];
       const result = { delivered: refusal === undefined ? "unknown" : "no", smtpReply: refusal ?? "250 ok" };
       return {
         id,
         emailId,
+        messageId,
         sendAt,
         undoStatus,
         failed: refusal !== undefined,
@@ -278,7 +281,11 @@ export class DemoServer {
         notCreated[key] = { type: "noRecipients" };
         continue;
       }
-      const earlier = this.submissionsOf(state).find((one) => one.emailId === email.id && one.undoStatus !== "canceled" && !one.failed);
+      const messageId = email.messageId?.[0];
+      const earlier = this.submissionsOf(state).find(
+        (one) =>
+          (one.emailId === email.id || (messageId !== undefined && one.messageId === messageId)) && one.undoStatus !== "canceled" && !one.failed,
+      );
       if (earlier !== undefined) {
         notCreated[key] = { type: "alreadyExists", existingId: earlier.id };
         continue;
@@ -287,6 +294,7 @@ export class DemoServer {
       const submission: DemoSubmission = {
         id: `sub${(this.made += 1)}`,
         emailId: email.id,
+        ...(messageId === undefined ? {} : { messageId }),
         // A date that has passed is no date.
         sendAt: new Date(asked > this.clock() ? asked : this.clock() + UNDO_MS).toISOString(),
       };

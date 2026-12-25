@@ -196,8 +196,10 @@ more than its code:
   condition (`ifInState`) that nothing was submitted since the server was asked
   whether this one had been. After a lost answer, or the app closed by the system,
   the same steps find out what there is and go on from there. A message on the
-  server is submitted at most once: what was called back is made again, and the
-  server itself refuses a second one.
+  server is submitted at most once: what was called back is made again, under a new
+  Message-ID. The server itself refuses a second submission, of the same email or of
+  another one with the same Message-ID, so a phone whose storage went back to before
+  a message was sent does not send it twice.
 - **An id is not a message.** A server restored from a backup gives its numbers out
   again. Whatever was written down is only submitted, called back or thrown away
   after seeing that it carries the Message-ID it was made under.

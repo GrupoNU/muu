@@ -21,8 +21,8 @@
  * send again after an undo makes a new message, with a new Message-ID.
  *
  * Two requests of the same phone handled at the same instant could both pass
- * that condition. The server lets an email have one submission that counts, and
- * answers the second with the one there is (`alreadyExists`). What is left is the
+ * that condition. The server lets an email, and a Message-ID, have one submission
+ * that counts, and answers the second with the one there is (`alreadyExists`). What is left is the
  * instant its outbox documents (internal/submit/doc.go).
  *
  * An id is not a message. A server restored from a backup gives its numbers out
@@ -234,32 +234,21 @@ const isDraft = (email: Args): boolean => (email.keywords as Record<string, unkn
 export async function ownSubmission(
   client: JmapClient,
   accountId: string,
-  made: { readonly submissionId: string; readonly emailId: string; readonly messageId: string; readonly sentMailboxId: string | undefined },
+  made: { readonly submissionId: string; readonly emailId: string; readonly messageId: string },
   signal?: AbortSignal,
 ): Promise<SubmissionRecord | undefined> {
-  const { submissionId, emailId, messageId, sentMailboxId } = made;
+  const { submissionId, emailId, messageId } = made;
   const { email, submissions } = await read(client, accountId, emailId, [submissionId], signal);
   const [submission] = submissions;
-  if (submission?.emailId !== emailId) return undefined;
-  return (await isOurs(client, accountId, email, messageId, sentMailboxId, signal)) ? submission : undefined;
+  return submission?.emailId === emailId && isNoOther(email, messageId) ? submission : undefined;
 }
 
 /**
- * One with a date leaves its email behind when it goes: what is in Sent is a copy.
- * Without the email, that copy is what says which message it was.
+ * Whether nothing says that it is another message. The email of a submission may
+ * be gone, and is not missed: one with a date leaves it behind when it goes, the
+ * person may have deleted it, and the server loses sight of one for a moment.
  */
-async function isOurs(
-  client: JmapClient,
-  accountId: string,
-  email: Args | undefined,
-  messageId: string,
-  sentMailboxId: string | undefined,
-  signal: AbortSignal | undefined,
-): Promise<boolean> {
-  if (email !== undefined) return isMessage(email, messageId);
-  if (sentMailboxId === undefined) return false;
-  return (await findByMessageId(client, accountId, sentMailboxId, messageId, { far: true, ...(signal === undefined ? {} : { signal }) })).length > 0;
-}
+const isNoOther = (email: Args | undefined, messageId: string): boolean => email === undefined || isMessage(email, messageId);
 
 /**
  * An email, and then its submissions: these, or the newest ones. In that order. A
@@ -370,6 +359,7 @@ export interface SubmitRequest {
 }
 
 export type SubmitResult =
+  /** Perhaps of another email than the one asked for, with the same Message-ID. */
   | { readonly kind: "submitted"; readonly submission: SubmissionRecord }
   | { readonly kind: "refused"; readonly error: SetError }
   /** `allow` said no. It is a draft still. */
@@ -380,6 +370,32 @@ export type SubmitResult =
    * It is not sent again.
    */
   | { readonly kind: "lost" };
+
+/**
+ * The submission that the server refused a second one for, once it is seen that it
+ * is of this message. It got there at the same time, or so long ago that it is not
+ * among the newest ones. Or it is of another email with this Message-ID: one that
+ * this client made before, and forgot.
+ */
+async function earlierOne(
+  client: JmapClient,
+  accountId: string,
+  submissionId: string | undefined,
+  { emailId, messageId, sentMailboxId }: SubmitRequest,
+  signal: AbortSignal | undefined,
+): Promise<SubmissionRecord | undefined> {
+  if (submissionId === undefined) return undefined;
+  const [earlier] = (await fetchSubmissions(client, accountId, [submissionId], signal)).submissions;
+  if (earlier === undefined || earlier.emailId === emailId) return earlier;
+  const { email } = await read(client, accountId, earlier.emailId, [], signal);
+  if (email !== undefined) return isMessage(email, messageId) ? earlier : undefined;
+  // Without the email, the copy in Sent is what says so.
+  const copies =
+    sentMailboxId === undefined
+      ? []
+      : await findByMessageId(client, accountId, sentMailboxId, messageId, { far: true, ...(signal === undefined ? {} : { signal }) });
+  return copies.length > 0 ? earlier : undefined;
+}
 
 /** Other mail being sent from the same mailbox changes the state too. */
 const MOST_TRIES = 6;
@@ -400,10 +416,7 @@ export async function submitOnce(
     // the state has to be the one the list was read at.
     const { email, state, submissions } = await read(client, accountId, emailId, null, signal);
     const known = submissions.find((submission) => submission.emailId === emailId);
-    if (known !== undefined) {
-      const ours = await isOurs(client, accountId, email, messageId, sentMailboxId, signal);
-      return ours ? { kind: "submitted", submission: known } : { kind: "lost" };
-    }
+    if (known !== undefined) return isNoOther(email, messageId) ? { kind: "submitted", submission: known } : { kind: "lost" };
 
     // The second net. Once submitted it stops being a draft, so one that is not
     // a draft was submitted, whatever became of the record.
@@ -437,10 +450,8 @@ export async function submitOnce(
     const error = outcome.failed.send;
     if (error === undefined) throw new MailApiError("the server did not say whether it took the message");
     if (error.type !== "alreadyExists") return { kind: "refused", error };
-    // An earlier request got there: at the same time, or so long ago that it is
-    // not among the newest ones.
-    const earlier = error.existingId === undefined ? [] : (await fetchSubmissions(client, accountId, [error.existingId], signal)).submissions;
-    return earlier[0]?.emailId === emailId ? { kind: "submitted", submission: earlier[0] } : { kind: "lost" };
+    const earlier = await earlierOne(client, accountId, error.existingId, request, signal);
+    return earlier === undefined ? { kind: "lost" } : { kind: "submitted", submission: earlier };
   }
   throw new MailApiError("the mailbox did not stay still long enough to send");
 }

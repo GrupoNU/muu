@@ -535,6 +535,91 @@ describe("after the server was restored from a backup", () => {
   });
 });
 
+/**
+ * The phone's own memory goes back: a damaged journal, or a disk that said it had
+ * written what it had not. What was sent is there as if it were not.
+ */
+describe("a phone whose storage goes back in time", () => {
+  /** Sends a message with everything working, and hands over what the phone had written at each stage. */
+  const stages = async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    const kept = new Map<string, string>();
+    const seal = bench.disk.seal.bind(bench.disk);
+    bench.disk.seal = (path, text) => {
+      const { sending } = JSON.parse(text) as { readonly sending?: { readonly stage: string } };
+      if (sending !== undefined) kept.set(sending.stage, text);
+      return seal(path, text);
+    };
+    bench.writing.send(id);
+    await bench.clock.pass(MINUTE);
+    expect(await bench.inside(ANA, "sent")).toHaveLength(1);
+    expect(bench.disk.held.size).toBe(0);
+    return { bench, id, kept, back: async (stage: string) => {
+      bench.disk.held.set(`ana/${id}.draft`, kept.get(stage) ?? "");
+      await bench.kill();
+      await bench.clock.pass(20 * MINUTE);
+    } };
+  };
+  const outcome = async (bench: SendingBench, id: string) => ({
+    sent: await bench.left(ANA),
+    drafts: (await bench.inside(ANA, "drafts")).length,
+    here: bench.writing.find(id)?.sending,
+  });
+
+  it.each(["queued", "creating", "submitting", "submitted", "gone"])("to when it was %s does not send it again", async (stage) => {
+    const { bench, id, back } = await stages();
+    await back(stage);
+    expect(await outcome(bench, id)).toEqual({ sent: 1, drafts: 0, here: undefined });
+  });
+
+  it("does not send it again although the copy in Sent is somewhere else by now: the server knows", async () => {
+    const { bench, id, back } = await stages();
+    const { accounts } = bench.servers.get("ana")?.server as unknown as { readonly accounts: ReadonlyMap<string, { readonly emails: Map<string, Record<string, unknown>> }> };
+    const emails = accounts.get("a1")?.emails;
+    for (const [one, email] of emails ?? []) emails?.set(one, { ...email, mailboxIds: { archive: true } });
+    await back("queued");
+    expect(await outcome(bench, id)).toEqual({ sent: 1, drafts: 0, here: undefined });
+  });
+
+  it("says that it does not know when nothing is left to tell that it was this one", async () => {
+    const { bench, id, back } = await stages();
+    const { accounts } = bench.servers.get("ana")?.server as unknown as { readonly accounts: ReadonlyMap<string, { readonly emails: Map<string, unknown> }> };
+    accounts.get("a1")?.emails.clear();
+    await back("queued");
+    expect(await outcome(bench, id)).toMatchObject({ sent: 1, here: { stage: "refused", code: "unknownFate" } });
+  });
+});
+
+it("goes under one Message-ID in every try, and under a new one after it was called back", async () => {
+  const bench = await SendingBench.open();
+  bench.offline = true;
+  const id = await bench.write(ANA);
+  const messageId = (): string | undefined => {
+    const { sending } = bench.writing.find(id) ?? {};
+    return sending !== undefined && "messageId" in sending ? sending.messageId : undefined;
+  };
+  bench.writing.send(id);
+  const first = messageId();
+  expect(first).toMatch(/@example\.com$/);
+  await bench.clock.pass(5 * MINUTE);
+  await bench.kill();
+  expect(messageId()).toBe(first);
+  bench.offline = false;
+  bench.lose = lost("Email/set", "before", 3);
+  bench.writing.resume();
+  await rest();
+  bench.lose = () => false;
+  await bench.clock.pass(3000);
+  expect(messageId()).toBe(first);
+  bench.writing.undo(id);
+  await rest();
+  bench.writing.send(id);
+  expect(messageId()).not.toBe(first);
+  await bench.clock.pass(MINUTE);
+  expect(await bench.left(ANA)).toBe(1);
+});
+
 it("makes the draft again when the message that was called back is nowhere", async () => {
   const bench = await SendingBench.open();
   const id = await bench.write(ANA);

@@ -8,6 +8,7 @@
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, type JmapClient } from "@muu/core/api/jmap";
 import { fetchMessageDetail } from "@muu/core/mail/api";
 import { createMessage } from "@muu/core/mail/delivery";
+import { destroyMessages } from "@muu/core/mail/write";
 import type { Email } from "@muu/core/mail/types";
 
 import { SignIns } from "../accounts/signIns";
@@ -140,7 +141,11 @@ interface Trouble {
     return (methodResponses[1]?.[1].list as Email[]).filter((email) => email.subject?.startsWith(subject));
   };
   const settled = async (writing: Writing, ms = 90_000): Promise<void> => {
-    await until("everything to leave", () => writing.getState().drafts.size === 0, ms);
+    await until("everything to leave", () => writing.getState().drafts.size === 0, ms).catch((error: unknown) => {
+      const { drafts, waiting } = writing.getState();
+      const left = [...drafts.values()].map(({ id, subject, sending, refile }) => ({ subject, sending, refile, waiting: waiting.has(id) }));
+      throw new Error(`still here: ${JSON.stringify(left)}`, { cause: error });
+    });
   };
   const arrives = async (to: Account, subject: string, how = 1): Promise<readonly Email[]> => {
     let found: readonly Email[] = [];
@@ -340,6 +345,37 @@ interface Trouble {
     }
     await new Promise((resolve) => setTimeout(resolve, 15_000));
     expect(await inside(eva, "inbox", subject)).toHaveLength(0);
+  });
+
+  it("does not send again what a phone that went back in time had sent, wherever its copy is by now", async () => {
+    const client = store.client(ana.key)!;
+    const { accountId } = ana.ref;
+    for (const where of ["sent", "archive", "nowhere"]) {
+      const subject = `${RUN} de vuelta ${where}`;
+      const disk = new MemoryWriting();
+      const { writing } = await start(disk);
+      const id = await write(writing, ana, eva, subject);
+      await writing.flush();
+      writing.send(id);
+      await until("the press to be written down", () => [...disk.held.values()].some((text) => text.includes('"queued"')));
+      const before = new Map(disk.held);
+      await settled(writing);
+      expect(await arrives(eva, subject)).toHaveLength(1);
+      const [sent] = await inside(ana, "sent", subject);
+      const archive = store.mailboxes(ana.key).find((one) => one.role === "archive")?.id ?? "";
+      if (where === "archive") await client.call([["Email/set", { accountId, update: { [sent?.id ?? ""]: { mailboxIds: { [archive]: true } } } }, "u"]]);
+      // Into Trash, and out of it.
+      if (where === "nowhere") for (let times = 0; times < 2; times += 1) await destroyMessages(client, accountId, [sent?.id ?? ""]);
+      const old = new MemoryWriting();
+      for (const [path, text] of before) old.held.set(path, text);
+      const later = (await start(old)).writing;
+      await until("it to find out", () => later.getState().drafts.size === 0 || later.find(id)?.sending?.stage === "refused", 60_000);
+      // Without a copy anywhere nobody can say that it was this message. It is not sent again for that.
+      expect(later.find(id)?.sending).toEqual(where === "nowhere" ? { stage: "refused", code: "unknownFate" } : undefined);
+      later.close();
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      expect(await inside(eva, "inbox", subject)).toHaveLength(1);
+    }
   });
 
   it("is sent once although it is asked for ten times at the same moment", async () => {
