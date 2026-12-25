@@ -45,13 +45,34 @@ export class OutboxStore {
   }
 
   /**
+   * Does something that only one tab does at a time, or nothing when another tab
+   * is at it: false then. Two tabs with the same queue would send it both. A
+   * browser without locks goes on, and what keeps the message from going out twice
+   * is its Message-ID.
+   */
+  async exclusively(work: () => Promise<void>): Promise<boolean> {
+    // Older browsers have none, whatever the types say.
+    const locks = (navigator as { readonly locks?: LockManager }).locks;
+    if (locks === undefined) {
+      await work();
+      return true;
+    }
+    let free = false;
+    await locks.request(`muu-outbox-${this.accountId}`, { ifAvailable: true }, async (lock) => {
+      free = lock !== null;
+      if (free) await work();
+    });
+    return free;
+  }
+
+  /**
    * Returns `sending` items to `queued` at startup.
    *
    * A tab closed mid-drain leaves an item marked `sending` with nothing sending
    * it, and that item would be skipped by every future drain — a message stuck
-   * forever in a state that looks like progress. Reclaiming them on boot is the
-   * cheap fix, and it is safe: the send either happened (in which case the item
-   * was removed) or it did not.
+   * forever in a state that looks like progress. Whether it left is not known
+   * here. Trying again finds out, by its Message-ID (`sendQueued`). Only when no
+   * other tab is sending it right now: see {@link exclusively}.
    */
   async reclaimStuck(): Promise<readonly OutboxItem[]> {
     const items = await this.list();

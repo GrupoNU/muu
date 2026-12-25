@@ -132,7 +132,9 @@ export function OfflineProvider({
        * drain will ever pick up — a message stuck forever in a state that looks
        * like progress.
        */
-      await queue.reclaimStuck();
+      await queue.exclusively(async () => {
+        await queue.reclaimStuck();
+      });
       if (cancelled) {
         db.close();
         return;

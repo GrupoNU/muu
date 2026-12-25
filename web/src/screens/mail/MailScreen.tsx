@@ -57,15 +57,15 @@ import {
 import { useOffline } from "../../offline/OfflineProvider";
 import { confirmSignOutWithOutbox } from "../../offline/signOutGuard";
 import { bootMode, type BootMode } from "../../offline/boot";
+import { emptyOutbox } from "../../offline/emptyOutbox";
 import { searchOffline } from "../../offline/search";
+import { messageIdFor } from "../../mail/messageId";
 import {
-  drainOutbox,
   newOutboxId,
   pendingCount,
   retryItem,
   showsOutbox,
   type OutboxItem,
-  type SendAttempt,
 } from "@muu/core/mail/outbox";
 import {
   fetchMailboxes,
@@ -117,7 +117,6 @@ import {
   destroyMessages,
   firstFailureMessage,
   hasFailures,
-  sendDraft,
   sendScheduledNow,
   setIdentityName,
   setIdentitySignature,
@@ -3171,8 +3170,9 @@ export function MailScreen(): React.JSX.Element {
   /**
    * Sends everything the queue is holding.
    *
-   * The transport is the ORDINARY send path (`sendDraft`), which is what keeps
-   * the undo window the server's business: a drained message gets its
+   * Each message goes in two steps that are written down first (`sendQueued`), so
+   * one whose answer was lost, or whose tab was closed, is not sent again. The undo
+   * window stays the server's business: a drained message gets its
    * `EmailSubmission` and its `sendAt` exactly like a message sent online, so
    * there is no second local delay to race `cancelSubmission`.
    *
@@ -3183,52 +3183,16 @@ export function MailScreen(): React.JSX.Element {
   const drainQueue = useCallback(async (): Promise<void> => {
     const store = offline.outbox;
     if (store === undefined || client === undefined || accountId === "") return;
-
-    const items = await store.list();
-    if (items.length === 0) return;
-
-    const result = await drainOutbox(
-      items,
-      async (item: OutboxItem): Promise<SendAttempt> => {
-        if (identity === undefined) {
-          return { kind: "failed", error: t("send.failedTitle"), permanent: false };
-        }
-        try {
-          const sent = await sendDraft(client, accountId, item.spec, {
-            identityId: item.identityId,
-            sentMailboxId: item.sentMailboxId,
-          });
-          if (sent.submission === undefined) {
-            /*
-             * The server accepted the request and refused the message. That is
-             * a judgement about THIS message — a bad address, a policy refusal
-             * — so retrying it would only reproduce the refusal.
-             */
-            return {
-              kind: "failed",
-              error: firstFailureMessage(sent.outcome) ?? t("send.failedTitle"),
-              permanent: true,
-            };
-          }
-          return { kind: "sent" };
-        } catch (error) {
-          // A thrown error is the network, not the message.
-          return {
-            kind: "failed",
-            error: error instanceof Error ? error.message : String(error),
-            permanent: false,
-          };
-        }
-      },
-      async (item) => {
-        await store.put(item);
-      },
-    );
-
-    for (const id of result.sent) await store.remove(id);
+    // Not ready yet: the next trigger is.
+    if (identity === undefined) return;
+    const sentCount = await emptyOutbox(store, client, {
+      unsure: t("outbox.unsure"),
+      refused: t("send.failedTitle"),
+      notStored: t("outbox.queueFailed"),
+    });
     await offline.reloadOutbox();
-    if (result.sent.length > 0) {
-      setToast(format("outbox.sentToast", result.sent.length));
+    if (sentCount > 0) {
+      setToast(format("outbox.sentToast", sentCount));
       refresh();
     }
   }, [
@@ -3257,7 +3221,7 @@ export function MailScreen(): React.JSX.Element {
   const retryOutboxItem = useCallback(
     (item: OutboxItem): void => {
       void (async () => {
-        await offline.outbox?.put(retryItem(item));
+        await offline.outbox?.put(retryItem(item, messageIdFor(item.spec.from[0]?.email ?? "")));
         await offline.reloadOutbox();
         await drainQueue();
       })();
@@ -3285,14 +3249,15 @@ export function MailScreen(): React.JSX.Element {
    * vanish behind a dialog that closed as if it had worked.
    */
   const queueForLater = useCallback(
-    async (spec: DraftSpec): Promise<boolean> => {
+    async (spec: DraftSpec, tried: boolean): Promise<boolean> => {
       const store = offline.outbox;
       if (store === undefined || identity === undefined) return false;
       const stored = await store.put({
         id: newOutboxId(),
         accountId,
         state: "queued",
-        spec,
+        spec: { ...spec, messageId: spec.messageId ?? messageIdFor(identity.email) },
+        ...(tried ? { asked: true } : {}),
         identityId: identity.id,
         sentMailboxId: roleMailboxId("sent"),
         queuedAt: Date.now(),
