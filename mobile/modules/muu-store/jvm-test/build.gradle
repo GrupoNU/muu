@@ -1,0 +1,15 @@
+// The rules of the folders, without a phone: `gradle -p modules/muu-store/jvm-test test`
+plugins {
+  id 'org.jetbrains.kotlin.jvm' version '2.1.20'
+}
+
+repositories { mavenCentral() }
+
+// Another folder of sources, for mutate.sh.
+sourceSets.main.kotlin.srcDirs = [providers.gradleProperty('sources').getOrElse('../android/src/main/java/expo/modules/muustore/folder')]
+
+dependencies { testImplementation 'junit:junit:4.13.2' }
+
+tasks.withType(Test).configureEach {
+  testLogging { events 'failed'; exceptionFormat 'full'; showStandardStreams = true }
+}
