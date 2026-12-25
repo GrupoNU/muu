@@ -61,7 +61,7 @@ class StoreFolders(
   /** A new one, with its key. It is there for good, or it will be found without `keys` and empty. */
   fun create(name: String, server: String, address: String) {
     check(name)
-    if (disk.exists(name)) throw IOException("There is a store with that name")
+    if (disk.exists(name) || hardware.has(name)) throw IOException("There is a store with that name")
     disk.makeFolder("")
     disk.makeFolder(name)
     val salt = random(SALT)
@@ -351,13 +351,17 @@ class StoreFolders(
     for (aside in targets.asides) attempt { disk.delete("$ASIDE/$aside") }
     if (disk.exists(ASIDE)) attempt { disk.sync(ASIDE) }
     if (disk.exists("")) attempt { disk.sync("") }
-    return isGone(targets, keys)
+    return try {
+      isGone(targets, keys)
+    } catch (_: Exception) {
+      false
+    }
   }
 
   /** Looks, and does not trust what was done. */
   private fun isGone(targets: Targets, keys: List<String>): Boolean {
     val left = targets.stores.any(disk::exists) || targets.asides.any { disk.exists("$ASIDE/$it") }
-    return !left && hardware.names().none(keys::contains)
+    return !left && keys.none(hardware::has)
   }
 
   private fun keyOfOrNone(aside: String): String = try {

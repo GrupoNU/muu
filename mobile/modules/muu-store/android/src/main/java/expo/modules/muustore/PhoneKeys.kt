@@ -38,6 +38,8 @@ internal class PhoneKeys : Hardware {
   override fun names(): List<String> =
     keystore.aliases().toList().filter { it.startsWith(PREFIX) }.map { it.removePrefix(PREFIX) }
 
+  override fun has(name: String): Boolean = keyOrNull(name) != null
+
   override fun create(name: String) {
     KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).run {
       init(
@@ -53,11 +55,14 @@ internal class PhoneKeys : Hardware {
 
   override fun delete(name: String) = keystore.deleteEntry(PREFIX + name)
 
-  private fun key(name: String): SecretKey {
-    // Two questions: a Keystore that fails on the second one has the key, and says so.
-    if (!keystore.containsAlias(PREFIX + name)) throw KeyMissing()
-    return keystore.getKey(PREFIX + name, null) as? SecretKey ?: throw IllegalStateException("The key did not come")
-  }
+  private fun key(name: String): SecretKey = keyOrNull(name) ?: throw KeyMissing()
+
+  /**
+   * By asking for the key. From Android 12, `containsAlias` answers "no" also when the
+   * Keystore failed, and this one tells one from the other: null is only "it is not there".
+   * Before, both can say "no" for a moment, and what is lost is set aside and tried again.
+   */
+  private fun keyOrNull(name: String): SecretKey? = keystore.getKey(PREFIX + name, null)?.let { it as SecretKey }
 
   override fun seal(name: String, plain: ByteArray, about: String): ByteArray = Cipher.getInstance(CIPHER).run {
     init(Cipher.ENCRYPT_MODE, key(name))

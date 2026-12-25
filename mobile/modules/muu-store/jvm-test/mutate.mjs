@@ -48,7 +48,9 @@ const MUTATIONS = {
   "an order that reaches the store of another sign-in": ["it !in others && ", ""],
   "a store that opens while it is being erased": ["if (orders().any { name in it.targets.stores }) return Opened.Erasing", ""],
   "setting aside what has to be erased": ["!disk.exists(name) || orders().any { name in it.targets.stores }", "!disk.exists(name)"],
-  "an order that is over without looking": ["return isGone(targets, keys)", "return true"],
+  "an order that is over without looking": ["      isGone(targets, keys)\n", "      true\n"],
+  "a store over a key that is there": ["disk.exists(name) || hardware.has(name)", "disk.exists(name)"],
+  "erased, said without knowing": ["catch (_: Exception) {\n      false", "catch (_: Exception) {\n      true"],
   "orders that wait for somebody to ask": ["orders().map { carryOut(it.targets) }.all { it }", "true"],
 };
 

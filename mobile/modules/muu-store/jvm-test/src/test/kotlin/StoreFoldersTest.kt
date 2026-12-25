@@ -312,6 +312,24 @@ class StoreFoldersTest {
     phone.folders.forgetUnusedKeys()
     assertTrue("one" in phone.hardware.keys)
   }
+  @Test
+  fun `a store is not made over a key that is there`() {
+    val phone = phoneWithWriting()
+    val key = phone.hardware.keys["one"]
+    phone.folders.setAside("one", "noRecord")
+    assertThrows { phone.folders.create("one", SERVER, "luis@example.com") }
+    assertEquals(key, phone.hardware.keys["one"])
+    assertFalse("one" in phone.folders.stores())
+  }
+  @Test
+  fun `it is not said to be erased while the Keystore does not say what it has`() {
+    val phone = phoneWithWriting()
+    val targets = phone.folders.targets("one", SERVER, ANA, emptyList())
+    phone.hardware.silent = true
+    assertFalse(phone.folders.carryOut(targets))
+    phone.hardware.silent = false
+    assertTrue(phone.folders.carryOut(targets))
+  }
   // ---- the phone stops after each step
 
   /** Runs `work` once for each step it has and each way of stopping, and looks after starting again. */

@@ -51,7 +51,11 @@ class KeyWrong : Exception()
  * [KeyMissing] nor [KeyWrong] means that nobody knows, and passes.
  */
 interface Hardware {
+  /** For tidying up, and for nothing else: Android answers "none" also when it could not ask. */
   fun names(): List<String>
+
+  /** Throws when the phone cannot say. */
+  fun has(name: String): Boolean
 
   fun create(name: String)
 

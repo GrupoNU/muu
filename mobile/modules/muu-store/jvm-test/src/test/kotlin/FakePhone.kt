@@ -162,6 +162,11 @@ class FakeHardware(private val disk: FakeDisk) : Hardware {
 
   override fun names(): List<String> = keys.keys.toList()
 
+  /** The Keystore does not say what it has right now. */
+  var silent = false
+
+  override fun has(name: String): Boolean = if (silent) throw IOException("the Keystore is busy") else name in keys
+
   override fun create(name: String) = counted { keys[name] = ++made }
 
   override fun delete(name: String) = counted { keys.remove(name) }
