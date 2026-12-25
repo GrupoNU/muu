@@ -19,10 +19,11 @@
    not for an account suspended or missing from the session, not for an error or a key that is
    not there. The person taking the account out of the app is not an answer, and erases it.
    An app that cannot place or open such writing any more sets it aside, tells the person, and lets
-   it go only when they say so, or thirty days after telling them.
+   it go when they say so, or thirty days after telling them; or after ninety days, told or not, if
+   the phone has no session left that could bring an order about it.
    **The downloaded copy of the mail is a cache, and this rule does not cover it.** The app may
-   erase it when it is damaged, when it is in doubt, or after 90 days without reaching the
-   server. "Sign in again" is not one of those reasons: the mail stays, and so does what was not
+   erase it when it is damaged, when it is in doubt, or 90 days after the last answer to a session
+   that was valid. "Sign in again" is not one of those reasons: the mail stays, and so does what was not
    sent yet.
 2. **Only an answer ends a session.** No network, a timeout, a 429 or any 5xx decide nothing:
    keep the tokens, wait and repeat. Wherever this document says that a refresh *fails*, it
@@ -311,5 +312,6 @@ proves the key of the session.
   `account_suspended`, `account_deleted`, `account_disabled`, `credential_revoked`,
   `password_changed`, `app_password_revoked`, `refresh_reuse`, `code_reuse`, `idle_expired`,
   `max_lifetime`; anything else is unknown.
-- After 90 days without reaching the server, erase the downloaded copy, and lock the rest until the
-  person signs in again: an order to erase may have been waiting, and is not kept for ever.
+- 90 days after the last answer to a session that was valid, erase the downloaded copy, and lock the
+  rest until the person signs in again: an order to erase may have been waiting, and the server does
+  not keep it for ever. Go on asking all the same, with the tokens that are kept.

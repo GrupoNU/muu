@@ -109,12 +109,12 @@ What is against it is real: **one person maintains it**, it publishes a version 
 | Source of every version (plan, M13) | A link to somebody else's workflow | In our repository |
 | Cost | An hour | Some days: a job on Linux that checks the signature of the source, builds `libcrypto` for each ABI with the NDK of the app and only what SQLCipher uses, packs it as op-sqlite expects (`opensslArtifact`), and is repeated with each fix of the 3.5 line, a few times a year. An estimate, not a measurement |
 
-**Recommended: built by us, before any build that somebody else installs.** The checksum is the first step and stays afterwards: our own file is taken by checksum too. Until then, for development only, `openssl-3.5.10-1.aar` with SHA-256 `9b1b92af54257af838911e10d3a34becc9a7ad06aa9ba018f3e48bef4ce5a4a9`, compared by our build script before Gradle starts; another file stops the build.
+**Decided: built by us, before anybody who is not a maintainer installs the app, pilots included.** The checksum is the first step and stays afterwards: our own file is taken by checksum too. Until then, for development only, `openssl-3.5.10-1.aar` with SHA-256 `9b1b92af54257af838911e10d3a34becc9a7ad06aa9ba018f3e48bef4ce5a4a9`, compared twice: by Gradle, which is who downloads it (`verification-metadata.xml`, that trusts everything else as today), and by our build script. Another file stops the build.
 
 **It is a slice of its own (O), and a duty that does not end:**
 
-- *Who:* the maintainers who publish the app. Two of them can do it, by a runbook that comes with the slice.
-- *What tells them:* a job in this repository, once a week, that compares the newest version of the line with ours and opens an issue. Nobody has to remember to look.
+- *Who:* the maintainers who publish the app, from a runbook that comes with the slice.
+- *What tells them:* the monthly review of dependencies, where OpenSSL has its line, and a job in this repository that compares the newest version of the line with ours once a week and opens an issue.
 - *When:* a fix of a flaw rated high or critical, or of any rating in what SQLCipher uses (AES, SHA-2, HMAC, PBKDF2, random numbers), is in a published version of the app within a week. The others, with the next version of the app, and a month at most.
 - *What is published:* the script, the version, the key that signed the source, and the checksum of each file. A second build on another machine has to give the same files; if it cannot, the slice says what differs and why.
 - *The end:* the 3.5 line has support until 2030-04-08. Moving to the next one begins a year before.
@@ -143,6 +143,7 @@ What is against it is real: **one person maintains it**, it publishes a version 
 ```
 <private, outside of every backup>/mail/<store>/         one for each sign-in
     keys, keys.2            sealed by the hardware key muu.store.<store>, twice
+    whose                   recognizes its server and address, without a key (§6.2)
     <account>/mail.db       the copy
     <account>/own.db        what is the person's
     <account>/files/        attachments and pictures, sealed one by one
@@ -277,7 +278,7 @@ The files somebody attaches to a message stay in clear, as now, and only while t
 | 90 days without reaching the server | **Erased** | Kept, closed and not shown, the same |
 | Anything that is only deduced: no key, no record, not listed, another address, an unknown error | It may be erased | **Set aside** (§6.5) |
 
-**The 90 days** count from the last answer of that server, whatever it said: asking for a session that ended (contract §9) counts, so its copy stays while the phone goes on asking and being answered. They are looked at on starting, before the databases are opened. The copy goes with `files/`, and what is unsent keeps its key and its folder. A clock put forward costs a download, and nothing else.
+**The 90 days** count from the last answer to a session that was valid. An answer that says that the session is over does not count: the phone of somebody who left the company reaches the server every day. They are looked at on starting, before the databases are opened. The copy goes with `files/`; what is unsent keeps its key and its folder, **and the session keeps its tokens**: while the phone holds anything of that account it goes on asking (contract §9), and still hears an order that comes later. A clock put forward costs a download, and nothing else.
 
 A notice (`session.revoked`) erases nothing. It is a reason to ask the server, which is who gives the order.
 
@@ -287,16 +288,18 @@ A notice (`session.revoked`) erases nothing. It is a reason to ask the server, w
 2. The record of the sign-in says it too. Nothing new is opened, and the screens let go of the mail.
 3. The connections are closed, which interrupts what they were doing. If one does not close in 2 s, the next steps go on without it: an open file can be deleted.
 4. **The hardware key is deleted.** From here on nothing can be read.
-5. The folder is deleted, and what was set aside from it.
+5. The folder is deleted, and with it everything set aside that was of the same server and address (below).
 6. Tokens and the key of the session, as today.
 7. **It looks:** no key with that alias, no folder, no tokens. Only then the record says `erased`, and only then the screen says it. If something is left, it says that it could not, and tries again on every start.
 8. When the record is gone or says `erased`, `.erase/<store>` goes, last.
+
+**An order is for a server and an address, and not for a folder.** What was set aside may have another name: a store whose key was lost, one that lost its record, the one of a sign-in that was entered again. None of them can hear an order by itself. So step 1 writes the names of all of them: the store of that session, and every folder set aside that says it was of that server and address. It never reaches the store of another session that is open. To find them without any key, each folder has a file `whose`: a random salt, and the SHA-256 of the salt, the server and the address in lower case. It recognizes who is asked about and does not say who it is.
 
 Step 1 is what makes a power cut harmless. Deleting the key is durable at once, and the record may not be: without the file, the next start would find a normal record, a folder and no key, which is the first row of §5.3, and would bring back an account that somebody had removed. **An account with its name in `.erase` is being erased, whatever its record says.**
 
 ### 6.3 Halfway
 
-Steps 4 and 5 are in native code (`muu-device`), and the application runs them when its process starts, before JavaScript, for each name in `.erase`. So whatever starts the process, a tap or a notice, finishes the erasing first. Native code erases for that reason and no other.
+Steps 4 and 5 are in native code, and the application runs them when its process starts, before JavaScript, for each name in `.erase`. So whatever starts the process, a tap or a notice, finishes the erasing first. Native code erases for that reason and no other. (`muu-store`, a module of its own: a content provider, which Android starts before anything else of the app.)
 
 **A folder without a record is not a leftover.** The records are in `expo-secure-store`, which seals all of them with one key of the Keystore. When that key is not there, or does not open a value, it **deletes the value and answers that there is none** (read in its source, 58.0.4: `readJSONEncodedItem`). So "no accounts" can be the first sign of a bad day of the Keystore, and every folder would look like nobody's. The tidying therefore runs in JavaScript, after the records were read without an error, and what it finds is set aside. A record that has no store is a sign-in from before this epic, and gets one.
 
@@ -313,7 +316,9 @@ If the app is closed, the order waits for the phone to talk to its server: at th
 | `wipe: true` | Erased. An order that the phone had not heard is not undone by entering again |
 | It ended without that order, or it is still open | The new sign-in takes it, with the mail, the cursor and the unsent writing, which goes out |
 | It does not know that session any more, or there are no tokens to ask with | Nobody can say whether there was an order. The copy is erased. The writing is given back **as drafts**: nothing goes out by itself |
-| No answer in 30 s | The new sign-in begins a store of its own. The old one is set aside with its tokens, and asked again on each start, until it is one of the others |
+| No answer in 30 s | The new sign-in begins a store of its own. The old one is set aside with its tokens, and asked again on each start |
+
+   **When the one that did not answer answers later**, the new sign-in has its own copy, so the old copy is erased whatever it says. With `wipe: true` the writing is erased too, and the new store stays: its session is another one, and is open. In any other case the writing is added to the new `own.db`, under the rules of what comes back (§6.5).
 
 2. The new record is written with the name of the store, before the old one leaves the list. If the app closes between both, two records name one store: it belongs to the newer.
 3. **The drafts follow without being rewritten.** A row does not say whose it is: `account` is put there when it is loaded, from the record that names the store and the folder it is in. Files are named from `outgoing/`, which is in the same folder. So `DraftFiles.adopt`, which rewrites one draft at a time, has nothing left to do, and the engine never asks for a sign-in that is gone.
@@ -324,16 +329,23 @@ If the app is closed, the order waits for the phone to talk to its server: at th
 
 **While it is there** it is not opened by the engine, nothing of it is sent, and no other account sees it. It obeys an order to erase like everything else of its store.
 
-**How it comes back.** By itself, when what was missing appears: the account is listed again with the same address, or the key opens on a later start. If another `own.db` was begun meanwhile, the drafts are added to it: their ids are random and do not collide. A message on its way out goes on from its stage only if it is the same session, or the old one was asked (§6.4); its Message-ID is what keeps it from leaving twice (§8.5). Otherwise it comes back as a draft.
+**How it comes back.** By itself, when what was missing appears: the account is listed again with the same address, or the key opens on a later start. If another `own.db` was begun meanwhile, the drafts are added to it: their ids are random and do not collide. **After more than a day everything comes back as a draft**: a message that leaves by itself three weeks later is not what anybody asked for. Within a day, a message on its way out goes on from its stage if it is the same session, or the old one was asked (§6.4); its Message-ID is what keeps it from leaving twice (§8.5). Otherwise it comes back as a draft too.
+
+**Who may see it.** Whoever holds the phone is not always whoever wrote: a store that was closed because its session ended, and lost its record later, would open again for them; and an answer quotes a message of a mailbox that may not be theirs any more. So what was set aside is listed, copied and moved **only while the phone has a session of the same server and the same address, and it was answered as valid in this process**. Without it nothing is opened, not even to count.
 
 **What the person sees**, on the first screen and in Settings, from the first start that finds something there:
 
 | | It says | It offers |
 |---|---|---|
-| It opens | "Some messages you were writing with ana@example.com are kept apart, because that account is not on this phone now." | **See them:** the list, and for each one: copy the text, take it to an account of this phone (as a draft, choosing the From), erase it. "Erase all" |
-| It does not open | "This phone cannot open something you were writing in Muu. It will go on trying until January 25." When it knows whose: "with ana@example.com". It does not say how many, because it cannot know | "Try now". "Erase it" |
+| With that session | "Some messages you were writing with ana@example.com were kept apart." | **See them:** the list, and for each one: copy the text, take it to an account of this phone (as a draft, choosing the From), erase it. "Erase all" |
+| Without it | "There is something you were writing with ana@example.com on this phone. Sign in to see it." The address, when it can be read or the record is there; if not, "with another account" | "Sign in". "Erase it" |
+| With it, and it does not open | "This phone cannot open something you were writing in Muu. It will go on trying until January 25." It does not say how many, because it cannot know | "Try now". "Erase it" |
 
-**How it ends.** Erased when the person says so, or thirty days after the notice was shown for the first time, if the app was opened on at least three different days since then. Not counting before it was shown protects whoever leaves the phone in a drawer; the three days, from a clock that jumps. A week before, it says it again.
+**How it ends.** Whichever comes first:
+
+- The person, or an order, erases it.
+- **Thirty days after the notice was shown** for the first time, if the app was opened on at least three different days since then. A week before, it says it again.
+- **Ninety days after it was set aside**, shown or not, if the phone has no session that could hear an order about it. In a lost phone nobody sees notices, and it would stay for ever next to its key. It is by the phone's clock. Since a clock can be wrong, it has to be true on two starts of different days, and the date of an answer of any server, when there is one, corrects it.
 
 **When the key is gone for good** the ending is the same, and it is only then that the writing is lost: the phone waits for a key that may come back, and what it holds meanwhile says nothing to anybody. At the end it says it once, plainly: "What you were writing on this phone could not be recovered. What had been saved in Drafts is there."
 
@@ -360,13 +372,13 @@ Of the first six nothing shows in the web, which asks for the list again with ea
 1. *Exact changes.* For any sequence of transactions **and any size of page**, whoever follows `newState` hears at least once of every change committed. One number for each transaction is not enough: RFC 8620 §5.2 forbids answering more ids than `maxChanges`, so a transaction that marks 5,000 as read has to be cut, and the state in the middle has to say where. (The mechanism that v1 recommended had SV-1 again.)
 2. *The state and the data are one reading*, in `/get` and in `/changes`.
 3. *An epoch*, that changes when ids or states stop meaning what they meant: a restore, a store filled again. The session says it, and `sessionState` changes with it, so that a client hears of it in its next answer (RFC 8620 §3.4). What a restore cannot notice by itself has an order of `muuctl`, that the runbook names.
-4. *Ids carry the epoch.* An id of another one is `notFound`, for any client, and never somebody else's message. The same for the ids of folders, conversations and submissions. The state of another epoch is `cannotCalculateChanges`.
+4. *No id is given twice.* An id that the phone holds names the message it named, or nothing: never somebody else's. The same for folders, conversations and submissions. (Its spec does it by moving the counters forward with each epoch, and not by writing the epoch in the ids: an id from before a restore stays good if it was right.) The state of another epoch is `cannotCalculateChanges`.
 5. *`blobId` depends on the bytes and on nothing else, and its form never changes.* It is what recognizes a message on both sides of an epoch (§7.5): if it changed, nothing would be recognized.
 6. *One submission for each Message-ID* that was not canceled (§8.5).
 7. *Order, `before` and `after` go by the `receivedAt` that is answered* (SV-7). Without it, no walk by date is right: the oldest `receivedAt` of a page says nothing about where the next one begins.
 8. *`htmlPolicy`*, which changes when the server's sanitizer does (§9).
 
-The seventh goes with the first five, on the server's branch. The last is slice S0.
+All but the sixth are on the server's branch, and the sixth is on the one of the compose epic.
 
 SV-6 is solved here: folders are few, and are asked for whole.
 
@@ -415,7 +427,7 @@ The list stays on the screen meanwhile, and an action on a row that was not seen
 
 ### 7.5 Another epoch
 
-A server restored from a backup, moved, or filled again. The same walk, but **ids mean nothing**: rows are matched by `blobId` and folder, and get the id they have now. Folders are matched first: by role, and those without one by their whole name. Headers, bodies, index and attachments stay.
+A server restored from a backup, moved, or filled again. The same walk, but **ids mean nothing**: rows are matched by `blobId` and folder, and get the id they have now, which is the same one when the server gives none twice. Folders are matched first: by role, and those without one by their whole name. Headers, bodies, index and attachments stay.
 
 What is the person's was written with the old ids:
 
@@ -499,7 +511,7 @@ The two databases do not commit together. If the app closes between 1 and 2, on 
 - `asked` is committed before the request. An action that is not `asked` never left.
 - With a JMAP server where a message can be in several folders, a move adds one and takes one away, and that is right.
 - **None leaves before the epoch was compared in this process** (§7.2). If it is another, §7.5 goes first, and gives them the ids of now. It is the first ten seconds of the app that are dangerous: the list on the screen is the one on the disk, and the server may have been restored yesterday.
-- *Ids that carry the epoch* need nothing else: one of another epoch is `notFound`.
+- *With a server that gives no id twice*, nothing else is needed: an id is the message it was, or `notFound`.
 - *Without that*, every action asks first, in a request before it, for the `blobId` and folders of its messages, and for the folders themselves: the one it goes to has to have the role and the name it had. If something is not the same, it is another message or another folder, and it is not touched. The age of the action says nothing: what matters is when the server last said that this id is this message. Between that answer and the action there is still an instant, that only the server can close.
 - **Accepted:** the action goes, and the round of §7.2 follows. **Refused for a message:** that message is asked for again. If it is not where the person saw it, or is gone, that is the end of it. If it is, the screen says what could not be done. The others go on. **No answer, 429, 5xx, or a session that ended:** it stays and is repeated; nothing is discarded.
 - An account without permission to write refuses all of them: they go, with one notice.
@@ -521,7 +533,7 @@ If the action was not `asked`, it is taken out and the rows are painted again fr
 
 With a server without the third, the first two are left. What they do not see is a message that is in neither folder for a moment, or that somebody moved out of Sent.
 
-**What is left:** the database goes back to before Send was pressed. Then there is a draft, and nothing leaves by itself. If it had a copy in Drafts, the engine finds that it is not there any more and says "changed on another device" before sending. If it had none, whoever presses Send again sends it again, and nobody could know.
+**What is left:** the database goes back to before Send was pressed. Then there is a draft, and nothing leaves by itself. If it had a copy in Drafts, the engine finds that it is not there any more and says "changed on another device" before sending. If it had none, whoever presses Send again sends it again, and nobody could know. (It would be known if the Message-ID came from what the message says instead of chance: proposed to the compose epic.)
 
 **From the sealed files to the database**, once, before the engine loads:
 
@@ -635,12 +647,12 @@ Sizes as in the plan: S is days, M one or two weeks, L two to four.
 
 | | What | Size | Needs | Review |
 |---|---|---|---|---|
-| **A** | *Apart:* exact changes, epoch, ids that carry it (`L2-exact-changes.md`), and one `receivedAt` for answering, sorting and filtering (SV-7) | — | — | Reinforced |
+| **A** | *Apart:* exact changes, epoch, no id given twice, `htmlPolicy` (`L2-exact-changes.md`), and one `receivedAt` for answering, sorting and filtering (SV-7) | — | — | Reinforced |
 | **B** | *Apart:* one submission for each Message-ID, chosen when Send is pressed; "Delete" as a move to Trash (compose epic) | — | — | Reinforced |
-| **S0** | Server: `htmlPolicy`, and the minimum version | S | A | Reinforced |
+| **S0** | The minimum version of Muu: which one, and how the app says it | S | A | |
 | **G** | The benchmark on the A01. It decides D-1 | S | — | |
 | **S1** | The library, with OpenSSL by checksum, extensions off and iOS decided; the interface, native keys and folders, erasing, setting aside. Nothing is stored yet | L | G | Reinforced |
-| **O** | OpenSSL built by us (§3.3). **Nobody outside of the maintainers installs the app before it** | M | S1 | Reinforced |
+| **O** | OpenSSL built by us (§3.3). **Nobody who is not a maintainer installs the app before it, pilots included** | M | S1 | Reinforced |
 | **S2** | `own.db`: the outbox and settings move in; entering again | M | S1, B | Reinforced |
 | **S3** | `mail.db`: schema, queries, `convo`, all inboxes. The list reads from it | M | S1 | |
 | **S4** | Rounds, gap, epoch, walks, first time, windows, and the defence against other servers | L | S3, A, S0 | Reinforced |
@@ -662,7 +674,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 **Exact (A, S4)**
 1. Ten messages changed in one transaction are heard with pages of 1, 4 and 10. The transaction that ends last is heard. So is the change between the rows and the state. *(The three fail today.)*
-2. A store restored, by dump and by copying the disk with `muuctl`'s order, has another epoch. The old state answers `cannotCalculateChanges`, and an old id `notFound`.
+2. A store restored, by dump and by copying the disk with `muuctl`'s order, has another epoch. The old state answers `cannotCalculateChanges`, and no old id names another message.
 3. For any sequence of 500 changes, cuts, repeated answers and restarts, after a round without failures the phone has what the server has in every window. Property test, 1,000 seeds.
 4. + The same against a server with SV-1 to SV-7, after a round and a weekly pass.
 5. After a gap: nothing is left that the server does not have, bodies are not downloaded again, and the list was never empty.
@@ -675,11 +687,11 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 10. `own.db` answers `synchronous=2` on the phone, after opening it in every way there is. It proves the setting and not what the disk does: no test of ours cuts the power.
 11. + `own.db` replaced by each of its earlier states, from Send on, with the message already sent: it does not leave twice. The same with a server that takes two submissions with one Message-ID, while the message is in Sent. Mutation: choosing the Message-ID on creating makes it fail.
 12. The same action sent three times leaves the server as sent once. Mutation: with `destroy` in place of the move, a message disappears and the test fails.
-13. + An action made ten seconds after opening, on the list that was on the disk, with the server in another epoch and its ids given out again: nothing is touched but the message the person saw. With ids that carry the epoch, and with ids that do not.
+13. + An action made ten seconds after opening, on the list that was on the disk, with the server in another epoch and its ids given out again: nothing is touched but the message the person saw. With a server that gives no id twice, and with one that does.
 14. + A move that was waiting, when another epoch gave the id of its folder to another folder: it arrives at the one with that role or name, or is not sent and is said.
 15. After another epoch, a message in `submitting` that is not in Sent does not go out by itself.
 16. + Entering again with a message waiting and a file not uploaded: it leaves once, with its file.
-17. + Entering again when the old session had an order to erase that was not heard: it is erased, and nothing is inherited. When the old session is not known any more: drafts, and nothing leaves by itself. When it does not answer: a new store, and the old one waits.
+17. + Entering again when the old session had an order to erase that was not heard: it is erased, and nothing is inherited. When the old session is not known any more: drafts, and nothing leaves by itself. When it does not answer: a new store, and the old one waits; answering later with each of the others erases the old copy, and the writing is erased, or added to the new store, whose mail is not touched.
 18. + A folder whose address is not the one of the session: nothing of it is sent, and it is set aside.
 
 **Erased, and not erased (S1, S2)** — phone
@@ -690,7 +702,11 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 23. + An account that disappears from the session, suspended, disabled, and with an answer that lists none: its unsent writing is there when it comes back.
 24. + The alias missing in one start and there in the next: the unsent writing is back, together with what was written in between.
 25. + The records unreadable, and the records empty: no folder is erased, and the app says what happened.
-26. + Set aside: the notice is seen, nothing of it is sent, copying, moving and erasing work, and it ends after thirty days shown and three days of use, not before, also with the clock put forward a year. An order erases it at once.
+26. + Set aside: the notice is seen, nothing of it is sent, copying, moving and erasing work, and it ends after thirty days shown and three days of use, not before.
+    - *Who* (N-1): with no session, with one that ended, with one of another address or another server, and with one that was not answered yet, nothing is opened, listed nor counted: only signing in and erasing. Mutation: leaving out any of the five conditions.
+    - *Orders* (N-2): an order erases at once what was set aside with another name: a store whose key was lost, and one without a record. It does not touch what is of another address, nor the store of another session that is open.
+    - *The ceiling* (N-3): at ninety days without a session that can hear, on two starts of different days, it goes without having been seen. With a clock put forward a year and corrected, or contradicted by a server, it stays.
+    - *Coming back* (N-4): a message on its way out, set aside for a day and a minute, is a draft. For less, it goes on.
 27. + An error outside of the table on opening each database: nothing is erased. Nor the third time.
 28. A Keystore that fails once moves nothing. After changing the PIN, adding a finger and taking the lock off, it opens.
 29. A build without SQLCipher refuses to create a database. + `load_extension` is refused. + A build with another OpenSSL file stops.
@@ -705,8 +721,8 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 **Bad days (S8)** — phone
 35. A full disk while writing: the draft is stored thanks to the reserve; the mail gives room.
 36. `mail.db` with 64 bytes turned over in any page: noticed, and filled again; the third time in a week, not. `own.db` the same: every row in other pages is rescued.
-37. + Ninety days without the server: the copy is gone and what is unsent is there. With a session that ended and is still answered about, both are there.
-38. + O: a second build gives the files with the published checksums, and the app takes no other.
+37. + Ninety days without the server: the copy is gone and what is unsent is there. With a session that ended and is answered about every day, the same, and an order that comes on day 100 is still heard and obeyed.
+38. + O: a second build gives the files with the published checksums. Gradle and the build script each refuse another file with the other one turned off.
 39. A body stored with another `htmlPolicy` is never shown. The sanitizer's corpus passes over bodies read from the store.
 
 ## 16. Decisions for the maintainers
@@ -723,8 +739,8 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | **D-6** | Seal the files that are being attached | Not now, and §5.4 says it |
 | **D-7** | Compress the answers of the API | Yes, reviewed apart: compressing, in the same answer, what a stranger wrote and what is private tells something to whoever sees the sizes |
 | **D-8** | StrongBox for the key of the store | No: the TEE. It is needed on every start, and when it fails nothing can be sent. Against a copy of the files both are worth the same |
-| **D-9** | The downloaded copy, after 90 days without the server | Erased. Unsent writing keeps its own rule (§6.1, §6.5). The app contract, rule 1, says it |
-| **D-10** | Who builds OpenSSL | We do, before anybody outside of the maintainers installs the app. By checksum until then (slice O) |
+| **D-9** | The downloaded copy, 90 days after the last answer to a valid session | Erased. Unsent writing keeps its own rule (§6.1, §6.5). The app contract, rule 1, says it |
+| **D-10** | Who builds OpenSSL | We do, before anybody who is not a maintainer installs the app, pilots included. By checksum until then (slice O) |
 
 ## 17. What was not verified
 
@@ -736,7 +752,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 - That what `expo-secure-store` writes is on the disk when it says so. §6.2 does not depend on it.
 - Building OpenSSL, its cost and its size; the patch of the extensions; SQLCipher over CommonCrypto with op-sqlite. None of the three was tried.
 - What SV-7 costs in a store with hundreds of thousands of messages: a new index, and the queries that were measured with the old one.
-- The contracts of A and B. When this was written the first had no document yet, and the second had one submission for each *email*, and not for each Message-ID.
+- The contracts of A and B, in a server that has both.
 - What the system does with a process started by a notice on Android 12 with 2 GB (§12.2). M11 measures it.
 - The behaviour of the tools of each maker that copy app folders (§5.3).
 
@@ -765,5 +781,6 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Erasing halfway, unknown errors | The record could be older than the deleted key; five codes | `.erase`, on the disk first (§6.2). Unknown erases nothing; a limit to filling again (§10.3) |
 | The server's contract | A counter for each account, which cut transactions too | Properties, built apart; ids with the epoch (§7.1) |
 | Found while writing v2 | — | The server sorts by another date than the one it answers (SV-7); `expo-secure-store` erases what it cannot read (§6.3) |
+| What was set aside | — | Who may see it, an order reaches it by server and address, ninety days at most, back as a draft after one (§6.2, §6.5) |
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
