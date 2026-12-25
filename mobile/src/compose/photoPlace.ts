@@ -32,14 +32,15 @@ export interface FileBytes {
 }
 
 export const MOST_HITS = 4096;
+const MOST_CHANGES = 256;
 
 const LITTLE = "II*\0";
 const BIG = "MM\0*";
 /** As in `exif:GPSLatitude` and `drone:GpsLatitude`, whatever is before the colon. */
 const XMP = [":GPS", ":Gps"];
 const CLIP = ["\u00a9xyz", "loci"];
-/** Compressed, or in a shape that this does not change. */
-const OUT_OF_REACH = ["quicktime.location", "Raw profile type", "XML:com.adobe.xmp\0\u0001", "rdf+xml\0deflate"];
+/** Compressed, with two bytes for each letter, or in another shape that this does not change. */
+const OUT_OF_REACH = ["G\0P\0S", "quicktime.location", "Raw profile type", "XML:com.adobe.xmp\0\u0001", "rdf+xml\0deflate"];
 const CHUNKS = ["eXIf", "iTXt", "tEXt"];
 const TEXTS = [LITTLE, BIG, ...XMP, ...CLIP, ...OUT_OF_REACH, ...CHUNKS];
 
@@ -73,15 +74,18 @@ export async function forgetPlace(file: FileBytes, type: string): Promise<boolea
     const which = TEXTS.indexOf(text);
     return hits.flatMap(([one, where]) => (one === which ? [where] : []));
   };
+  // There may be more that is not here.
+  if (hits.length >= MOST_HITS) return false;
   // A video is not a photo, and is not changed: it is only said.
   if (format === "video") return [...CLIP, "quicktime.location"].every((text) => at(text).length === 0);
-  if (hits.length >= MOST_HITS) return false;
 
   const plan = new Plan(file);
   for (const where of [...at(LITTLE), ...at(BIG)]) await exif(plan, where);
   for (const where of XMP.flatMap(at)) await xmp(plan, where);
   for (const where of CLIP.flatMap(at)) await clip(plan, where);
   if (OUT_OF_REACH.some((text) => at(text).length > 0)) plan.whole = false;
+  // No photo has so many. It is not worth keeping the phone busy.
+  if (plan.changes.length > MOST_CHANGES) return false;
   if (format === "png") await seal(plan, CHUNKS.flatMap(at).sort((a, b) => a - b));
   await plan.carryOut();
   return plan.whole;
@@ -176,9 +180,13 @@ async function exif(plan: Plan, start: number): Promise<void> {
 
   const waiting = [number(head, 4)];
   const seen = new Set<number>();
-  while (waiting.length > 0 && seen.size < MOST_TABLES) {
+  while (waiting.length > 0) {
     const offset = waiting.shift() ?? 0;
     if (offset < 8 || seen.has(offset)) continue;
+    if (seen.size === MOST_TABLES) {
+      plan.whole = false;
+      return;
+    }
     seen.add(offset);
     const table = await tableAt(plan, start + offset, little);
     if (table === undefined) {
@@ -229,8 +237,9 @@ const MOST_TEXT = 512;
 
 async function xmp(plan: Plan, where: number): Promise<void> {
   const from = Math.max(0, where - 40);
-  const before = (await plan.read(from, where - from)) ?? "";
-  const after = (await plan.read(where, Math.min(MOST_TEXT, plan.file.size - where))) ?? "";
+  // As it was: nothing that is planned changes a name.
+  const before = await plan.file.read(from, where - from);
+  const after = await plan.file.read(where, Math.min(MOST_TEXT, plan.file.size - where));
   const name = /^:G(?:PS|ps)[A-Za-z]{1,40}/.exec(after)?.[0];
   if (name === undefined || /<\/[\w.-]+$/.test(before)) return;
   const rest = after.slice(name.length);
@@ -266,6 +275,9 @@ async function clip(plan: Plan, where: number): Promise<void> {
 // PNG: each piece carries a sum of its bytes
 // ---------------------------------------------------------------------------
 
+/** The longest whose sum is worth making again: Exif is up to 64 KB, and XMP is seldom more. */
+const MOST_CHUNK = 1024 * 1024;
+
 /** Writes the sums again. What changed outside of a known piece is not changed after all. */
 async function seal(plan: Plan, chunks: readonly number[]): Promise<void> {
   const touched = new Map<number, number>();
@@ -274,7 +286,7 @@ async function seal(plan: Plan, chunks: readonly number[]): Promise<void> {
     const at = chunks.filter((one) => one < change.at).pop();
     const length = at === undefined ? undefined : await plan.read(at - 4, 4);
     const end = at === undefined || length === undefined ? 0 : at + 4 + unsigned(length, 0, 4);
-    if (at === undefined || change.at + change.bytes.length > end || end + 4 > plan.file.size) outside.push(change);
+    if (at === undefined || change.at + change.bytes.length > end || end + 4 > plan.file.size || end - at > MOST_CHUNK) outside.push(change);
     else touched.set(at, end);
   }
   if (outside.length > 0) {
@@ -285,11 +297,15 @@ async function seal(plan: Plan, chunks: readonly number[]): Promise<void> {
   for (const [at, end] of touched) plan.write(end, written(crc32((await plan.read(at, end - at)) ?? ""), 4, false));
 }
 
+/** For each byte, what it does to the sum. */
+const CRC = Uint32Array.from({ length: 256 }, (_, byte) => {
+  let sum = byte;
+  for (let bit = 0; bit < 8; bit += 1) sum = (sum >>> 1) ^ (sum & 1 ? 0xedb88320 : 0);
+  return sum;
+});
+
 function crc32(bytes: string): number {
   let sum = 0xffffffff;
-  for (let index = 0; index < bytes.length; index += 1) {
-    sum ^= bytes.charCodeAt(index);
-    for (let bit = 0; bit < 8; bit += 1) sum = (sum >>> 1) ^ (sum & 1 ? 0xedb88320 : 0);
-  }
+  for (let index = 0; index < bytes.length; index += 1) sum = (sum >>> 8) ^ (CRC[(sum ^ bytes.charCodeAt(index)) & 255] ?? 0);
   return (sum ^ 0xffffffff) >>> 0;
 }
