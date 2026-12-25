@@ -1,6 +1,6 @@
 # Spec L2 — Mail stored on the phone (epic M6)
 
-> **Status:** draft v2, after an independent audit of v1. Nothing of it is built. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
+> **Status:** draft v2. Nothing of it is built. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
 > **Level:** L2, reinforced review: it holds people's mail, their unsent writing, and the order to erase both.
 > **Base:** [mobile plan](L3-mobile-app-plan.md) M6, A-M7 to A-M11, D-M9 · [device sessions](L2-device-sessions.md) §5.14, §5.20 · [app contract](app-sign-in-contract.md) §4, §9 · [push](L2-push.md) §6.9 · [`mobile/README.md`](../../mobile/README.md), "How a message is sent".
 > **Measured by:** [`spikes/mobile-store`](../../spikes/mobile-store/README.md), 2026-12-25. Every number here says where it was taken.
@@ -37,7 +37,7 @@ Outside of it: triage screens (M7), search screens (M10), notifications (M11). �
 | ST-5 | **The number of a row is its date** | §4.2. The list, "All inboxes" and search by date are one walk each, with no index and no sort |
 | ST-6 | **Conversations are counted when mail arrives, not when it is shown** | §4.3. Grouping 100,000 messages on demand took 350 to 3,000 ms; walking the table, 2 to 18 |
 | ST-7 | **Deltas are asked from the state the server had *before* the question**, and applied in the same transaction as the new cursor | §7.2. Repeating a change is harmless; missing one is for ever |
-| ST-8 | **The server has to change first** (slice S0) | §7.1. Three ways of losing a change were found in `Email/changes`, and one way of confusing two messages after a restore |
+| ST-8 | **The server has to change first** | §7.1. Three ways of losing a change were found in `Email/changes`, and one way of confusing two messages after a restore |
 | ST-9 | **An action is a wish about certain messages**, not a request to repeat | §8. Archiving twice archives once; the second "destroy" of today deletes for good |
 | ST-10 | **Bodies are kept as the server sent them** | §9. The app's sanitizer runs each time, with today's rules |
 | ST-12 | **Unsent writing is never erased by deduction** | §6.5. A key that is missing, a record that is missing, an account that is not listed, an error nobody knows: each one has an innocent explanation, and guessing wrong costs somebody's work |
@@ -622,81 +622,116 @@ The folder and the native half of §5 and §6, in Swift. Two differences: the ha
 
 Sizes as in the plan: S is days, M one or two weeks, L two to four.
 
-| | What | Size | Review |
-|---|---|---|---|
-| **S0** | Server: exact changes, epoch, `htmlPolicy`, `muuctl` and the runbook. `submitOnce` compares the Message-ID | M | Reinforced |
-| **S1** | The library, the interface, native keys and folders, erasing. Nothing is stored yet | M | Reinforced |
-| **S2** | `own.db`: the outbox and settings move in | M | Reinforced |
-| **S3** | `mail.db`: schema, queries, `convo`, all inboxes. The list reads from it | M | |
-| **S4** | Rounds, gap, epoch, first time, windows | L | Reinforced |
-| **S5** | Actions without a connection, undo, delete as a move | M | Reinforced |
-| **S6** | Bodies and attachments; the reader without a connection | M | Reinforced |
-| **S7** | Local search | S | |
-| **S8** | Full disk, damage, small phone; measured on the A01 and on a recent one | M | |
+| | What | Size | Needs | Review |
+|---|---|---|---|---|
+| **A** | *Apart:* exact changes, epoch, ids that carry it (`L2-exact-changes.md`) | — | — | Reinforced |
+| **B** | *Apart:* one submission for each Message-ID, chosen when Send is pressed (compose epic) | — | — | Reinforced |
+| **S0** | Server: one `receivedAt` for answering, sorting and filtering (SV-7), with its index over a store already full; `htmlPolicy`; the minimum version | M | A, to not touch the same queries twice | Reinforced |
+| **G** | The benchmark on the A01. It decides D-1 | S | — | |
+| **S1** | The library with its three conditions, the interface, native keys and folders, erasing, setting aside. Nothing is stored yet | L | G | Reinforced |
+| **S2** | `own.db`: the outbox and settings move in; entering again | M | S1, B | Reinforced |
+| **S3** | `mail.db`: schema, queries, `convo`, all inboxes. The list reads from it | M | S1 | |
+| **S4** | Rounds, gap, epoch, walks, first time, windows, and the defence against other servers | L | S3, A, S0 | Reinforced |
+| **S5** | Actions without a connection, undo, delete as a move | M | S2, S4 | Reinforced |
+| **S6** | Bodies and attachments; the reader without a connection | M | S4, S0 | Reinforced |
+| **S7** | Local search | S | S4; better after S6 | |
+| **S8** | Full disk, damage, small phone; measured on the A01 and on a recent one | M | All | Reinforced |
 
-S0 and S1 can go at the same time. S2 is before S3 because it is the one that cannot be redone. Between S3 and S4 the app is usable and stores nothing new after the first page.
+- G, S0 (once A is there) and what of S1 does not depend on the library (keys, folders, erasing, setting aside) can go at the same time.
+- S1 grew: setting aside, and building OpenSSL.
+- S2 goes before S3 although it does not need it, because it is the one that cannot be redone: unsent writing gets its rules before there is a copy to look after. It is not published without the messages of §6.5: a rule that sets aside, without a screen that says it, is a loss with another name.
+- S4 can be written against a server in memory that has the contract, and one that has the defects of today. It is not finished until A and S0 are in a server.
+- Between S3 and S4 the app is usable, and stores nothing new after the first page.
+- **"Delete" as a move to Trash does not have to wait for S5.** It is a small change to today's list, and closes a deletion for good.
 
 ## 15. Acceptance
 
-Each one has a test with its name. "Phone" means on a device or an emulator; the rest run in Node, over the same SQL and a server in memory that can fail at any request.
+Each one has a test with its name. "Phone" means on a device or an emulator; the rest run in Node, over the same SQL and a server in memory that can fail at any request. Those with + are new in v2.
 
-**Exact (S0, S4)**
+**Exact (A, S0, S4)**
 1. Ten messages changed in one transaction are heard with pages of 1, 4 and 10. The transaction that ends last is heard. So is the change between the rows and the state. *(The three fail today.)*
-2. A store restored, by dump and by copying the disk with `muuctl`'s order, has another epoch. The old state answers `cannotCalculateChanges`.
+2. A store restored, by dump and by copying the disk with `muuctl`'s order, has another epoch. The old state answers `cannotCalculateChanges`, and an old id `notFound`.
 3. For any sequence of 500 changes, cuts, repeated answers and restarts, after a round without failures the phone has what the server has in every window. Property test, 1,000 seeds.
-4. After a gap: nothing is left that the server does not have, bodies are not downloaded again, and the list was never empty.
-5. After another epoch with the ids shifted by one: no action touches a message whose `blobId` is not the one the person saw.
+4. + The same against a server with SV-1 to SV-7, after a round and a weekly pass.
+5. After a gap: nothing is left that the server does not have, bodies are not downloaded again, and the list was never empty.
+6. + Three pages of messages in one second, in the first load and in a reconciliation, with one arriving and another leaving in the middle: none is missing, and none that the server has is erased. Mutation: erasing what the walk did not see makes it fail.
+7. + Messages whose `Date` is years away from their arrival: `before`, `after` and the order go by the `receivedAt` answered, and the walk finds all of them. *(Fails today.)*
 
-**Once (S2, S5)**
-6. The app closed at each step of the move from files to rows: each draft is there once, with its last text.
-7. The tests of `writing.test.ts` pass unchanged over `own.db`, and `live.test.ts` against a real server, with a request lost at each step.
-8. `own.db` has `synchronous=2` on the phone. Mutation: with NORMAL, the test fails.
-9. The same action sent three times leaves the server as sent once. Mutation: with `destroy` in place of the move, a message disappears and the test fails.
-10. After another epoch, a message in `submitting` that is not in Sent does not go out by itself.
+**Once, and to the right message (S2, S5)**
+8. The app closed at each step of the move from files to rows: each draft is there once, with its last text and its files.
+9. The tests of `writing.test.ts` pass unchanged over `own.db`, and `live.test.ts` against a real server, with a request lost at each step.
+10. `own.db` answers `synchronous=2` on the phone, after opening it in every way there is. It proves the setting and not what the disk does: no test of ours cuts the power.
+11. + `own.db` replaced by each of its earlier states, from Send on, with the message already sent: it does not leave twice. The same with a server that takes two submissions with one Message-ID, while the message is in Sent. Mutation: choosing the Message-ID on creating makes it fail.
+12. The same action sent three times leaves the server as sent once. Mutation: with `destroy` in place of the move, a message disappears and the test fails.
+13. + An action made ten seconds after opening, on the list that was on the disk, with the server in another epoch and its ids given out again: nothing is touched but the message the person saw. With ids that carry the epoch, and with ids that do not.
+14. + A move that was waiting, when another epoch gave the id of its folder to another folder: it arrives at the one with that role or name, or is not sent and is said.
+15. After another epoch, a message in `submitting` that is not in Sent does not go out by itself.
+16. + Entering again with a message waiting and a file not uploaded: it leaves once, with its file.
+17. + Entering again when the old session had an order to erase that was not heard: it is erased, and nothing is inherited. When the old session is not known any more: drafts, and nothing leaves by itself. When it does not answer: a new store, and the old one waits.
+18. + A folder whose address is not the one of the session: nothing of it is sent, and it is set aside.
 
-**Erased (S1)** — phone
-11. After each of the three ways of erasing: no alias, no folder, no tokens; and a known subject and address are not in any file of the app, WAL included.
-12. The process killed after each step of §6.2: on the next start, before any screen, nothing is left. Also when a notice starts it.
-13. A session that ended without the order keeps the files and opens none.
-14. A Keystore that fails once erases nothing. One without the alias erases the store and says it. After changing the PIN, adding a finger and taking the lock off, it opens.
-15. A build without SQLCipher refuses to create a database.
-16. Two accounts in a sign-in: when one leaves, the other's file is byte for byte the same.
+**Erased, and not erased (S1, S2)** — phone
+19. After each order of §6.1: no alias, no folder, nothing set aside, no tokens; and a known subject and address are not in any file of the app, WAL included.
+20. + The same subject and address are not in clear **with the app in use**: the whole data folder, WAL, caches and logcat, after receiving, searching, writing and making each error of §10.3 happen. What §5.4 says that is in clear is the only exception.
+21. The process killed after each step of §6.2: on the next start, before any screen, nothing is left. Also when a notice starts it. Killing is not cutting the power: for that, the state that a cut would leave is put together by hand, with the key gone and the record as it was, with and without `.erase`.
+22. A session that ended without the order keeps the files and opens none.
+23. + An account that disappears from the session, suspended, disabled, and with an answer that lists none: its unsent writing is there when it comes back.
+24. + The alias missing in one start and there in the next: the unsent writing is back, together with what was written in between.
+25. + The records unreadable, and the records empty: no folder is erased, and the app says what happened.
+26. + Set aside: the notice is seen, nothing of it is sent, copying, moving and erasing work, and it ends after thirty days shown and three days of use, not before, also with the clock put forward a year. An order erases it at once.
+27. + An error outside of the table on opening each database: nothing is erased. Nor the third time.
+28. A Keystore that fails once moves nothing. After changing the PIN, adding a finger and taking the lock off, it opens.
+29. A build without SQLCipher refuses to create a database. + `load_extension` is refused. + A build with another OpenSSL file stops.
+30. Two accounts in a sign-in: when one leaves, the other's file is byte for byte the same.
 
 **Fast (S3, S8)** — phone, with 100,000 messages, on the A01
-17. From the tap to the list, without a network: under 2.5 s. From the open process: under 300 ms.
-18. A page of the list, p95 under 50 ms, also while a delta is applied. No pause of the JavaScript thread over 100 ms from the store.
-19. A search without a connection, p95 under 300 ms, with and without accents.
-20. Memory of the app with the store open: at most 60 MB more than without it.
+31. From the tap to the list, without a network: under 2.5 s. From the open process: under 300 ms.
+32. A page of the list, p95 under 50 ms, also while a delta is applied. No pause of the JavaScript thread over 100 ms from the store.
+33. A search without a connection, p95 under 300 ms, with and without accents.
+34. Memory of the app with the store open: at most 60 MB more than without it.
 
 **Bad days (S8)** — phone
-21. A full disk while writing: the draft is stored thanks to the reserve; the mail gives room.
-22. `mail.db` with 64 bytes turned over in any page: noticed, and filled again. `own.db` the same: every row in other pages is rescued.
-23. A body stored with another `htmlPolicy` is never shown. The sanitizer's corpus passes over bodies read from the store.
+35. A full disk while writing: the draft is stored thanks to the reserve; the mail gives room.
+36. `mail.db` with 64 bytes turned over in any page: noticed, and filled again; the third time in a week, not. `own.db` the same: every row in other pages is rescued.
+37. A body stored with another `htmlPolicy` is never shown. The sanitizer's corpus passes over bodies read from the store.
 
 ## 16. Decisions for the maintainers
 
+**Decided on 2026-12-25:**
+
+| # | Question | Decided |
+|---|---|---|
+| **D-1** | The library | op-sqlite, if the A01 agrees, with OpenSSL fixed by checksum or built by us, extensions off, and the iOS pod fixed. §3.3 says how, and recommends building OpenSSL |
+| **D-2** | The server changes first | Yes, and the app asks for a minimum version |
+| **D-3** | Unsent writing when an order to erase arrives | Erased. **Only with `wipe: true`** or when the person takes the account off |
+| **D-4** | How much to download with mobile data | 5,000 headers and the bodies of 7 days; the rest with Wi-Fi or by asking |
+| **D-5** | Ask in the background without push | No |
+| **D-6** | Seal the files that are being attached | Not now, and §5.4 says it |
+| **D-7** | Compress the answers of the API | Yes, reviewed apart: compressing, in the same answer, what a stranger wrote and what is private tells something to whoever sees the sizes |
+| **D-8** | StrongBox for the key of the store | No: the TEE. It is needed on every start, and when it fails nothing can be sent. Against a copy of the files both are worth the same |
+
+**Left to decide:**
+
 | # | Question | Recommended |
 |---|---|---|
-| **D-1** | The library | **op-sqlite 19.1.0** behind our interface (§3.3), subject to the A01. If one maintainer is not acceptable: expo-sqlite, with OpenSSL replaced in our build until Expo does it |
-| **D-2** | The server changes first (S0) | **Yes.** Without it the phone can only defend itself (§7.1), with more traffic and a weekly pass. It also decides whether the app promises to be exact with a Muu that has not been updated: it should ask for a minimum version |
-| **D-3** | Unsent writing when an order to erase arrives | **Erase it**, as the contract already says. Whoever gives the order may not be the one who wrote it, and the phone cannot know |
-| **D-4** | How much to download with mobile data | 5,000 headers and the bodies of 7 days; the rest with Wi-Fi or by asking |
-| **D-5** | Ask in the background without push | **No.** M11 brings push. A round every few hours costs starting the whole app each time, on phones where it is most noticed |
-| **D-6** | Seal the files that are being attached | **Not now.** They live for minutes and go with the account. With S6 there is what is needed to do it, at the cost of rewriting the upload |
-| **D-7** | Compress the answers of the API | **Yes, but to be audited apart.** It is four times less data. Compressing, in the same answer, what a stranger wrote and what is private tells something to whoever can see the sizes: it has to be decided with that on the table |
-| **D-8** | StrongBox for the key of the store | **The same as the key of the session**: if the phone has it. It is used once for each start |
+| **D-9** | Whether the copy (`mail.db`, `files/`, never `own.db`) is erased after 90 days without the server | **Yes, only then.** It is a phone that may be lost, and the mail can be downloaded again. A week after a session ends, as was also proposed, is too soon: whoever changed their password and enters again would download everything. Either way the app contract, rule 1, says that nothing is erased without `wipe: true`: it has to say first that the copy is not included. The same phrase covers what §4.1 and §10.3 erase of the copy, so **that change of the contract is needed by S1 whatever is decided here** |
+| **D-10** | Who builds OpenSSL | Us, before a build that somebody else installs (§3.3) |
 
 ## 17. What was not verified
 
-- **Any real phone.** Everything of §3.2 has to be repeated on the A01: how long it takes to fill, the first list from a new process, the pauses while a delta arrives, search, memory next to the rest of the app, and how long its Keystore takes. The benchmark is ready for it. The numbers of §15, 17 to 20, are goals until then.
+- **Any real phone.** Everything of §3.2 has to be repeated on the A01: how long it takes to fill, the first list from a new process, the pauses while a delta arrives, search, memory next to the rest of the app, and how long its Keystore takes. The benchmark is ready for it. The numbers of §15, 31 to 34, are goals until then.
 - **iOS**, all of it. Nothing was compiled.
 - That a database written by one library opens with the other. It is the same format, and it was not tried.
 - The real size and compression of headers. 569 bytes each, 140 with gzip, is from the invented ones.
-- How often the Keystore fails and comes back on cheap phones. §5.3 does not depend on the number.
+- How often the Keystore fails and comes back on cheap phones. §5.3 does not depend on the number any more.
+- That what `expo-secure-store` writes is on the disk when it says so. §6.2 does not depend on it.
+- Building OpenSSL, its cost and its size; the patch of the extensions; SQLCipher over CommonCrypto with op-sqlite. None of the three was tried.
+- What SV-7 costs in a store with hundreds of thousands of messages: a new index, and the queries that were measured with the old one.
+- The contracts of A and B. When this was written the first had no document yet, and the second had one submission for each *email*, and not for each Message-ID.
 - What the system does with a process started by a notice on Android 12 with 2 GB (§12.2). M11 measures it.
 - The behaviour of the tools of each maker that copy app folders (§5.3).
 
-## 18. Sources, read on 2026-12-24
+## 18. Sources, read on 2026-12-24 and 25
 
 - Packages, from the registry and their tarballs: [expo-sqlite 58.0.20](https://www.npmjs.com/package/expo-sqlite/v/58.0.20), [op-sqlite 19.1.0](https://www.npmjs.com/package/@op-engineering/op-sqlite/v/19.1.0). The versions of SQLite, SQLCipher and OpenSSL are from their own `sqlite3.c` and `build.gradle`, and from the running benchmark.
 - [expo-sqlite for SDK 58](https://docs.expo.dev/versions/v58.0.0/sdk/sqlite/): SQLCipher, a key ignored in silence, exclusive transactions. [Expo issue 51975](https://github.com/expo/expo/issues/51975). [op-sqlite 19.1.0](https://github.com/OP-Engineering/op-sqlite/releases/tag/19.1.0).
@@ -706,3 +741,20 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 - Android: [Keystore](https://developer.android.com/privacy-and-security/keystore), [backups](https://developer.android.com/identity/data/autobackup), [WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work).
 - Apple: [`0xdead10cc`](https://developer.apple.com/forums/thread/126438). It is from the forum; the page about the Keychain's classes could not be read, and what §12.3 says of them is to be checked with the first build.
 - [RFC 8620](https://www.rfc-editor.org/rfc/rfc8620) §5.2, §5.3; [RFC 8621](https://www.rfc-editor.org/rfc/rfc8621) §4.
+- [`expo-secure-store` 58.0.4](https://github.com/expo/expo/tree/main/packages/expo-secure-store), `SecureStoreModule.kt`: what it does when its key is not there. [SQLite's journal](https://www.sqlite.org/fileformat2.html#walformat): each checksum depends on the frames before it.
+- [`ndkports`](https://github.com/ronickg/ndkports) and [its OpenSSL in Maven Central](https://central.sonatype.com/artifact/io.github.ronickg/openssl). [`OpenSSL-Universal`](https://trunk.cocoapods.org/api/v1/pods/OpenSSL-Universal) in CocoaPods, and [its tags](https://github.com/krzyzanowskim/OpenSSL/releases).
+
+## 19. What changed from v1 to v2
+
+| | v1 | v2 |
+|---|---|---|
+| Erasing by deduction | A missing key, a missing record or an account not listed erased unsent writing | Only an order erases it; the rest is set aside (§4.1, §5.3, §6.1, §6.5) |
+| Entering again | Said that drafts needed nothing. They name the old sign-in, and their files stayed behind | Rows without `account`, files in the store, the old session asked first, the address compared (§4.4, §6.4, §8.5) |
+| Actions on opening | By id, without looking, if they were less than a minute old | None before comparing the epoch; without epoch in the ids, always asking (§7.2, §8.3) |
+| Sending | Rested on `synchronous=FULL` | On the Message-ID, chosen when Send is pressed (§8.5) |
+| Walking a window | "By date" | What to do with one second, and nothing erased for not having been seen (§7.4, §7.6) |
+| Erasing halfway, unknown errors | The record could be older than the deleted key; five codes | `.erase`, on the disk first (§6.2). Unknown erases nothing; a limit to filling again (§10.3) |
+| The server's contract | A counter for each account, which cut transactions too | Properties, built apart; ids with the epoch (§7.1) |
+| Found while writing v2 | — | The server sorts by another date than the one it answers (SV-7); `expo-secure-store` erases what it cannot read (§6.3) |
+| Library | Chosen | With three conditions (§3.3) |
+| Acceptance | 23 | 37, and one that promised more than it could prove was corrected (10) |
