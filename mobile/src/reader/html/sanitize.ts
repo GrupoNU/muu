@@ -1,6 +1,7 @@
 import { darkAttribute, darkDeclaration } from "@muu/core/mail/html/darkColors";
+import { normalizeCid } from "@muu/core/mail/html/cid";
 import { ImageLedger, keepsCite } from "@muu/core/mail/html/elementRules";
-import { approveLink, misleadingHost } from "@muu/core/mail/html/linkText";
+import { approveLink, misleadingHost, visibleText } from "@muu/core/mail/html/linkText";
 import {
   classifyUrl,
   EMAIL_ALLOWED_ATTRIBUTES,
@@ -133,7 +134,31 @@ export async function sanitizeInPieces(
   return write(reader.body, options);
 }
 
-function write(body: Element | undefined, options: SanitizeOptions): PhoneHtml {
+export interface QuotableHtml {
+  readonly html: string;
+  readonly text: string;
+  /** Parts of the message its HTML shows, by content-id: they have to go with it. */
+  readonly cids: ReadonlySet<string>;
+}
+
+/**
+ * The same cleaning for a message that is going to be sent again, quoted or
+ * forwarded, under the name of whoever sends it. It keeps the design it came
+ * with: nothing is made for a phone's screen, and images keep their own address.
+ * Those that only tell their owner that the message was opened are left out:
+ * they would do it with the next reader too.
+ *
+ * It is written from the tree, so everything it opens it closes, and nothing of
+ * it can end the quotation it is put in.
+ */
+export function sanitizeForSending(source: string, hasInline: (cid: string) => boolean): QuotableHtml {
+  const reader = new Reader();
+  reader.read(source, true);
+  const { html, text, images } = write(reader.body, { remoteImages: true, hasInline, dark: false }, true);
+  return { html, text, cids: new Set(images.flatMap((image) => ("cid" in image ? [image.cid] : []))) };
+}
+
+function write(body: Element | undefined, options: SanitizeOptions, asItWas = false): PhoneHtml {
   const images: ImageSource[] = [];
   const addresses = new Map<string, string>();
   const addressOf = (key: string, image: ImageSource): string => {
@@ -150,8 +175,20 @@ function write(body: Element | undefined, options: SanitizeOptions): PhoneHtml {
 
   // One written inside the message is a number like any other: its size is
   // looked at before it is drawn.
-  const imageOf = (src: string): string | undefined =>
+  const numbered = (src: string): string | undefined =>
     classifyUrl(src) === "data-image" ? addressOf(src, { data: src.trim() }) : ledger.resolve(src);
+  const kept = (src: string): string | undefined => {
+    if (numbered(src) === undefined) return undefined;
+    switch (classifyUrl(src)) {
+      case "web":
+        return new URL(src).href;
+      case "cid":
+        return `cid:${encodeURI(normalizeCid(src))}`;
+      default:
+        return src.trim();
+    }
+  };
+  const imageOf = asItWas ? kept : numbered;
   const links = new Map<string, string | undefined>();
 
   const out: string[] = [];
@@ -187,7 +224,7 @@ function write(body: Element | undefined, options: SanitizeOptions): PhoneHtml {
       links.set(link.address, links.get(link.address) ?? misleadingHost(textOf(node), link));
     }
     const style = readStyle(attributes.get("style") ?? "");
-    out.push(openingTag(tagName, attributes, style, item, imageOf, options.dark));
+    out.push(openingTag(tagName, attributes, style, item, imageOf, asItWas ? "asItWas" : options.dark ? "dark" : "light"));
     if (VOID.has(tagName)) continue;
     pending.push(`</${tagName}>`);
     stack(
@@ -284,14 +321,15 @@ function openingTag(
   style: Style,
   { ground }: Visit,
   imageOf: (src: string) => string | undefined,
-  dark: boolean,
+  look: "light" | "dark" | "asItWas",
 ): string {
+  const dark = look === "dark";
   let out = `<${tag}`;
   const write = (name: string, value: string | undefined): void => {
     if (value !== undefined) out += ` ${name}="${escapeAttribute(value)}"`;
   };
   const cell = tag === "td" || tag === "th" || tag === "col";
-  const wide = (pixels(style.get("width") ?? attributes.get("width")) ?? 0) >= (cell ? WIDE_CELL : WIDE);
+  const wide = look !== "asItWas" && (pixels(style.get("width") ?? attributes.get("width")) ?? 0) >= (cell ? WIDE_CELL : WIDE);
   for (const [name, value] of attributes) {
     if (wide && name === "width") continue;
     if (!ATTRIBUTES.has(name) || ENDS_RAW_TEXT.test(value)) continue;
@@ -325,23 +363,37 @@ function openingTag(
     return kept === undefined ? [] : [`${property}: ${kept}`];
   });
   if (wide && !cell) css.push("width: 100%");
-  if (tag === "img") css.push(...imageStyle(attributes, style, ground, dark));
+  if (tag === "img" && look !== "asItWas") css.push(...imageStyle(attributes, style, ground, dark));
   if (css.length > 0) write("style", css.join("; "));
   return `${out}>`;
 }
 
-/** What a link says, up to a length: only an address is looked for in it. */
+/** At each end of the text of a link. */
+const LINK_TEXT = 4000;
+
+/**
+ * What a link says, as somebody reads it: an address is looked for in it. Of a
+ * very long one, how it begins and how it ends, which is what is seen of it.
+ */
 function textOf(link: Element): string {
-  let said = "";
+  let start = "";
+  let end = "";
+  const add = (more: string): void => {
+    // One space is all that is seen of a hundred, in one element or in many.
+    const text = (end || start).endsWith(" ") ? more.replace(/^ /, "") : more;
+    const room = LINK_TEXT - start.length;
+    start += text.slice(0, Math.max(0, room));
+    end = (end + text.slice(Math.max(0, room))).slice(-LINK_TEXT);
+  };
   const pending: Node[] = [...link.childNodes].reverse();
-  for (let node = pending.pop(); node !== undefined && said.length < 2000; node = pending.pop()) {
-    if (node.nodeName === "#text") said += (node as DefaultTreeAdapterTypes.TextNode).value.slice(0, 2000);
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (node.nodeName === "#text") add(visibleText((node as DefaultTreeAdapterTypes.TextNode).value));
     else if ("childNodes" in node) {
-      if (BLOCKS.has(node.nodeName)) said += " ";
+      if (BLOCKS.has(node.nodeName)) add(" ");
       stack(pending, [...node.childNodes].reverse());
     }
   }
-  return said;
+  return start + end;
 }
 
 /**

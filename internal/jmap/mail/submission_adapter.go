@@ -58,6 +58,15 @@ func (a *SubmissionAdapter) ListSubmissions(ctx context.Context, accountID int64
 	return submissionRows(intents), nil
 }
 
+// ListPendingSubmissions implements SubmissionStore.
+func (a *SubmissionAdapter) ListPendingSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error) {
+	intents, err := a.store.ListPendingSendIntents(ctx, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return submissionRows(intents), nil
+}
+
 // SubmissionState implements SubmissionStore — the same watermark-and-count
 // grammar every other state string uses, over the send intents.
 func (a *SubmissionAdapter) SubmissionState(ctx context.Context, accountID int64) (string, error) {
@@ -102,6 +111,10 @@ func (a *SubmissionAdapter) Enqueue(ctx context.Context, accountID int64, spec S
 	}
 	in, err := a.store.EnqueueSendIntent(ctx, accountID, spec.EmailID, spec.MessageRFCID, payload, notBefore)
 	if err != nil {
+		var already *store.AlreadySubmittedError
+		if errors.As(err, &already) {
+			return SubmissionRow{}, &AlreadySubmittedError{ID: already.IntentID}
+		}
 		return SubmissionRow{}, err
 	}
 	a.notify(accountID)

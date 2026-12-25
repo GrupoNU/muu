@@ -74,10 +74,12 @@
 //
 //   - A crash after the 250 is read but before MarkSendIntentAccepted commits
 //     leaves a row that looks unsent. Recovery re-probes \Sent by Message-ID
-//     first (the second net of ADR §4 — it catches the case where the copy
-//     already landed, including a server-side auto-save), and only then
-//     re-sends. If neither net holds — crash inside that single UPDATE, no
-//     Sent copy yet — the message CAN go out twice.
+//     first (the second net of ADR §4 — it catches a copy that the server
+//     filed), and only then re-sends. If neither net holds — crash inside that
+//     single UPDATE, no Sent copy — the message CAN go out twice. The
+//     submitted email itself, which a client files in \Sent before anything is
+//     transmitted, is not such a copy: taking it for one would report as sent
+//     every message that needed a second attempt.
 //   - The same window reopens if PostgreSQL is unreachable at the moment of
 //     acceptance: Send has succeeded, the persist fails. The executor retries
 //     the persist in place with backoff (persistAcceptance) and, if the store

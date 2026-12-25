@@ -15,10 +15,17 @@ import { AppState } from "react-native";
 import { nativeMail } from "../../modules/muu-mail";
 import { Mailroom } from "../accounts/mailroom";
 import type { SignInOutcome, SignIns } from "../accounts/signIns";
+import { AddressBook } from "../compose/addressBook";
+import { DraftFiles } from "../compose/draftFiles";
+import { fileBody } from "../compose/fileBody";
+import { MemoryWriting } from "../compose/memoryWriting";
+import { drafts, forgetPlaceOf } from "../compose/phoneFiles";
+import { Writing, type WritingState } from "../compose/writing";
 import { demoConnections } from "../demo/connections";
 import { LiveMail } from "../live/liveMail";
+import { newName } from "../device/random";
 import type { MailFiles } from "../reader/files";
-import type { Account, Trouble } from "../state/accounts";
+import { accountKey, type Account, type Trouble } from "../state/accounts";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
 
@@ -40,6 +47,9 @@ interface MailContextValue {
   readonly store: MailStore;
   readonly signIns: SignIns | undefined;
   readonly files: MailFiles | undefined;
+  readonly writing: Writing;
+  readonly drafts: DraftFiles;
+  readonly book: AddressBook;
   readonly stage: Stage;
   readonly demo: Demo;
   /** How a sign-in that went on after the app was closed ended, if it failed. */
@@ -56,13 +66,15 @@ export interface MailProviderProps {
   readonly store?: MailStore;
   /** Where attachments go; tests bring a folder in memory. */
   readonly files?: MailFiles | undefined;
+  /** Where what somebody writes is kept. */
+  readonly drafts?: DraftFiles;
 }
 
 const NO_SIGN_INS = { loaded: true, signIns: [] } as const;
 const never = (): (() => void) => () => undefined;
 
 /** Holds the mail of every account, real or invented. */
-export function MailProvider({ children, signIns, store: given, files = nativeMail }: MailProviderProps) {
+export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = drafts }: MailProviderProps) {
   const [store] = useState(() => given ?? new MailStore());
   const [demoOn, setDemoOn] = useState(signIns === undefined);
   const [offline, setOffline] = useState(false);
@@ -113,6 +125,17 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
   }, [signIns, given, reset]);
 
   useLive(store, signIns, signIns !== undefined && !demoOn);
+  const [book] = useState(() => new AddressBook(store));
+  // The demonstration writes in memory, apart from the real drafts, and leaves nothing.
+  const [desks] = useState(() => {
+    const invented = new DraftFiles(new MemoryWriting());
+    return {
+      real: { folder: kept, writing: writingFor(store, kept) },
+      demo: { folder: invented, writing: writingFor(store, invented) },
+    };
+  });
+  const { writing, folder } = demoOn ? desks.demo : desks.real;
+  useWritingLife(writing, store, demoOn ? DEMO_SIGN_INS : known.loaded ? known.signIns : undefined);
 
   const enter = useCallback(() => {
     mailroom?.leave();
@@ -133,11 +156,14 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
       store,
       signIns,
       files,
+      writing,
+      drafts: folder,
+      book,
       stage,
       resumed,
       demo: { on: demoOn, enter, leave, offline: demoOn && offline, setOffline, reset },
     }),
-    [store, signIns, files, stage, resumed, demoOn, enter, leave, offline, reset],
+    [store, signIns, files, writing, folder, book, stage, resumed, demoOn, enter, leave, offline, reset],
   );
   return (
     <MailContext value={value}>
@@ -173,6 +199,66 @@ function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): v
   }, [store, signIns, on, isConnected]);
 }
 
+const DEMO_SIGN_INS: readonly { readonly id: string }[] = [];
+
+const writingFor = (store: MailStore, folder: DraftFiles): Writing =>
+  new Writing({ files: folder, reach: (ref) => store.reach(ref), random: newName, upload: fileBody, forgetPlace: forgetPlaceOf });
+
+/**
+ * Reads what was being written once the accounts are known, and goes on with it
+ * whenever there may be a way again: the app comes to the front, the network or
+ * an account comes back. When the app leaves the screen, everything is stored.
+ */
+function useWritingLife(writing: Writing, store: MailStore, signIns: readonly { readonly id: string }[] | undefined): void {
+  const { isConnected } = useNetworkState();
+  const ready = signIns !== undefined;
+  useEffect(() => {
+    if (!ready) return undefined;
+    void writing.load(signIns.map(({ id }) => id));
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") writing.resume();
+      else void writing.leaveScreen();
+    });
+    let open = "";
+    const unfollow = store.subscribe(() => {
+      const { accounts } = store.getState();
+      const now = accounts.filter(({ ref }) => store.reach(ref) !== undefined).map(({ key }) => key).join();
+      if (now === open) return;
+      open = now;
+      writing.resume();
+    });
+    let told = 0;
+    let handed = writing.getState().undoUntil;
+    const unhear = writing.subscribe(() => {
+      const { event, drafts: held, undoUntil } = writing.getState();
+      if (undoUntil !== handed) {
+        // The server has one more, and moved it to Sent.
+        for (const id of Object.keys(undoUntil)) {
+          const sent = id in handed ? undefined : held.get(id);
+          if (sent !== undefined) void store.hear(accountKey(sent.account));
+        }
+        handed = undoUntil;
+      }
+      if (event === undefined || event.count === told) return;
+      told = event.count;
+      // Folders and lists follow, also where no server announces changes.
+      const draft = held.get(event.id);
+      if (draft !== undefined) void store.hear(accountKey(draft.account));
+    });
+    return () => {
+      subscription.remove();
+      unfollow();
+      unhear();
+      writing.close();
+    };
+    // The list of accounts changes; what they were writing is read once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [writing, store, ready]);
+  useEffect(() => {
+    if (ready && isConnected === true) writing.resume();
+  }, [writing, ready, isConnected]);
+}
+
 function useMailContext(): MailContextValue {
   const value = useContext(MailContext);
   if (value === undefined) throw new Error("the mail hooks need a MailProvider above them");
@@ -182,6 +268,15 @@ function useMailContext(): MailContextValue {
 export const useMailStore = (): MailStore => useMailContext().store;
 /** Undefined on a phone where the app cannot keep files yet. */
 export const useMailFiles = (): MailFiles | undefined => useMailContext().files;
+export const useWriting = (): Writing => useMailContext().writing;
+/** What the person set for writing on this phone. */
+export const useDraftFiles = (): DraftFiles => useMailContext().drafts;
+export const useAddressBook = (): AddressBook => useMailContext().book;
+/** The part of what is being written that a component draws. `select` must return stable values. */
+export function useWritten<T>(select: (state: WritingState) => T): T {
+  const writing = useWriting();
+  return useSyncExternalStore(writing.subscribe, () => select(writing.getState()));
+}
 export const useDemo = (): Demo => useMailContext().demo;
 export const useStage = (): Stage => useMailContext().stage;
 export const useResumed = (): SignInOutcome | undefined => useMailContext().resumed;

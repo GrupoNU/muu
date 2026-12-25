@@ -175,7 +175,13 @@ function OpenMessage({
             <Icon name="keyboard_arrow_down" size={18} color="muted" />
           </Pressable>
         </View>
-        {!account.readOnly && <IconButton icon="reply" label={t("action.reply")} onPress={onReply} />}
+        {!account.readOnly && (
+          <IconButton
+            icon={email.keywords?.$draft === true ? "edit" : "reply"}
+            label={t(email.keywords?.$draft === true ? "phone.write.edit" : "action.reply")}
+            onPress={onReply}
+          />
+        )}
         <IconButton icon={MORE_ICON} label={t("action.more")} onPress={onMore} />
       </View>
 

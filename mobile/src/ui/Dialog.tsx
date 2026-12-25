@@ -8,8 +8,8 @@ import { useTheme } from "../theme/ThemeProvider";
 export interface DialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
-  /** Under the search bar, or up from the bottom edge. */
-  readonly from: "top" | "bottom";
+  /** Under the search bar, in the middle, or up from the bottom edge. */
+  readonly from: "top" | "middle" | "bottom";
   readonly children: ReactNode;
 }
 
@@ -22,7 +22,7 @@ export function Dialog({ open, onClose, from, children }: DialogProps) {
     <Modal
       visible={open}
       transparent
-      animationType={from === "top" ? "fade" : "slide"}
+      animationType={from === "bottom" ? "slide" : "fade"}
       statusBarTranslucent
       navigationBarTranslucent
       supportedOrientations={["portrait", "landscape"]}
@@ -39,11 +39,12 @@ export function Dialog({ open, onClose, from, children }: DialogProps) {
         style={[
           styles.card,
           { backgroundColor: colors.sunk },
-          from === "top" ? [styles.top, { marginTop: insets.top + 8 }] : styles.bottom,
+          from === "top" ? [styles.top, { marginTop: insets.top + 8 }] : from === "middle" ? styles.middle : styles.bottom,
         ]}
       >
         <ScrollView
           bounces={false}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={from === "bottom" ? { paddingBottom: insets.bottom + 16 } : undefined}
         >
           {children}
@@ -57,5 +58,6 @@ const SHEET_RADIUS = Platform.OS === "ios" ? 34 : 28;
 const styles = StyleSheet.create({
   card: { overflow: "hidden", maxHeight: "86%", width: "100%", maxWidth: 480, alignSelf: "center" },
   top: { marginHorizontal: 14, width: "auto", alignSelf: "stretch", borderRadius: 28 },
+  middle: { marginVertical: "auto", width: "86%", borderRadius: 28 },
   bottom: { marginTop: "auto", borderTopLeftRadius: SHEET_RADIUS, borderTopRightRadius: SHEET_RADIUS },
 });

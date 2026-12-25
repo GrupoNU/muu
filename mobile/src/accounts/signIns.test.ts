@@ -1,5 +1,6 @@
 import type { FakeMuu } from "@muu/core/testing/fakeMuu";
 
+import { newMessage } from "../compose/quote";
 import { safe } from "../reader/files";
 import { MailStore } from "../state/mailStore";
 import { companyMuu, TestPhone } from "../test/phone";
@@ -243,6 +244,49 @@ describe("a session that ended", () => {
     expect(phone.held.size).toBe(0);
     expect([...phone.stored.keys()].some((name) => name.startsWith("tokens."))).toBe(false);
     store.close();
+  });
+
+  it("erases what was being written with the rest, and nobody can write it again", async () => {
+    await enter();
+    const { id } = signIns.getState().signIns[0] ?? { id: "" };
+    const { draft } = newMessage({
+      account: { server: aurora.issuer, signInId: id, accountId: "a1" },
+      id: "d1", now: 0, newId: () => "f1", identities: [], ownAddresses: [], signature: undefined,
+    });
+    await phone.drafts.save(draft);
+    await phone.drafts.setSignature(id, "a1", "Ana");
+    expect(phone.writing.held.size).toBe(2);
+    await signIns.end(id, { reason: "user_revoked", wipe: true });
+    expect(signIns.getState().signIns[0]?.ended?.erased).toBe(true);
+    expect(phone.writing.held.size).toBe(0);
+    await expect(phone.drafts.save(draft)).rejects.toThrow();
+    expect(phone.writing.held.size).toBe(0);
+  });
+
+  it("keeps what was being written when the same person enters again", async () => {
+    await enter();
+    const { id } = signIns.getState().signIns[0] ?? { id: "" };
+    const { draft } = newMessage({
+      account: { server: aurora.issuer, signInId: id, accountId: "a1" },
+      id: "d1", now: 0, newId: () => "f1", identities: [], ownAddresses: [], signature: undefined,
+    });
+    await phone.drafts.save({ ...draft, subject: "Sin terminar" });
+    await signIns.end(id, { reason: "password_changed", wipe: false });
+    expect(phone.writing.held.size).toBe(1);
+    // Closed right after the new sign-in takes the place of the old one, the next
+    // start erases what belongs to nobody. By then it has to belong to this one.
+    const folders: string[][] = [];
+    const set = phone.vault.set.bind(phone.vault);
+    jest.spyOn(phone.vault, "set").mockImplementation(async (name, value) => {
+      if (name === "signins") folders.push(await phone.writing.list(""));
+      return set(name, value);
+    });
+    await enter();
+    expect(folders[0]).toEqual([safe(id), safe(signIns.getState().signIns[0]?.id ?? "")]);
+    const again = signIns.getState().signIns[0]?.id ?? "";
+    expect(again).not.toBe(id);
+    expect(await phone.drafts.load([again])).toMatchObject([{ subject: "Sin terminar", account: { signInId: again } }]);
+    expect(await phone.writing.list("")).toEqual([safe(again)]);
   });
 
   it("erases the files of its mail with the rest, and does not say so if they are still there", async () => {

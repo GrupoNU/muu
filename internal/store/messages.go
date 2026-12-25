@@ -261,6 +261,11 @@ func (s *Store) UpdateFlags(ctx context.Context, updates []FlagUpdate) error {
 //
 // A move is an UPDATE of message_state — the content is never touched (L2
 // §2.3). uids must be parallel to messageIDs.
+//
+// The caller has the server's word that they are there now, so they are alive. The
+// watcher may have seen them leave the old mailbox first, and marked them as
+// deleted: left like that they would not be seen again, because the row that says
+// so holds the new UID too.
 func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxID, uidvalidity int64, uids []int64) error {
 	if len(messageIDs) == 0 {
 		return nil
@@ -274,7 +279,7 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 		for i, id := range messageIDs {
 			batch.Queue(`
 				UPDATE message_state
-				   SET mailbox_id = $2, uid = $3, uidvalidity = $4, updated_at = now()
+				   SET mailbox_id = $2, uid = $3, uidvalidity = $4, deleted_at = NULL, updated_at = now()
 				 WHERE message_id = $1`, id, toMailboxID, uids[i], uidvalidity)
 		}
 		results := tx.SendBatch(ctx, batch)

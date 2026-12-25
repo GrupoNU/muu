@@ -68,21 +68,28 @@ const ADDRESS =
  * There are over a thousand endings of addresses, and new ones every year, so
  * they are not the ones listed: any name with a dot is taken for an address, but
  * these. What is missing here costs a question too many ("ASP.NET" gets one), and
- * not a link that lies in silence. None is the code of a country, and with a path
- * behind ("bank.zip/login") they are addresses like the rest.
+ * not a link that lies in silence. None is an ending somebody can buy a name
+ * under, as they can with "zip" and "mov", and with a path behind
+ * ("bank.rar/login") they are addresses like the rest.
  */
 const FILES = new Set(
   (
     "pdf doc docx docm xls xlsx xlsm ppt pptx odt ods odp rtf txt csv log epub ics vcf eml msg " +
-    "jpg jpeg png gif webp heic heif bmp tif tiff svg psd dwg dxf mp3 mp4 m4a wav ogg flac avi mkv webm mov " +
-    "zip rar tar 7z iso exe msi dll apk ipa dmg jar bat ini cfg conf yml yaml toml " +
+    "jpg jpeg png gif webp heic heif bmp tif tiff svg psd dwg dxf mp3 mp4 m4a wav ogg flac avi mkv webm " +
+    "rar tar 7z iso exe msi dll apk ipa dmg jar bat ini cfg conf yml yaml toml " +
     "html htm xhtml xml json css js jsx ts tsx mjs php asp aspx jsp sql cpp java class swift"
   ).split(" "),
 );
 
+/** What somebody reads of it. */
+export const visibleText = (text: string): string => text.replace(UNSEEN, "").replace(/\s+/g, " ");
+
+/** Seen as a dot between two names. Not every reader of addresses takes them for one. */
+const DOTS = /[\u2024\u2027]/g;
+
 /** The hosts a text shows, as a browser writes them. */
 export function shownHosts(text: string): readonly string[] {
-  const seen = text.replace(UNSEEN, "");
+  const seen = text.replace(UNSEEN, "").replace(DOTS, ".");
   const hosts: string[] = [];
   for (const match of seen.matchAll(ADDRESS)) {
     const [whole, scheme, name = ""] = match;

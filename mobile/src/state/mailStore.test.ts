@@ -1,3 +1,5 @@
+import { destroyMessages } from "@muu/core/mail/write";
+
 import { demoConnections } from "../demo/connections";
 import type { AccountKey } from "./accounts";
 import { mergePages, MailStore, PAGE_SIZE, type Connection } from "./mailStore";
@@ -98,6 +100,22 @@ describe("one account in trouble", () => {
   });
 });
 
+describe("what sending needs of an account", () => {
+  it("is its own, and nothing while it cannot be used", async () => {
+    const links = demoConnections(Date.now(), 3);
+    const store = new MailStore();
+    await store.start(links);
+    const [first, second] = store.getState().accounts;
+    expect(store.reach(first!.ref)?.identities.map(({ email }) => email)).toEqual([first!.address]);
+    expect(store.reach(second!.ref)?.identities.map(({ email }) => email)).toEqual([second!.address]);
+    // The same account id at another server is another account.
+    expect(store.reach({ ...first!.ref, server: "https://other.example" })).toBeUndefined();
+    store.setTrouble(first!.ref.signInId, { kind: "blocked", code: "suspended" });
+    expect(store.reach(first!.ref)).toBeUndefined();
+    expect(store.reach(second!.ref)).toBeDefined();
+  });
+});
+
 describe("paging", () => {
   it("brings older conversations without repeating or skipping any", async () => {
     const { store } = await start(120);
@@ -186,6 +204,74 @@ describe("archiving", () => {
     expect(store.getState().list.rows).toHaveLength(0);
     await store.show({ kind: "inbox" });
     expect(subjects(store, 1)).toEqual(["Re: Planos de la casa Rivas"]);
+  });
+
+  describe("deleting twice", () => {
+    /** The server does it, and its answer does not come. */
+    const deaf = async () => {
+      const links = [...demoConnections(NOW, 5)];
+      const losing = { active: false };
+      const original = links[0]!.fetchImpl;
+      links[0] = {
+        ...links[0]!,
+        fetchImpl: async (input, init) => {
+          const answer = await original(input, init);
+          if (losing.active && typeof init?.body === "string" && init.body.includes("Email/set")) throw new TypeError("offline");
+          return answer;
+        },
+      };
+      const store = new MailStore();
+      await store.start(links);
+      return { store, losing };
+    };
+    const inTrash = async (store: MailStore): Promise<(string | null | undefined)[]> => {
+      await store.show({ kind: "mailbox", mailboxId: "trash" }, true);
+      return subjects(store);
+    };
+
+    it("is why it is not left to destroy: a second one erases what the first moved", async () => {
+      const { store } = await deaf();
+      const { active, list } = store.getState();
+      const client = store.client(active!)!;
+      const { accountId } = store.account(active)!.ref;
+      const ids = list.rows[0]!.messages.filter((email) => email.mailboxIds?.inbox === true).map(({ id }) => id);
+      await destroyMessages(client, accountId, ids);
+      expect(await inTrash(store)).toHaveLength(1);
+      await destroyMessages(client, accountId, ids);
+      expect(await inTrash(store)).toEqual([]);
+    });
+
+    it("leaves it in Trash, however many times it takes", async () => {
+      const { store, losing } = await deaf();
+      const row = store.getState().list.rows[0]!;
+      losing.active = true;
+      // The row came back, so the person does it again.
+      for (let times = 1; times <= 3; times += 1) {
+        await store.act("delete", [store.getState().list.rows[0]!]);
+        expect(store.getState().failedAction).toBe(times);
+        expect(subjects(store, 1)).toEqual([row.latest.subject]);
+      }
+      losing.active = false;
+      await store.act("delete", [row]);
+      expect(await inTrash(store)).toEqual([row.latest.subject]);
+      // And it can still be undone.
+      await store.undo();
+      expect(await inTrash(store)).toEqual([]);
+      await store.show({ kind: "inbox" });
+      expect(subjects(store, 1)).toEqual([row.latest.subject]);
+    });
+
+    it("erases only from the Trash itself", async () => {
+      const { store } = await deaf();
+      const [row] = store.getState().list.rows;
+      expect(store.erases([row!])).toBe(0);
+      await store.act("delete", [row!]);
+      await store.show({ kind: "mailbox", mailboxId: "trash" });
+      // Of a conversation of three, the two that were in the inbox.
+      expect(store.erases(store.getState().list.rows)).toBe(2);
+      await store.act("delete", store.getState().list.rows);
+      expect(await inTrash(store)).toEqual([]);
+    });
   });
 
   it("offers no undo for what is gone for good", async () => {

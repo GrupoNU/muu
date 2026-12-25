@@ -21,6 +21,7 @@ import { discoverMuu, type DiscoveryResult, type MuuServer, type SrvResolver } f
 import type { DeviceCrypto } from "@muu/core/signin/proof";
 import type { Pause } from "@muu/core/api/patience";
 
+import type { DraftFiles } from "../compose/draftFiles";
 import type { HeldKey, KeyRing } from "../device/keys";
 import type { Vault } from "../device/vault";
 import { addressOf } from "../net/fetchAdapter";
@@ -38,6 +39,8 @@ export interface Phone {
   readonly vault: Vault;
   /** Attachments and pictures of the mail somebody opened, by sign-in. */
   readonly files?: Pick<MailFiles, "erase" | "clean"> | undefined;
+  /** What somebody was writing, by sign-in. */
+  readonly drafts?: Pick<DraftFiles, "erase" | "adopt"> | undefined;
   /** The system's browser sheet. Resolves to the address it came back with, or undefined when it was closed. */
   readonly openPage: (url: string, redirectUri: string) => Promise<string | undefined>;
   readonly resolveSrv?: SrvResolver;
@@ -330,6 +333,10 @@ export class SignIns {
       login: granted.login || pending.address,
       accounts: same?.accounts.map((account) => rekey(account, id)) ?? [],
     };
+    // What they were writing when the session ended is still theirs, unless the
+    // server said to erase it. Before the old sign-in leaves the list: what belongs
+    // to one that is not there is erased on starting.
+    if (same !== undefined && same.ended?.wipe !== true) await this.phone.drafts?.adopt(same.id, id).catch(() => undefined);
     await this.records.add(item, granted, same?.id);
     this.publish(
       same === undefined
@@ -595,7 +602,8 @@ export class SignIns {
       this.tokens.delete(id);
       await this.phone.keys.erase(id);
       await this.records.eraseTokens(id);
-      if ((await this.phone.files?.erase(safe(id))) === false) return false;
+      const erased = await Promise.all([this.phone.files?.erase(safe(id)), this.phone.drafts?.erase(id)]);
+      if (erased.includes(false)) return false;
       return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
     } catch {
       return false;

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStrings } from "../i18n/useStrings";
 import { useMail, useMailFiles, useMailStore, useOffline } from "../mail/MailProvider";
 import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
+import { useAct } from "../mail/useAct";
 import { MessageView } from "../reader/MessageView";
 import { MoreSheet } from "../reader/MoreSheet";
 import { Nearness, NearnessProvider } from "../reader/nearness";
@@ -34,11 +35,13 @@ export default function ConversationScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const store = useMailStore();
+  const actOn = useAct();
   const offline = useOffline();
   const mail = useMail((state) => state.mail[account]);
   const view = useMail((state) => state.view);
   const { status, messages, expanded, toggle } = useConversation(account, params.email);
-  const [more, setMore] = useState(false);
+  /** The ⋮ of the conversation, or that of one message, by its id. */
+  const [more, setMore] = useState<string | boolean>(false);
   const [showAll, setShowAll] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [starred, setStarred] = useState<boolean>();
@@ -88,13 +91,15 @@ export default function ConversationScreen() {
 
   const row = makeRow(account, latest, messages);
   const act = (action: RowAction): void => {
-    void store.act(action, [row]);
+    actOn(action, [row]);
   };
   const leave = (action: RowAction): void => {
-    act(action);
-    back();
+    actOn(action, [row], back);
   };
-  const reply = (intent: "reply" | "replyAll" | "forward", id = newest.id): void => {
+  // The draft of an answer is in its conversation too: that one is gone on with, not answered.
+  const answered = messages.filter((email) => email.keywords?.$draft !== true).at(-1) ?? newest;
+  const reply = (intent: "reply" | "replyAll" | "forward" | "draft", id = answered.id): void => {
+    setMore(false);
     router.push({ pathname: "/compose", params: { account, email: id, intent } });
   };
   const isStarred = starred ?? isRowStarred(row);
@@ -186,10 +191,10 @@ export default function ConversationScreen() {
               toggle(email.id);
             }}
             onReply={() => {
-              reply("reply", email.id);
+              reply(email.keywords?.$draft === true ? "draft" : "reply", email.id);
             }}
             onMore={() => {
-              setMore(true);
+              setMore(email.id);
             }}
             onNotice={setNotice}
             onSpam={() => {
@@ -218,7 +223,14 @@ export default function ConversationScreen() {
       </View>
       )}
       <MoreSheet
-        open={more}
+        open={more !== false}
+        onReply={
+          owner.readOnly || typeof more !== "string"
+            ? undefined
+            : (intent) => {
+                reply(intent, more);
+              }
+        }
         title={displaySubject(latest.subject) ?? ""}
         sender={senderLabel(newest) ?? ""}
         onClose={() => {

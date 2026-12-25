@@ -118,6 +118,7 @@ function renderComposer(
           identity={identity}
           draftsMailboxId="mbDrafts"
           sentMailboxId="mbSent"
+          trashMailboxId="mbTrash"
           sessionCapabilities={{}}
           uploadUrlTemplate="/jmap/upload/{accountId}"
           authorization="Basic xxx"

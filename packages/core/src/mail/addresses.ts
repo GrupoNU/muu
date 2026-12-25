@@ -50,11 +50,37 @@ export interface AddressChip {
 /** Monotonic counter so two chips for the same address are still distinct. */
 let chipCounter = 0;
 
+/**
+ * Characters that turn the text around them, so that an address reads as another
+ * one. None belongs in the name of a person either.
+ */
+const TURNING = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** And those that are not seen. In an address, either is a reason not to send to it. */
+const UNSEEN = /[\u0080-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\ufe00-\ufe0f]/;
+
+/**
+ * An address with its domain as it travels: "xn--" for a domain with letters
+ * beyond English ones (RFC 5891). Mail servers know no other spelling, and it
+ * shows a domain that only looks like the one it imitates, with a letter of
+ * another alphabet in it.
+ */
+export function asciiDomain(address: string): string {
+  const at = address.lastIndexOf("@");
+  const domain = address.slice(at + 1);
+  if (at <= 0 || !/[\u0080-\uffff]/.test(domain) || UNSEEN.test(domain) || /[\s/?#@:\\%]/.test(domain)) return address;
+  try {
+    return `${address.slice(0, at + 1)}${new URL(`https://${domain}/`).hostname}`;
+  } catch {
+    return address;
+  }
+}
+
 /** Builds a chip from a name/address pair, assigning it a fresh key. */
 export function makeChip(email: string, name?: string): AddressChip {
-  const trimmed = email.trim();
+  const trimmed = asciiDomain(email.trim());
   chipCounter += 1;
-  const cleanName = name?.trim();
+  const cleanName = name?.replace(TURNING, "").trim();
   return {
     key: `chip-${chipCounter}`,
     ...(cleanName !== undefined && cleanName !== "" ? { name: cleanName } : { name: undefined }),
@@ -79,7 +105,7 @@ export function isValidEmail(value: string): boolean {
   // Control characters and whitespace would break the header apart; CR/LF in
   // particular is header injection.
   // eslint-disable-next-line no-control-regex
-  if (/[\s<>,;:"\\[\]()\u0000-\u001f\u007f]/.test(address)) return false;
+  if (/[\s<>,;:"\\[\]()\u0000-\u001f\u007f]/.test(address) || UNSEEN.test(address)) return false;
 
   const at = address.lastIndexOf("@");
   if (at <= 0 || at === address.length - 1) return false;

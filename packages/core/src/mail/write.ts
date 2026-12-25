@@ -50,6 +50,8 @@ export interface SetError {
   readonly type: string;
   readonly description?: string;
   readonly properties?: readonly string[];
+  /** With "alreadyExists": the record there is (RFC 8620 §5.4). */
+  readonly existingId?: string;
 }
 
 /** The outcome of a `/set`: what landed and what did not, per record. */
@@ -274,10 +276,10 @@ export async function moveMessages(
  * Destroys messages (server arbitration W-A2).
  *
  * The server decides what destroy MEANS: a message outside Trash is MOVED
- * there, and only a message already in Trash is expunged. The client does not
- * re-implement that rule — it would drift — but it does have to TELL the user
- * which of the two is about to happen, which `deleteIsPermanent` in
- * `actions.ts` answers for the confirmation copy.
+ * there, and only a message already in Trash is expunged. So it is not safe to
+ * repeat: asked twice, it erases for good what the first one had put in Trash.
+ * For the user's Delete there is {@link deleteMessages}; this one is for what
+ * has to go.
  */
 export async function destroyMessages(
   client: JmapClient,
@@ -292,6 +294,35 @@ export async function destroyMessages(
     signal,
   );
   return readSetResponse(responseFor(response.methodResponses, "s"));
+}
+
+/**
+ * What the user's Delete does, as many times as it is asked.
+ *
+ * It is a move to Trash, by name. A `destroy` would do the same the first time and
+ * erase the message the second, and there is a second time without anybody wanting
+ * it: the answer was lost and the row came back, the list of another device was old,
+ * or the phone's own network library repeated a request over a connection that had
+ * died. What is in Trash already stays there.
+ *
+ * `forever` is for somebody who is looking at the Trash, and was asked.
+ */
+export async function deleteMessages(
+  client: JmapClient,
+  accountId: string,
+  ids: readonly string[],
+  options: {
+    readonly trashMailboxId: string | undefined;
+    readonly forever: boolean;
+    readonly signal?: AbortSignal;
+  },
+): Promise<SetOutcome> {
+  const { trashMailboxId, forever, signal } = options;
+  if (forever) return destroyMessages(client, accountId, ids, signal);
+  if (trashMailboxId !== undefined) return moveMessages(client, accountId, ids, trashMailboxId, signal);
+  // The server does not delete without one either.
+  const error: SetError = { type: "forbidden", description: "this mailbox has no Trash folder" };
+  return { ...emptyOutcome(), failed: Object.fromEntries(ids.map((id) => [id, error])) };
 }
 
 function emptyOutcome(): SetOutcome {
@@ -377,6 +408,8 @@ export interface DraftAttachment {
   readonly name: string;
   readonly type: string;
   readonly size: number;
+  /** A picture inside the HTML, which refers to it by this name. */
+  readonly cid?: string;
 }
 
 /** Everything a draft carries. The server assembles the MIME from this. */
@@ -394,6 +427,12 @@ export interface DraftSpec {
   readonly attachments: readonly DraftAttachment[];
   readonly inReplyTo?: readonly string[];
   readonly references?: readonly string[];
+  /**
+   * A Message-ID of the client's own, without angle brackets, to recognise the
+   * message by when the answer to its creation is lost (delivery.ts). Without
+   * one, the server gives it.
+   */
+  readonly messageId?: string;
   /** The keywords the draft carries; `$draft` is added by {@link draftObject}. */
   readonly keywords?: readonly string[];
 }
@@ -444,7 +483,9 @@ export function draftObject(spec: DraftSpec): Record<string, unknown> {
       blobId: attachment.blobId,
       type: attachment.type,
       name: attachment.name,
-      disposition: "attachment",
+      ...(attachment.cid === undefined
+        ? { disposition: "attachment" }
+        : { disposition: "inline", cid: attachment.cid }),
     }));
   }
   if (spec.inReplyTo !== undefined && spec.inReplyTo.length > 0) {
@@ -453,6 +494,7 @@ export function draftObject(spec: DraftSpec): Record<string, unknown> {
   if (spec.references !== undefined && spec.references.length > 0) {
     object.references = [...spec.references];
   }
+  if (spec.messageId !== undefined) object.messageId = [spec.messageId];
   return object;
 }
 
@@ -744,10 +786,11 @@ export async function sendScheduledNow(
     WRITE_CAPS,
     options.signal,
   );
-  return {
-    canceled,
-    resubmitted: readSetResponse(responseFor(response.methodResponses, "s")),
-  };
+  const resubmitted = readSetResponse(responseFor(response.methodResponses, "s"));
+  // Asked for twice. A message is submitted once, so it is on its way already,
+  // which is what was asked for.
+  const { sendNow, ...failed } = resubmitted.failed;
+  return { canceled, resubmitted: sendNow?.type === "alreadyExists" ? { ...resubmitted, failed } : resubmitted };
 }
 
 // ---------------------------------------------------------------------------

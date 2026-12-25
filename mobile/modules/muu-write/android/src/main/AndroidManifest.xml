@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    No permission, on purpose. Photos and files come through the system's own
+    pickers, and a picture through the camera app: each one gives what the person
+    chose and nothing else. Declaring CAMERA here would make Android ask for it.
+  -->
+  <application>
+    <provider
+      android:name=".WritingFileProvider"
+      android:authorities="${applicationId}.writing"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/muu_writing_files" />
+    </provider>
+  </application>
+</manifest>

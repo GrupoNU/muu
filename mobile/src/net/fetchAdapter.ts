@@ -30,4 +30,42 @@ export function standardErrors(fetchImpl: Fetch): Fetch {
   };
 }
 
-export const platformFetch: Fetch = standardErrors(wire);
+/** Enough for the longest answer over the worst network, and for a message of several megabytes on its way. */
+const PATIENCE_MS = 90_000;
+
+/**
+ * Gives up on a question nobody answers. A connection that died without a word,
+ * as when a phone changes networks, leaves the request waiting for ever, and with
+ * it whatever comes next: a message would say "sending" until the app is closed.
+ *
+ * Only for what is asked with a body, which is every JMAP request: a file or an
+ * event stream takes as long as it takes.
+ */
+export function impatient(fetchImpl: Fetch, ms = PATIENCE_MS): Fetch {
+  return async (input, init) => {
+    if (init?.method !== "POST") return fetchImpl(input, init);
+    const { signal } = init;
+    const mine = new AbortController();
+    const pass = (): void => {
+      mine.abort();
+    };
+    if (signal?.aborted === true) pass();
+    signal?.addEventListener("abort", pass);
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      mine.abort();
+    }, ms);
+    try {
+      return await fetchImpl(input, { ...init, signal: mine.signal });
+    } catch (error) {
+      if (late) throw new TypeError("The server did not answer.", { cause: error });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", pass);
+    }
+  };
+}
+
+export const platformFetch: Fetch = impatient(standardErrors(wire));

@@ -141,7 +141,14 @@ func (d *Deps) handleSubmissionQuery(ctx context.Context, args json.RawMessage) 
 	if err != nil {
 		return nil, serverFail("reading submission state", err)
 	}
-	rows, err := d.Submissions.ListSubmissions(ctx, caller.AccountID, d.Limits.MaxObjectsInGet)
+	// The newest ones, up to a bound. The pending ones are asked for as such:
+	// one with a date a month away is older than whatever was sent since, and a
+	// client that did not see it here would offer its draft as if nothing had it.
+	list := d.Submissions.ListSubmissions
+	if filter.UndoStatus == "pending" {
+		list = d.Submissions.ListPendingSubmissions
+	}
+	rows, err := list(ctx, caller.AccountID, d.Limits.MaxObjectsInGet)
 	if err != nil {
 		return nil, serverFail("listing submissions", err)
 	}

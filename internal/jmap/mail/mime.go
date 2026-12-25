@@ -287,6 +287,10 @@ const rfc5322DateLayout = "Mon, 02 Jan 2006 15:04:05 +0000"
 // quoted-string produced by net/mail (its output quotes whole phrases without
 // internal line breaks) nor an encoded-word (which contains no spaces by
 // construction, RFC 2047 §2).
+//
+// Any other line break is written as a space. The creation object is refused
+// before it gets here with one, and this is what makes it impossible for a
+// property that somebody forgets to check to start a header of its own.
 func writeHeader(b *bytes.Buffer, name, value string) {
 	const limit = 78
 	line := name + ": "
@@ -299,10 +303,7 @@ func writeHeader(b *bytes.Buffer, name, value string) {
 			b.WriteString("\r\n")
 			line = " "
 		}
-		for _, word := range strings.Split(segment, " ") {
-			if word == "" {
-				continue
-			}
+		for _, word := range strings.FieldsFunc(segment, isHeaderBreak) {
 			switch {
 			case line == name+": ":
 				if len(line)+len(word) <= limit {
@@ -330,6 +331,8 @@ func writeHeader(b *bytes.Buffer, name, value string) {
 	b.WriteString(line)
 	b.WriteString("\r\n")
 }
+
+func isHeaderBreak(r rune) bool { return r == ' ' || r == '\r' || r == '\n' }
 
 // formatAddressList renders addresses per RFC 5322 §3.4, with a fold point
 // after each comma.

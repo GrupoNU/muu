@@ -185,6 +185,46 @@ func TestEmailCreateRefusals(t *testing.T) {
 			mutate:   func(m map[string]any) { m["header:Subject"] = "sneaky" },
 			wantType: setErrInvalidProperties, wantProp: "header:Subject",
 		},
+		"a Message-ID with a header behind it": {
+			mutate:   func(m map[string]any) { m["messageId"] = []string{"a@example.com>\r\nX-Evil: <b"} },
+			wantType: setErrInvalidProperties, wantProp: "messageId",
+		},
+		"a Message-ID with a space": {
+			mutate:   func(m map[string]any) { m["messageId"] = []string{"a b@example.com"} },
+			wantType: setErrInvalidProperties, wantProp: "messageId",
+		},
+		"a Message-ID without a domain": {
+			mutate:   func(m map[string]any) { m["messageId"] = []string{"alone"} },
+			wantType: setErrInvalidProperties, wantProp: "messageId",
+		},
+		"two Message-IDs in one": {
+			mutate:   func(m map[string]any) { m["messageId"] = []string{"<a@example.com><b@example.com>"} },
+			wantType: setErrInvalidProperties, wantProp: "messageId",
+		},
+		"a Message-ID too long for a line": {
+			mutate:   func(m map[string]any) { m["messageId"] = []string{strings.Repeat("a", 990) + "@example.com"} },
+			wantType: setErrInvalidProperties, wantProp: "messageId",
+		},
+		"an address with a header behind it": {
+			mutate: func(m map[string]any) {
+				m["to"] = []map[string]any{{"email": "a@example.com\r\nX-Evil: b"}}
+			},
+			wantType: setErrInvalidProperties, wantProp: "to/0",
+		},
+		"a Content-ID with a header behind it": {
+			mutate: func(m map[string]any) {
+				m["attachments"] = []map[string]any{{"blobId": strings.Repeat("d", 64), "type": "image/png", "cid": "logo>\r\nX-Evil: <b"}}
+			},
+			wantType: setErrInvalidProperties, wantProp: "attachments/0",
+		},
+		"a Content-ID with a header behind it, in a tree": {
+			mutate: func(m map[string]any) {
+				delete(m, "textBody")
+				delete(m, "htmlBody")
+				m["bodyStructure"] = map[string]any{"partId": "t", "type": "text/plain", "cid": "logo\nX-Evil: b"}
+			},
+			wantType: setErrInvalidProperties, wantProp: "bodyStructure",
+		},
 		"foreign attachment blob": {
 			mutate: func(m map[string]any) {
 				m["attachments"] = []map[string]any{{"blobId": strings.Repeat("d", 64), "type": "application/pdf"}}
@@ -227,6 +267,39 @@ func TestEmailCreateRefusals(t *testing.T) {
 				t.Error("a refused create still reached the creator")
 			}
 		})
+	}
+}
+
+// What a client may choose: its Message-ID with or without brackets. And what
+// comes from the mail it answers is never a reason not to answer it.
+func TestEmailCreateWritesTheIDsItWasGiven(t *testing.T) {
+	f := newFakeReaders()
+	f.mailboxes[testAccountID] = []MailboxRow{sampleMailbox(31, "Drafts", "drafts", 0, 0)}
+	body := draftCreateBody(EncodeMailboxID(31))
+	body["messageId"] = []string{" <mine.1@example.com> "}
+	body["inReplyTo"] = []string{"parent@example.com", "x@example.com\r\nX-Evil: b"}
+	body["references"] = []string{"root@example.com\x00", "parent@example.com"}
+	res, merr := f.deps().handleEmailSet(callerCtx(), jsonArgs(t, map[string]any{
+		"accountId": testAccountJMAPID(), "create": map[string]any{"d1": body},
+	}))
+	if merr != nil {
+		t.Fatalf("method error: %v", merr)
+	}
+	if resp, ok := res.(*setResponse); !ok || len(resp.NotCreated) != 0 || len(f.createCalls) != 1 {
+		t.Fatalf("the message was not created: %+v", res)
+	}
+	raw := string(f.createCalls[0].raw)
+	for _, want := range []string{
+		"\r\nMessage-ID: <mine.1@example.com>\r\n",
+		"\r\nIn-Reply-To: <parent@example.com>\r\n",
+		"\r\nReferences: <parent@example.com>\r\n",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("the message lacks %q:\n%s", want, raw)
+		}
+	}
+	if strings.Contains(raw, "Evil") {
+		t.Errorf("a header of somebody else's got in:\n%s", raw)
 	}
 }
 

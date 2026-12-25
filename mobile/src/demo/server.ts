@@ -2,8 +2,9 @@ import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, SESSION_ENDPOINT } from "@muu/core/
 import { decodePointerToken } from "@muu/core/mail/labels";
 import { CAP_PREFS } from "@muu/core/mail/prefs";
 import { CAP_TRIAGE } from "@muu/core/mail/triage";
-import type { Email, Mailbox, MailboxRole } from "@muu/core/mail/types";
+import type { Email, EmailBodyPart, Mailbox, MailboxRole } from "@muu/core/mail/types";
 
+import { FileBody } from "../compose/fileBody";
 import { demoPart } from "./parts";
 
 /**
@@ -30,6 +31,11 @@ export interface DemoSubmission {
   readonly id: string;
   readonly emailId: string;
   readonly sendAt: string;
+  /** Of the email, that may be gone by the time somebody asks. */
+  readonly messageId?: string;
+  readonly canceled?: boolean;
+  /** Not taken by the mail server, and why. */
+  readonly refusal?: string;
 }
 
 export interface DemoAccount {
@@ -68,20 +74,52 @@ interface AccountState {
   readonly emails: Map<string, DemoEmail>;
   prefs: Readonly<Record<string, unknown>>;
   version: number;
+  submissions: readonly DemoSubmission[];
+  /** Loose files, by blob id. */
+  readonly uploads: Set<string>;
 }
+
+/** What the real server takes unless its operator says otherwise. */
+const LIMITS = { upload: 50_000_000, attachments: 25_000_000 };
+const UNDO_MS = 10_000;
+/** Farther than this is a date, that keeps its draft until then. */
+const DATED_MS = 30_000;
 
 export class DemoServer {
   private readonly accounts = new Map<string, AccountState>();
+  private made = 0;
 
-  constructor(readonly data: DemoServerData) {
+  constructor(
+    readonly data: DemoServerData,
+    private readonly now: () => number = Date.now,
+  ) {
     for (const info of data.accounts) {
       this.accounts.set(info.id, {
         info,
         emails: new Map(info.emails.map((email) => [email.id, email])),
         prefs: info.prefs,
         version: 1,
+        submissions: info.submissions,
+        uploads: new Set(),
       });
     }
+  }
+
+  /** How far its clock is from the one it was given. */
+  ahead = 0;
+
+  private clock(): number {
+    return this.now() + this.ahead;
+  }
+
+  /** A day went by: loose files are gone. */
+  forgetUploads(): void {
+    for (const { uploads } of this.accounts.values()) uploads.clear();
+  }
+
+  /** The record of what was submitted is gone. What was sent, was sent. */
+  forgetSubmissions(): void {
+    for (const state of this.accounts.values()) state.submissions = [];
   }
 
   /** The transport: what a real server is reached through. */
@@ -97,18 +135,30 @@ export class DemoServer {
     if (method === "GET" && url.pathname.startsWith("/jmap/download/")) {
       answer = new Response(demoPart(url.searchParams.get("type") ?? ""));
     }
+    if (method === "POST" && url.pathname.startsWith("/jmap/upload/")) {
+      const state = this.accounts.get(decodeURIComponent(url.pathname.split("/")[3] ?? ""));
+      const body: unknown = init?.body;
+      const size = body instanceof FileBody ? body.file.size : 0;
+      if (state !== undefined && size <= LIMITS.upload) {
+        const blobId = `up${(this.made += 1)}`;
+        state.uploads.add(blobId);
+        if (body instanceof FileBody) body.file.onProgress(size);
+        answer = json({ accountId: state.info.id, blobId, type: "application/octet-stream", size }, 201);
+      } else if (state !== undefined) answer = json({ status: 413 }, 413);
+    }
     if (method === "POST" && url.pathname === "/jmap/api") {
       const request = JSON.parse(init?.body as string) as { methodCalls: Invocation[] };
       answer = json(this.handle(request.methodCalls));
     }
+    answer.headers.set("Date", new Date(this.clock()).toUTCString());
     return Promise.resolve(answer);
   };
 
   private session(): Args {
     const capabilities = {
-      [CAP_CORE]: {},
-      [CAP_MAIL]: {},
-      [CAP_SUBMISSION]: {},
+      [CAP_CORE]: { maxSizeUpload: LIMITS.upload },
+      [CAP_MAIL]: { maxSizeAttachmentsPerEmail: LIMITS.attachments },
+      [CAP_SUBMISSION]: { maxDelayedSend: 30 * 24 * 60 * 60 },
       [CAP_PREFS]: {},
       [CAP_TRIAGE]: { snoozeMailboxName: "Snoozed" },
     };
@@ -150,6 +200,7 @@ export class DemoServer {
   }
 
   private dispatch(name: string, args: Args): Args {
+    if (name === "Core/echo") return args;
     const state = this.accounts.get(args.accountId as string);
     if (state === undefined) throw new MethodFailure("accountNotFound", "no such account");
     switch (name) {
@@ -160,7 +211,7 @@ export class DemoServer {
       case "Email/get":
         return found(state, args, [...state.emails.values()]);
       case "Email/set":
-        return setEmails(state, args);
+        return this.setEmails(state, args);
       case "Thread/get":
         return found(state, args, threadsOf(state));
       case "Prefs/get":
@@ -172,27 +223,150 @@ export class DemoServer {
       }
       case "Identity/get": {
         const { ownerName: name, address: email } = state.info;
-        const identity = { id: "primary", name, email };
+        const identity = { id: "primary", name, email, textSignature: "", htmlSignature: "", replyTo: null, bcc: null };
         return found(state, args, [identity]);
       }
       case "EmailSubmission/query":
         return {
           accountId: state.info.id,
           queryState: String(state.version),
-          ids: state.info.submissions.map((submission) => submission.id),
+          ids: this.submissionsOf(state)
+            .filter(({ undoStatus }) => undoStatus === "pending")
+            .map(({ id }) => id),
           position: 0,
         };
       case "EmailSubmission/get":
-        return found(
-          state,
-          args,
-          state.info.submissions.map((submission) => ({ ...submission, undoStatus: "pending" })),
-        );
+        return { ...found(state, args, this.submissionsOf(state)), state: stateOf(state) };
+      case "EmailSubmission/set":
+        return this.setSubmissions(state, args);
       default:
         throw new MethodFailure("unknownMethod", `the demonstration does not answer ${name}`);
     }
   }
+
+  private submissionsOf(state: AccountState) {
+    return state.submissions.map(({ id, emailId, messageId, sendAt, canceled, refusal }) => {
+      const undoStatus = canceled === true ? "canceled" : Date.parse(sendAt) > this.clock() ? "pending" : "final";
+      const people = state.emails.get(emailId)?.to ?? [];
+      const result = { delivered: refusal === undefined ? "unknown" : "no", smtpReply: refusal ?? "250 ok" };
+      return {
+        id,
+        emailId,
+        messageId,
+        sendAt,
+        undoStatus,
+        failed: refusal !== undefined,
+        deliveryStatus: undoStatus === "final" ? Object.fromEntries(people.map(({ email }) => [email, result])) : null,
+      };
+    });
+  }
+
+  /** Nobody gets it: there is nobody. The rest is as in the real one. */
+  private setSubmissions(state: AccountState, args: Args): Args {
+    if (state.info.readOnly === true) throw new MethodFailure("forbidden", "this mailbox is only for reading");
+    const oldState = stateOf(state);
+    if (args.ifInState !== undefined && args.ifInState !== oldState) {
+      throw new MethodFailure("stateMismatch", "something was submitted since");
+    }
+    const created: Args = {};
+    const notCreated: Args = {};
+    const patches = (args.onSuccessUpdateEmail ?? {}) as Readonly<Record<string, Args>>;
+    for (const [key, raw] of Object.entries((args.create ?? {}) as Record<string, Args>)) {
+      const email = state.emails.get(raw.emailId as string);
+      if (email === undefined) {
+        notCreated[key] = { type: "invalidProperties", properties: ["emailId"] };
+        continue;
+      }
+      if ([...(email.to ?? []), ...(email.cc ?? []), ...(email.bcc ?? [])].length === 0) {
+        notCreated[key] = { type: "noRecipients" };
+        continue;
+      }
+      const messageId = email.messageId?.[0];
+      const earlier = this.submissionsOf(state).find(
+        (one) =>
+          (one.emailId === email.id || (messageId !== undefined && one.messageId === messageId)) && one.undoStatus !== "canceled" && !one.failed,
+      );
+      if (earlier !== undefined) {
+        notCreated[key] = { type: "alreadyExists", existingId: earlier.id };
+        continue;
+      }
+      const asked = Date.parse((raw.sendAt as string | undefined) ?? "");
+      const submission: DemoSubmission = {
+        id: `sub${(this.made += 1)}`,
+        emailId: email.id,
+        ...(messageId === undefined ? {} : { messageId }),
+        // A date that has passed is no date.
+        sendAt: new Date(asked > this.clock() ? asked : this.clock() + UNDO_MS).toISOString(),
+      };
+      state.submissions = [...state.submissions, submission];
+      created[key] = { id: submission.id, undoStatus: "pending", sendAt: submission.sendAt };
+      const patch = patches[`#${key}`];
+      if (patch !== undefined && !(asked > this.clock() + DATED_MS)) state.emails.set(email.id, applyPatch(email, patch));
+    }
+    const updated: Record<string, null> = {};
+    const notUpdated: Args = {};
+    for (const id of Object.keys((args.update ?? {}))) {
+      const status = this.submissionsOf(state).find((one) => one.id === id)?.undoStatus;
+      if (status === undefined || status === "final") {
+        notUpdated[id] = { type: status === undefined ? "notFound" : "cannotUnsend" };
+        continue;
+      }
+      state.submissions = state.submissions.map((one) => (one.id === id ? { ...one, canceled: true } : one));
+      updated[id] = null;
+    }
+    state.version += 1;
+    return { accountId: state.info.id, oldState, newState: stateOf(state), created, notCreated, updated, notUpdated };
+  }
+
+  private createEmail(state: AccountState, raw: Args): DemoEmail | Args {
+    const attachments = ((raw.attachments ?? []) as readonly Partial<EmailBodyPart>[]).map((part, index) => ({
+      partId: `f${index}`,
+      cid: null,
+      ...part,
+    }));
+    const known = new Set([
+      ...state.uploads,
+      ...[...state.emails.values()].flatMap((email) => (email.attachments ?? []).map((part) => part.blobId)),
+    ]);
+    if (attachments.some(({ blobId }) => blobId == null || !known.has(blobId))) return { type: "blobNotFound" };
+    this.made += 1;
+    const id = `made${this.made}`;
+    const values = (raw.bodyValues ?? {}) as Record<string, { value: string }>;
+    const parents = [...((raw.references ?? []) as readonly string[])];
+    const parent = [...state.emails.values()].find((email) => (email.messageId ?? []).some((one) => parents.includes(one)));
+    return {
+      ...raw,
+      id,
+      threadId: parent?.threadId ?? `t-${id}`,
+      messageId: (raw.messageId) ?? [`${id}@demo`],
+      receivedAt: new Date(this.now()).toISOString(),
+      preview: (values.text?.value ?? "").replace(/\s+/g, " ").trim().slice(0, 200),
+      hasAttachment: attachments.length > 0,
+      attachments,
+      textBody: ((raw.textBody ?? []) as Args[]).map((part) => ({ ...part, blobId: null, name: null, size: 0, cid: null })),
+      htmlBody: ((raw.htmlBody ?? raw.textBody ?? []) as Args[]).map((part) => ({ ...part, blobId: null, name: null, size: 0, cid: null })),
+    };
+  }
+
+  private setEmails(state: AccountState, args: Args): Args {
+    const created: Args = {};
+    const notCreated: Args = {};
+    for (const [key, raw] of Object.entries((args.create ?? {}) as Record<string, Args>)) {
+      const email = this.createEmail(state, raw);
+      if ("type" in email) {
+        notCreated[key] = email;
+        continue;
+      }
+      state.emails.set(email.id as string, email as DemoEmail);
+      created[key] = { id: email.id, threadId: email.threadId };
+    }
+    return { ...setEmails(state, args), created, notCreated };
+  }
 }
+
+/** The state of the submissions, apart from the one of the mail. */
+const stateOf = ({ submissions }: AccountState): string =>
+  `${submissions.length}-${submissions.filter(({ canceled }) => canceled === true).length}`;
 
 /** RFC 8620 §5.1, with `properties` honoured. */
 function found(state: AccountState, args: Args, all: readonly { readonly id: string }[]): Args {

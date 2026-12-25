@@ -231,6 +231,18 @@ describe("where the links go", () => {
     ]);
   });
 
+  it("finds the other host at the end of a long text, and behind what is not seen", () => {
+    const shown = (text: string) => linksOf(`<a href="https://evil.example/">${text}</a>`)[0]?.[1];
+    expect(shown(`${"palabra ".repeat(5000)}banco.com`)).toBe("banco.com");
+    expect(shown(`${"<b>palabra </b>".repeat(5000)}banco.com`)).toBe("banco.com");
+    expect(shown(`${"palabra ".repeat(200)}banco.com${" palabra".repeat(5000)}`)).toBe("banco.com");
+    // Blank and invisible characters do not count: with them alone there is no middle to hide in.
+    const nothing = "\u200b \u2060\n".repeat(5000);
+    expect(shown(`${"palabra ".repeat(200)}${nothing}banco.com${nothing}${"palabra ".repeat(200)}`)).toBe("banco.com");
+    const elements = "<b> </b>".repeat(5000);
+    expect(shown(`x${elements}banco.com${elements}x`)).toBe("banco.com");
+  });
+
   it("does not forget the text that lied when another one did not", () => {
     const honest = `<a href="https://evil.example/">Ver</a>`;
     const liar = `<a href="https://evil.example/">banco.com</a>`;

@@ -12,8 +12,9 @@
  *     line, where the message itself begins when no filter wrote anything.
  *   - So, there, **the number the server gave the message on taking it in**,
  *     which nobody knows until it is sent. Rspamd leaves it in
- *     `X-Rspamd-Queue-Id`. Without it a "pass" in that place is not believed, and
- *     a failure still is.
+ *     `X-Rspamd-Queue-Id`, once. A message with several is somebody guessing, and
+ *     without exactly one, that one, a "pass" in that place is not believed. A
+ *     failure still is.
  *
  * Seen with Postfix 3.10 and Rspamd 4.3 as Mailcow sets them up, running and
  * stopped, and a message with forged results of its own.
@@ -36,8 +37,12 @@ export function checkSender(email: { readonly headers?: Email["headers"] | null 
   const headers = email.headers ?? [];
   if (!headers.some(({ name }) => isResult(name))) return "unknown";
   const server = readServer(headers);
-  // Lines that cannot be read tell nobody apart. The sender may have made them so.
-  if (server === undefined) return "unverified";
+  // The first line is always from who put the message here, and no sender writes
+  // in it. Unreadable, it is another server's: mail brought from Gmail starts with
+  // "by 2002:a05:...". This one gave no word.
+  if (server === undefined) return "unknown";
+  // The line of the arrival names the sender, who may have made it so.
+  if (server === "unreadable") return "unverified";
   const verdictsOf = (some: readonly EmailHeader[]): readonly SenderCheck[] =>
     some
       .filter(({ name }) => isResult(name))
@@ -47,7 +52,8 @@ export function checkSender(email: { readonly headers?: Email["headers"] | null 
 
   const above = verdictsOf(headers.slice(0, server.arrival));
   const below = verdictsOf(filtered(headers.slice(server.arrival + 1)));
-  const scanned = server.id !== "" && headers.some(({ name, value }) => name.toLowerCase() === "x-rspamd-queue-id" && value.trim() === server.id);
+  const numbers = headers.filter(({ name }) => name.toLowerCase() === "x-rspamd-queue-id");
+  const scanned = server.id !== "" && numbers.length === 1 && numbers[0]?.value.trim() === server.id;
   const believed = scanned ? below : below.map((one) => (one === "unverified" ? one : "unknown"));
   const verdicts = [...above, ...believed];
   // All of them have to pass: one that was forged can only add a doubt.
@@ -83,9 +89,10 @@ interface Server {
 /**
  * The mailbox's server. The first `Received` is the delivery to the mailbox;
  * when that came over LMTP, the one below is the same server taking the message
- * from outside. Undefined when one of them cannot be read.
+ * from outside. Undefined when the delivery cannot be read, and "unreadable" when
+ * the arrival below it cannot.
  */
-function readServer(headers: readonly EmailHeader[]): Server | undefined {
+function readServer(headers: readonly EmailHeader[]): Server | "unreadable" | undefined {
   const lines = headers.flatMap(({ name, value }, index) => (name.toLowerCase() === "received" ? [{ index, value }] : []));
   const [first, second] = lines;
   const delivery = first === undefined ? undefined : readReceived(first.value);
@@ -94,7 +101,7 @@ function readServer(headers: readonly EmailHeader[]): Server | undefined {
   // Written in this server: it did not arrive, and nobody checked it.
   if (second === undefined) return { names: new Set(), arrival: first.index, id: "" };
   const arrival = readReceived(second.value);
-  if (arrival === undefined) return undefined;
+  if (arrival === undefined) return "unreadable";
   const names = [delivery.by, delivery.from, arrival.by].filter((name) => name !== "");
   return { names: new Set(names), arrival: second.index, id: arrival.id };
 }

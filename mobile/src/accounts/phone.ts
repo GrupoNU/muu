@@ -7,6 +7,8 @@ import { APP_ID, APP_VERSION, CLIENT_NAME } from "../build/appInfo";
 import { nativeKeyRing } from "../device/keys";
 import { systemSrv } from "../device/srv";
 import { secureVault } from "../device/vault";
+import { drafts, uploader } from "../compose/phoneFiles";
+import { sendingFiles } from "../compose/fileBody";
 import { platformFetch } from "../net/fetchAdapter";
 import { openPage } from "./browser";
 import type { Phone } from "./signIns";
@@ -21,11 +23,12 @@ export const thisPhone: Phone = {
     deviceName: deviceName(),
     devicePlatform: Platform.OS === "ios" ? "ios" : "android",
   },
-  fetchImpl: platformFetch,
+  fetchImpl: sendingFiles(platformFetch, uploader),
   crypto: { sha256: (text) => native.sha256(text), random: (bytes) => native.random(bytes) },
   keys: nativeKeyRing(native),
   vault: secureVault,
   files: nativeMail,
+  drafts,
   openPage,
   resolveSrv: systemSrv(native),
   isNewInstall,

@@ -74,7 +74,7 @@ import {
   MailApiError,
   type MailFilter,
 } from "@muu/core/mail/api";
-import { deleteIsPermanent, resolveToggle, type MessageAction } from "@muu/core/mail/actions";
+import { deleteIsPermanent, deletion, resolveToggle, type MessageAction } from "@muu/core/mail/actions";
 import { encodeLabelKeyword } from "@muu/core/mail/labels";
 import type { Label } from "@muu/core/mail/labelStore";
 import { visibleLabels } from "@muu/core/mail/labelStore";
@@ -2192,7 +2192,7 @@ export function MailScreen(): React.JSX.Element {
       return;
     }
     void dispatchAction(
-      { kind: "delete", ids },
+      deletion(ids, trashMailboxId, willDeletePermanently),
       willDeletePermanently
         ? format("action.doneDeletedForever", ids.length)
         : format("action.doneDeleted", ids.length),
@@ -2204,7 +2204,7 @@ export function MailScreen(): React.JSX.Element {
         autoAdvance: true,
       },
     );
-  }, [targetMessageIds, willDeletePermanently, dispatchAction, format, activeMailbox?.id, confirm, t]);
+  }, [targetMessageIds, willDeletePermanently, trashMailboxId, dispatchAction, format, activeMailbox?.id, confirm, t]);
 
   const runMove = useCallback(
     (mailboxId: string): void => {
@@ -4514,6 +4514,7 @@ export function MailScreen(): React.JSX.Element {
       identityCount={identityCount}
       draftsMailboxId={roleMailboxId("drafts")}
       sentMailboxId={roleMailboxId("sent")}
+      trashMailboxId={trashMailboxId}
       sessionCapabilities={session?.capabilities}
       uploadUrlTemplate={session?.uploadUrl}
       authorization={authorization}
@@ -5430,7 +5431,7 @@ export function MailScreen(): React.JSX.Element {
                 return;
               }
               void dispatchAction(
-                { kind: "delete", ids },
+                deletion(ids, trashMailboxId, permanent),
                 permanent
                   ? format("action.doneDeletedForever", ids.length)
                   : format("action.doneDeleted", ids.length),

@@ -76,11 +76,21 @@ export interface MessageAction {
   readonly kind: MessageActionKind;
   /** The message ids the action applies to. */
   readonly ids: readonly string[];
-  /** For `move`: the destination mailbox id. Absent otherwise. */
+  /** For `move`: the destination mailbox id. For `delete`: the Trash. Absent otherwise. */
   readonly mailboxId?: string;
+  /** For `delete`: erase it, and do not move it to Trash. Only for what is there, and after asking. */
+  readonly forever?: boolean;
   /** For `label`/`unlabel`: the keyword being applied or removed. */
   readonly keyword?: string;
 }
+
+/** The user's Delete: to Trash, or for good when it is there and they were asked. */
+export const deletion = (ids: readonly string[], trashMailboxId: string | undefined, forever: boolean): MessageAction => ({
+  kind: "delete",
+  ids,
+  ...(trashMailboxId === undefined ? {} : { mailboxId: trashMailboxId }),
+  ...(forever ? { forever } : {}),
+});
 
 /**
  * The optimistic effect on ONE message: what to show before the server answers.
@@ -153,11 +163,9 @@ export function patchFor(
 
     case "delete":
       /*
-       * A delete carries NO destination, and that is not an omission: the
-       * server owns the W-A2 semantics (move to Trash, or expunge when already
-       * there) and the client must not duplicate that rule. Either way the row
-       * leaves the folder being viewed, which is the only thing the optimistic
-       * paint needs to know.
+       * Whether it goes to Trash or is erased, and whether or not the Trash is
+       * known, the row leaves the folder being viewed, which is the only thing
+       * the optimistic paint needs to know.
        *
        * An earlier version fell through to the move branch and returned `{}`
        * for a missing mailboxId — which made the whole action a no-op that

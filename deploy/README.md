@@ -1819,16 +1819,19 @@ docker compose logs -f muud                  # "database migrations applied", th
   start**, `/healthz` answers `200` and mail works, so nothing on the surface
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
-  account with a portal session cannot be deleted. Undo 0018 first. If
-  the query below answers `19`, 0019 goes before it: it only adds the tables of
-  phone notifications, which nothing older knows. Both can be undone in place,
-  keeping everything written since, except the notification subscriptions of
-  phones. No `muuctl` command is involved. With the **new** release's files still
-  checked out (if the query answers `18`, leave the first two lines out):
+  account with a portal session cannot be deleted. Undo 0018 first. The
+  query below says which ones go before it: 0020 is what lets an email be sent
+  only once, and 0019 only adds the tables of phone notifications, which nothing
+  older knows. All can be undone in place, keeping everything written since,
+  except the notification subscriptions of phones. No `muuctl` command is
+  involved. With the **new** release's files still checked out (leave out the
+  lines of the migrations above the one the query answers):
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0019_push.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0020_send_once.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 20;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0019_push.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 19;'
     sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0018_sessions.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 18;'
