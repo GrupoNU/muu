@@ -325,36 +325,42 @@ Checked with PostgreSQL 17 against the code of this branch. The cursor of `Email
 
 None of it shows in the web, which asks for the list again with each notice. On a phone with a copy, each one is a message that stays unread, or in the Inbox, for ever.
 
-**What slice S0 asks of the server.** The properties are the contract; the mechanism is its own spec's:
+**The contract with the server.** It is being built apart: `L2-exact-changes.md`, on its own branch, decides how, and it is what counts when both differ. What this design rests on:
 
-1. *Exact changes.* For any sequence of transactions, whatever the size of the pages, a client that follows `newState` hears at least once of every change committed. Recommended: a counter for each account, taken with its row locked until the commit, instead of the date. It puts the writers of an account in a queue, so what a flag change takes while the server fills itself has to be measured.
-2. *An epoch.* The session says, in a capability of the vendor (`…/muu:sync`), an opaque `epoch` that changes when ids or states stop meaning what they meant. `muud` compares the identity of its database with the one it wrote, and `muuctl` has an order for whoever restores a copy of the disk, which nothing can notice; the restore runbook names it.
-3. *`cannotCalculateChanges`* for any state of another epoch.
-4. *`htmlPolicy`*, which changes when the server's sanitizer does (§9).
+1. *Exact changes.* For any sequence of transactions **and any size of page**, whoever follows `newState` hears at least once of every change committed. One number for each transaction is not enough: RFC 8620 §5.2 forbids answering more ids than `maxChanges`, so a transaction that marks 5,000 as read has to be cut, and the state in the middle has to say where. (The mechanism that v1 recommended had SV-1 again.)
+2. *The state and the data are one reading*, in `/get` and in `/changes`.
+3. *An epoch*, that changes when ids or states stop meaning what they meant: a restore, a store filled again. The session says it, and `sessionState` changes with it, so that a client hears of it in its next answer (RFC 8620 §3.4). What a restore cannot notice by itself has an order of `muuctl`, that the runbook names.
+4. *Ids carry the epoch.* An id of another one is `notFound`, for any client, and never somebody else's message. The same for the ids of folders, conversations and submissions. The state of another epoch is `cannotCalculateChanges`.
+5. *`blobId` depends on the bytes and on nothing else, and its form never changes.* It is what recognizes a message on both sides of an epoch (§7.5): if it changed, nothing would be recognized.
+6. *One submission for each Message-ID* that was not canceled (§8.5).
+7. *`htmlPolicy`*, which changes when the server's sanitizer does (§9). It is not in those two works: slice S0.
 
 SV-6 is solved here: folders are few, and are asked for whole.
 
-**With a server that does not announce it** (an older Muu, another JMAP server), the phone defends itself without looking inside the state: it asks from a state that is at least two minutes old, asks for pages of 4,096 and for the messages in a second request, takes a page that was not the last one for a gap (§7.4), and reconciles once a week. It hears more things twice. What a transaction of more than two minutes changed is found in the weekly pass.
+**The app asks for a minimum version of Muu** (D-2). With an older one it works, says that the server should be updated, and defends itself as with any other JMAP server that does not announce all this, without looking inside the state:
+
+- It asks from a state that is at least two minutes old, asks for pages of 4,096 and for the messages in a second request, takes a page that was not the last one for a gap (§7.4), and reconciles once a week. It hears more things twice. What a transaction of more than two minutes changed is found in the weekly pass.
+- **It trusts no id that was not checked:** every action asks first (§8.3), whatever its age.
 
 ### 7.2 One round
 
-One line for each account: first what the person did (§8), then what the server has. Never both at once: an answer from before an action would undo it on the screen.
+One line for each account: first what the person did (§8), then what the server has. **On starting, before either, the session is asked for and its epoch compared** with the one in `meta`: nothing that changes anything leaves this process until then. Never both at once: an answer from before an action would undo it on the screen.
 
 ```
 Email/get {ids: []}                              → S, the state before anything is asked
 Email/changes {sinceState: cursor, maxChanges: 500}
 Email/get {#ids: created, list properties and blobId}
-Email/get {#ids: updated, [id, blobId, mailboxIds, keywords, threadId]}
+Email/get {#ids: updated, [id, blobId, mailboxIds, keywords, threadId, receivedAt]}
 Mailbox/get {ids: null}
 ```
 
 It is one HTTP request. Its answer is applied in **one transaction**: rows, `place`, `label`, `convo` of the conversations it touched, `words`, and the cursor. Either all of it is there or none, and doing it twice gives the same. While `hasMoreChanges`, the cursor is `newState`; at the end, S.
 
-- `updated` for an id that is not on the phone: if it now belongs to a window (somebody moved it to the Inbox), its headers are asked for. If not, nothing.
+- `updated` for an id that is not on the phone: if it now belongs to a window (somebody moved it to the Inbox), its headers are asked for. `receivedAt` is what tells it. If not, nothing.
 - `created` with an old date is normal: the server is still filling itself from IMAP. With more than 100, only `id`, `mailboxIds` and `receivedAt` are asked for first, and the headers of those that belong.
 - A message of a conversation that is not whole on the phone brings the rest: `Thread/get`, and the headers that are missing (§4.3).
 - `destroyed`: the row, its places and its words go. Its body waits until the end of the round, in case the same `blobId` comes back under another id.
-- **A `blobId` that is not the one the phone has for that id** is a server that changed epoch without saying it. The round is dropped, and §7.5 begins.
+- **Another epoch in the session**, or a `blobId` that is not the one the phone has for that id, which is a server that changed epoch without saying it. The round is dropped, and §7.5 begins.
 - After the round, the actions not sent yet are painted again over the rows it touched (§8.2).
 
 ### 7.3 When
@@ -366,8 +372,8 @@ On opening the app and coming back to it, with each notice of the event stream a
 RFC 8620 §5.2 says that the client must invalidate its cache. Here that is: *nothing is trusted until it is seen again*, not a white screen.
 
 1. In one transaction: S is the cursor, and there is a new number of reconciliation, under way. From here rounds go on as always, and what they bring has the number.
-2. Walk each window's ids, newest first. Those on the phone get their folders, keywords and thread again, and the number; the others, their headers.
-3. At the end of a window, what is in it without the number is not on the server: it goes. After the last one, the reconciliation is over.
+2. Walk each window's ids, newest first (§7.6). Those on the phone get their folders, keywords and thread again, and the number; the others, their headers.
+3. At the end of a window, what is in it without the number is **asked for by its id**. What answers `notFound` goes, and what answers another folder moves. Not having been seen in a walk is not a proof, and erases nothing. After the last one, the reconciliation is over.
 
 The list stays on the screen meanwhile, and an action on a row that was not seen again yet goes with its `blobId` (§8.3). It can be cut and goes on from the last date of each window. For 100,000 headers it is about 16 MB, against 57 MB of downloading them again.
 
@@ -375,15 +381,15 @@ The list stays on the screen meanwhile, and an action on a row that was not seen
 
 ### 7.5 Another epoch
 
-A server restored from a backup, moved, or filled again. The same walk, but **ids mean nothing**: rows are matched by `blobId` and folder, and get the id they have now. Headers, bodies, index and attachments stay.
+A server restored from a backup, moved, or filled again. The same walk, but **ids mean nothing**: rows are matched by `blobId` and folder, and get the id they have now. Folders are matched first: by role, and those without one by their whole name. Headers, bodies, index and attachments stay.
 
 What is the person's was written with the old ids:
 
-- **Actions** look for their messages by `blobId`. Those that find none are dropped, and the screen says how many.
+- **Actions** look for their messages by `blobId`, and for the folders they go from and to by role or name, which `change` keeps next to the id. Those that find no message are dropped. If a folder is not there any more, the action is not sent to another one: it is dropped too. The screen says how many of each.
 - **Drafts** forget their copy on the server and look for it by Message-ID; if it is not there, they are saved again.
-- **A message on its way out** is the delicate one: the server may have forgotten that it sent it. `queued` and `creating` go on as always, by Message-ID. `submitting` and `submitted` look for the Message-ID in Sent: there, it left. If it is not in Sent, **it does not go out by itself**: "We don't know whether this message was sent", and the person decides.
+- **A message on its way out** is the delicate one: the server may have forgotten that it sent it. Its Message-ID was chosen when Send was pressed (§8.5), and is looked for in Sent and in Drafts: in Sent, it left. If it was in `submitting` or `submitted` and is not in Sent, **it does not go out by itself**: "We don't know whether this message was sent", and the person decides.
 
-And one change in the engine now, whatever the epoch: `submitOnce` has to compare the Message-ID of the draft it is about to submit with the one that was written down. Today it only looks at `$draft`, and an id that names another draft would send that one.
+The engine already does nothing to a message by its id alone: to submit, call back, put back in Drafts or throw away, it has to carry the Message-ID it was made under (`isMessage`, on the branch of the compose epic). It is part of this contract, and has to stay in every `destroy` it makes.
 
 ### 7.6 The first time
 
@@ -396,7 +402,15 @@ And one change in the engine now, whatever the epoch: `submitOnce` has to compar
 | 5 | The other folders, 90 days | |
 | 6 | The rest of the Inbox | |
 
-Each window is walked by date (`inMailbox` and `before`), not by position: positions move when mail arrives or leaves. Each page is a transaction that also writes how far it got, so that a cut loses one page. At the end of a window its count is compared with the folder's; if they differ, §7.4 for that window.
+**The walk.** By date, newest first, and not by position: positions move when mail arrives or leaves. `before` counts seconds, and an import can put thousands of messages in one, so:
+
+1. Ask for a page `before` B, from position 0. If it comes with fewer than were asked for, the window is over.
+2. T is the date of its oldest message. Everything newer than T is complete. **The second T may be cut**: ask for `after` T and `before` T + 1 s, by position, page after page, until one comes short.
+3. B is T, and again. B always goes down, so it ends.
+
+Inside one past second positions almost never move. If they do and a message is missed, nothing is erased for it (§7.4, step 3), and the count below finds that it is missing. `anchor` would not do: this server looks for it only inside the first page. A second with more than 100,000 messages, which is as far as the server lets anybody walk, is cut there, and the screen says that there is more on the server.
+
+Each page is a transaction that also writes how far it got, so that a cut loses one page. At the end of a window its count is compared with the folder's; if they differ, §7.4 for that window.
 
 While it lasts the app works as today, asking the server for what it does not have. It goes on only with the app on the screen; a bar says how much is left, and nothing waits for it.
 
@@ -448,7 +462,9 @@ The two databases do not commit together. If the app closes between 1 and 2, on 
 - In the order they were made. Those next to each other, of the same kind and about different messages, go in one request, up to the server's limit.
 - `asked` is committed before the request. An action that is not `asked` never left.
 - With a JMAP server where a message can be in several folders, a move adds one and takes one away, and that is right.
-- An action more than a minute old, or made on a row that was not reconciled, asks first for the `blobId` of its messages: if it is not the same, the message is another one, and it is not touched.
+- **None leaves before the epoch was compared in this process** (§7.2). If it is another, §7.5 goes first, and gives them the ids of now. It is the first ten seconds of the app that are dangerous: the list on the screen is the one on the disk, and the server may have been restored yesterday.
+- *Ids that carry the epoch* need nothing else: one of another epoch is `notFound`.
+- *Without that*, every action asks first, in a request before it, for the `blobId` and folders of its messages, and for the folders themselves: the one it goes to has to have the role and the name it had. If something is not the same, it is another message or another folder, and it is not touched. The age of the action says nothing: what matters is when the server last said that this id is this message. Between that answer and the action there is still an instant, that only the server can close.
 - **Accepted:** the action goes, and the round of §7.2 follows. **Refused for a message:** that message is asked for again. If it is not where the person saw it, or is gone, that is the end of it. If it is, the screen says what could not be done. The others go on. **No answer, 429, 5xx, or a session that ended:** it stays and is repeated; nothing is discarded.
 - An account without permission to write refuses all of them: they go, with one notice.
 - Actions of more than 30 days are not sent by themselves: "You archived 12 messages on November 20 and they were not sent. Do it now?"
@@ -459,15 +475,25 @@ If the action was not `asked`, it is taken out and the rows are painted again fr
 
 ### 8.5 The outbox moves in
 
-`Writing` keeps its rules and its stages; only what is under `WritingFiles` changes: `seal` and `unseal` of drafts, quotes and settings become rows of `own.db`. **`seal` resolves when the commit is on the disk**, because the engine's promise rests on it: each stage is written *before* its request. With `synchronous=NORMAL` a power cut could give back `queued` for a message that was already submitted, under a Message-ID that nobody remembers, and it would be sent twice. That is why it is FULL, and why the app reads the value back on every open.
+`Writing` keeps its rules and its stages; only what is under `WritingFiles` changes: `seal` and `unseal` of drafts, quotes and settings become rows of `own.db`. **`seal` resolves when the commit is on the disk**, because the engine's promise rests on it: each stage is written *before* its request. That is why it is FULL.
+
+**It is not enough.** A database can go back in time without a power cut: SQLite takes a frame of the journal whose checksum is wrong for the end of it, and leaves out in silence whatever came after; and there are memories that say that something is written before it is. A message that was `submitted` can be `queued` again. So it must not matter which of its states comes back:
+
+- **The Message-ID is chosen and stored when Send is pressed**, in the same commit that says `queued`, and every later stage has it. (Being built with the compose epic. v1 had it chosen on creating: gone back, it got another one and was sent twice.)
+- **A message found on its way out when the process starts is asked about**, in Drafts and in Sent, whatever its stage, `queued` too. Only one whose Send was pressed in this process goes without asking.
+- **The server takes one submission for each Message-ID** that was not canceled, and answers the second with the one there is. Undoing and sending again is another Message-ID.
+
+With a server without the third, the first two are left. What they do not see is a message that is in neither folder for a moment, or that somebody moved out of Sent.
+
+**What is left:** the database goes back to before Send was pressed. Then there is a draft, and nothing leaves by itself. If it had a copy in Drafts, the engine finds that it is not there any more and says "changed on another device" before sending. If it had none, whoever presses Send again sends it again, and nobody could know.
 
 **From the sealed files to the database**, once, before the engine loads:
 
-1. For each `<sign-in>/<draft>.draft`: read it and its `.quote`, write both rows in one transaction, read them back, compare. Then the settings, the same way.
-2. Only then erase the sealed files.
+1. For each `<sign-in>/<draft>.draft`: read it and its `.quote`, write both rows in one transaction, without `account` and with the files named from `outgoing/`, read them back, compare. Then the settings, the same way.
+2. Move the draft's folder of files to `outgoing/`, by renaming it. A row whose files are still in the old place finds them there: this step is done again on the next start. Only then erase the sealed files.
 3. If a draft is in both places, the row wins: from the moment it exists, only the row is written.
 4. A file that does not open stays where it is, and is counted. It is not a reason to stop the others.
-5. When a sign-in's folder has no draft left, its key goes. The folders of files to attach stay.
+5. When a sign-in's folder is empty, it goes, and its key.
 
 So whatever the moment of a cut, a draft is read from exactly one place, and it is the newest. No request is made until all of it is done.
 
