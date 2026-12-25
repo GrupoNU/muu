@@ -345,7 +345,7 @@ If the app is closed, the order waits for the phone to talk to its server: at th
 
 - The person, or an order, erases it.
 - **Thirty days after the notice was shown** for the first time, if the app was opened on at least three different days since then. A week before, it says it again.
-- **Ninety days after it was set aside**, shown or not, if the phone has no session that could hear an order about it. In a lost phone nobody sees notices, and it would stay for ever next to its key. It is by the phone's clock. Since a clock can be wrong, it has to be true on two starts of different days, and the date of an answer of any server, when there is one, corrects it.
+- **Ninety days after it was set aside**, shown or not, if the phone has no session that could hear an order about it. In a lost phone nobody sees notices, and it would stay for ever next to its key. It is by the phone's clock. Since a clock can be wrong, it has to be true on two starts of different days, and the date of an answer of any server, when there is one, corrects it: only backwards, because a server whose clock runs fast must not end anything either.
 
 **When the key is gone for good** the ending is the same, and it is only then that the writing is lost: the phone waits for a key that may come back, and what it holds meanwhile says nothing to anybody. At the end it says it once, plainly: "What you were writing on this phone could not be recovered. What had been saved in Drafts is there."
 
@@ -784,3 +784,15 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | What was set aside | — | Who may see it, an order reaches it by server and address, ninety days at most, back as a draft after one (§6.2, §6.5) |
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
+
+### What building S1 changed
+
+| | |
+|---|---|
+| An account set aside takes its keys with it | If the id is listed again it gets others. So one file `keys` never opens what belongs to two mailboxes, and the keys of an account are refused for another address (§4.1) |
+| What counts as writing | Everything in the folder of an account that is not known to be of the copy. A file that nobody knows, as one that a rescue left, is kept |
+| "I cannot read it" | A folder that cannot be listed is an error, and never an empty one. Without that, setting aside would erase a store that a bad moment made look empty |
+| An empty store | One with nothing written in it is not set aside: it is deleted, key and all. It is what a cut while making it leaves |
+| The key of something set aside | It may be the one of a store that is in use. An order that erases one leaves the key while anything else needs it, and says that it is done by looking |
+| Entering again, until S2 | The old store is set aside. Nothing is in it yet |
+| The three conditions of the library | Extensions off by a patch of two lines (`tools/patch-native.mjs`); OpenSSL by checksum, in Gradle and in the build script (`tools/openssl.json`); iOS has no native half, and nothing to fix yet |
