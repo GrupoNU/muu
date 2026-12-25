@@ -31,7 +31,8 @@ class Aside(val name: String, val reason: String, val since: Long, val shown: Lo
 /** The folders an order reaches: stores, and what was set aside. */
 class Targets(val stores: List<String>, val asides: List<String>)
 
-class Order(val id: String, val reason: String, val targets: Targets)
+/** When it is not `whole`, it could not be known yet what else it reaches. */
+class Order(val id: String, val reason: String, val targets: Targets, val whole: Boolean)
 
 /**
  * The folders where the mail of each sign-in lives (docs/specs/L2-mobile-store.md
@@ -314,13 +315,18 @@ class StoreFolders(
     return Targets((stores + listOfNotNull(store)).distinct(), asidesOf(server, address))
   }
 
-  /** Writes an order down, before anything is erased. After this it is carried out, whatever happens. */
-  fun order(reason: String, targets: Targets): String {
+  /**
+   * Writes an order down, before anything is erased. After this it is carried out, whatever
+   * happens. With a server and an address it is one whose [targets] could not be looked for:
+   * the rest of what was set aside until now is found when the disk answers.
+   */
+  fun order(reason: String, targets: Targets, server: String? = null, address: String? = null): String {
     checkAll(targets)
     val id = hex(random(8))
     disk.makeFolder("")
     disk.makeFolder(ERASE)
-    val lines = listOf("reason=${reason.replace(Regex("[^a-zA-Z]"), "")}") + targets.stores.map { "store=$it" } + targets.asides.map { "aside=$it" }
+    val lines = listOf("reason=${reason.replace(Regex("[^a-zA-Z]"), "")}") + targets.stores.map { "store=$it" } + targets.asides.map { "aside=$it" } +
+      if (server == null || address == null) emptyList() else listOf("made=${now()}", "server=${hex(server.toByteArray())}", "address=${hex(address.toByteArray())}")
     disk.write("$ERASE/$id", lines.joinToString("\n").toByteArray())
     disk.sync(ERASE)
     disk.sync("")
@@ -331,8 +337,20 @@ class StoreFolders(
     if (!disk.exists(ERASE)) return emptyList()
     return disk.list(ERASE).filter { !it.endsWith(".new") }.mapNotNull { id ->
       val lines = disk.read("$ERASE/$id")?.toString(Charsets.UTF_8)?.lines() ?: return@mapNotNull null
-      fun of(kind: String) = lines.filter { it.startsWith("$kind=") }.map { it.substringAfter('=') }.filter(NAME::matches)
-      Order(id, of("reason").firstOrNull() ?: "unknown", Targets(of("store"), of("aside")))
+      fun all(kind: String) = lines.filter { it.startsWith("$kind=") }.map { it.substringAfter('=') }
+      fun of(kind: String) = all(kind).filter(NAME::matches)
+      val rest = setAsideBefore(all("made").firstOrNull()?.toLongOrNull(), all("server").firstOrNull(), all("address").firstOrNull())
+      Order(id, of("reason").firstOrNull() ?: "unknown", Targets(of("store"), (of("aside") + rest.orEmpty()).distinct()), rest != null)
+    }
+  }
+
+  /** What was set aside later is of somebody who signed in again. Null when it cannot be known now. */
+  private fun setAsideBefore(made: Long?, server: String?, address: String?): List<String>? {
+    if (made == null || server == null || address == null) return emptyList()
+    return try {
+      asidesOf(unhex(server), unhex(address)).filter { long(about(it), "since") <= made }
+    } catch (_: IOException) {
+      null
     }
   }
 
@@ -344,10 +362,13 @@ class StoreFolders(
     checkAll(targets)
     // A key may still open something that this order does not reach. When that cannot be
     // known, the keys of what was set aside stay: without its files one opens nothing.
-    val others = (asideNames() - targets.asides.toSet()).map(::keyOfOrNone)
+    val others = try {
+      (asideNames() - targets.asides.toSet()).map(::keyOfOrNone) + (stores() - targets.stores.toSet())
+    } catch (_: IOException) {
+      listOf("")
+    }
     val asideKeys = if ("" in others) emptyList() else targets.asides.map(::keyOfOrNone).filter { it.isNotEmpty() }
-    val needed = (stores() - targets.stores.toSet() + others).toSet()
-    val keys = (targets.stores + asideKeys).distinct() - needed
+    val keys = (targets.stores + asideKeys).distinct() - others.toSet()
     for (key in keys) attempt { hardware.delete(key) }
     for (store in targets.stores) attempt { disk.delete(store) }
     for (aside in targets.asides) attempt { disk.delete("$ASIDE/$aside") }
@@ -381,13 +402,13 @@ class StoreFolders(
   }
 
   /** What was ordered before and may not have ended. It runs when the process starts, before anything else. */
-  fun carryOutAll(): Boolean = orders().map { carryOut(it.targets) }.all { it }
+  fun carryOutAll(): Boolean = orders().map { carryOut(it.targets) && it.whole }.all { it }
 
   /** The record of the sign-in is gone too: the order can go. False, and it stays, while something is left. */
   fun finish(id: String): Boolean {
     check(id)
     val order = orders().find { it.id == id } ?: return true
-    if (!carryOut(order.targets)) return false
+    if (!carryOut(order.targets) || !order.whole) return false
     disk.delete("$ERASE/$id")
     disk.sync(ERASE)
     return true
@@ -433,5 +454,7 @@ class StoreFolders(
       MessageDigest.getInstance("SHA-256").digest(salt + "${server.lowercase()}\n${address.lowercase()}".toByteArray())
 
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+
+    private fun unhex(text: String) = String(text.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
   }
 }

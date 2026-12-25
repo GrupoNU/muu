@@ -17,6 +17,8 @@ export class MemoryStores implements Stores {
   readonly held = new Map<string, Held>();
   readonly aside = new Map<string, Held & { about: Aside }>();
   readonly ordered = new Map<string, Order>();
+  /** The server and the address of the orders that could not look for the rest. */
+  private readonly rests = new Map<string, readonly [string, string]>();
   readonly keys = new Set<string>();
   /** Calls that fail right now, by name. */
   readonly failing = new Set<keyof Stores>();
@@ -132,10 +134,11 @@ export class MemoryStores implements Stores {
     return { stores: [...(store === null ? [] : [store]), ...same], asides: await this.asidesOf(server, address) };
   };
 
-  order = async (reason: OrderReason, stores: string[], asides: string[]): Promise<string> => {
+  order = async (reason: OrderReason, stores: string[], asides: string[], server: string | null, address: string | null): Promise<string> => {
     this.step("order");
     const id = `order${(this.count += 1)}`;
     this.ordered.set(id, { id, reason, stores, asides });
+    if (server !== null && address !== null) this.rests.set(id, [server, address]);
     return Promise.resolve(id);
   };
 
@@ -157,7 +160,9 @@ export class MemoryStores implements Stores {
     this.step("finish");
     const order = this.ordered.get(id);
     if (order === undefined) return true;
-    if (!(await this.carryOut(order.stores, order.asides))) return false;
+    const rest = this.rests.get(id);
+    const more = rest === undefined ? [] : await this.asidesOf(...rest).catch(() => undefined);
+    if (!(await this.carryOut(order.stores, [...order.asides, ...(more ?? [])])) || more === undefined) return false;
     this.ordered.delete(id);
     return true;
   };

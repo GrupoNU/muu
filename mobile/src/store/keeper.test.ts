@@ -204,11 +204,32 @@ describe("an order to erase", () => {
     expect(stores.writing()).toEqual(theirs.map((store) => `${store}/a1/own.db`));
   });
 
-  it.each(["order", "targets"] as const)("is carried out also when %s fails, as with a full disk", async (call) => {
+  it("is carried out also when it cannot be written down, as with a full disk", async () => {
     await writing();
-    stores.failing.add(call);
+    stores.failing.add("order");
     expect(await keeper.carryOut(await keeper.order(owners[0] ?? owner(), "wipe"))).toBe(true);
     expect(stores.writing()).toEqual([]);
+  });
+
+  it("goes as far as it can when the rest cannot be looked for, and is not over until it is", async () => {
+    const store = await writing();
+    stores.keys.delete(store);
+    await restart();
+    stores.plant(owners[0]?.store ?? "", "a1");
+    expect(stores.writing()).toHaveLength(2);
+
+    stores.failing.add("targets").add("asidesOf");
+    const erasure = await keeper.order(owners[0] ?? owner(), "wipe");
+    expect(await keeper.carryOut(erasure)).toBe(false);
+    expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
+    await keeper.finish(erasure);
+    expect(stores.ordered.size).toBe(1);
+
+    stores.failing.clear();
+    expect(await keeper.carryOut(erasure)).toBe(true);
+    expect(stores.writing()).toEqual([]);
+    await keeper.finish(erasure);
+    expect(stores.ordered.size).toBe(0);
   });
 
   it("says that it could not when something is left", async () => {

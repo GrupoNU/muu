@@ -269,6 +269,33 @@ class StoreFoldersTest {
   }
 
   @Test
+  fun `an order that could not look for the rest finds it when the disk answers, and not what came later`() {
+    val phone = phoneWithWriting()
+    phone.folders.setAside("one", "keyLost")
+    phone.now += 1
+    phone.disk.unreadable += ".aside"
+    val id = phone.folders.order("wipe", Targets(emptyList(), emptyList()), SERVER, ANA)
+    assertFalse(ANA in String(phone.disk.read(".erase/$id")!!))
+    assertFalse(phone.folders.carryOutAll())
+    assertFalse(phone.folders.finish(id))
+    phone.restart(Cut.POWER)
+    assertEquals(1, phone.folders.orders().size)
+
+    // Somebody signed in to the same address meanwhile, and wrote.
+    phone.now += 1
+    phone.disk.unreadable.clear()
+    phone.folders.create("two", SERVER, ANA)
+    phone.folders.account("two", "a1", ANA)
+    phone.disk.plant("two/a1/own.db", "Dear Eva")
+    phone.folders.setAside("two", "noRecord")
+    assertTrue(phone.folders.carryOutAll())
+    assertNull(phone.writing("Dear Luis"))
+    assertNotNull(phone.writing("Dear Eva"))
+    assertTrue(phone.folders.finish(id))
+    assertTrue(phone.folders.orders().isEmpty())
+  }
+
+  @Test
   fun `an order that could not end is not over, and nothing opens what is left`() {
     val phone = phoneWithWriting()
     val targets = phone.folders.targets("one", SERVER, ANA, emptyList())

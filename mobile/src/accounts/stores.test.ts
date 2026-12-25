@@ -120,7 +120,7 @@ describe("an order to erase", () => {
   // What a power cut leaves: the hardware key went at once, and the record is as it was.
   it.each(["removed", "wipe"] as const)("%s, and cut after the key was gone, does not come back", async (reason) => {
     const { store } = await writing();
-    await stores.order(reason, [store], []);
+    await stores.order(reason, [store], [], null, null);
     stores.keys.delete(store);
     await restart();
     expect(stores.writing()).toEqual([]);

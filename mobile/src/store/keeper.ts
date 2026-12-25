@@ -30,6 +30,8 @@ export interface Owner {
 export interface Erasure extends Targets {
   /** Undefined when it could not be written down. It is carried out all the same. */
   readonly id?: string | undefined;
+  /** It could not be known what else it reaches. This looks again. */
+  readonly rest?: (() => Promise<Targets>) | undefined;
 }
 
 export interface KeeperOptions {
@@ -253,19 +255,25 @@ export class Keeper {
     return this.inLine(async () => {
       const own = owner.store === undefined ? [] : [owner.store];
       const others = this.owners().flatMap(({ id, store }) => (id === owner.id || store === undefined ? [] : [store]));
+      const look = (): Promise<Targets> => this.stores.targets(owner.store ?? null, owner.server, owner.address, others);
       // Not being able to look for the rest does not save what is known.
-      const targets = await this.stores
-        .targets(owner.store ?? null, owner.server, owner.address, others)
-        .catch(() => ({ stores: own, asides: [] }));
-      const id = await this.stores.order(reason, targets.stores, targets.asides).catch(() => undefined);
-      return { ...targets, id };
+      const found = await look().catch(() => undefined);
+      const { stores, asides } = found ?? { stores: own, asides: [] };
+      const [server, address] = found === undefined ? [owner.server, owner.address] : [null, null];
+      const id = await this.stores.order(reason, [...stores], [...asides], server, address).catch(() => undefined);
+      return { stores, asides, id, rest: found === undefined ? look : undefined };
     });
   }
 
   /** True when nothing is left. */
-  carryOut({ stores, asides }: Erasure): Promise<boolean> {
+  carryOut({ stores, asides, rest }: Erasure): Promise<boolean> {
     if (![...stores, ...asides].every(isName)) return Promise.resolve(false);
-    return this.inLine(() => this.stores.carryOut([...stores], [...asides]).catch(() => false));
+    return this.inLine(async () => {
+      const all = await rest?.().catch(() => undefined);
+      const { stores: these, asides: those } = all ?? { stores, asides };
+      const gone = await this.stores.carryOut([...these], [...those]).catch(() => false);
+      return gone && (rest === undefined || all !== undefined);
+    });
   }
 
   /** The record says it too, or is gone. */
@@ -314,7 +322,7 @@ export class Keeper {
   }
 
   private async end(name: string, reason: OrderReason): Promise<boolean> {
-    const id = await this.stores.order(reason, [], [name]);
+    const id = await this.stores.order(reason, [], [name], null, null);
     return this.stores.finish(id);
   }
 

@@ -38,10 +38,10 @@ const MUTATIONS = {
   "tidying keys without knowing what is needed": [`if ("" in aside) return`, ""],
   "tidying keys without the folder": [`if (!disk.exists("")) return\n    val aside`, "val aside"],
   "erasing what is not a name": ["  fun carryOut(targets: Targets): Boolean {\n    checkAll(targets)\n", "  fun carryOut(targets: Targets): Boolean {\n"],
-  "an order with what is not a name": ["  fun order(reason: String, targets: Targets): String {\n    checkAll(targets)\n", "  fun order(reason: String, targets: Targets): String {\n"],
+  "an order with what is not a name": ["    checkAll(targets)\n    val id", "    val id"],
   "an order that is not on the disk when it begins": ["    disk.sync(ERASE)\n    disk.sync(\"\")\n    return id", "    return id"],
   "folders first and keys after": ["for (key in keys) attempt { hardware.delete(key) }\n", ""],
-  "an order that takes a key that is needed": [".distinct() - needed", ".distinct()"],
+  "an order that takes a key that is needed": [".distinct() - others.toSet()", ".distinct()"],
   "an order that guesses which key is needed": [`if ("" in others) emptyList() else`, ""],
   "an order for any server": ["${server.lowercase()}\\n", ""],
   "an order for any address": ["\\n${address.lowercase()}", ""],
@@ -53,7 +53,10 @@ const MUTATIONS = {
   "an order that is over without looking": ["      isGone(targets, keys)\n", "      true\n"],
   "a store over a key that is there": ["disk.exists(name) || hardware.has(name)", "disk.exists(name)"],
   "erased, said without knowing": ["catch (_: Exception) {\n      false", "catch (_: Exception) {\n      true"],
-  "orders that wait for somebody to ask": ["orders().map { carryOut(it.targets) }.all { it }", "true"],
+  "an order that is over without what could not be found": ["|| !order.whole", ""],
+  "orders all done, without what could not be found": ["&& it.whole", ""],
+  "an order that reaches what came after it": [`.filter { long(about(it), "since") <= made }`, ""],
+  "orders that wait for somebody to ask": ["orders().map { carryOut(it.targets) && it.whole }.all { it }", "true"],
 };
 
 const work = join(here, "build", "mutants");

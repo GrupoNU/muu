@@ -45,8 +45,8 @@ class MuuStoreModule : Module() {
     AsyncFunction("targets") { store: String?, server: String, address: String, others: List<String> ->
       folders.targets(store, server, address, others).let { mapOf("stores" to it.stores, "asides" to it.asides) }
     }
-    AsyncFunction("order") { reason: String, stores: List<String>, asides: List<String> ->
-      folders.order(reason, Targets(stores, asides))
+    AsyncFunction("order") { reason: String, stores: List<String>, asides: List<String>, server: String?, address: String? ->
+      folders.order(reason, Targets(stores, asides), server, address)
     }
     AsyncFunction("carryOut") { stores: List<String>, asides: List<String> -> folders.carryOut(Targets(stores, asides)) }
     AsyncFunction("orders") {

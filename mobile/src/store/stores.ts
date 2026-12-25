@@ -24,8 +24,12 @@ export interface Stores {
 
   /** What an order reaches. `others` are the stores of the other sign-ins, that it never does. */
   targets(store: string | null, server: string, address: string, others: string[]): Promise<Targets>;
-  /** Resolves when the order is on the disk. From then on it is carried out, also by the next process. */
-  order(reason: OrderReason, stores: string[], asides: string[]): Promise<string>;
+  /**
+   * Resolves when the order is on the disk. From then on it is carried out, also by the next
+   * process. It has a server and an address when its targets could not be looked for: then it
+   * is not over until what was set aside of them is found and erased too.
+   */
+  order(reason: OrderReason, stores: string[], asides: string[], server: string | null, address: string | null): Promise<string>;
   /** True when it looked and nothing is left. */
   carryOut(stores: string[], asides: string[]): Promise<boolean>;
   orders(): Promise<Order[]>;
