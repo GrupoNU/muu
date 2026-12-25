@@ -6,6 +6,7 @@ import { createMessage, fetchSubmissions, findByMessageId, isMessage, ownSubmiss
 import type { Email, Mailbox, MailboxRole } from "@muu/core/mail/types";
 import {
   cancelSubmission,
+  deleteMessages,
   destroyMessages,
   maxAttachmentsSize,
   maxUploadSize,
@@ -505,7 +506,7 @@ export class Writing {
       const { saved } = this.find(id) ?? {};
       // Into Trash, where the person can still find it.
       if (saved !== undefined && (await this.isStillDraft(reach, draft, saved))) {
-        const { failed } = await destroyMessages(reach.client, draft.account.accountId, [saved.emailId]);
+        const { failed } = await this.toTrash(reach, draft.account.accountId, saved.emailId);
         // The person threw it away. It is asked for again, for a while.
         if (isRefused(failed, saved.emailId) && (this.tries.get(id) ?? 0) < MOST_CLEANINGS) throw new MailApiError("the draft could not be thrown away");
       }
@@ -673,6 +674,10 @@ export class Writing {
     return undefined;
   }
 
+  private toTrash(reach: Reach, accountId: string, emailId: string): ReturnType<typeof deleteMessages> {
+    return deleteMessages(reach.client, accountId, [emailId], { trashMailboxId: this.folder(reach, "trash"), forever: false });
+  }
+
   /** That one, and not whatever has its id since the server was restored from a backup. */
   private async isStillDraft({ client, mailboxes }: Reach, { account }: LocalDraft, { emailId, messageId }: ServerCopy): Promise<boolean> {
     const [email] = await refetchEmails(client, account.accountId, [emailId], ["id", "keywords", "mailboxIds", "messageId"]);
@@ -701,7 +706,8 @@ export class Writing {
       try {
         if (draft !== undefined && (await this.isStillDraft(reach, draft, copy))) {
           for (let times = copy.ours ? 2 : 1; times > 0; times -= 1) {
-            const { failed } = await destroyMessages(reach.client, accountId, [copy.emailId]);
+            // Into Trash. And out of it, for one of ours, with a destroy: it erases what is there.
+            const { failed } = await (times === 2 || !copy.ours ? this.toTrash(reach, accountId, copy.emailId) : destroyMessages(reach.client, accountId, [copy.emailId]));
             if (isRefused(failed, copy.emailId)) throw new MailApiError("an earlier copy could not be taken away");
           }
         }

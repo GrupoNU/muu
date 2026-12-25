@@ -646,11 +646,11 @@ it("keeps on the list an earlier copy that the server would not take away", asyn
   let refusing = true;
   Object.assign(server, {
     fetch: (input: string, init?: RequestInit) => {
-      const { methodCalls = [] } = typeof init?.body === "string" ? (JSON.parse(init.body) as { methodCalls?: [string, { destroy?: string[] }, string][] }) : {};
+      const { methodCalls = [] } = typeof init?.body === "string" ? (JSON.parse(init.body) as { methodCalls?: [string, { update?: Record<string, unknown> }, string][] }) : {};
       const [name, args, call] = methodCalls[0] ?? [];
-      if (!refusing || name !== "Email/set" || args?.destroy === undefined) return real(input, init);
-      const notDestroyed = Object.fromEntries(args.destroy.map((one) => [one, { type: "serverFail" }]));
-      return Promise.resolve(new Response(JSON.stringify({ methodResponses: [[name, { notDestroyed }, call]] })));
+      if (!refusing || name !== "Email/set" || args?.update === undefined) return real(input, init);
+      const notUpdated = Object.fromEntries(Object.keys(args.update).map((one) => [one, { type: "serverFail" }]));
+      return Promise.resolve(new Response(JSON.stringify({ methodResponses: [[name, { notUpdated }, call]] })));
     },
   });
   bench.writing.edit(id, (draft) => ({ ...draft, subject: "Otra vez" }));

@@ -356,9 +356,14 @@ interface Trouble {
       const { writing } = await start(disk);
       const id = await write(writing, ana, eva, subject);
       await writing.flush();
+      // What was on the disk right after the press.
+      let before = new Map<string, string>();
+      const seal = disk.seal.bind(disk);
+      disk.seal = async (path, text) => {
+        await seal(path, text);
+        if (text.includes('"stage":"queued"')) before = new Map(disk.held);
+      };
       writing.send(id);
-      await until("the press to be written down", () => [...disk.held.values()].some((text) => text.includes('"queued"')));
-      const before = new Map(disk.held);
       await settled(writing);
       expect(await arrives(eva, subject)).toHaveLength(1);
       const [sent] = await inside(ana, "sent", subject);
@@ -366,6 +371,7 @@ interface Trouble {
       if (where === "archive") await client.call([["Email/set", { accountId, update: { [sent?.id ?? ""]: { mailboxIds: { [archive]: true } } } }, "u"]]);
       // Into Trash, and out of it.
       if (where === "nowhere") for (let times = 0; times < 2; times += 1) await destroyMessages(client, accountId, [sent?.id ?? ""]);
+      expect(before.size).toBe(1);
       const old = new MemoryWriting();
       for (const [path, text] of before) old.held.set(path, text);
       const later = (await start(old)).writing;
