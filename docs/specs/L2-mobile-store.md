@@ -293,7 +293,9 @@ A notice (`session.revoked`) erases nothing. It is a reason to ask the server, w
 7. **It looks:** no key with that alias, no folder, no tokens. Only then the record says `erased`, and only then the screen says it. If something is left, it says that it could not, and tries again on every start.
 8. When the record is gone or says `erased`, `.erase/<store>` goes, last.
 
-**An order is for a server and an address, and not for a folder.** What was set aside may have another name: a store whose key was lost, one that lost its record, the one of a sign-in that was entered again. None of them can hear an order by itself. So step 1 writes the names of all of them: the store of that session, and every folder set aside that says it was of that server and address. It never reaches the store of another session that is open. To find them without any key, each folder has a file `whose`: a random salt, and the SHA-256 of the salt, the server and the address in lower case. It recognizes who is asked about and does not say who it is.
+**What is already on the phone never waits without a limit for the stores.** Steps 1 to 5 ask the Keystore and the disk, in a line where something else may be going on, and both can hang. Tokens, the key of the session, copied files and sealed drafts were erased before there were stores, and go on being erased by themselves: at the latest five seconds after the order arrived, whether or not the steps before answered. What was late is not forgotten and is not called done: the record says `erased` only after step 7, and the next start finishes. This is a condition for S2 to turn the stores on.
+
+**An order is for a server and an address, and not for a folder.** What was set aside may have another name: a store whose key was lost, one that lost its record, the one of a sign-in that was entered again. None of them can hear an order by itself. So step 1 writes the names of all of them: the store of that session, and every folder set aside that says it was of that server and address. It never reaches the store of another session that is open. If they cannot be looked for at that moment, the order says so, with the server and the address until it is over: it goes as far as it can, looks again each time it is carried out, takes only what was set aside before it, and is not over until then. To find them without any key, each folder has a file `whose`: a random salt, and the SHA-256 of the salt, the server and the address in lower case. It recognizes who is asked about and does not say who it is.
 
 Step 1 is what makes a power cut harmless. Deleting the key is durable at once, and the record may not be: without the file, the next start would find a normal record, a folder and no key, which is the first row of §5.3, and would bring back an account that somebody had removed. **An account with its name in `.erase` is being erased, whatever its record says.**
 
@@ -651,9 +653,9 @@ Sizes as in the plan: S is days, M one or two weeks, L two to four.
 | **B** | *Apart:* one submission for each Message-ID, chosen when Send is pressed; "Delete" as a move to Trash (compose epic) | — | — | Reinforced |
 | **S0** | The minimum version of Muu: which one, and how the app says it | S | A | |
 | **G** | The benchmark on the A01. It decides D-1 | S | — | |
-| **S1** | The library, with OpenSSL by checksum, extensions off and iOS decided; the interface, native keys and folders, erasing, setting aside. Nothing is stored yet | L | G | Reinforced |
+| **S1** | The library, with OpenSSL by checksum, extensions off and iOS decided; the interface, native keys and folders, erasing, setting aside. Nothing is stored yet, **and nothing is switched on**: the app makes no folder and no key, and does not wait for the module. The library stays out of the app until D-1 is confirmed on the A01, and not before 2027-01-07 | L | G | Reinforced |
 | **O** | OpenSSL built by us (§3.3). **Nobody who is not a maintainer installs the app before it, pilots included** | M | S1 | Reinforced |
-| **S2** | `own.db`: the outbox and settings move in; entering again | M | S1, B | Reinforced |
+| **S2** | The stores are switched on, with the limit of §6.2. `own.db`: the outbox and settings move in; entering again | M | S1, B | Reinforced |
 | **S3** | `mail.db`: schema, queries, `convo`, all inboxes. The list reads from it | M | S1 | |
 | **S4** | Rounds, gap, epoch, walks, first time, windows, and the defence against other servers | L | S3, A, S0 | Reinforced |
 | **S5** | Actions without a connection, undo | M | S2, S4 | Reinforced |
@@ -696,6 +698,8 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 **Erased, and not erased (S1, S2)** — phone
 19. After each order of §6.1: no alias, no folder, nothing set aside, no tokens; and a known subject and address are not in any file of the app, WAL included.
+    - + With the Keystore, or the disk of the stores, never answering: tokens, the key of the session, copied files and sealed drafts are gone in five seconds, nothing says `erased`, and the next start finishes.
+    - + With the folder of what was set aside impossible to list when the order arrives: the order is not over until it was listed.
 20. + The same subject and address are not in clear **with the app in use**: the whole data folder, WAL, caches and logcat, after receiving, searching, writing and making each error of §10.3 happen. What §5.4 says that is in clear is the only exception.
 21. The process killed after each step of §6.2: on the next start, before any screen, nothing is left. Also when a notice starts it. Killing is not cutting the power: for that, the state that a cut would leave is put together by hand, with the key gone and the record as it was, with and without `.erase`.
 22. A session that ended without the order keeps the files and opens none.
@@ -709,7 +713,8 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
     - *Coming back* (N-4): a message on its way out, set aside for a day and a minute, is a draft. For less, it goes on.
 27. + An error outside of the table on opening each database: nothing is erased. Nor the third time.
 28. A Keystore that fails once moves nothing. After changing the PIN, adding a finger and taking the lock off, it opens.
-29. A build without SQLCipher refuses to create a database. + `load_extension` is refused. + A build with another OpenSSL file stops.
+29. A build without SQLCipher refuses to create a database, and so does one that is not made for threads. + `load_extension` is refused, asked on each opening. + A build with another OpenSSL file stops.
+    - + Nothing outside the keeper's line opens a database: a test reads the sources and fails if something else imports `openDatabase` or the library.
 30. Two accounts in a sign-in: when one leaves, the other's file is byte for byte the same.
 
 **Fast (S3, S8)** — phone, with 100,000 messages, on the A01
@@ -789,9 +794,14 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 | | |
 |---|---|
-| An account set aside takes its keys with it | If the id is listed again it gets others. So one file `keys` never opens what belongs to two mailboxes, and the keys of an account are refused for another address (§4.1) |
+| An account set aside takes its keys with it, and no other | They are sealed apart, and if they do not open it is not moved. If the id is listed again it gets others. So one file `keys` never opens what belongs to two mailboxes, and the keys of an account are refused for another address (§4.1) |
 | What counts as writing | Everything in the folder of an account that is not known to be of the copy. A file that nobody knows, as one that a rescue left, is kept |
 | "I cannot read it" | A folder that cannot be listed is an error, and never an empty one. Without that, setting aside would erase a store that a bad moment made look empty |
+| Names | A store or something set aside has a name of ours: letters, digits, `-` and `_`. An order with anything else erases nothing at all, because to a disk an empty name is the folder with everybody's |
+| Whether there is a key | It is asked for the key itself. From Android 12, the question "is there one?" is also answered "no" when the Keystore fails |
+| Keys that nothing uses | None is erased when it is not known which ones are needed |
+| The clock | By how much it is wrong is known for each sign-in, from its own server. For what was set aside, it is wrong only if every server that answered says so: one with a slow clock does not hold up the rest |
+| Leaving while something is on its way | The keeper looks at the sign-in again after each answer of the phone, so a late list of accounts makes no store for somebody who left |
 | An empty store | One with nothing written in it is not set aside: it is deleted, key and all. It is what a cut while making it leaves |
 | The key of something set aside | It may be the one of a store that is in use. An order that erases one leaves the key while anything else needs it, and says that it is done by looking |
 | **The library makes the folder of a database that is not there** | Seen on the emulator, when the keeper set a folder aside under an open database: the next opening made another in its place. An opening that arrives after an order would bring back an account's folder. So S2 opens databases only in the keeper's line, after `open` said that the store is there, and an order closes them first. With a test |
