@@ -317,7 +317,7 @@ const en = {
   "phone.out.why.unknownFate": "Look in Sent before you send it again.",
   "phone.out.why.clock": "The time of this phone is not the server's. Correct it, and choose the date again.",
   "phone.write.clockOff": (here: string, there: string): string =>
-    `It is ${here} on this phone, and ${there} on the server. Correct the time in the phone's settings: the message would not leave when you mean.`,
+    `The time of this phone is ${here}, and the server's is ${there}. Correct it in the phone's settings: the message would not leave when you mean.`,
   "phone.out.why.notDelivered": "The mail server did not take it.",
   "phone.out.why.tooManyRecipients": "It has more people than this mailbox may write to at once.",
   "phone.out.why.invalidRecipients": "One of the addresses is not valid.",
@@ -686,7 +686,7 @@ const es: MobileStrings = {
   "phone.out.why.unknownFate": "Fijate en Enviados antes de mandarlo de nuevo.",
   "phone.out.why.clock": "La hora de este teléfono no es la del servidor. Corregila y elegí la fecha de nuevo.",
   "phone.write.clockOff": (here, there) =>
-    `En este teléfono son las ${here} y en el servidor las ${there}. Corregí la hora en los ajustes del teléfono: el correo no saldría cuando querés.`,
+    `La hora de este teléfono es ${here}, y la del servidor ${there}. Corregila en los ajustes del teléfono: el correo no saldría cuando querés.`,
   "phone.out.why.notDelivered": "El servidor de correo no lo aceptó.",
   "phone.out.why.tooManyRecipients": "Es para más personas de las que esta casilla puede escribir a la vez.",
   "phone.out.why.invalidRecipients": "Una de las direcciones no es válida.",
