@@ -1786,7 +1786,7 @@ cd /srv/muu
 git fetch --tags && git checkout v1.1.0       # the new deployment files; .env and secrets/ are untouched
 cd deploy
 git diff v1.0.0 v1.1.0 -- env.example docker-compose.yml   # anything new to set?
-# back up (section 5.4), then:
+# back up (section 5.4), look at the note on 0020 below, then:
 sed -i 's/^MUU_VERSION=.*/MUU_VERSION=1.1.0/' .env
 docker compose pull                           # and verify the new images (section 3.2)
 docker compose up -d
@@ -1798,6 +1798,28 @@ docker compose logs -f muud                  # "database migrations applied", th
   take well under a second; one that backfills a column over every stored
   message can take tens of seconds on a large store, and the release notes say
   so.
+- **Before migration 0020, look for messages waiting to be sent twice.** From it
+  on an email is sent once, but what is already waiting still goes out: two
+  submissions of one email are two mails for whoever gets them, and one of an email
+  that was sent already is a second. Before upgrading a
+  database whose version (section 5.7 has the query) is below 20, count them:
+
+  ```bash
+  docker compose exec postgres psql -U muu -d muu -c "
+    SELECT account_id, email_id, message_rfc_id,
+           array_agg(id || ' ' || state ORDER BY id) AS submissions,
+           min(not_before) FILTER (WHERE accepted_at IS NULL AND state <> 'done') AS next_goes
+      FROM intents
+     WHERE kind = 'send' AND (accepted_at IS NOT NULL OR state IN ('queued', 'in_flight', 'done'))
+     GROUP BY GROUPING SETS ((account_id, email_id), (account_id, message_rfc_id))
+    HAVING count(*) > 1 AND bool_or(accepted_at IS NULL AND state <> 'done')
+       AND (email_id IS NOT NULL OR message_rfc_id <> '')"
+  ```
+
+  No rows is what is expected. The same submissions can come twice, by their email
+  and by their Message-ID. For each one there is, ask its owner which is the good
+  one, and have them cancel the rest that are `queued` in *Scheduled*. The
+  migration never cancels anything by itself.
 - **Downtime**: compose recreates muud and web. muud drains in-flight
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes
