@@ -53,8 +53,8 @@ Outside of it: triage screens (M7), search screens (M10), notifications (M11). �
 | Published | 2026-12-22, with npm provenance | 2026-12-24, with npm provenance. 19.0.8 (2026-12-14) differs only in the build file: the OpenSSL below |
 | Who maintains it | Expo | One person wrote almost all of it (1,173 commits; the next has 13). 10 issues open |
 | SQLite / SQLCipher | 3.53.3 / 4.17.0 | 3.54.1 / 4.21.0. The newest is 4.22.0 (2026-12-15) |
-| **OpenSSL on Android** | **3.3.2, out of support**, fixed in its build file. [Issue 51975](https://github.com/expo/expo/issues/51975) is open, without an answer from Expo | 3.5.10, LTS until 2030-04-08, and another can be named in `package.json` |
-| Encryption on iOS | Apple's CommonCrypto | The pod `OpenSSL-Universal`, without a fixed version: the app has to fix it |
+| **OpenSSL on Android** | **3.3.2, out of support**, fixed in its build file. [Issue 51975](https://github.com/expo/expo/issues/51975) is open, without an answer from Expo | 3.5.10, LTS until 2030-04-08, and another can be named in `package.json`. **It is a binary built by a third person** (`io.github.ronickg:openssl`), as in the other one |
+| Encryption on iOS | Apple's CommonCrypto | The pod `OpenSSL-Universal`, without a fixed version. The newest in the CocoaPods index is 3.6.2000, and 3.6 has no support; there is no 3.5 |
 | 32 bits (`armeabi-v7a`), 16 KB pages | Yes, compiled from source | Yes, compiled from source |
 | New Architecture | Yes | Yes |
 | FTS5 | Yes | Yes |
@@ -89,13 +89,31 @@ The encryption costs 5% of file and about twice the time of what writes; on a pa
 
 **op-sqlite 19.1.0, pinned.** Speed does not decide: both are well under what the screen needs. These do:
 
-1. **Its OpenSSL has support.** The other one ships a version without it, and the way out is to replace it behind the library's back in our build.
+1. **Its OpenSSL has support, and it is meant to be changed.** The other one ships a version without support, and the way out is to replace it behind the library's back in our build. Whose binary it is, is another matter: below.
 2. **It says what went wrong with a number.** Full, damaged and wrong key lead to opposite actions (§10), and one of them deletes. With the other they have to be read in a sentence in English.
 3. **A batch is one call.** In the other, `BEGIN`, each statement and `COMMIT` are separate trips, and anything else that uses the connection meanwhile gets inside. Its exclusive transaction opens a connection of its own, that does not have the key.
 
 What is against it is real: **one person maintains it**, it publishes a version every week or two, and it brings in its package engines that we do not use (they are compiled only if asked for). So: the interface below; exact versions, two weeks old except for security, which puts 19.1.0 at 2027-01-07; and the way back is known, because the file is SQLCipher 4 for both. If on the A01 it does not reach §15, the decision is made again with those numbers.
 
 **A module of our own over SQLCipher** was left out. It is what the project did for the key and the WebView, but there the surface was a hundred lines; here it is threads, statements and conversions on two systems, for something both libraries do.
+
+**Three conditions** (D-1), all in slice S1:
+
+*1. OpenSSL is built by us.* Everything the phone keeps goes through that `libcrypto.so`.
+
+| | Fixed by its checksum | Built by us |
+|---|---|---|
+| What it guarantees | That it is always the same file. Nothing about what is in it | That it is the source that OpenSSL signed, for whoever repeats the build |
+| Who is trusted | One more person, with their account of Maven Central and their GitHub Actions. `ndkports`, 10 stars | OpenSSL and the NDK, which are trusted already |
+| A security fix | When that person publishes it | When OpenSSL does. **It is also our duty to notice** |
+| Source of every version (plan, M13) | A link to somebody else's workflow | In our repository |
+| Cost | An hour | Some days: a job on Linux that checks the signature of the source, builds `libcrypto` for each ABI with the NDK of the app and only what SQLCipher uses, packs it as op-sqlite expects (`opensslArtifact`), and is repeated with each fix of the 3.5 line, a few times a year. An estimate, not a measurement |
+
+**Recommended: built by us, before any build that somebody else installs.** The checksum is the first step and stays afterwards: our own file is taken by checksum too. Until then, for development only, `openssl-3.5.10-1.aar` with SHA-256 `9b1b92af54257af838911e10d3a34becc9a7ad06aa9ba018f3e48bef4ce5a4a9`, compared by our build script before Gradle starts; another file stops the build.
+
+*2. No extensions.* The library turns their loading on in every connection, after the key (`cpp/OPBridge.cpp`, line 183), for SQL too. There is no `PRAGMA` that turns it off, and `SQLITE_OMIT_LOAD_EXTENSION` takes out of SQLite two functions that the library calls, so it would not link. What is left is **a patch of two places**: 0 in that line, and an error in `opsqlite_load_extension`, which turns it on again. It is applied on installing, fails if the file is not the one it was made for, and is offered upstream as a setting. On the phone `SELECT load_extension('x')` has to answer "not authorized".
+
+*3. iOS.* To fix the pod, there has to be a version worth fixing, and the index has none with support. So: SQLCipher over Apple's CommonCrypto, as expo-sqlite does, with a patch to the podspec. If that does not work on the first Mac, the pod fixed to its tag 4.1.1000 (OpenSSL 4.1 has support until 2027-11-23), by commit. No build for iOS before that is decided.
 
 **The interface** (`mobile/src/store/db.ts`) is `all`, `batch`, `interrupt` and `close`. Nothing else of the library is used, and **nothing that ends in `Sync`**: those calls run on the JavaScript thread without waiting for the connection's own, and its fast mode compiles SQLite without the lock that would make that safe (`SQLITE_THREADSAFE=2`). Its transactions with a callback are made of them. So the app has only `executeBatch` and `execute`, and compiles with `SQLITE_THREADSAFE=1` besides. The same SQL runs in the unit tests over `node:sqlite`.
 
@@ -541,19 +559,20 @@ What the library says, checked by turning over 64 bytes, by limiting the pages, 
 | 11 | A page is not what was written. **Without encryption SQLite did not notice, and gave the data changed**: SQLCipher signs each page |
 | 26 | The first page does not open: another key, or damaged |
 | 5, 6 | Somebody else is writing: it waits 5 s, and it is a defect of ours if it happens |
-| 10 | The disk itself. Once, it is tried again; twice, it is damage |
+| 10 | The disk itself. It is tried again |
+| **Any other** (7, 8, 14, 15…), or an error without a code | **Nobody knows. Nothing is erased nor moved.** The database is closed, the app works without it as in §5.3, and it is tried again on the next start |
 
-
-- `mail.db`: closed, deleted, and filled again. One notice, without asking anything.
+- **It is damage only with 11 or 26, seen twice**, the second time after closing and opening again.
+- `mail.db`: closed, deleted, and filled again, with one notice that asks nothing. **At most twice in seven days.** The third time the phone stops keeping mail, says that its memory seems to be failing, and offers to try again: filling 150 MB over and over on a memory that is dying only makes it worse.
 - `words` only: dropped and filled from the other tables.
-- `own.db`: opened to read, and each row on its own copied to a new one. The damaged file stays, sealed, for 30 days, and the screen says how many messages could not be read. The copies in Drafts on the server are the second net.
-- **A wrong key and a damaged first page look the same.** So "not a database" is damage only if `keys` opened well, and it always does or does not: its tag says so.
+- `own.db`: opened to read, and each row on its own copied to a new one. The damaged file is set aside (§6.5), and the screen says how many messages could not be read. The copies in Drafts on the server are the second net.
+- **A wrong key and a damaged first page look the same.** So 26 is damage only if `keys` opened well, and it always does or does not: its tag says so.
 
 `PRAGMA quick_check` runs after a start that found the app had been closed in the middle of a write three times in a row, not every time: it reads the whole file.
 
 ## 11. What is never written
 
-SQL with its values, addresses, subjects, ids of messages or keys do not go to any log, nor to the error of a screen. Only codes, counts, sizes and times. A lint rule forbids `console` in `src/store`.
+SQL with its values, addresses, subjects, ids of messages or keys do not go to any log, nor to the error of a screen. Only codes, counts, sizes and times. The text of an error is one of those things: FTS5 repeats in it what was searched for. A lint rule forbids `console` and reading `error.message` in `src/store`.
 
 ## 12. For the epics that follow
 
@@ -580,7 +599,7 @@ status(account): { lastSync, filling?, pending, offline, trouble }
 
 ### 12.3 iOS
 
-The folder and the native half of §5 and §6, in Swift. Two differences: the hardware key is an item of the Keychain ("after first unlock, this device only"), which **outlives the app**, so the start of a new installation erases what it finds, as today with the tokens; and the databases stay in the app's own container, not in the group shared with the extension. The pod of OpenSSL has to be fixed at 3.5 LTS or replaced by CommonCrypto; it is decided when there is a Mac to measure it.
+The folder and the native half of §5 and §6, in Swift. Two differences: the hardware key is an item of the Keychain ("after first unlock, this device only"), which **outlives the app**, so the start of a new installation erases what it finds, as today with the tokens: whoever deleted the app deleted its files, and there is no writing left that the key could open; and the databases stay in the app's own container, not in the group shared with the extension. The encryption is §3.3, condition 3.
 
 ## 13. Threats
 
@@ -589,14 +608,15 @@ The folder and the native half of §5 and §6, in Swift. Two differences: the ha
 | T1 | Somebody copies the app's files | §5: sealed, and the key is in the chip |
 | T2 | The phone is lost | §6: order to erase; 90 days; §5.4 says what is left |
 | T3 | An erase that says it was done and was not | §6.2, step 7: it looks |
+| T12 | A doubt that erases somebody's work | §6.5 |
 | T4 | An erase cut in the middle | §6.3: finished before JavaScript exists |
 | T5 | A build without SQLCipher writes in clear | §3.3: `cipher_version` or nothing; a test looks for a known subject in the bytes of the file |
 | T6 | Hostile HTML stored before a fix | §9 |
-| T7 | A hostile server, or a message made to break the parser | Values are always parameters, never SQL. Sizes and counts have limits. A row that does not parse is skipped and counted |
+| T7 | A hostile server, or a message made to break the parser | Values are always parameters, never SQL. Sizes and counts have limits. A row that does not parse is skipped and counted. No extension can be loaded (§3.3) |
 | T8 | A server that says other ids | §7.2 and §8.3: `blobId` |
 | T9 | Mail of one account shown or acted on in another | §4.1: there is no query that sees two accounts |
 | T10 | Another app asks for our files | Only through `MailFiles`' provider, one file at a time, as today |
-| T11 | An update of the library brings something else | Exact versions, two weeks of waiting except for security, provenance and hash checked, and the diff of its native code read |
+| T11 | An update of the library brings something else | Exact versions, two weeks of waiting except for security, provenance and hash checked, and the diff of its native code read. OpenSSL, which cannot be read in a binary, is built by us (§3.3) |
 
 ## 14. Slices
 
