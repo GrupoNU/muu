@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-  <files-path name="writing" path="writing/" />
+  <!-- Where the camera leaves a picture, and never what is being written, which is next to it. -->
+  <files-path name="camera" path="writing/camera/" />
 </paths>

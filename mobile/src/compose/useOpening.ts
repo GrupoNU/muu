@@ -1,8 +1,7 @@
 import { fetchMessageDetail } from "@muu/core/mail/api";
-import { fetchSubmissions } from "@muu/core/mail/delivery";
+import { cancelSubmissionOf, fetchPending } from "@muu/core/mail/delivery";
 import { formatFullDate } from "@muu/core/mail/format";
 import { resolveSignature } from "@muu/core/mail/prefs";
-import { cancelSubmission } from "@muu/core/mail/write";
 import type { ComposeIntent } from "@muu/core/mail/quoting";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -93,8 +92,7 @@ async function open(
   const client = store.client(account.key);
   if (client === undefined) return { status: "failed" };
   if (intent === "draft") {
-    const { submissions } = await fetchSubmissions(client, accountId, null);
-    const waiting = submissions.find((one) => one.emailId === emailId && one.undoStatus === "pending");
+    const waiting = (await fetchPending(client, accountId)).find((one) => one.emailId === emailId);
     if (waiting !== undefined) return { status: "scheduled", sendAt: waiting.sendAt, submissionId: waiting.id };
     const here = writing.ofEmail(account.key, emailId);
     if (here !== undefined) {
@@ -158,12 +156,12 @@ export function useOpening(params: OpeningParams): {
   const callBack = (): void => {
     if (opening.status !== "scheduled") return;
     const { submissionId } = opening;
+    const { email: emailId = "" } = asked;
     const account = store.account(asked.account as AccountKey | undefined);
     start(async () => {
       const client = account === undefined ? undefined : store.client(account.key);
       if (account === undefined || client === undefined) throw new Error("the account is not here");
-      const { failed } = await cancelSubmission(client, account.ref.accountId, submissionId);
-      if (failed[submissionId] !== undefined) throw new Error("it could not be cancelled");
+      if (!(await cancelSubmissionOf(client, account.ref.accountId, submissionId, emailId))) throw new Error("it could not be cancelled");
     });
   };
   return { opening, again: () => { start(); }, callBack };

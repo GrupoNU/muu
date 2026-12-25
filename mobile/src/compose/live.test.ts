@@ -5,8 +5,9 @@
  * really arrives. What it needs, and when it is skipped: src/test/live.ts. Both
  * mailboxes are of the same server, and nothing is written to any other.
  */
-import type { JmapClient } from "@muu/core/api/jmap";
+import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, type JmapClient } from "@muu/core/api/jmap";
 import { fetchMessageDetail } from "@muu/core/mail/api";
+import { createMessage } from "@muu/core/mail/delivery";
 import type { Email } from "@muu/core/mail/types";
 
 import { SignIns } from "../accounts/signIns";
@@ -67,7 +68,7 @@ interface Trouble {
     };
 
   /** The app starts, on what is on its disk. */
-  const start = async (disk: MemoryWriting): Promise<{ writing: Writing; kill: () => void }> => {
+  const start = async (disk: MemoryWriting, now = Date.now): Promise<{ writing: Writing; kill: () => void }> => {
     const alive = { on: true };
     const writing = new Writing({
       files: new DraftFiles(disk),
@@ -81,6 +82,8 @@ interface Trouble {
       },
       random: newName,
       upload: fileBody,
+      forgetPlace: () => Promise.resolve(true),
+      now,
     });
     await writing.load(signIns.getState().signIns.map(({ id }) => id));
     return {
@@ -319,5 +322,58 @@ interface Trouble {
     expect(await arrives(eva, subject)).toHaveLength(1);
     expect(await inside(ana, "sent", subject)).toHaveLength(1);
     expect(await inside(ana, "drafts", subject)).toHaveLength(0);
+  });
+
+  it("does not let one with a date go when the phone has the wrong time", async () => {
+    const subject = `${RUN} con otra hora`;
+    for (const minutes of [-180, -5, 5]) {
+      const { writing } = await start(new MemoryWriting(), () => Date.now() + minutes * 60_000);
+      const id = await write(writing, ana, eva, subject);
+      writing.send(id, { sendAt: new Date(Date.now() + (minutes + 2) * 60_000).toISOString() });
+      await until("the refusal", () => writing.find(id)?.sending?.stage === "refused");
+      expect(writing.find(id)?.sending).toMatchObject({ code: "clock" });
+      const gap = await writing.clockGap(ana.ref);
+      expect(Math.abs((gap?.there.getTime() ?? 0) - Date.now())).toBeLessThan(5000);
+      writing.undo(id);
+      writing.discard(id);
+      await settled(writing);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15_000));
+    expect(await inside(eva, "inbox", subject)).toHaveLength(0);
+  });
+
+  it("is sent once although it is asked for ten times at the same moment", async () => {
+    const client = store.client(ana.key)!;
+    const { accountId } = ana.ref;
+    const subject = `${RUN} a la vez`;
+    const mailbox = store.mailboxes(ana.key).find((one) => one.role === "drafts")?.id ?? "";
+    const made = await createMessage(client, accountId, {
+      messageId: `${newName()}@example.test`,
+      mailboxId: mailbox,
+      from: [{ name: null, email: ana.address }],
+      to: [{ name: null, email: eva.address }],
+      cc: [],
+      bcc: [],
+      subject,
+      text: "Hola",
+      attachments: [],
+    });
+    if (made.kind !== "created") throw new Error("the message was not made");
+    const identityId = beginning(ana).identities[0]?.id;
+    // Without the condition that a client puts, as a careless one would.
+    const answers = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        client.call([["EmailSubmission/set", { accountId, create: { send: { identityId, emailId: made.emailId } } }, "s"]], [CAP_CORE, CAP_MAIL, CAP_SUBMISSION]),
+      ),
+    );
+    const said = answers.map(({ methodResponses: [first] }) => first?.[1] as { created?: Record<string, { id: string }>; notCreated?: Record<string, { type: string; existingId?: string }> });
+    const [taken, ...more] = said.flatMap(({ created }) => (created?.send === undefined ? [] : [created.send.id]));
+    expect(more).toEqual([]);
+    const refused = said.flatMap(({ notCreated }) => (notCreated?.send === undefined ? [] : [notCreated.send]));
+    expect(refused).toHaveLength(9);
+    for (const one of refused) expect(one).toMatchObject({ type: "alreadyExists", existingId: taken });
+    expect(await arrives(eva, subject)).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    expect(await inside(eva, "inbox", subject)).toHaveLength(1);
   });
 });

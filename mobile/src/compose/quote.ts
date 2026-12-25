@@ -1,5 +1,6 @@
 import { normalizeCid } from "@muu/core/mail/html/cid";
 import { formatAddress, wireToChips } from "@muu/core/mail/addresses";
+import { messageIdOf } from "@muu/core/mail/delivery";
 import {
   attributionFor,
   escapeHtml,
@@ -212,7 +213,7 @@ export function resume(email: Email, beginning: Beginning, words: QuoteWords): S
       ...(email.inReplyTo == null ? {} : { inReplyTo: email.inReplyTo }),
       ...(email.references == null ? {} : { references: email.references }),
       files: (email.attachments ?? []).flatMap((part) => fileOf(part, beginning.newId(), shownIn(part, original?.cids ?? new Set()))),
-      saved: { emailId: email.id, ours: false, edits: 0 },
+      saved: { emailId: email.id, messageId: messageIdOf(email), ours: false, edits: 0 },
     },
     quote: quoteHtml === undefined ? undefined : { html: quoteHtml, text: quoteText(fromHtml(quoteHtml).rich.text) },
   };

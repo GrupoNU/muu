@@ -56,7 +56,7 @@ function useAttach(draft: LocalDraft, onNotice: (text: string) => void): (from: 
     // On a phone with little memory the system closes this app behind the camera.
     // The message is stored first, and says where the picture is going to be.
     const id = newName();
-    const path = folder.copyPath(draft, id);
+    const path = folder.cameraPath(id);
     const name = format("phone.write.photoName", new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-"));
     await writing.expectPhoto(draft.id, { id, path, name });
     const taken = await native.takePhoto(path).catch((error: unknown) => {
@@ -84,7 +84,7 @@ function useAttach(draft: LocalDraft, onNotice: (text: string) => void): (from: 
       for (const { uri, name, type, size } of picked) {
         // One after another: each one counts against the room the ones before left.
         await writing.attach(draft.id, { name: fileName({ name, type }), type, size }, (path, most) =>
-          native.copyIn(uri, path, Math.min(most, Number.MAX_SAFE_INTEGER)),
+          native.copyIn(uri, path, most),
         );
       }
     } catch (error) {

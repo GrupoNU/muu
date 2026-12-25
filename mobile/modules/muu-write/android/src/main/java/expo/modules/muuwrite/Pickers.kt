@@ -25,17 +25,27 @@ internal class NoAppException : CodedException("ERR_NO_APP", "No app on this pho
 
 internal class TooLargeException : CodedException("ERR_TOO_LARGE", "The file is too large", null)
 
+internal class NoRoomException : CodedException("ERR_NO_ROOM", "This phone has no room left for it", null)
+
 internal class BusyException : CodedException("ERR_BUSY", "Something else is being chosen", null)
 
 private const val PHOTOS = 7301
 private const val FILES = 7302
 private const val CAMERA = 7303
 
+/** Left free on the phone. Without any, neither it nor what is being written can go on. */
+private const val ROOM = 50L * 1024 * 1024
+
+private const val LENT = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+
 /** The system's own ways to choose a file, a picture or a moment. None needs a permission. */
 internal class Pickers(private val files: WritingFiles) {
   private val photos = ActivityResultContracts.PickMultipleVisualMedia()
   private val documents = ActivityResultContracts.OpenMultipleDocuments()
   private var waiting: Pair<Int, Promise>? = null
+
+  /** What the camera can write to now. */
+  private var lent: Uri? = null
 
   fun pickPhotos(activity: Activity, promise: Promise) =
     start(activity, PHOTOS, promise) {
@@ -56,9 +66,10 @@ internal class Pickers(private val files: WritingFiles) {
       val file = files.file(path)
       file.parentFile?.mkdirs()
       val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.writing", file)
+      lent = uri
       Intent(MediaStore.ACTION_IMAGE_CAPTURE)
         .putExtra(MediaStore.EXTRA_OUTPUT, uri)
-        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        .addFlags(LENT)
         .apply { clipData = ClipData.newRawUri(null, uri) }
     }
 
@@ -76,6 +87,7 @@ internal class Pickers(private val files: WritingFiles) {
   }
 
   fun answer(context: Context, code: Int, result: Int, data: Intent?) {
+    if (code == CAMERA) takeBack(context)
     val (expected, promise) = waiting ?: return
     if (code != expected) return
     waiting = null
@@ -85,6 +97,12 @@ internal class Pickers(private val files: WritingFiles) {
       else -> return promise.resolve(result == Activity.RESULT_OK)
     }
     promise.resolve(chosen.filter { isTheirs(context, it) }.map { describe(context.contentResolver, it) })
+  }
+
+  /** The camera has done its part. Not every one lets go of the address when it closes. */
+  private fun takeBack(context: Context) {
+    lent?.let { context.revokeUriPermission(it, LENT) }
+    lent = null
   }
 
   /**
@@ -119,6 +137,8 @@ internal class Pickers(private val files: WritingFiles) {
     if (!isTheirs(context, uri)) throw IOException("Not a file of another app")
     val file = files.file(path)
     file.parentFile?.mkdirs()
+    // Whatever size it says that it has: whoever offers it may never stop.
+    val room = (file.parentFile?.usableSpace ?: 0L) - ROOM
     var written = 0L
     try {
       val source = context.contentResolver.openInputStream(uri) ?: throw IOException("Nothing there")
@@ -130,6 +150,7 @@ internal class Pickers(private val files: WritingFiles) {
             if (count < 0) break
             written += count
             if (written > most) throw TooLargeException()
+            if (written > room) throw NoRoomException()
             output.write(piece, 0, count)
           }
         }

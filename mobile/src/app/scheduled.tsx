@@ -1,5 +1,5 @@
 import { fetchScheduled, type ScheduledSend } from "@muu/core/mail/scheduled";
-import { cancelSubmission } from "@muu/core/mail/write";
+import { cancelSubmissionOf } from "@muu/core/mail/delivery";
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
@@ -45,8 +45,7 @@ export default function ScheduledScreen() {
     if (account === undefined || client === undefined) return;
     setBusy(true);
     try {
-      const { failed } = await cancelSubmission(client, account.ref.accountId, id);
-      if (failed[id] !== undefined) throw new Error("refused");
+      if (!(await cancelSubmissionOf(client, account.ref.accountId, id, emailId))) throw new Error("refused");
       if (edit) router.replace({ pathname: "/compose", params: { account: account.key, email: emailId, intent: "draft" } });
       void store.hear(account.key);
     } catch {

@@ -376,6 +376,25 @@ export class JmapClient {
   }
 
   /**
+   * What time it is there, or undefined when the answer does not say. Asked with
+   * a POST, that nothing on the way answers from its memory.
+   */
+  async serverTime(signal?: AbortSignal): Promise<number | undefined> {
+    const apiUrl = sameOrigin(this.session?.apiUrl, `${this.baseUrl}/jmap/api`);
+    const response = await this.request(
+      apiUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ using: [CAP_CORE], methodCalls: [["Core/echo", {}, "t"]] }),
+      },
+      signal,
+    );
+    const time = Date.parse(response.headers.get("Date") ?? "");
+    return Number.isNaN(time) ? undefined : time;
+  }
+
+  /**
    * Downloads a blob's bytes.
    *
    * # Why this exists rather than an `<a download href>`

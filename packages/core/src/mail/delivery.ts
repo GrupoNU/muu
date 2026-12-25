@@ -20,14 +20,20 @@
  * This holds as long as a message is submitted by one path only. Whoever wants to
  * send again after an undo makes a new message, with a new Message-ID.
  *
- * What is left is the server's own instant between its two checks, some
- * milliseconds for two requests of the same phone handled at the same time, and
- * the one its outbox documents (internal/submit/doc.go).
+ * Two requests of the same phone handled at the same instant could both pass
+ * that condition. The server lets an email have one submission that counts, and
+ * answers the second with the one there is (`alreadyExists`). What is left is the
+ * instant its outbox documents (internal/submit/doc.go).
+ *
+ * An id is not a message. A server restored from a backup gives its numbers out
+ * again, and one written down before may name somebody else's mail: before
+ * something is submitted, called back or thrown away by its id, it has to carry
+ * the Message-ID it was made under ({@link isMessage}).
  */
 
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, backRef, type JmapClient, type JmapInvocation } from "../api/jmap";
 import { MailApiError, isMethodError } from "./api";
-import { draftObject, readSetResponse, type DraftSpec, type SetError } from "./write";
+import { cancelSubmission, draftObject, readSetResponse, type DraftSpec, type SetError } from "./write";
 
 const CAPS = [CAP_CORE, CAP_MAIL, CAP_SUBMISSION];
 
@@ -138,21 +144,54 @@ export interface FoundMessage {
   readonly isDraft: boolean;
 }
 
-/** How far back to look. A message just made is at the top, unless it is not there. */
+const bare = (id: string): string => id.replace(/^<|>$/g, "");
+
+/** The Message-ID of an email, or "" for the few that have none. */
+export function messageIdOf(email: { readonly messageId?: unknown }): string {
+  const [first] = Array.isArray(email.messageId) ? (email.messageId as unknown[]) : [];
+  return typeof first === "string" ? bare(first) : "";
+}
+
+/** Whether this is the message that was meant, and not another one that has its id now. */
+export const isMessage = (email: { readonly messageId?: unknown }, messageId: string): boolean =>
+  messageIdOf(email) === messageId;
+
+/** How far back to look: what was just made is at the top, unless it is not there. */
 const LOOK_BACK = 50;
+/** And for one that has to be there, or it would be made again. */
+const LOOK_FAR = 2000;
+const PAGE = 250;
 
 /**
- * The messages with this Message-ID among the newest of a folder. The server has
- * no index for that header, so its newest messages are read. There can be two: a
- * request that was taken for lost, and the one that was made in its place.
+ * The messages with this Message-ID in a folder, among its newest ones. The server
+ * has no index for that header, so they are read. There can be two: a request that
+ * was taken for lost, and the one that was made in its place.
+ *
+ * With `far`, it goes on through older ones until it finds it.
  */
 export async function findByMessageId(
   client: JmapClient,
   accountId: string,
   mailboxId: string,
   messageId: string,
-  signal?: AbortSignal,
+  options: { readonly far?: boolean; readonly signal?: AbortSignal } = {},
 ): Promise<readonly FoundMessage[]> {
+  let limit = LOOK_BACK;
+  for (let position = 0; ; position += limit, limit = PAGE) {
+    const { found, seen } = await lookThrough(client, accountId, mailboxId, messageId, position, limit, options.signal);
+    if (found.length > 0 || options.far !== true || seen < limit || position + limit >= LOOK_FAR) return found;
+  }
+}
+
+async function lookThrough(
+  client: JmapClient,
+  accountId: string,
+  mailboxId: string,
+  messageId: string,
+  position: number,
+  limit: number,
+  signal: AbortSignal | undefined,
+): Promise<{ readonly found: readonly FoundMessage[]; readonly seen: number }> {
   const response = await client.call(
     [
       [
@@ -161,7 +200,8 @@ export async function findByMessageId(
           accountId,
           filter: { inMailbox: mailboxId },
           sort: [{ property: "receivedAt", isAscending: false }],
-          limit: LOOK_BACK,
+          position,
+          limit,
         },
         "q",
       ],
@@ -178,13 +218,109 @@ export async function findByMessageId(
     CAPS,
     signal,
   );
-  const same = (id: unknown): boolean => typeof id === "string" && id.replace(/^<|>$/g, "") === messageId;
-  return listOf(answerOf(response.methodResponses, "g"))
-    .filter((email) => Array.isArray(email.messageId) && email.messageId.some(same))
-    .map((email) => ({
-      id: text(email.id),
-      isDraft: (email.keywords as Record<string, unknown> | null)?.$draft === true,
-    }));
+  const list = listOf(answerOf(response.methodResponses, "g"));
+  return {
+    found: list.filter((email) => isMessage(email, messageId)).map((email) => ({ id: text(email.id), isDraft: isDraft(email) })),
+    seen: list.length,
+  };
+}
+
+const isDraft = (email: Args): boolean => (email.keywords as Record<string, unknown> | null | undefined)?.$draft === true;
+
+/**
+ * What the server has of a submission that this phone made: undefined when there
+ * is nothing by that id, or when it is about another message.
+ */
+export async function ownSubmission(
+  client: JmapClient,
+  accountId: string,
+  made: { readonly submissionId: string; readonly emailId: string; readonly messageId: string; readonly sentMailboxId: string | undefined },
+  signal?: AbortSignal,
+): Promise<SubmissionRecord | undefined> {
+  const { submissionId, emailId, messageId, sentMailboxId } = made;
+  const { email, submissions } = await read(client, accountId, emailId, [submissionId], signal);
+  const [submission] = submissions;
+  if (submission?.emailId !== emailId) return undefined;
+  return (await isOurs(client, accountId, email, messageId, sentMailboxId, signal)) ? submission : undefined;
+}
+
+/**
+ * One with a date leaves its email behind when it goes: what is in Sent is a copy.
+ * Without the email, that copy is what says which message it was.
+ */
+async function isOurs(
+  client: JmapClient,
+  accountId: string,
+  email: Args | undefined,
+  messageId: string,
+  sentMailboxId: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (email !== undefined) return isMessage(email, messageId);
+  if (sentMailboxId === undefined) return false;
+  return (await findByMessageId(client, accountId, sentMailboxId, messageId, { far: true, ...(signal === undefined ? {} : { signal }) })).length > 0;
+}
+
+/**
+ * An email, and then its submissions: these, or the newest ones. In that order. A
+ * request that arrives in between is seen in the second, and an email that is no
+ * longer a draft always has its submission next to it.
+ */
+async function read(
+  client: JmapClient,
+  accountId: string,
+  emailId: string,
+  submissionIds: readonly string[] | null,
+  signal: AbortSignal | undefined,
+): Promise<{ readonly email: Args | undefined; readonly state: string; readonly submissions: readonly SubmissionRecord[] }> {
+  const response = await client.call(
+    [
+      ["Email/get", { accountId, ids: [emailId], properties: ["id", "keywords", "messageId"] }, "g"],
+      ["EmailSubmission/get", { accountId, ids: submissionIds, properties: SUBMISSION_PROPERTIES }, "s"],
+    ],
+    CAPS,
+    signal,
+  );
+  const answer = answerOf(response.methodResponses, "s");
+  return {
+    email: listOf(answerOf(response.methodResponses, "g"))[0],
+    state: text(answer.state),
+    submissions: listOf(answer).map(readSubmission),
+  };
+}
+
+/** Every submission that has not left yet, however long ago it was made. */
+export async function fetchPending(client: JmapClient, accountId: string, signal?: AbortSignal): Promise<readonly SubmissionRecord[]> {
+  const response = await client.call(
+    [
+      ["EmailSubmission/query", { accountId, filter: { undoStatus: "pending" } }, "q"],
+      [
+        "EmailSubmission/get",
+        {
+          accountId,
+          ...backRef("ids", { resultOf: "q", name: "EmailSubmission/query", path: "/ids" }),
+          properties: SUBMISSION_PROPERTIES,
+        },
+        "s",
+      ],
+    ],
+    CAPS,
+    signal,
+  );
+  return listOf(answerOf(response.methodResponses, "s")).map(readSubmission);
+}
+
+/** Calls back a submission seen in a list, if it still is the one of that email. */
+export async function cancelSubmissionOf(
+  client: JmapClient,
+  accountId: string,
+  submissionId: string,
+  emailId: string,
+): Promise<boolean> {
+  const { submissions } = await fetchSubmissions(client, accountId, [submissionId]);
+  if (submissions[0]?.emailId !== emailId) return false;
+  const { failed } = await cancelSubmission(client, accountId, submissionId);
+  return failed[submissionId] === undefined;
 }
 
 export type CreateResult =
@@ -219,19 +355,29 @@ export async function createMessage(
 export interface SubmitRequest {
   /** A message that {@link createMessage} made, and that nothing else submits. */
   readonly emailId: string;
+  /** The one it was made under. */
+  readonly messageId: string;
   readonly identityId: string;
-  /** Where the sent message goes. Not used for one with a date: it stays a draft until then. */
+  /** Where the sent message goes. One with a date stays a draft until then: the server sees to it. */
   readonly sentMailboxId: string | undefined;
   /** UTC. Without it the message leaves after the account's own time to undo. */
   readonly sendAt?: string | undefined;
+  /**
+   * Asked right before submitting, when it is known that nothing was: false, and
+   * it is not submitted ("held").
+   */
+  readonly allow?: () => Promise<boolean>;
 }
 
 export type SubmitResult =
   | { readonly kind: "submitted"; readonly submission: SubmissionRecord }
   | { readonly kind: "refused"; readonly error: SetError }
+  /** `allow` said no. It is a draft still. */
+  | { readonly kind: "held" }
   /**
    * There is no submission of it on record, and it is not the draft that was
-   * made: it is gone, or it is not a draft any more. It is not sent again.
+   * made: it is gone, it is not a draft any more, or its id is another message's.
+   * It is not sent again.
    */
   | { readonly kind: "lost" };
 
@@ -248,31 +394,33 @@ export async function submitOnce(
   request: SubmitRequest,
   signal?: AbortSignal,
 ): Promise<SubmitResult> {
-  const { emailId, identityId, sentMailboxId, sendAt } = request;
+  const { emailId, messageId, identityId, sentMailboxId, sendAt } = request;
   for (let tries = 0; tries < MOST_TRIES; tries += 1) {
     // Every submission, and not a filter: this server has none by message, and
     // the state has to be the one the list was read at.
-    const { state, submissions } = await fetchSubmissions(client, accountId, null, signal);
+    const { email, state, submissions } = await read(client, accountId, emailId, null, signal);
     const known = submissions.find((submission) => submission.emailId === emailId);
-    if (known !== undefined) return { kind: "submitted", submission: known };
+    if (known !== undefined) {
+      const ours = await isOurs(client, accountId, email, messageId, sentMailboxId, signal);
+      return ours ? { kind: "submitted", submission: known } : { kind: "lost" };
+    }
 
     // The second net. Once submitted it stops being a draft, so one that is not
     // a draft was submitted, whatever became of the record.
-    const draft = await client.call(
-      [["Email/get", { accountId, ids: [emailId], properties: ["id", "keywords"] }, "g"]],
-      CAPS,
-      signal,
-    );
-    const [email] = listOf(answerOf(draft.methodResponses, "g"));
-    if ((email?.keywords as Record<string, unknown> | null | undefined)?.$draft !== true) return { kind: "lost" };
+    if (email === undefined || !isDraft(email) || !isMessage(email, messageId)) return { kind: "lost" };
+    if (request.allow !== undefined && !(await request.allow())) return { kind: "held" };
 
     const args: Args = {
       accountId,
       ifInState: state,
       create: { send: { identityId, emailId, ...(sendAt === undefined ? {} : { sendAt }) } },
-      ...(sendAt === undefined && sentMailboxId !== undefined
-        ? { onSuccessUpdateEmail: { "#send": { mailboxIds: { [sentMailboxId]: true }, "keywords/$draft": null } } }
-        : {}),
+      // With a date too. The server leaves the draft where it is until then
+      // (RFC 8621 §7.5 is suspended for those), and it is the one that knows: a
+      // date that by its clock has passed is a message like any other. Without a
+      // Sent folder it stays where it is, and stops looking like something to send.
+      onSuccessUpdateEmail: {
+        "#send": { ...(sentMailboxId === undefined ? {} : { mailboxIds: { [sentMailboxId]: true } }), "keywords/$draft": null },
+      },
     };
     let answer: Args;
     try {
@@ -288,7 +436,11 @@ export async function submitOnce(
     if (created !== undefined) return { kind: "submitted", submission: readSubmission({ ...created, emailId }) };
     const error = outcome.failed.send;
     if (error === undefined) throw new MailApiError("the server did not say whether it took the message");
-    return { kind: "refused", error };
+    if (error.type !== "alreadyExists") return { kind: "refused", error };
+    // An earlier request got there: at the same time, or so long ago that it is
+    // not among the newest ones.
+    const earlier = error.existingId === undefined ? [] : (await fetchSubmissions(client, accountId, [error.existingId], signal)).submissions;
+    return earlier[0]?.emailId === emailId ? { kind: "submitted", submission: earlier[0] } : { kind: "lost" };
   }
   throw new MailApiError("the mailbox did not stay still long enough to send");
 }

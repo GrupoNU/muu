@@ -29,6 +29,9 @@ class MuuWriteModule : Module() {
     AsyncFunction("erase") { path: String -> files.erase(path) }
     AsyncFunction("move") { from: String, to: String -> files.move(from, to) }
     AsyncFunction("size") { path: String -> files.size(path).toDouble() }
+    AsyncFunction("search") { path: String, texts: List<String> -> files.search(path, texts) }
+    AsyncFunction("read") { path: String, at: Double, length: Int -> files.read(path, at.toLong(), length) }
+    AsyncFunction("write") { path: String, at: Double, bytes: String -> files.write(path, at.toLong(), bytes) }
 
     AsyncFunction("copyIn") Coroutine { uri: String, path: String, most: Double ->
       withContext(Dispatchers.IO) { pickers.copyIn(context, uri, path, most).toDouble() }

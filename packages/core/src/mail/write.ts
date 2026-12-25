@@ -50,6 +50,8 @@ export interface SetError {
   readonly type: string;
   readonly description?: string;
   readonly properties?: readonly string[];
+  /** With "alreadyExists": the record there is (RFC 8620 §5.4). */
+  readonly existingId?: string;
 }
 
 /** The outcome of a `/set`: what landed and what did not, per record. */
@@ -755,10 +757,11 @@ export async function sendScheduledNow(
     WRITE_CAPS,
     options.signal,
   );
-  return {
-    canceled,
-    resubmitted: readSetResponse(responseFor(response.methodResponses, "s")),
-  };
+  const resubmitted = readSetResponse(responseFor(response.methodResponses, "s"));
+  // Asked for twice. A message is submitted once, so it is on its way already,
+  // which is what was asked for.
+  const { sendNow, ...failed } = resubmitted.failed;
+  return { canceled, resubmitted: sendNow?.type === "alreadyExists" ? { ...resubmitted, failed } : resubmitted };
 }
 
 // ---------------------------------------------------------------------------

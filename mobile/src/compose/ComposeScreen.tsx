@@ -93,6 +93,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   const everybody = useMemo(() => allRecipients(draft).map(({ email }) => email), [draft]);
   // Those that are still there.
   const strangers = (draft.strangers ?? []).filter((address) => everybody.includes(address));
+  const clockGap = useCallback(() => writing.clockGap(draft.account), [writing, draft.account]);
   const suggest = (typed: string) => book.suggest(key, typed, everybody);
   const setPeople = (field: RecipientField) => (people: readonly Person[], typed: string): void => {
     writing.edit(id, (one) => ({ ...one, [field]: people, typed: { ...one.typed, [field]: typed } }));
@@ -292,6 +293,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
       <ScheduleDialog
         open={sheet === "schedule"}
         farthest={farthest}
+        clockGap={clockGap}
         onClose={() => { setSheet(undefined); }}
         onChoose={(sendAt) => { send({ sendAt }); }}
       />
