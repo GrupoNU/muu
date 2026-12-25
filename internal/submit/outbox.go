@@ -508,7 +508,9 @@ func (o *Outbox) postSend(ctx context.Context, in *store.SendIntent, log *slog.L
 //   - the submission was SCHEDULED. An ordinary send's draft was already moved
 //     to Sent by the implicit Email/set; destroying "it" would destroy the
 //     sent message.
-//   - the intent still names a draft.
+//   - the intent still names a draft. RetireDraft sees to it that it is one: a
+//     retry moves not_before too, and an ordinary send that needed one looks
+//     here like a scheduled one.
 func (o *Outbox) retireScheduledDraft(ctx context.Context, in *store.SendIntent, log *slog.Logger) {
 	if o.drafts == nil || in.EmailID == 0 || !ScheduledIntent(*in) {
 		return

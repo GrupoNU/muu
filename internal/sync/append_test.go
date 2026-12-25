@@ -198,6 +198,44 @@ func TestAppendToSentDedupesByMessageID(t *testing.T) {
 	}
 }
 
+// What is retired is a draft. The message that a client filed in Sent when it
+// submitted it is not one, although the outbox may ask for it after a retry.
+func TestRetireDraftOnlyTakesDrafts(t *testing.T) {
+	env := newAppendEnv(t)
+	ctx := context.Background()
+	env.srv.addMailbox("Trash", imap.RoleTrash, 3333)
+	trash, err := env.store.UpsertMailbox(ctx, store.Mailbox{
+		AccountID: env.account.ID, Name: "Trash", Role: store.RoleTrash, Selectable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	where := func(mailboxID int64, msgID string) int64 {
+		t.Helper()
+		made, err := env.exec.ApplyAppend(ctx, env.account.ID, mailboxID, draftBytes(msgID), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.exec.RetireDraft(ctx, env.account.ID, made.MessageID); err != nil {
+			t.Fatalf("RetireDraft: %v", err)
+		}
+		st, err := env.store.GetMessageState(ctx, made.MessageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.MailboxID
+	}
+	if got := where(env.sent.ID, "sent@example.test"); got != env.sent.ID {
+		t.Errorf("the sent message went to mailbox %d, want it in Sent", got)
+	}
+	if got := where(env.drafts.ID, "scheduled@example.test"); got != trash.ID {
+		t.Errorf("the draft of a scheduled message is in mailbox %d, want Trash", got)
+	}
+	if err := env.exec.RetireDraft(ctx, env.account.ID, 1<<40); err != nil {
+		t.Errorf("one that is gone: %v", err)
+	}
+}
+
 func TestApplyAppendScopesTheMailbox(t *testing.T) {
 	env := newAppendEnv(t)
 	ctx := context.Background()
