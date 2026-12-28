@@ -385,6 +385,13 @@ func (s *Store) RenameMailbox(ctx context.Context, accountID, mailboxID int64, n
 			return fmt.Errorf("renaming mailbox %d: %w", mailboxID, ErrNotFound)
 		}
 		renamed += int(tag.RowsAffected())
+		_, err = tx.Exec(ctx, `
+			UPDATE snoozes SET origin_mailbox = $3 || right(origin_mailbox, -length($2)), updated_at = now()
+			 WHERE account_id = $1 AND (origin_mailbox = $2 OR origin_mailbox LIKE $4 || '%')`,
+			accountID, oldName, newName, likeEscape(prefix))
+		if err != nil {
+			return fmt.Errorf("renaming the way back of what is snoozed: %w", err)
+		}
 		return nil
 	})
 	if err != nil {

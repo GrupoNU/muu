@@ -218,6 +218,30 @@ func TestAFolderThatAnotherProgramRenamedIsTheSame(t *testing.T) {
 	}
 }
 
+// Muu's own rename carries them too, and those of the folders inside.
+func TestARenameCarriesWhatSleeps(t *testing.T) {
+	f, work := withFolder(t)
+	for from, id := range map[string]string{"Work": "a@example.test", "Work/2026": "b@example.test", "Workshop": "c@example.test"} {
+		if _, err := f.store.PutSnooze(t.Context(), store.Snooze{
+			AccountID: f.account.ID, MessageRFCID: id, WakeAt: time.Now().Add(time.Hour), OriginMailbox: from,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.store.RenameMailbox(t.Context(), f.account.ID, work.ID, "Trabajo"); err != nil {
+		t.Fatal(err)
+	}
+	asleep, err := f.store.SnoozesByMessageIDs(t.Context(), f.account.ID, []string{"a@example.test", "b@example.test", "c@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"a@example.test": "Trabajo", "b@example.test": "Trabajo/2026", "c@example.test": "Workshop"} {
+		if got := asleep[id].OriginMailbox; got != want {
+			t.Errorf("%s would wake into %q, want %q", id, got, want)
+		}
+	}
+}
+
 // If it cannot be told, one folder went and another came.
 func TestAnotherFolderIsNotTakenForTheOneThatWent(t *testing.T) {
 	for name, happens := range map[string]func(s *fakeServer){
