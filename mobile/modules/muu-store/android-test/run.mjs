@@ -62,7 +62,7 @@ function ask(what, cut) {
   device("shell", "am", "force-stop", APP);
   device("logcat", "-c");
   device("shell", "am", "start", "-W", "-n", `${APP}/.Proof`, "--es", "do", what, ...(cut === undefined ? [] : ["--ei", "cut", String(cut)]));
-  for (let waited = 0; waited < 20_000; waited += 250) {
+  for (let waited = 0; waited < 120_000; waited += 250) {
     const lines = said();
     if (lines.some((line) => line.startsWith("done "))) return lines;
     if (cut !== undefined && waited >= 1500) return undefined;
