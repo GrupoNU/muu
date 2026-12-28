@@ -150,6 +150,15 @@ func (s *Store) SetMailboxSyncState(ctx context.Context, mailboxID, uidvalidity,
 	return nil
 }
 
+// ConfirmMailbox records that the server was asked, and has in a folder what the
+// store has. It is as good as a pass that found nothing.
+func (s *Store) ConfirmMailbox(ctx context.Context, mailboxID int64) error {
+	if _, err := s.pool.Exec(ctx, `UPDATE mailboxes SET last_synced_at = now() WHERE id = $1`, mailboxID); err != nil {
+		return fmt.Errorf("confirming mailbox %d: %w", mailboxID, err)
+	}
+	return nil
+}
+
 // SetBackfillProgress records how far the historical backfill has reached
 // (L2 §2.5 step 3).
 //

@@ -166,7 +166,7 @@ So the clock can be wrong. It is the only net when both volumes come back togeth
 
 A submission that was waiting when the backup was made may have left since, and the restored store does not know. So a renewal **holds** every one that the mail server had not accepted (0025). It holds in the same statement that renews, so there is no moment in which the outbox could take one, whoever renews. What was accepted goes on: only its copy in Sent and its state were missing.
 
-Nothing is decided before the account's Sent and Drafts were read again from the mail server, whole. Then:
+Nothing is decided before the account's Sent and Drafts were read again from the mail server, whole: when `muud` starts, or with the next sweep of the reconciler (15 minutes) if it was running. Then:
 
 | | |
 |---|---|

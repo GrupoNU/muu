@@ -270,6 +270,14 @@ func (w *PushWatcher) Reconcile(
 			if err := w.clearEscalation(ctx, account.ID, row.ID); err != nil {
 				return res, err
 			}
+			// What waits to be sent after a renewal of the epoch waits for these
+			// two to be read (store.ResolveHeldSends), and if nothing happens in
+			// them nobody else does. The daemon does not have to be restarted.
+			if row.Role == store.RoleSent || row.Role == store.RoleDrafts {
+				if err := w.store.ConfirmMailbox(ctx, row.ID); err != nil {
+					return res, err
+				}
+			}
 			continue
 		}
 		res.Diverged++
