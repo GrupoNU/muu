@@ -72,11 +72,7 @@ func TestEnsureDefaultIdentityIsIdempotent(t *testing.T) {
 			t.Fatalf("a repeat call created a new identity: %d then %d", first.ID, again.ID)
 		}
 	}
-	n, err := s.CountIdentities(ctx, acct.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
+	if n := countRows(t, s, "identities", acct.ID); n != 1 {
 		t.Errorf("count = %d, want exactly one default identity", n)
 	}
 }
@@ -217,51 +213,6 @@ func TestIdentitiesAreAccountScoped(t *testing.T) {
 	}
 }
 
-func TestIdentityStateCursorAdvancesOnWrite(t *testing.T) {
-	s := testStore(t)
-	ctx := context.Background()
-	acct := newAccount(t, s)
-	id, err := s.EnsureDefaultIdentity(ctx, acct.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	before, err := s.IdentityWatermark(ctx, acct.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	name := "Diego"
-	if _, err := s.UpdateIdentity(ctx, acct.ID, id.ID, store.IdentityUpdate{Name: &name}); err != nil {
-		t.Fatal(err)
-	}
-
-	after, err := s.IdentityWatermark(ctx, acct.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !after.After(before) {
-		t.Fatalf("the watermark did not advance: %v -> %v", before, after)
-	}
-
-	// The /changes feed sees the write, strictly after the old cursor — the
-	// property that keeps a poll from replaying the last change forever.
-	changed, err := s.IdentitiesChangedSince(ctx, acct.ID, before, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(changed) != 1 || changed[0].ID != id.ID {
-		t.Errorf("changed since the old cursor = %+v, want the updated identity", changed)
-	}
-	none, err := s.IdentitiesChangedSince(ctx, acct.ID, after, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(none) != 0 {
-		t.Errorf("changed since the new cursor = %+v, want nothing", none)
-	}
-}
-
 func TestIdentityUpdateUnknownIDIsNotFound(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -292,11 +243,7 @@ func TestIdentityDeletedWithItsAccount(t *testing.T) {
 	if err := s.DeleteAccount(ctx, acct.ID, time.Now()); err != nil {
 		t.Fatalf("DeleteAccount: %v", err)
 	}
-	n, err := s.CountIdentities(ctx, acct.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
+	if n := countRows(t, s, "identities", acct.ID); n != 0 {
 		t.Errorf("identities survived their account: %d", n)
 	}
 }

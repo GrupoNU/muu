@@ -342,6 +342,8 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		// RegisterPrefsMethods is called below — advertised == registered, the
 		// same J1 rule the submission flag follows.
 		Prefs: true,
+		// The epoch of the store, for clients that keep a copy of the mail.
+		Epochs: st,
 		// Muu's vendor triage capability (E4: snooze and mute), advertised
 		// because RegisterTriageMethods is called below — the J1 rule again.
 		Triage:  true,

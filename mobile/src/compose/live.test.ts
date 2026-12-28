@@ -5,8 +5,10 @@
  * really arrives. What it needs, and when it is skipped: src/test/live.ts. Both
  * mailboxes are of the same server, and nothing is written to any other.
  */
-import type { JmapClient } from "@muu/core/api/jmap";
+import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, type JmapClient } from "@muu/core/api/jmap";
 import { fetchMessageDetail } from "@muu/core/mail/api";
+import { createMessage } from "@muu/core/mail/delivery";
+import { destroyMessages, refetchEmails } from "@muu/core/mail/write";
 import type { Email } from "@muu/core/mail/types";
 
 import { SignIns } from "../accounts/signIns";
@@ -67,7 +69,7 @@ interface Trouble {
     };
 
   /** The app starts, on what is on its disk. */
-  const start = async (disk: MemoryWriting): Promise<{ writing: Writing; kill: () => void }> => {
+  const start = async (disk: MemoryWriting, now = Date.now): Promise<{ writing: Writing; kill: () => void }> => {
     const alive = { on: true };
     const writing = new Writing({
       files: new DraftFiles(disk),
@@ -81,6 +83,8 @@ interface Trouble {
       },
       random: newName,
       upload: fileBody,
+      forgetPlace: () => Promise.resolve(true),
+      now,
     });
     await writing.load(signIns.getState().signIns.map(({ id }) => id));
     return {
@@ -137,7 +141,11 @@ interface Trouble {
     return (methodResponses[1]?.[1].list as Email[]).filter((email) => email.subject?.startsWith(subject));
   };
   const settled = async (writing: Writing, ms = 90_000): Promise<void> => {
-    await until("everything to leave", () => writing.getState().drafts.size === 0, ms);
+    await until("everything to leave", () => writing.getState().drafts.size === 0, ms).catch((error: unknown) => {
+      const { drafts, waiting } = writing.getState();
+      const left = [...drafts.values()].map(({ id, subject, sending, refile }) => ({ subject, sending, refile, waiting: waiting.has(id) }));
+      throw new Error(`still here: ${JSON.stringify(left)}`, { cause: error });
+    });
   };
   const arrives = async (to: Account, subject: string, how = 1): Promise<readonly Email[]> => {
     let found: readonly Email[] = [];
@@ -163,6 +171,32 @@ interface Trouble {
   afterAll(() => {
     store.close();
     process.stdout.write(`${said.join("\n")}\n`);
+  });
+
+  it("deletes as many times as it is asked, and the message stays in Trash", async () => {
+    await store.show({ kind: "inbox" }, true);
+    const row = store.getState().list.rows.find(({ messages }) => messages.length === 1)!;
+    const { ref } = store.account(row.account)!;
+    const client = store.client(row.account)!;
+    const trash = store.mailboxes(row.account).find((mailbox) => mailbox.role === "trash")?.id ?? "";
+    const where = async (): Promise<string[] | undefined> => {
+      const [email] = await refetchEmails(client, ref.accountId, [row.latest.id], ["id", "mailboxIds"]);
+      return email === undefined ? undefined : Object.keys(email.mailboxIds ?? {});
+    };
+    // The same row each time, as after an answer that did not come.
+    for (let times = 0; times < 3; times += 1) {
+      await store.act("delete", [row]);
+      expect(await where()).toEqual([trash]);
+    }
+    await store.undo();
+    expect(await where()).not.toEqual([trash]);
+    expect(store.getState().failedAction).toBe(0);
+    // What it was before: the second one erased it.
+    await destroyMessages(client, ref.accountId, [row.latest.id]);
+    expect(await where()).toEqual([trash]);
+    await destroyMessages(client, ref.accountId, [row.latest.id]);
+    expect(await where()).toBeUndefined();
+    await store.show({ kind: "inbox" }, true);
   });
 
   it("sends a message with a file, once, and files it once", async () => {
@@ -319,5 +353,95 @@ interface Trouble {
     expect(await arrives(eva, subject)).toHaveLength(1);
     expect(await inside(ana, "sent", subject)).toHaveLength(1);
     expect(await inside(ana, "drafts", subject)).toHaveLength(0);
+  });
+
+  it("does not let one with a date go when the phone has the wrong time", async () => {
+    const subject = `${RUN} con otra hora`;
+    for (const minutes of [-180, -5, 5]) {
+      const { writing } = await start(new MemoryWriting(), () => Date.now() + minutes * 60_000);
+      const id = await write(writing, ana, eva, subject);
+      writing.send(id, { sendAt: new Date(Date.now() + (minutes + 2) * 60_000).toISOString() });
+      await until("the refusal", () => writing.find(id)?.sending?.stage === "refused");
+      expect(writing.find(id)?.sending).toMatchObject({ code: "clock" });
+      const gap = await writing.clockGap(ana.ref);
+      expect(Math.abs((gap?.there.getTime() ?? 0) - Date.now())).toBeLessThan(5000);
+      writing.undo(id);
+      writing.discard(id);
+      await settled(writing);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15_000));
+    expect(await inside(eva, "inbox", subject)).toHaveLength(0);
+  });
+
+  it("does not send again what a phone that went back in time had sent, wherever its copy is by now", async () => {
+    const client = store.client(ana.key)!;
+    const { accountId } = ana.ref;
+    for (const where of ["sent", "archive", "nowhere"]) {
+      const subject = `${RUN} de vuelta ${where}`;
+      const disk = new MemoryWriting();
+      const { writing } = await start(disk);
+      const id = await write(writing, ana, eva, subject);
+      await writing.flush();
+      // What was on the disk right after the press.
+      let before = new Map<string, string>();
+      const seal = disk.seal.bind(disk);
+      disk.seal = async (path, text) => {
+        await seal(path, text);
+        if (text.includes('"stage":"queued"')) before = new Map(disk.held);
+      };
+      writing.send(id);
+      await settled(writing);
+      expect(await arrives(eva, subject)).toHaveLength(1);
+      const [sent] = await inside(ana, "sent", subject);
+      const archive = store.mailboxes(ana.key).find((one) => one.role === "archive")?.id ?? "";
+      if (where === "archive") await client.call([["Email/set", { accountId, update: { [sent?.id ?? ""]: { mailboxIds: { [archive]: true } } } }, "u"]]);
+      // Into Trash, and out of it.
+      if (where === "nowhere") for (let times = 0; times < 2; times += 1) await destroyMessages(client, accountId, [sent?.id ?? ""]);
+      expect(before.size).toBe(1);
+      const old = new MemoryWriting();
+      for (const [path, text] of before) old.held.set(path, text);
+      const later = (await start(old)).writing;
+      await until("it to find out", () => later.getState().drafts.size === 0 || later.find(id)?.sending?.stage === "refused", 60_000);
+      // Without a copy anywhere nobody can say that it was this message. It is not sent again for that.
+      expect(later.find(id)?.sending).toEqual(where === "nowhere" ? { stage: "refused", code: "unknownFate" } : undefined);
+      later.close();
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      expect(await inside(eva, "inbox", subject)).toHaveLength(1);
+    }
+  });
+
+  it("is sent once although it is asked for ten times at the same moment", async () => {
+    const client = store.client(ana.key)!;
+    const { accountId } = ana.ref;
+    const subject = `${RUN} a la vez`;
+    const mailbox = store.mailboxes(ana.key).find((one) => one.role === "drafts")?.id ?? "";
+    const made = await createMessage(client, accountId, {
+      messageId: `${newName()}@example.test`,
+      mailboxId: mailbox,
+      from: [{ name: null, email: ana.address }],
+      to: [{ name: null, email: eva.address }],
+      cc: [],
+      bcc: [],
+      subject,
+      text: "Hola",
+      attachments: [],
+    });
+    if (made.kind !== "created") throw new Error("the message was not made");
+    const identityId = beginning(ana).identities[0]?.id;
+    // Without the condition that a client puts, as a careless one would.
+    const answers = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        client.call([["EmailSubmission/set", { accountId, create: { send: { identityId, emailId: made.emailId } } }, "s"]], [CAP_CORE, CAP_MAIL, CAP_SUBMISSION]),
+      ),
+    );
+    const said = answers.map(({ methodResponses: [first] }) => first?.[1] as { created?: Record<string, { id: string }>; notCreated?: Record<string, { type: string; existingId?: string }> });
+    const [taken, ...more] = said.flatMap(({ created }) => (created?.send === undefined ? [] : [created.send.id]));
+    expect(more).toEqual([]);
+    const refused = said.flatMap(({ notCreated }) => (notCreated?.send === undefined ? [] : [notCreated.send]));
+    expect(refused).toHaveLength(9);
+    for (const one of refused) expect(one).toMatchObject({ type: "alreadyExists", existingId: taken });
+    expect(await arrives(eva, subject)).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    expect(await inside(eva, "inbox", subject)).toHaveLength(1);
   });
 });

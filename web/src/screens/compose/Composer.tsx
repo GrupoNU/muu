@@ -8,7 +8,7 @@ import { formatBytes, formatFullDate } from "@muu/core/mail/format";
 import { uploadBlob } from "../../mail/uploadBlob";
 import {
   cancelSubmission,
-  destroyMessages,
+  deleteMessages,
   firstFailureMessage,
   hasFailures,
   maxAttachmentsSize,
@@ -114,6 +114,8 @@ export interface ComposerProps {
   readonly identityCount?: number;
   readonly draftsMailboxId: string | undefined;
   readonly sentMailboxId: string | undefined;
+  /** Where a discarded draft goes. */
+  readonly trashMailboxId: string | undefined;
   readonly sessionCapabilities: Readonly<Record<string, unknown>> | undefined;
   readonly uploadUrlTemplate: string | undefined;
   readonly authorization: string;
@@ -225,6 +227,7 @@ export function Composer({
   identityCount = 1,
   draftsMailboxId,
   sentMailboxId,
+  trashMailboxId,
   sessionCapabilities,
   uploadUrlTemplate,
   authorization,
@@ -1044,7 +1047,7 @@ export function Composer({
     const id = draftIdRef.current;
     if (id !== undefined) {
       try {
-        const outcome = await destroyMessages(client, accountId, [id]);
+        const outcome = await deleteMessages(client, accountId, [id], { trashMailboxId, forever: false });
         if (hasFailures(outcome)) {
           setSaveError(firstFailureMessage(outcome) ?? t("draft.discardFailed"));
           return;
@@ -1057,7 +1060,7 @@ export function Composer({
     onNotify(t("draft.discarded"));
     onChanged();
     onClose();
-  }, [client, accountId, scheduler, t, onNotify, onChanged, onClose, confirm]);
+  }, [client, accountId, trashMailboxId, scheduler, t, onNotify, onChanged, onClose, confirm]);
 
   /**
    * Switches the body between the rich surface and the textarea.

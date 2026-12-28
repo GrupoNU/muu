@@ -2,10 +2,11 @@ import { ApiError, apiErrorFromThrown } from "@muu/core/api/errors";
 import type { JmapClient } from "@muu/core/api/jmap";
 import { MailApiError } from "@muu/core/mail/api";
 import { isBlockedAttachment } from "@muu/core/mail/blockedExtensions";
-import { createMessage, fetchSubmissions, findByMessageId, submitOnce } from "@muu/core/mail/delivery";
+import { createMessage, fetchSubmissions, findByMessageId, isMessage, ownSubmission, submitOnce } from "@muu/core/mail/delivery";
 import type { Email, Mailbox, MailboxRole } from "@muu/core/mail/types";
 import {
   cancelSubmission,
+  deleteMessages,
   destroyMessages,
   maxAttachmentsSize,
   maxUploadSize,
@@ -22,6 +23,7 @@ import {
   obstacleTo,
   type DraftFile,
   type LocalDraft,
+  type MadeMessage,
   type Obstacle,
   type Quote,
   type Sending,
@@ -30,6 +32,12 @@ import {
 } from "./draft";
 import type { DraftFiles, FolderEvent } from "./draftFiles";
 import type { FileUpload } from "./fileBody";
+
+/** An hour that is not the same here and there, each as it is told. */
+export interface ClockGap {
+  readonly here: Date;
+  readonly there: Date;
+}
 
 /** An account that can be asked right now. */
 export interface Reach {
@@ -50,6 +58,8 @@ export interface Desk {
   readonly random: () => string;
   /** The body of a request that is a file of ours, read as it is sent. */
   readonly upload: (file: FileUpload) => BodyInit;
+  /** Takes out of our copy of a file where it was made. False when it may still say so. */
+  readonly forgetPlace: (path: string, type: string) => Promise<boolean>;
   readonly now?: () => number;
   readonly setTimer?: (work: () => void, ms: number) => unknown;
   readonly clearTimer?: (timer: unknown) => void;
@@ -93,6 +103,12 @@ const SAVE_MOST_MS = 60_000;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 /** After the time to undo, how often to ask whether it left. */
 const ASK_MS = [1_500, 4_000, 10_000, 30_000, 60_000];
+/** The most a file may have while the server's own limit is not known: its default. */
+const MOST_BYTES = 50_000_000;
+/** This much apart, an hour chosen here is not the hour that was meant. */
+const CLOCK_MS = 2 * 60_000;
+/** And this close, a date is the one that was asked for: the server's has no milliseconds. */
+const SAME_DATE_MS = 2_000;
 /** Copies kept on the phone of drafts that are safe in Drafts. */
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 
@@ -121,7 +137,10 @@ function without(draft: LocalDraft, ...keys: readonly (keyof LocalDraft)[]): Loc
  *     account, and {@link Desk.reach} is only ever asked for that one.
  *
  * It holds nothing back: the time to undo and the date of a message are the
- * server's. The clock here only decides how long the button is on the screen.
+ * server's. The clock here only decides how long the button is on the screen. A
+ * date is chosen on this clock, though: with a wrong one the message would leave at
+ * another hour, perhaps at once, so it is compared with the server's before asking,
+ * and "scheduled" is only said of the date that the server answers.
  */
 export class Writing {
   private state: WritingState = {
@@ -375,10 +394,11 @@ export class Writing {
     const gone = event.kind === "erased" ? event.signInId : event.from;
     const mine = [...this.state.drafts.values()].filter(({ account }) => account.signInId === gone);
     const drafts = new Map(this.state.drafts);
-    for (const { id } of mine) {
+    for (const { id, files } of mine) {
       if (this.uploading?.id === id) this.uploading.stop.abort();
       for (const name of [`store ${id}`, `save ${id}`, `again ${id}`]) this.stopTimer(name);
       drafts.delete(id);
+      if (event.kind === "erased") for (const { awaited } of files) if (awaited !== undefined) void this.desk.files.eraseCopy(awaited);
     }
     this.patch({ drafts });
     if (event.kind === "moved") {
@@ -485,8 +505,10 @@ export class Writing {
       await this.settle(id, reach);
       const { saved } = this.find(id) ?? {};
       // Into Trash, where the person can still find it.
-      if (saved !== undefined && (await this.isStillDraft(reach, draft, saved.emailId))) {
-        await destroyMessages(reach.client, draft.account.accountId, [saved.emailId]);
+      if (saved !== undefined && (await this.isStillDraft(reach, draft, saved))) {
+        const { failed } = await this.toTrash(reach, draft.account.accountId, saved.emailId);
+        // The person threw it away. It is asked for again, for a while.
+        if (isRefused(failed, saved.emailId) && (this.tries.get(id) ?? 0) < MOST_CLEANINGS) throw new MailApiError("the draft could not be thrown away");
       }
       await this.takeAway(id, reach);
     }
@@ -537,7 +559,8 @@ export class Writing {
     draft = this.find(id);
     if (draft === undefined || draft.sending !== undefined) return;
     this.dirtySince.delete(id);
-    const made = await this.make(id, reach, newMessageId(this.desk.random(), draft, this.identityOf(draft, reach.identities)));
+    const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, reach.identities));
+    const made = await this.make(id, reach, messageId);
     if (typeof made !== "string") {
       if (made.type === "blobNotFound" && (await this.recoverFiles(id, reach))) {
         this.upload();
@@ -546,7 +569,7 @@ export class Writing {
       // Not a reason to stop writing: it is safe on the phone, and sending will say why.
       return;
     }
-    await this.adoptCopy(id, made, draft.edits);
+    await this.adoptCopy(id, { emailId: made, messageId }, draft.edits);
     await this.takeAway(id, reach);
     this.went(id);
     if (!this.state.open.has(id)) await this.dropCopies(id);
@@ -598,10 +621,10 @@ export class Writing {
     );
   }
 
-  private adoptCopy(id: string, emailId: string, edits: number): Promise<LocalDraft> {
+  private adoptCopy(id: string, { emailId, messageId }: MadeMessage, edits: number): Promise<LocalDraft> {
     return this.keep(id, (draft) => ({
       ...without(draft, "creating"),
-      saved: { emailId, ours: true, edits },
+      saved: { emailId, messageId, ours: true, edits },
       ...(draft.saved === undefined ? {} : { old: [...(draft.old ?? []), copyOf(draft.saved)] }),
     }));
   }
@@ -614,37 +637,60 @@ export class Writing {
     const { accountId } = draft.account;
     const drafts = this.folder(reach, "drafts");
     if (creating !== undefined && drafts !== undefined) {
-      const found = await findByMessageId(reach.client, accountId, drafts, creating);
+      const found = await findByMessageId(reach.client, accountId, drafts, creating, { far: true });
       await this.keep(id, (one) => ({
         ...without(one, "creating"),
-        ...(found.length === 0 ? {} : { old: [...(one.old ?? []), ...found.map(({ id: emailId }) => ({ emailId, ours: true }))] }),
+        ...(found.length === 0 ? {} : { old: [...(one.old ?? []), ...found.map(({ id: emailId }) => ({ emailId, messageId: creating, ours: true }))] }),
       }));
     }
     if (refile !== undefined && drafts !== undefined) {
-      const response = await reach.client.call([
-        ["Email/set", { accountId, update: { [refile]: { mailboxIds: { [drafts]: true }, "keywords/$draft": true } } }, "r"],
-      ]);
-      const [name, answer] = response.methodResponses[0] ?? [];
-      const refused = (answer?.notUpdated as Readonly<Record<string, SetError>> | null | undefined)?.[refile];
-      // One that is not there any more needs no place.
-      if (name !== "Email/set" || (refused !== undefined && refused.type !== "notFound")) {
-        throw new MailApiError("the message could not be put back in Drafts");
+      const where = await this.whereIs(reach, accountId, refile);
+      if (where !== undefined) {
+        const response = await reach.client.call([
+          ["Email/set", { accountId, update: { [where]: { mailboxIds: { [drafts]: true }, "keywords/$draft": true } } }, "r"],
+        ]);
+        const [name, answer] = response.methodResponses[0] ?? [];
+        const refused = (answer?.notUpdated as Readonly<Record<string, SetError>> | null | undefined)?.[where];
+        if (name !== "Email/set" || refused !== undefined) throw new MailApiError("the message could not be put back in Drafts");
       }
-      await this.keep(id, (one) => without(one, "refile"));
+      await this.keep(id, (one) => {
+        const next = without(one, "refile");
+        if (one.saved?.emailId !== refile.emailId || where === refile.emailId) return next;
+        // Under another id now, or nowhere: then what the phone has is made again.
+        return where === undefined ? without(next, "saved") : { ...next, saved: { ...one.saved, emailId: where } };
+      });
     }
   }
 
-  private async isStillDraft({ client, mailboxes }: Reach, { account }: LocalDraft, emailId: string): Promise<boolean> {
-    const [email] = await refetchEmails(client, account.accountId, [emailId], ["id", "keywords", "mailboxIds"]);
+  /** The id a message has now: the one it had, unless that names another one or none. */
+  private async whereIs(reach: Reach, accountId: string, { emailId, messageId }: MadeMessage): Promise<string | undefined> {
+    const [email] = await refetchEmails(reach.client, accountId, [emailId], ["id", "messageId"]);
+    if (email !== undefined && isMessage(email, messageId)) return emailId;
+    for (const role of ["sent", "drafts"] as const) {
+      const mailbox = this.folder(reach, role);
+      const [found] = mailbox === undefined ? [] : await findByMessageId(reach.client, accountId, mailbox, messageId, { far: true });
+      if (found !== undefined) return found.id;
+    }
+    return undefined;
+  }
+
+  private toTrash(reach: Reach, accountId: string, emailId: string): ReturnType<typeof deleteMessages> {
+    return deleteMessages(reach.client, accountId, [emailId], { trashMailboxId: this.folder(reach, "trash"), forever: false });
+  }
+
+  /** That one, and not whatever has its id since the server was restored from a backup. */
+  private async isStillDraft({ client, mailboxes }: Reach, { account }: LocalDraft, { emailId, messageId }: ServerCopy): Promise<boolean> {
+    const [email] = await refetchEmails(client, account.accountId, [emailId], ["id", "keywords", "mailboxIds", "messageId"]);
     const drafts = mailboxes.find(({ role }) => role === "drafts")?.id;
-    return email?.keywords?.$draft === true && drafts !== undefined && email.mailboxIds?.[drafts] === true;
+    if (email === undefined || messageId === undefined || !isMessage(email, messageId)) return false;
+    return email.keywords?.$draft === true && drafts !== undefined && email.mailboxIds?.[drafts] === true;
   }
 
   /** Whether its copy was sent, changed or thrown away from another device meanwhile. */
   private async look(id: string, reach: Reach): Promise<void> {
     const draft = this.find(id);
     if (draft?.saved === undefined) return;
-    if (await this.isStillDraft(reach, draft, draft.saved.emailId)) return;
+    if (await this.isStillDraft(reach, draft, draft.saved)) return;
     await this.keep(id, (one) => ({ ...without(one, "saved"), changedElsewhere: true }));
   }
 
@@ -658,9 +704,12 @@ export class Writing {
     const { accountId } = draft?.account ?? { accountId: "" };
     for (const copy of draft?.old ?? []) {
       try {
-        if (draft !== undefined && (await this.isStillDraft(reach, draft, copy.emailId))) {
-          await destroyMessages(reach.client, accountId, [copy.emailId]);
-          if (copy.ours) await destroyMessages(reach.client, accountId, [copy.emailId]);
+        if (draft !== undefined && (await this.isStillDraft(reach, draft, copy))) {
+          for (let times = copy.ours ? 2 : 1; times > 0; times -= 1) {
+            // Into Trash. And out of it, for one of ours, with a destroy: it erases what is there.
+            const { failed } = await (times === 2 || !copy.ours ? this.toTrash(reach, accountId, copy.emailId) : destroyMessages(reach.client, accountId, [copy.emailId]));
+            if (isRefused(failed, copy.emailId)) throw new MailApiError("an earlier copy could not be taken away");
+          }
         }
       } catch (error) {
         // It stays on the list for the next time.
@@ -695,15 +744,16 @@ export class Writing {
   async attach(id: string, file: { readonly name: string; readonly type: string; readonly size: number }, copy: (path: string, most: number) => Promise<number>): Promise<void> {
     const draft = this.find(id);
     if (draft === undefined || draft.sending !== undefined) return;
-    const { each = Infinity, together = Infinity } = this.limits(draft.account);
+    const { each = MOST_BYTES, together = MOST_BYTES } = this.limits(draft.account);
     const rest = together - draft.files.reduce((sum, one) => sum + (one.problem === undefined ? one.size : 0), 0);
     const fileId = this.desk.random();
+    const type = plainType(file.type);
     const problemOf = (size: number): DraftFile["problem"] =>
       isBlockedAttachment(file.name) ? "blocked" : size > Math.min(each, together) ? "tooLarge" : size > rest ? "tooMuch" : undefined;
     const known = problemOf(file.size);
     this.edit(id, (one) => ({
       ...one,
-      files: [...one.files, { id: fileId, ...file, size: Math.max(0, file.size), ...(known === undefined ? {} : { problem: known }) }],
+      files: [...one.files, { id: fileId, ...file, type, size: Math.max(0, file.size), ...(known === undefined ? {} : { problem: known }) }],
     }));
     if (known !== undefined) return;
     const path = this.desk.files.copyPath(draft, fileId);
@@ -711,9 +761,10 @@ export class Writing {
     try {
       const size = await copy(path, Math.min(each, together));
       const problem = problemOf(size);
-      end = problem === undefined ? { copy: path, size } : { problem, size };
+      end = problem === undefined ? { copy: path, size, ...(await this.forgetPlace(path, type)) } : { problem, size };
     } catch (error) {
-      end = { problem: (error as { readonly code?: unknown }).code === "ERR_TOO_LARGE" ? "tooLarge" : "unreadable" };
+      const { code } = error as { readonly code?: unknown };
+      end = { problem: code === "ERR_TOO_LARGE" ? "tooLarge" : code === "ERR_NO_ROOM" ? "noRoom" : "unreadable" };
     }
     if (end.copy === undefined) await this.desk.files.eraseCopy(path);
     // Taken off, or the whole draft gone, while it was copied.
@@ -723,6 +774,12 @@ export class Writing {
     }
     this.setFile(id, fileId, end);
     await this.fileSettled(id);
+  }
+
+  /** What the card has to say about where a photo was taken, once our copy does not. */
+  private async forgetPlace(path: string, type: string): Promise<Pick<DraftFile, "located">> {
+    const gone = await this.desk.forgetPlace(path, type).catch(() => false);
+    return gone ? {} : { located: true };
   }
 
   /** A file is here, or it is known that it will not be. A message that was sent meanwhile waits for this. */
@@ -749,14 +806,21 @@ export class Writing {
     const draft = this.find(id);
     const photo = draft?.files.find(({ awaited }) => awaited !== undefined);
     if (draft === undefined || photo?.awaited === undefined) return;
-    const { awaited: path, ...rest } = photo;
-    const { each = Infinity, together = Infinity } = this.limits(draft.account);
+    const { awaited, ...rest } = photo;
+    // Out of the folder that the camera could write to.
+    const path = this.desk.files.copyPath(draft, photo.id);
+    if (size > 0) await this.desk.files.move(awaited, path);
+    // The app was closed just after doing that.
+    else size = Math.max(size, await this.desk.files.size(path));
+    await this.desk.files.eraseCopy(awaited);
+    const { each = MOST_BYTES, together = MOST_BYTES } = this.limits(draft.account);
     const others = draft.files.reduce((sum, one) => sum + (one.problem === undefined ? one.size : 0), 0);
     const problem = size > Math.min(each, together) ? "tooLarge" : size > together - others ? "tooMuch" : undefined;
+    const place = size > 0 && problem === undefined ? await this.forgetPlace(path, photo.type) : {};
     this.change(id, (one) => ({
       ...one,
       files: one.files.flatMap((file) =>
-        file.id !== photo.id ? [file] : size <= 0 ? [] : [{ ...rest, size, ...(problem === undefined ? { copy: path } : { problem }) }],
+        file.id !== photo.id ? [file] : size <= 0 ? [] : [{ ...rest, size, ...(problem === undefined ? { copy: path, ...place } : { problem }) }],
       ),
     }));
     if (size <= 0 || problem !== undefined) await this.desk.files.eraseCopy(path);
@@ -831,7 +895,8 @@ export class Writing {
       const url = draft.account.server + uploadUrlFor(client.currentSession?.uploadUrl, draft.account.accountId);
       const response = await fetchImpl(url, {
         method: "POST",
-        headers: { "Content-Type": file.type },
+        // Of a draft kept by an earlier build it may be anything.
+        headers: { "Content-Type": plainType(file.type) },
         body: this.desk.upload({
           path: file.copy ?? "",
           size: file.size,
@@ -929,9 +994,13 @@ export class Writing {
     if (draft.changedElsewhere === true && options.anyway !== true) return "changedElsewhere";
     this.stopTimer(`save ${id}`);
     const { sendAt } = options;
+    // Chosen now, and the same in every try. Should this phone ever go back to
+    // here, it finds by it that the message was sent, or the server does.
+    const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, this.desk.reach(draft.account)?.identities ?? []));
+    this.fresh.add(messageId);
     this.change(id, (one) => ({
       ...without(one, "changedElsewhere", "onScreen"),
-      sending: { stage: "queued", ...(sendAt === undefined ? {} : { sendAt }) },
+      sending: { stage: "queued", messageId, ...(sendAt === undefined ? {} : { sendAt }) },
       updatedAt: this.now(),
     }));
     this.mark("open", id, false);
@@ -983,7 +1052,7 @@ export class Writing {
           if (!(await this.created(draft, sending))) return;
           break;
         case "submitting":
-          if (!(await this.submitted(draft, sending))) return;
+          if (!(await this.submitted(draft, sending).catch((error: unknown) => this.another(id, error)))) return;
           break;
         case "submitted":
           if (!(await this.followed(draft, sending))) return;
@@ -993,6 +1062,20 @@ export class Writing {
           return;
       }
     }
+  }
+
+  /**
+   * The hour here and on the server, when they are not the same. Undefined too when
+   * the server does not say: the date that it answers is compared later.
+   */
+  async clockGap(account: AccountRef): Promise<ClockGap | undefined> {
+    const reach = this.desk.reach(account);
+    if (reach === undefined) return undefined;
+    const before = this.now();
+    const there = await reach.client.serverTime();
+    const after = this.now();
+    if (there === undefined || (there > before - CLOCK_MS && there < after + CLOCK_MS)) return undefined;
+    return { here: new Date(after), there: new Date(there) };
   }
 
   private refuse(id: string, code: string, detail?: string): Promise<LocalDraft> {
@@ -1005,6 +1088,13 @@ export class Writing {
     return kept;
   }
 
+  /** The id that was written down names another message now: nothing is done to that one. */
+  private async another(id: string, error: unknown): Promise<false> {
+    if (!(error instanceof Another)) throw error;
+    await this.refuse(id, "unknownFate");
+    return false;
+  }
+
   /** Back to being written. */
   private async giveBack(id: string, change: Change = (one) => one): Promise<false> {
     await this.keep(id, (one) => without(change(one), "sending"));
@@ -1014,10 +1104,13 @@ export class Writing {
   }
 
   /** Everything it needs is there, and it can be made. */
-  private async begun(draft: LocalDraft, sending: Sending): Promise<boolean> {
+  private async begun(draft: LocalDraft, sending: Sending & { readonly stage: "queued" }): Promise<boolean> {
     const { id } = draft;
     // Nothing was asked of the server yet.
-    if (sending.stop === true) return this.giveBack(id);
+    if (sending.stop === true) {
+      this.fresh.delete(sending.messageId);
+      return this.giveBack(id);
+    }
     if (draft.files.some(({ problem }) => problem !== undefined)) {
       await this.refuse(id, "files");
       return false;
@@ -1037,10 +1130,8 @@ export class Writing {
       await this.refuse(id, "changedElsewhere");
       return false;
     }
-    const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, reach.identities));
-    this.fresh.add(messageId);
     await this.keep(id, (one) =>
-      one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "creating", messageId } },
+      one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "creating", messageId: sending.messageId } },
     );
     return true;
   }
@@ -1061,7 +1152,7 @@ export class Writing {
       for (const role of ["drafts", "sent"] as const) {
         const mailbox = this.folder(reach, role);
         if (mailbox === undefined || emailId !== undefined) continue;
-        emailId = (await findByMessageId(reach.client, draft.account.accountId, mailbox, messageId))[0]?.id;
+        emailId = (await findByMessageId(reach.client, draft.account.accountId, mailbox, messageId, { far: true }))[0]?.id;
       }
     }
     if (emailId === undefined) {
@@ -1069,8 +1160,10 @@ export class Writing {
       if (result.kind === "refused") {
         const { type, description } = result.error;
         if (type === "blobNotFound" && (await this.recoverFiles(id, reach))) {
+          // It was refused, so it is not there.
+          this.fresh.add(messageId);
           await this.keep(id, (one) =>
-            one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "queued" } },
+            one.sending === undefined ? one : { ...one, sending: { ...common(one.sending), stage: "queued", messageId } },
           );
           return true;
         }
@@ -1081,7 +1174,7 @@ export class Writing {
     }
     const made = emailId;
     if (this.find(id)?.sending?.stop === true) {
-      await this.adoptCopy(id, made, draft.edits);
+      await this.adoptCopy(id, { emailId: made, messageId }, draft.edits);
       return this.giveBack(id);
     }
     this.fresh.add(made);
@@ -1100,7 +1193,7 @@ export class Writing {
     const { accountId } = draft.account;
     if (this.find(id)?.sending?.stop === true) {
       if (this.fresh.delete(emailId)) {
-        await this.adoptCopy(id, emailId, draft.edits);
+        await this.adoptCopy(id, { emailId, messageId }, draft.edits);
         return this.giveBack(id);
       }
       return this.pullBack(draft, reach, sending);
@@ -1114,13 +1207,20 @@ export class Writing {
     const started = this.now();
     const result = await submitOnce(reach.client, accountId, {
       emailId,
+      messageId,
       identityId: identity.id,
       sentMailboxId: this.folder(reach, "sent"),
       sendAt,
+      ...(sendAt === undefined ? {} : { allow: async () => (await this.clockGap(draft.account)) === undefined }),
     });
+    if (result.kind === "held") {
+      await this.adoptCopy(id, { emailId, messageId }, draft.edits);
+      await this.refuse(id, "clock");
+      return false;
+    }
     if (result.kind === "refused") {
       // It was made and it is a draft: the newest copy there is.
-      await this.adoptCopy(id, emailId, draft.edits);
+      await this.adoptCopy(id, { emailId, messageId }, draft.edits);
       await this.refuse(id, result.error.type, result.error.description);
       return false;
     }
@@ -1130,10 +1230,18 @@ export class Writing {
     }
     const { submission } = result;
     this.patch({ undoUntil: { ...this.state.undoUntil, [id]: started + reach.undoSeconds * 1000 } });
-    await this.keep(id, (one) => ({
-      ...one,
-      sending: { ...common(one.sending ?? sending), stage: "submitted", messageId, emailId, submissionId: submission.id },
-    }));
+    // The date is the one that the server says. When it is another, it took the
+    // message as one to send now, and like one it is followed, and can be undone.
+    const dated = sendAt !== undefined && Math.abs(Date.parse(submission.sendAt) - Date.parse(sendAt)) <= SAME_DATE_MS;
+    await this.keep(id, (one) => {
+      const { sendAt: _asked, ...rest } = common(one.sending ?? sending);
+      return {
+        ...one,
+        // It had been sent already, from another draft: this one is one too many.
+        ...(submission.emailId === emailId ? {} : { old: [...(one.old ?? []), { emailId, messageId, ours: true }] }),
+        sending: { ...rest, ...(dated ? { sendAt } : {}), stage: "submitted", messageId, emailId: submission.emailId, submissionId: submission.id },
+      };
+    });
     this.went(id);
     return true;
   }
@@ -1148,8 +1256,11 @@ export class Writing {
     if (submissionId === undefined) {
       // A request on its way could still arrive. Without the message, it finds
       // nothing to send. Then look again, for one that got there first.
-      const look = async (): Promise<Email | undefined> =>
-        (await refetchEmails(reach.client, account.accountId, [emailId], ["id", "keywords"]))[0];
+      const look = async (): Promise<Email | undefined> => {
+        const [email] = await refetchEmails(reach.client, account.accountId, [emailId], ["id", "keywords", "messageId"]);
+        if (email !== undefined && !isMessage(email, messageId)) throw new Another();
+        return email;
+      };
       // Into Trash, and out of it: from there it could be sent all the same.
       for (let times = 0; times < 2 && (await look())?.keywords?.$draft === true; times += 1) {
         await destroyMessages(reach.client, account.accountId, [emailId]);
@@ -1177,17 +1288,22 @@ export class Writing {
     const { emailId, submissionId, messageId, sendAt } = sending;
     const reach = this.reach(draft);
     const { accountId } = draft.account;
+    const own = await ownSubmission(reach.client, accountId, { submissionId, emailId, messageId });
+    if (own === undefined) {
+      // Neither its outcome is this one's, nor calling it back.
+      await this.refuse(id, "unknownFate");
+      return false;
+    }
     if (sending.stop === true) {
       const { failed } = await cancelSubmission(reach.client, accountId, submissionId);
-      if (failed[submissionId] === undefined) return this.returned(draft, reach, emailId, sendAt);
+      if (failed[submissionId] === undefined) return this.returned(draft, reach, { emailId, messageId });
       await this.keep(id, (one) =>
         one.sending === undefined ? one : { ...one, sending: { ...sendingWithoutStop(one.sending) } as Sending },
       );
       this.say({ kind: "tooLate", id });
       return true;
     }
-    const { submissions } = await fetchSubmissions(reach.client, accountId, [submissionId]);
-    const outcome = submissions[0]?.outcome ?? "unknown";
+    const { outcome, recipients } = own;
     this.went(id);
     if (sendAt !== undefined && outcome === "waiting" && Date.parse(sendAt) - this.now() > SCHEDULED_MS) {
       // From here on it is the server's, and its list of scheduled ones shows it.
@@ -1212,16 +1328,16 @@ export class Writing {
         this.say({ kind: "sent", id });
         return true;
       case "canceled":
-        return this.returned(draft, reach, emailId, sendAt);
+        return this.returned(draft, reach, { emailId, messageId });
       case "refused": {
         // The server had filed it with the sent ones. It is not one of them.
-        await this.keep(id, (one) => ({ ...one, refile: emailId }));
-        await this.adoptCopy(id, emailId, draft.edits);
+        await this.keep(id, (one) => ({ ...one, refile: { emailId, messageId } }));
+        await this.adoptCopy(id, { emailId, messageId }, draft.edits);
         const refiled = await this.settle(id, reach).then(
           () => true,
           () => false,
         );
-        const bad = submissions[0]?.recipients.find(({ result }) => result === "refused");
+        const bad = recipients.find(({ result }) => result === "refused");
         await this.refuse(id, "notDelivered", bad?.reply);
         if (!refiled) this.later(id, new ApiError("network", "it is still among the sent ones"));
         return false;
@@ -1232,10 +1348,10 @@ export class Writing {
     }
   }
 
-  /** It never left. On the server it is with the sent ones: it goes back to Drafts. */
-  private async returned(draft: LocalDraft, reach: Reach, emailId: string, sendAt: string | undefined): Promise<false> {
-    await this.keep(draft.id, (one) => (sendAt === undefined ? { ...one, refile: emailId } : one));
-    await this.adoptCopy(draft.id, emailId, draft.edits);
+  /** It never left. On the server it is with the sent ones, unless it had a date: it goes back to Drafts. */
+  private async returned(draft: LocalDraft, reach: Reach, made: MadeMessage): Promise<false> {
+    await this.keep(draft.id, (one) => ({ ...one, refile: made }));
+    await this.adoptCopy(draft.id, made, draft.edits);
     await this.giveBack(draft.id);
     await this.settle(draft.id, reach).catch((error: unknown) => {
       this.later(draft.id, error);
@@ -1258,7 +1374,7 @@ export class Writing {
         const old = [
           ...(one.old ?? []),
           ...(saved === undefined ? [] : [copyOf(saved)]),
-          ...twins.map((twin) => ({ emailId: twin.id, ours: true })),
+          ...twins.map((twin) => ({ emailId: twin.id, messageId, ours: true })),
         ].filter((copy, index, all) => copy.emailId !== emailId && all.findIndex((other) => other.emailId === copy.emailId) === index);
         return { ...without(one, "saved"), old };
       });
@@ -1277,7 +1393,18 @@ const SCHEDULED_MS = 35_000;
 const isWaiting = (file: DraftFile): boolean =>
   file.copy !== undefined && file.blobId === undefined && file.problem === undefined;
 
-const copyOf = ({ emailId, ours }: ServerCopy): ServerCopy => ({ emailId, ours });
+const copyOf = ({ emailId, messageId, ours }: ServerCopy): ServerCopy => ({ emailId, ours, ...(messageId === undefined ? {} : { messageId }) });
+
+/** One that is not there any more needs no taking away. */
+const isRefused = (failed: Readonly<Record<string, SetError>>, emailId: string): boolean =>
+  failed[emailId] !== undefined && failed[emailId].type !== "notFound";
+
+/**
+ * The type of a file, as a header can carry it (RFC 9110 §8.3.1). Another app
+ * said it, and with anything else the file could never go up.
+ */
+const plainType = (type: string): string =>
+  /^[\w!#$&^.+-]{1,127}\/[\w!#$&^.+-]{1,127}$/.test(type) ? type : "application/octet-stream";
 
 /** What goes with it from one stage to the next. */
 const common = ({ sendAt, stop }: Sending): Pick<Sending, "sendAt" | "stop"> => ({
@@ -1297,5 +1424,7 @@ function newMessageId(random: string, { account }: LocalDraft, identity: Identit
 
 /** The draft is not here any more: there is nothing to go on with. */
 class Gone extends Error {}
+/** What has the id of the message is another one. */
+class Another extends Error {}
 /** Its account cannot be asked now. Whatever makes that change calls `resume`. */
 class Unreachable extends Error {}

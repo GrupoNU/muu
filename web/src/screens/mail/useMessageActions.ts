@@ -41,7 +41,7 @@ import {
 } from "@muu/core/mail/actions";
 import type { Email } from "@muu/core/mail/types";
 import {
-  destroyMessages,
+  deleteMessages,
   firstFailureMessage,
   moveMessages,
   setKeyword,
@@ -188,14 +188,12 @@ function callFor(
     case "unflag":
       return setKeyword(client, accountId, action.ids, KEYWORD_FLAGGED, false);
     case "delete":
-      /*
-       * `destroy`, NOT a move to Trash computed here. The server owns the
-       * W-A2 semantics — move to Trash unless already there, expunge only from
-       * Trash — and re-implementing that rule client-side would drift from it.
-       * The UI's job is to SAY which of the two is about to happen
-       * (`deleteIsPermanent`), not to decide it.
-       */
-      return destroyMessages(client, accountId, action.ids);
+      // A move to Trash unless the user was asked and said forever. Leaving it to
+      // the server's `destroy` erased what a first, unanswered delete had moved.
+      return deleteMessages(client, accountId, action.ids, {
+        trashMailboxId: action.mailboxId,
+        forever: action.forever === true,
+      });
     /*
      * E2: spam/not-spam ride the SAME `moveMessages` call as archive and move.
      * That is not a shortcut — the classifier training Mailcow wires through

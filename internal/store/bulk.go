@@ -204,6 +204,11 @@ func (s *Store) CopyMessages(ctx context.Context, msgs []NewMessage) (CopyResult
 			return fmt.Errorf("inserting copied messages: %w", err)
 		}
 
+		// The account's turn, after the expensive half (changes.go).
+		if _, err := tx.Exec(ctx, `SELECT muu_lock_changes(id) FROM unnest($1::bigint[]) AS id`, accountsOf(msgs)); err != nil {
+			return fmt.Errorf("taking the turn of the account: %w", err)
+		}
+
 		// NOTE ON THREADING: every copied message becomes its own thread, which
 		// the BEFORE INSERT trigger of migration 0004 does for this path exactly
 		// as it does for InsertMessages — nothing is needed here. Grouping them

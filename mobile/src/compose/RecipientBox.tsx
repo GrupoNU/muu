@@ -20,6 +20,8 @@ export interface RecipientBoxProps {
   readonly typed: string;
   readonly onChange: (people: readonly Person[], typed: string) => void;
   readonly suggest: (typed: string) => readonly IndexedAddress[];
+  /** Addresses that nobody here chose. They are shown whole. */
+  readonly strangers?: readonly string[];
   readonly end?: ReactNode;
   readonly autoFocus?: boolean;
   readonly onFocus?: () => void;
@@ -34,7 +36,7 @@ export function withAddresses(people: readonly Person[], text: string): readonly
 }
 
 /** The people of To, Cc or Bcc, and the box where another one is written. */
-export function RecipientBox({ label, people, typed, onChange, suggest, end, autoFocus = false, onFocus }: RecipientBoxProps) {
+export function RecipientBox({ label, people, typed, onChange, suggest, strangers = [], end, autoFocus = false, onFocus }: RecipientBoxProps) {
   const { colors } = useTheme();
   const { t, format } = useStrings();
   const [chosen, setChosen] = useState<Person>();
@@ -60,7 +62,7 @@ export function RecipientBox({ label, people, typed, onChange, suggest, end, aut
         </Text>
         <View style={styles.people}>
           {people.map((person) => (
-            <Chip key={person.email} person={person} twin={people.some((one) => one !== person && firstName(one) === firstName(person))} onPress={() => { setChosen(person); }} />
+            <Chip key={person.email} person={person} whole={strangers.includes(person.email) || people.some((one) => one !== person && firstName(one) === firstName(person))} onPress={() => { setChosen(person); }} />
           ))}
           <TextInput
             accessibilityLabel={label}
@@ -156,12 +158,12 @@ export function RecipientBox({ label, people, typed, onChange, suggest, end, aut
 const firstName = ({ name, email }: Person): string =>
   name === null || name.trim() === "" || name.includes("@") ? email : (name.trim().split(/\s+/)[0] ?? email);
 
-/** A person already added. The first name is enough, unless there are two. */
-function Chip({ person, twin, onPress }: { readonly person: Person; readonly twin: boolean; readonly onPress: () => void }) {
+/** A person already added. The first name is enough, unless there are two, or it is somebody else who gives it. */
+function Chip({ person, whole, onPress }: { readonly person: Person; readonly whole: boolean; readonly onPress: () => void }) {
   const { colors } = useTheme();
   const { format } = useStrings();
   const valid = isValidEmail(person.email);
-  const shown = !valid || twin ? person.email : firstName(person);
+  const shown = !valid || whole ? person.email : firstName(person);
   return (
     <Pressable
       accessibilityRole="button"

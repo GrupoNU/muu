@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Identity (RFC 8621 §6) — the handler semantics, against the RFC's own words.
@@ -53,26 +54,16 @@ func (f *fakeIdentities) ListIdentities(context.Context, int64) ([]IdentityRow, 
 }
 
 func (f *fakeIdentities) IdentityState(context.Context, int64) (string, error) {
-	var watermark time.Time
-	for _, r := range f.rows {
-		if r.UpdatedAt.After(watermark) {
-			watermark = r.UpdatedAt
-		}
-	}
-	return stateFor(watermark, int64(len(f.rows))), nil
+	return settled(testEpoch, f.clock.Unix()), nil
 }
 
-func (f *fakeIdentities) IdentitiesChangedSince(_ context.Context, _ int64, since time.Time, limit int) ([]IdentityRow, error) {
-	var out []IdentityRow
+// ChangesSince numbers a change by the second of its clock.
+func (f *fakeIdentities) ChangesSince(_ context.Context, _ int64, _ store.ChangeType, after store.ChangePosition, limit int) (store.ChangeFeed, error) {
+	var all []store.Change
 	for _, r := range f.rows {
-		if r.UpdatedAt.After(since) {
-			out = append(out, r)
-		}
+		all = append(all, change(r.ID, 0, r.UpdatedAt.Unix()))
 	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return feedOf(all, after, limit), nil
 }
 
 func (f *fakeIdentities) UpdateIdentity(_ context.Context, _ int64, id int64, patch IdentityPatch) (IdentityRow, error) {
@@ -108,6 +99,7 @@ func identityDeps(t *testing.T) (*fakeIdentities, *Deps) {
 	ids := newFakeIdentities("user@example.com")
 	deps := f.deps()
 	deps.Identities = ids
+	deps.Changes = ids
 	return ids, deps
 }
 

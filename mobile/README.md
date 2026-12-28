@@ -223,7 +223,13 @@ more than its code:
   condition (`ifInState`) that nothing was submitted since the server was asked
   whether this one had been. After a lost answer, or the app closed by the system,
   the same steps find out what there is and go on from there. A message on the
-  server is submitted at most once: what was called back is made again.
+  server is submitted at most once: what was called back is made again, under a new
+  Message-ID. The server itself refuses a second submission, of the same email or of
+  another one with the same Message-ID, so a phone whose storage went back to before
+  a message was sent does not send it twice.
+- **An id is not a message.** A server restored from a backup gives its numbers out
+  again. Whatever was written down is only submitted, called back or thrown away
+  after seeing that it carries the Message-ID it was made under.
 - **Each step is on the phone before it is asked for.** `Sending` in
   `src/compose/draft.ts` lists them. A new one has to say what may have happened
   when it is found there later.
@@ -236,7 +242,11 @@ more than its code:
   account is removed or erased from afar, its folder and its key go, and nothing
   can write there again. When the same person enters again, it is theirs again.
 - **The time to undo, and the date of a scheduled message, are the server's.** The
-  clock of the phone only decides how long the button is on the screen.
+  clock of the phone only decides how long the button is on the screen. But it is on
+  that clock that a date is chosen. When it is two minutes or more from the
+  server's, a message with a date is not submitted and the person is told why: it
+  would leave at another hour, and one that leaves early cannot be called back.
+  "Scheduled" is only said of the date that the server answers.
 
 What is written is text with marks (`richText.ts`), never HTML: the field reads no
 markup, and the HTML that is sent is written here, from escaped text and a fixed
@@ -247,7 +257,15 @@ in the same `MailHtml`, or left out.
 
 No permission is asked for. Photos and files come through the system's pickers,
 which give what the person chose and nothing else, and a picture through the
-camera app, that leaves it in a file of ours.
+camera app, that leaves it in a file of ours, in a folder with nothing else.
+
+**A photo does not say where it was taken.** The position is overwritten with zeros
+in our copy, before it goes up, and nothing else of the file changes
+(`photoPlace.ts` says how, for JPEG, HEIC, PNG and WebP). The person's file is never
+touched. When it may still be there, because the photo is of another kind or is
+written in a way that is not understood, it goes as it is and its card says so. The
+same is said of a video, which is not changed. The files of a message that is passed
+on go as they came.
 
 **On iOS** there is no native half yet: the text has no styles, nothing can be
 attached, a date can only be one of the suggested ones, and what is being written

@@ -51,13 +51,11 @@ import (
 //     the same folder under its new name. Renaming the row in place is what
 //     makes the JMAP id survive, which is a W2 acceptance criterion.
 //
-//   - DESTROY. The messages are tombstoned and the mailbox row deleted, in that
-//     order. message_state cascades on the mailbox delete (migration 0002), so
-//     the tombstones are the last chance Email/changes has to report those
-//     messages as destroyed — which is why they are written BEFORE the row goes
-//     away rather than relying on the cascade. The reconciler then sees neither
-//     a server mailbox missing locally nor a stored mailbox missing on the
-//     server: both sides already agree.
+//   - DESTROY. The messages are tombstoned and then the mailbox row is deleted.
+//     The tombstones stay after it (store migration 0021), because Email/changes
+//     has to report those messages as destroyed. The reconciler sees neither a
+//     server mailbox missing locally nor a stored mailbox missing on the server:
+//     both sides already agree.
 //
 // The mailbox sync cursor is not advanced from here, for the same reason the
 // message path does not advance it: the incremental pass owns it.
@@ -335,9 +333,8 @@ func (w *WriteExecutor) ApplyMailboxDestroy(ctx context.Context, accountID, mail
 		return out, err
 	}
 
-	// Tombstone BEFORE dropping the row: message_state cascades on the mailbox
-	// delete, so this is the last moment Email/changes can learn those messages
-	// are destroyed.
+	// The messages first, a few at a time, so that nobody waits long for them.
+	// Deleting the row would mark them too, all at once (store.DeleteMailbox).
 	tombstoned, err := w.store.TombstoneMailbox(ctx, mailboxID)
 	if err != nil {
 		return out, fmt.Errorf("tombstoning the messages of %q: %w", mb.Name, err)

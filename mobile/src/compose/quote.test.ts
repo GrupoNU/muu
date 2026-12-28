@@ -73,7 +73,7 @@ describe("an answer", () => {
       inReplyTo: ["parent@example.org"],
       references: ["root@example.org", "parent@example.org"],
     });
-    expect(answer(message("<p>x</p>", { replyTo: [{ name: null, email: "otra@example.net" }] }), false, BEGINNING, WORDS).draft.elsewhere).toBe(true);
+    expect(answer(message("<p>x</p>", { replyTo: [{ name: null, email: "otra@example.net" }] }), false, BEGINNING, WORDS).draft.strangers).toEqual(["otra@example.net"]);
   });
 
   it("keeps the design of what it quotes, and nothing that runs or tells on the reader", () => {

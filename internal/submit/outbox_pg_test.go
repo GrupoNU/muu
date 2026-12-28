@@ -78,12 +78,17 @@ func pgAccount(t *testing.T, s *store.Store) store.Account {
 
 func pgEnqueue(t *testing.T, s *store.Store, accountID int64, msgID string, notBefore time.Time) store.SendIntent {
 	t.Helper()
+	return pgEnqueueEmail(t, s, accountID, 7, msgID, notBefore)
+}
+
+func pgEnqueueEmail(t *testing.T, s *store.Store, accountID, emailID int64, msgID string, notBefore time.Time) store.SendIntent {
+	t.Helper()
 	payload, _ := json.Marshal(IntentEnvelope{
 		IdentityID: "primary",
 		MailFrom:   "muu-test@example.test",
 		RcptTo:     []string{"dest@example.test"},
 	})
-	in, err := s.EnqueueSendIntent(context.Background(), accountID, 7, msgID, payload, notBefore)
+	in, err := s.EnqueueSendIntent(context.Background(), accountID, emailID, msgID, payload, notBefore)
 	if err != nil {
 		t.Fatalf("EnqueueSendIntent: %v", err)
 	}
@@ -123,15 +128,15 @@ func TestSkipLockedSingleExecution(t *testing.T) {
 
 	// One shared transport counts the wire; each executor gets its own
 	// RawSource keyed to the intent it happens to claim, so the draft's
-	// Message-ID matches its row. One draft per intent via distinct email
-	// ids would need real messages; instead every intent shares email id 7
-	// and the raws map serves per-message bytes by intent's own Message-ID —
-	// achieved by preparing the raw at execution time from the row's
-	// MessageRFCID (PrepareTransmission adds it when the draft lacks one).
+	// Message-ID matches its row. The bytes are the same for every email, and
+	// carry no Message-ID: PrepareTransmission adds the row's MessageRFCID.
 	transport := newFakeTransport()
-	raws := &fakeRaws{raw: map[int64][]byte{7: []byte(
-		"Date: Sat, 15 Aug 2026 10:00:00 +0000\r\n" +
-			"From: muu-test@example.test\r\nTo: dest@example.test\r\nSubject: race\r\n\r\nhello\r\n")}}
+	raws := &fakeRaws{raw: map[int64][]byte{}}
+	for i := range msgIDs {
+		raws.raw[int64(100+i)] = []byte(
+			"Date: Sat, 15 Aug 2026 10:00:00 +0000\r\n" +
+				"From: muu-test@example.test\r\nTo: dest@example.test\r\nSubject: race\r\n\r\nhello\r\n")
+	}
 
 	newExec := func() *Outbox {
 		ob, err := NewOutbox(s, transport, newFakeSent(), raws, Options{
@@ -144,8 +149,8 @@ func TestSkipLockedSingleExecution(t *testing.T) {
 	}
 	a, b := newExec(), newExec()
 
-	for _, id := range msgIDs {
-		pgEnqueue(t, s, acct.ID, id, time.Now().Add(-time.Second))
+	for i, id := range msgIDs {
+		pgEnqueueEmail(t, s, acct.ID, int64(100+i), id, time.Now().Add(-time.Second))
 	}
 
 	// Both executors sweep the queue concurrently, several passes each so a
@@ -251,19 +256,23 @@ func TestRecoveryClaimsStrandedRows(t *testing.T) {
 	}
 }
 
-// TestSendIntentLifecycleReads covers the JMAP-facing store reads: get/list,
-// watermark+count movement, the /changes feed, and destroy's tombstone.
+// TestSendIntentLifecycleReads covers the JMAP-facing store reads: get, list, the
+// changes, and destroy's tombstone.
 func TestSendIntentLifecycleReads(t *testing.T) {
 	s := pgStore(t)
 	acct := pgAccount(t, s)
 	ctx := context.Background()
 
-	before, err := s.SendIntentWatermark(ctx, acct.ID)
-	if err != nil {
-		t.Fatal(err)
+	changes := func() store.ChangeFeed {
+		t.Helper()
+		feed, err := s.ChangesSince(ctx, acct.ID, store.SubmissionChanges, store.ChangePosition{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return feed
 	}
-	if !before.IsZero() {
-		t.Fatalf("fresh account has a watermark: %v", before)
+	if got := changes(); len(got.Changes) != 0 || got.Now != 0 {
+		t.Fatalf("a fresh account has changes: %+v", got)
 	}
 
 	in := pgEnqueue(t, s, acct.ID, "life@example.test", time.Now().Add(10*time.Second))
@@ -282,14 +291,8 @@ func TestSendIntentLifecycleReads(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("ListSendIntents = %v, %v", list, err)
 	}
-	if n, err := s.CountSendIntents(ctx, acct.ID); err != nil || n != 1 {
-		t.Fatalf("CountSendIntents = %d, %v", n, err)
-	}
-
-	// The /changes feed sees the enqueue as a creation after the zero cursor.
-	changed, err := s.SendIntentsChangedSince(ctx, acct.ID, time.Time{}, 10)
-	if err != nil || len(changed) != 1 {
-		t.Fatalf("SendIntentsChangedSince = %v, %v", changed, err)
+	if got := changes(); len(got.Changes) != 1 || got.Changes[0].ID != in.ID || got.Now != 1 {
+		t.Fatalf("changes after the enqueue: %+v", got)
 	}
 
 	// Destroy tombstones and (still pending) cancels — the W-A3 deviation.
@@ -301,15 +304,9 @@ func TestSendIntentLifecycleReads(t *testing.T) {
 		t.Errorf("destroy of a pending submission = %+v; want tombstoned AND canceled (W-A3)", destroyed)
 	}
 
-	// The tombstone still counts and still feeds /changes (clients must see
-	// the destroy), and the watermark moved.
-	after, err := s.SendIntentWatermark(ctx, acct.ID)
-	if err != nil || after.IsZero() {
-		t.Fatalf("watermark after destroy = %v, %v", after, err)
-	}
-	changed, err = s.SendIntentsChangedSince(ctx, acct.ID, time.Time{}, 10)
-	if err != nil || len(changed) != 1 || changed[0].DestroyedAt == nil {
-		t.Fatalf("the tombstone left the /changes feed: %v, %v", changed, err)
+	// Clients have to see the destroy.
+	if got := changes(); len(got.Changes) != 1 || !got.Changes[0].Destroyed || got.Now != 2 {
+		t.Fatalf("the tombstone left the changes: %+v", got)
 	}
 }
 

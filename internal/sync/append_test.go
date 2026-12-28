@@ -182,8 +182,57 @@ func TestAppendToSentDedupesByMessageID(t *testing.T) {
 	if found, err := env.exec.SentContainsMessageID(ctx, env.account.ID, "sent-copy@example.test"); err != nil || !found {
 		t.Errorf("SentContainsMessageID = (%v, %v), want true", found, err)
 	}
+	sent, err := env.store.GetMailboxByRole(ctx, env.account.ID, store.RoleSent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, err := env.store.ListMailboxMessages(ctx, store.MailboxListQuery{AccountID: env.account.ID, MailboxID: sent.ID, Limit: 10})
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("messages in Sent = %d, %v", len(copies), err)
+	}
+	if other, err := env.exec.SentHoldsAnother(ctx, env.account.ID, "sent-copy@example.test", copies[0].MessageID); err != nil || other {
+		t.Errorf("SentHoldsAnother leaving out the only one = (%v, %v), want false", other, err)
+	}
 	if found, err := env.exec.SentContainsMessageID(ctx, env.account.ID, "never-sent@example.test"); err != nil || found {
 		t.Errorf("probe for an absent id = (%v, %v), want false", found, err)
+	}
+}
+
+// What is retired is a draft. The message that a client filed in Sent when it
+// submitted it is not one, although the outbox may ask for it after a retry.
+func TestRetireDraftOnlyTakesDrafts(t *testing.T) {
+	env := newAppendEnv(t)
+	ctx := context.Background()
+	env.srv.addMailbox("Trash", imap.RoleTrash, 3333)
+	trash, err := env.store.UpsertMailbox(ctx, store.Mailbox{
+		AccountID: env.account.ID, Name: "Trash", Role: store.RoleTrash, Selectable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	where := func(mailboxID int64, msgID string) int64 {
+		t.Helper()
+		made, err := env.exec.ApplyAppend(ctx, env.account.ID, mailboxID, draftBytes(msgID), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.exec.RetireDraft(ctx, env.account.ID, made.MessageID); err != nil {
+			t.Fatalf("RetireDraft: %v", err)
+		}
+		st, err := env.store.GetMessageState(ctx, made.MessageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.MailboxID
+	}
+	if got := where(env.sent.ID, "sent@example.test"); got != env.sent.ID {
+		t.Errorf("the sent message went to mailbox %d, want it in Sent", got)
+	}
+	if got := where(env.drafts.ID, "scheduled@example.test"); got != trash.ID {
+		t.Errorf("the draft of a scheduled message is in mailbox %d, want Trash", got)
+	}
+	if err := env.exec.RetireDraft(ctx, env.account.ID, 1<<40); err != nil {
+		t.Errorf("one that is gone: %v", err)
 	}
 }
 

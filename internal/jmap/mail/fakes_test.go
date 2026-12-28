@@ -2,13 +2,16 @@ package mail
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Test doubles for the reader contracts. They hold data in maps and answer
@@ -45,18 +48,12 @@ type fakeReaders struct {
 	// snippets is the corpus SearchSnippet/get answers from, keyed by message
 	// id. Absent means "this message did not match", which the handler renders
 	// as RFC 8621 §5's nulls.
-	snippets     map[int64]SnippetView
-	changes      []ChangeRow
-	newestChange time.Time
+	snippets map[int64]SnippetView
 
-	// E4: the thread-change feed, oldest first. It is separate from `changes`
-	// because Thread/changes reads the threads table (migration 0009) rather
-	// than message_state, and a test that seeds one must not accidentally
-	// satisfy the other.
-	threadChanges []ThreadChangeRow
-
-	mailboxCountChanges []int64
-	mailboxRowChanges   []int64
+	// What /changes answers from, one list for each type.
+	changes        []store.Change
+	mailboxChanges []store.Change
+	threadChanges  []store.Change
 
 	state string
 	err   error // when set, every read fails with it
@@ -339,49 +336,38 @@ func (f *fakeReaders) hitThread(id int64) int64 {
 	return id
 }
 
-// ChangedSince replays the seeded feed from a cursor, honoring the limit the
-// handler uses to detect a further page.
-func (f *fakeReaders) ChangedSince(_ context.Context, _ int64, since time.Time, limit int) ([]ChangeRow, error) {
+// ChangesSince replays the seeded feed after a position, as the store does.
+func (f *fakeReaders) ChangesSince(_ context.Context, accountID int64, typ store.ChangeType, after store.ChangePosition, limit int) (store.ChangeFeed, error) {
 	if f.err != nil {
-		return nil, f.err
+		return store.ChangeFeed{}, f.err
 	}
-	var out []ChangeRow
-	for _, c := range f.changes {
-		if !c.UpdatedAt.After(since) {
-			continue
-		}
-		out = append(out, c)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
+	var seeded []store.Change
+	if accountID == testAccountID {
+		seeded = map[store.ChangeType][]store.Change{
+			store.EmailChanges: f.changes, store.MailboxChanges: f.mailboxChanges, store.ThreadChanges: f.threadChanges,
+		}[typ]
 	}
-	return out, nil
+	return feedOf(seeded, after, limit), nil
 }
 
-// NewestChangeAt reports the account watermark. When a test does not set one,
-// it is derived from the seeded feed, so the common case needs no setup.
-func (f *fakeReaders) NewestChangeAt(context.Context, int64) (time.Time, error) {
-	if f.err != nil {
-		return time.Time{}, f.err
-	}
-	if !f.newestChange.IsZero() {
-		return f.newestChange, nil
-	}
-	var newest time.Time
-	for _, c := range f.changes {
-		if c.UpdatedAt.After(newest) {
-			newest = c.UpdatedAt
+// feedOf is a page of some changes, in the epoch testEpoch.
+func feedOf(changes []store.Change, after store.ChangePosition, limit int) store.ChangeFeed {
+	feed := store.ChangeFeed{Epoch: testEpoch}
+	changes = slices.Clone(changes)
+	slices.SortFunc(changes, func(a, b store.Change) int {
+		return cmp.Or(cmp.Compare(a.ChangedSeq, b.ChangedSeq), cmp.Compare(a.ID, b.ID))
+	})
+	for _, c := range changes {
+		feed.Now = c.ChangedSeq
+		passed := c.ChangedSeq < after.Seq || c.ChangedSeq == after.Seq && c.ID <= after.ID
+		if !passed && len(feed.Changes) < limit {
+			feed.Changes = append(feed.Changes, c)
 		}
 	}
-	return newest, nil
+	return feed
 }
 
-func (f *fakeReaders) MailboxesTouchedSince(_ context.Context, _ int64, _ time.Time, _ int) ([]int64, []int64, error) {
-	if f.err != nil {
-		return nil, nil, f.err
-	}
-	return f.mailboxCountChanges, f.mailboxRowChanges, nil
-}
+const testEpoch = "epoch"
 
 // ---- EmailWriter (W1) ------------------------------------------------------
 
@@ -561,34 +547,8 @@ func (f *fakeReaders) deps() *Deps {
 		Mailboxes: f, Emails: f, Threads: f, Blobs: f, State: f,
 		Search: f, Changes: f, Snippets: f, SearchWindow: f.searchWindow,
 		Writer: f, Mailboxer: f, Creator: f,
-		ThreadChanges: f,
-		Limits:        jmap.DefaultLimits(),
+		Limits: jmap.DefaultLimits(),
 	}
-}
-
-// ThreadsChangedSince implements ThreadChangeReader (E4).
-//
-// It filters and pages exactly as the store does — strictly after the cursor,
-// oldest first, bounded — so a handler test that asserts on the coalescing
-// rules is exercising the handler's logic rather than the fake's convenience.
-func (f *fakeReaders) ThreadsChangedSince(_ context.Context, accountID int64, since time.Time, limit int) ([]ThreadChangeRow, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	if accountID != testAccountID {
-		return nil, nil
-	}
-	var out []ThreadChangeRow
-	for _, r := range f.threadChanges {
-		if !r.UpdatedAt.After(since) {
-			continue
-		}
-		out = append(out, r)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-	}
-	return out, nil
 }
 
 // contextType is the context interface the handler signatures take. It is

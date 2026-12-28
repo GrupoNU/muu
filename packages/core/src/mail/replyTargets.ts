@@ -12,21 +12,23 @@
  *   - Nobody gets it twice, and an address without a mailbox is not invented.
  */
 
-import { dedupeAddresses, wireToChips, type AddressChip } from "./addresses";
+import { asciiDomain, dedupeAddresses, wireToChips, type AddressChip } from "./addresses";
 import type { Email, EmailAddress } from "./types";
 
 export interface ReplyTargets {
   readonly to: readonly AddressChip[];
   readonly cc: readonly AddressChip[];
   /**
-   * The answer goes to none of the addresses the message says it came from. It
-   * is common (lists, ticketing) and also how an answer is led astray: whoever
-   * shows this names the address.
+   * The addresses of `to` that are not among those the message says it came
+   * from: instead of the sender, or next to them. It is common (lists,
+   * ticketing) and also how an answer is led astray: whoever shows this names
+   * every one of them.
    */
-  readonly elsewhere: boolean;
+  readonly strangers: readonly string[];
 }
 
-const lower = (address: string): string => address.trim().toLowerCase();
+/** To compare: both as they are written in a message. */
+const lower = (address: string): string => asciiDomain(address.trim()).toLowerCase();
 
 export function replyTargets(
   email: Pick<Email, "from" | "replyTo" | "to" | "cc">,
@@ -42,19 +44,19 @@ export function replyTargets(
   if (fromMe) {
     const to = without(email.to);
     const cc = without(email.cc, to.map((chip) => chip.email));
-    if (to.length > 0) return { to, cc: all ? cc : [], elsewhere: false };
+    if (to.length > 0) return { to, cc: all ? cc : [], strangers: [] };
     // Sent to oneself, or only with copies: the copies are who there is.
-    if (cc.length > 0) return { to: all ? cc : cc.slice(0, 1), cc: [], elsewhere: false };
-    return { to: dedupeAddresses(wireToChips(senders), []), cc: [], elsewhere: false };
+    if (cc.length > 0) return { to: all ? cc : cc.slice(0, 1), cc: [], strangers: [] };
+    return { to: dedupeAddresses(wireToChips(senders), []), cc: [], strangers: [] };
   }
 
   const asked = without(email.replyTo);
   const to = asked.length > 0 ? asked : without(senders);
-  const known = new Set(senders.map((sender) => lower(sender.email)));
-  const elsewhere = to.length > 0 && !to.some((chip) => known.has(lower(chip.email)));
-  if (!all) return { to, cc: [], elsewhere };
+  const known = new Set(wireToChips(senders).map((chip) => lower(chip.email)));
+  const strangers = to.map((chip) => chip.email).filter((address) => !known.has(lower(address)));
+  if (!all) return { to, cc: [], strangers };
   const cc = without([...(email.to ?? []), ...(email.cc ?? [])], to.map((chip) => chip.email));
-  return { to, cc, elsewhere };
+  return { to, cc, strangers };
 }
 
 /** Which of one's own addresses the message was written to, to answer from that one. */

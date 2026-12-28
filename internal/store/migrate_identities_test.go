@@ -40,6 +40,8 @@ func TestIdentitySchemaExists(t *testing.T) {
 			"html_signature": "text",
 			"created_at":     "timestamp with time zone",
 			"updated_at":     "timestamp with time zone",
+			"created_seq":    "bigint", // migration 0021
+			"changed_seq":    "bigint",
 		}
 		rows, err := db.QueryContext(ctx, `
 			SELECT column_name, data_type FROM information_schema.columns

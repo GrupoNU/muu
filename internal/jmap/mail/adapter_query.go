@@ -3,9 +3,7 @@ package mail
 import (
 	"context"
 	"errors"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -386,70 +384,4 @@ func hasKeyword(r store.SearchResult, keyword string) bool {
 		}
 	}
 	return false
-}
-
-// ---------------------------------------------------------------------------
-// ChangesReader
-// ---------------------------------------------------------------------------
-
-// ChangedSince adapts the store's change feed to the /changes view.
-//
-// The store's own ChangedSince returns MessageState rows, which carry
-// everything except the message's creation time — and creation time is exactly
-// what §5.2 needs to tell a "created" from an "updated". So this reads the two
-// together, through the query documented in queries_changes.go.
-func (a *Adapter) ChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]ChangeRow, error) {
-	return a.changedSinceRows(ctx, accountID, since, limit)
-}
-
-// NewestChangeAt returns the account's current change watermark.
-func (a *Adapter) NewestChangeAt(ctx context.Context, accountID int64) (time.Time, error) {
-	return a.newestChangeAt(ctx, accountID)
-}
-
-// ---------------------------------------------------------------------------
-// mailbox changes
-// ---------------------------------------------------------------------------
-
-// MailboxesTouchedSince returns the mailboxes whose contents changed after a
-// cursor, plus whether any mailbox ROW itself changed (a rename, a new folder,
-// a subscription change).
-//
-// The split is what makes RFC 8621 §2.2's updatedProperties answerable: that
-// argument is "If only the 'totalEmails', 'unreadEmails', 'totalThreads',
-// and/or 'unreadThreads' Mailbox properties have changed since the old state,
-// this will be the list of properties that may have changed. If the server is
-// unable to tell if only counts have changed, it MUST just be null."
-//
-// Muu CAN tell, because the two live in different tables: a count change is a
-// message_state write, and any other Mailbox property change is a mailboxes
-// row write. Comparing the two watermarks against the cursor answers the
-// question exactly, so this server returns the property list rather than the
-// null a less structured store would have to.
-func (a *Adapter) MailboxesTouchedSince(ctx context.Context, accountID int64, since time.Time, limit int) (counts []int64, rowsChanged []int64, err error) {
-	counts, err = a.mailboxesWithMessageChanges(ctx, accountID, since, limit)
-	if err != nil {
-		return nil, nil, err
-	}
-	rowsChanged, err = a.mailboxRowsChangedSince(ctx, accountID, since, limit)
-	if err != nil {
-		return nil, nil, err
-	}
-	return counts, rowsChanged, nil
-}
-
-// mergeMailboxIDs unions two id lists into a sorted, deduplicated list.
-func mergeMailboxIDs(a, b []int64) []int64 {
-	seen := make(map[int64]bool, len(a)+len(b))
-	out := make([]int64, 0, len(a)+len(b))
-	for _, list := range [][]int64{a, b} {
-		for _, id := range list {
-			if !seen[id] {
-				seen[id] = true
-				out = append(out, id)
-			}
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
 }

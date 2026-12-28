@@ -11,7 +11,7 @@ export type RecipientField = "to" | "cc" | "bcc";
 export const RECIPIENT_FIELDS: readonly RecipientField[] = ["to", "cc", "bcc"];
 
 /** Why a file is not going with the message, as codes. */
-export type FileProblem = "tooLarge" | "tooMuch" | "blocked" | "gone" | "refused" | "unreadable";
+export type FileProblem = "tooLarge" | "tooMuch" | "blocked" | "gone" | "refused" | "unreadable" | "noRoom";
 
 export interface DraftFile {
   readonly id: string;
@@ -27,6 +27,8 @@ export interface DraftFile {
   readonly problem?: FileProblem;
   /** Where the camera app was asked to leave it. Nobody knows yet whether it did. */
   readonly awaited?: string;
+  /** A photo that may say where it was taken: nobody could take that out of it. */
+  readonly located?: true;
 }
 
 export interface SignatureText {
@@ -45,7 +47,8 @@ export type Sending = {
   /** The person wants it back. What has not left does not leave. */
   readonly stop?: true;
 } & (
-  | { readonly stage: "queued" }
+  /** The Message-ID it goes under, from the press of the button to the end, however many tries it takes. */
+  | { readonly stage: "queued"; readonly messageId: string }
   /** It may be in Drafts, under this Message-ID, and nowhere else. */
   | { readonly stage: "creating"; readonly messageId: string }
   /** It is in Drafts, and it may have been submitted. */
@@ -58,9 +61,20 @@ export type Sending = {
   | { readonly stage: "refused"; readonly code: string; readonly detail?: string }
 );
 
+/** A message on the server, by the id it got and the Message-ID it was made under. */
+export interface MadeMessage {
+  readonly emailId: string;
+  readonly messageId: string;
+}
+
 /** A message in Drafts that holds this one, or an earlier state of it. */
 export interface ServerCopy {
   readonly emailId: string;
+  /**
+   * "" for one that has none. Nothing is done to the message with that id unless
+   * this is its Message-ID: a server restored from a backup gives its ids out again.
+   */
+  readonly messageId?: string;
   /** This phone made it, and nobody else has seen it but as a copy of this. */
   readonly ours: boolean;
 }
@@ -88,8 +102,8 @@ export interface LocalDraft {
   readonly quoted?: true;
   readonly inReplyTo?: readonly string[];
   readonly references?: readonly string[];
-  /** The answer goes to another address than the sender's, because the message asks for it. */
-  readonly elsewhere?: true;
+  /** Where the answer goes because the message asks for it, and the sender's address is not. */
+  readonly strangers?: readonly string[];
   /** Written elsewhere with a design that the editor does not have. */
   readonly simplified?: true;
   readonly files: readonly DraftFile[];
@@ -103,7 +117,7 @@ export interface LocalDraft {
   /** Earlier copies, to take away once there is a newer one. */
   readonly old?: readonly ServerCopy[];
   /** A message that was called back, still among the sent ones on the server. */
-  readonly refile?: string;
+  readonly refile?: MadeMessage;
   /** Sent, thrown away or changed from another device. */
   readonly changedElsewhere?: true;
   readonly sending?: Sending;
@@ -205,6 +219,13 @@ export function readDraft(raw: unknown): LocalDraft | undefined {
   if (version !== 1 || typeof id !== "string" || typeof account !== "object" || account === null) return undefined;
   if (!Array.isArray(files) || typeof edits !== "number") return undefined;
   if (RECIPIENT_FIELDS.some((field) => !Array.isArray(draft[field]))) return undefined;
-  return { ...draft, typed: { ...draft.typed }, body: readRichText(draft.body) };
+  const { refile, ...rest } = draft;
+  return {
+    ...rest,
+    // Of an earlier build it was only an id, and nobody can tell whose it is now.
+    ...(typeof refile === "object" ? { refile } : {}),
+    typed: { ...draft.typed },
+    body: readRichText(draft.body),
+  };
 }
 

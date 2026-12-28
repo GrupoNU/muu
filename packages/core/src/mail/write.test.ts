@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { CAP_CORE, CAP_MAIL, JmapClient, type JmapResponse } from "../api/jmap";
 import {
+  deleteMessages,
   destroyMessages,
   draftObject,
   firstFailureMessage,
@@ -181,6 +182,31 @@ describe("destroyMessages", () => {
     expect(call?.[1].destroy).toEqual(["e1", "e2"]);
     expect(outcome.destroyed).toEqual(["e1"]);
     expect(Object.keys(outcome.failed)).toEqual(["e2"]);
+  });
+});
+
+describe("deleteMessages", () => {
+  const ask = async (options: Parameters<typeof deleteMessages>[3]) => {
+    const { client, requests } = scriptedClient(response(["Email/set", { updated: { e1: null } }, "s"]));
+    const outcome = await deleteMessages(client, "a", ["e1"], options);
+    const [call] = (requests[0]?.methodCalls ?? []) as [string, Record<string, unknown>, string][];
+    return { outcome, args: call?.[1] };
+  };
+
+  it("moves to Trash by name, which can be repeated, and never destroys", async () => {
+    const { args, outcome } = await ask({ trashMailboxId: "trash", forever: false });
+    expect(args).toEqual({ accountId: "a", update: { e1: { mailboxIds: { trash: true } } } });
+    expect(hasFailures(outcome)).toBe(false);
+  });
+
+  it("destroys only when it is asked to be forever", async () => {
+    expect((await ask({ trashMailboxId: "trash", forever: true })).args).toEqual({ accountId: "a", destroy: ["e1"] });
+  });
+
+  it("asks nothing of the server without a Trash, and says why", async () => {
+    const { args, outcome } = await ask({ trashMailboxId: undefined, forever: false });
+    expect(args).toBeUndefined();
+    expect(firstFailureMessage(outcome)).toContain("Trash");
   });
 });
 

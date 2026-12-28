@@ -6,6 +6,12 @@ import (
 	"github.com/microcosm-cc/bluemonday"
 )
 
+// PolicyVersion says which policy a body was served with. A phone keeps the
+// bodies it was given, and asks for them again when this changes: raise it when
+// Sanitize begins to answer something else for the same mail, and not for a
+// comment. TestPolicyVersionFollowsThePolicy notices when it has to be looked at.
+const PolicyVersion = "1"
+
 // Sanitize returns the markup of one text/html body part under the email
 // policy. It has the parser.SanitizeHook signature.
 //

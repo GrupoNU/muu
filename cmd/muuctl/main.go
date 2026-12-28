@@ -118,6 +118,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = discoveryCommand(env, rest[1:])
 	case "session":
 		err = sessionCommand(ctx, env, rest[1:])
+	case "epoch":
+		err = epochCommand(ctx, env, rest[1:])
 	case "signin":
 		err = signinCommand(ctx, env, rest[1:])
 	case "help", "-h", "--help":
@@ -200,6 +202,7 @@ Commands:
   push probe              send one encrypted test notification to a push endpoint
   session list            show the phones and portals signed in
   session revoke          end the session of a phone, or of every phone of a mailbox
+  epoch show|renew        show the epoch of the store, or give it another after putting back a copy of its disk
   signin forget <email>   forget the app passwords recognized at a mailbox's sign-ins
 
 Flags:

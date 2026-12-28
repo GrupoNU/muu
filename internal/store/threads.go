@@ -63,8 +63,8 @@ type ThreadAssignment struct {
 	//
 	// The JMAP layer needs these: RFC 8621 §3 requires that a merged thread be
 	// reported, and ADR-001 §2 chose destroyed+created for it. A caller that
-	// ignores this field is not wrong, only less prompt: the next /changes poll
-	// sees the moved members through their bumped updated_at anyway.
+	// ignores this field is not wrong: Email/changes and Thread/changes tell of
+	// both threads and of every message that moved (migration 0021).
 	MergedFrom []int64
 	// MovedMessages is how many EXISTING messages had their thread_id changed.
 	// Zero in the common case; non-zero only when an ancestor arrived late.
@@ -330,9 +330,10 @@ func ensureThreadRow(ctx context.Context, tx pgx.Tx, accountID, winner int64, me
 
 // threadRootKey derives the durable key of a thread from its OLDEST member.
 //
-// Ordered by (date, id) — the same total order ThreadMembers uses, and for the
-// same reason: two messages with the same date must still yield one answer, or
-// the key would depend on which row the planner happened to return first.
+// Oldest by the Date header, and not by arrival as the lists are (migration 0022):
+// the key has to be the same when the messages are fetched again from a server
+// that gives them another internal date. The id makes the order total: two
+// messages with the same date must still yield one answer.
 func threadRootKey(ctx context.Context, tx pgx.Tx, accountID, threadID int64) (string, error) {
 	var (
 		messageID *string
@@ -388,24 +389,9 @@ func ensureThreadForWinner(ctx context.Context, tx pgx.Tx, accountID int64, key 
 		accountID, winner).Scan(&existingID, &existingKey)
 	switch {
 	case err == nil && existingKey == key:
-		// The identity is unchanged — the overwhelmingly common path — but the
-		// CONVERSATION changed: a message just joined it.
-		//
-		// RFC 8621 §3 defines a Thread as its id plus its ordered emailIds, so
-		// "updated" means the member set changed, which is exactly what has
-		// just happened. Skipping the watermark bump here would make
-		// Thread/changes silently miss every reply — the most common thread
-		// change there is — and a client would render a conversation whose
-		// message list stops growing.
-		//
-		// The bump is one narrow UPDATE of one row, on the same transaction
-		// that already wrote the message, so it costs nothing measurable next
-		// to the insert it accompanies.
-		if _, uerr := tx.Exec(ctx,
-			`UPDATE threads SET updated_at = now() WHERE id = $1 AND account_id = $2`,
-			existingID, accountID); uerr != nil {
-			return Thread{}, fmt.Errorf("advancing the thread watermark: %w", uerr)
-		}
+		// The identity is unchanged, which is the common path: a message joined the
+		// conversation. That is a change of the Thread (its emailIds), and what
+		// tells of it is the trigger on messages.thread_id (migration 0021).
 		return threadByID(ctx, tx, accountID, existingID)
 	case err == nil:
 		// The re-key. If the new key is already taken by ANOTHER row, the two
@@ -488,7 +474,7 @@ func threadsOfMessageIDs(ctx context.Context, tx pgx.Tx, accountID int64, messag
 //
 // This is the query with no perfect index, and it is worth being explicit about
 // why that is acceptable. `$1 = ANY(references_ids)` cannot use a btree; the
-// planner uses messages_acct_date to scope by account and filters. At pilot
+// planner uses messages_acct_received to scope by account and filters. At pilot
 // scale that is nothing. At S3 scale it would be a per-insert account scan,
 // which is why the LIMIT is here and why the GIN index below exists.
 //
@@ -634,24 +620,9 @@ func mergeThread(ctx context.Context, tx pgx.Tx, accountID, loser, winner int64)
 		return 0, nil
 	}
 
-	// THE CONSISTENCY REQUIREMENT (deliverable 5). A message whose threadId
-	// changed must be reported by Email/changes, and that feed is driven by
-	// message_state.updated_at (messages.go ChangedSince). The messages row
-	// changed but the state row did not, so without this bump a client would
-	// keep serving a stale threadId from its cache forever.
-	//
-	// It is deliberately scoped to the rows that actually moved: bumping more
-	// would make clients refetch messages that did not change, which the
-	// MessageStatesByUID doc calls out as the reason no-op updates are skipped.
-	if _, err := tx.Exec(ctx, `
-		UPDATE message_state
-		   SET updated_at = now()
-		 WHERE account_id = $1 AND message_id IN (
-		       SELECT id FROM messages
-		        WHERE thread_id IS NOT NULL AND thread_id = $2 AND account_id = $1
-		 )`, accountID, winner); err != nil {
-		return 0, fmt.Errorf("advancing state cursors after merging thread %d: %w", loser, err)
-	}
+	// Email/changes has to tell of each message whose threadId changed, or clients
+	// would keep the dead one for ever. The trigger on messages.thread_id does it
+	// at the commit (migration 0021), for whoever changes that column.
 
 	// The subject hints that pointed at the loser now point at the winner, or
 	// they would resurrect a dead thread id on the next subject-fallback join.
@@ -726,8 +697,8 @@ func (s *Store) MessagesByIDs(ctx context.Context, accountID int64, ids []int64)
 //
 // RFC 8621 §3 defines emailIds as "The ids of the Emails in the Thread, sorted
 // by the receivedAt date of the Email, oldest first", so the ordering is part of
-// the contract rather than a convenience. It comes straight off
-// messages_acct_thread (account_id, thread_id, date), so there is no sort node.
+// the contract rather than a convenience. messages_acct_thread finds the members;
+// they are sorted here, because that index has the date of the sender.
 //
 // The id tiebreak makes the order TOTAL: two messages with the same date must
 // still come back in a stable sequence, or a client paging a thread sees rows
@@ -755,7 +726,7 @@ func (s *Store) ThreadMembers(ctx context.Context, accountID int64, threadIDs []
 		   AND m.thread_id = ANY($2)
 		   AND m.account_id = $1
 		   AND ms.deleted_at IS NULL
-		 ORDER BY m.thread_id, m.date, m.id
+		 ORDER BY m.thread_id, COALESCE(m.internal_date, m.date), m.id
 		 LIMIT $3`
 
 	// The limit is the per-thread bound times the number of threads asked for,

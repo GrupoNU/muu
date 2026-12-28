@@ -392,10 +392,8 @@ func (s *Syncer) applyFlagChanges(
 		}
 		keywords := sanitizeAll(ch.keywords)
 		if st.Flags == ch.flags && sameKeywords(st.Keywords, keywords) {
-			// No observable change. Skipping it keeps updated_at — which is the
-			// cursor JMAP Email/changes pages through — from moving for a
-			// message that did not actually change, which would otherwise make
-			// every client re-fetch it.
+			// No observable change. Writing it would tell every client that the
+			// message changed (store migration 0021), and they would fetch it.
 			continue
 		}
 		updates = append(updates, store.FlagUpdate{

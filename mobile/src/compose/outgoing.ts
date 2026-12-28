@@ -80,7 +80,7 @@ export function takeBack(writing: Writing, id: string, then: () => void): void {
 }
 
 const REASONS = [
-  "readOnly", "files", "changedElsewhere", "unknownFate", "notDelivered", "tooManyRecipients", "invalidRecipients", "tooLarge", "blobNotFound", "overQuota",
+  "readOnly", "files", "changedElsewhere", "unknownFate", "clock", "notDelivered", "tooManyRecipients", "invalidRecipients", "tooLarge", "blobNotFound", "overQuota",
 ] as const;
 type Reason = (typeof REASONS)[number];
 

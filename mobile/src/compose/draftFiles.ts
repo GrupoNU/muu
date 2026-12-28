@@ -25,6 +25,8 @@ const DRAFT = ".draft";
 const QUOTE = ".quote";
 const SETTINGS = "settings";
 const COPIES = "files";
+/** The only folder another app can write to, and that one file at a time (modules/muu-write). */
+const CAMERA = "camera";
 
 /** What the person set for this phone and one account. */
 export interface WritingSettings {
@@ -82,8 +84,17 @@ export class DraftFiles {
     return `${this.pathOf(draft, "")}.${COPIES}/${safe(fileId)}`;
   }
 
+  /** Where the camera leaves a picture, until it is moved to {@link copyPath}. */
+  cameraPath(fileId: string): string {
+    return `${CAMERA}/${safe(fileId)}`;
+  }
+
   size(path: string): Promise<number> {
     return this.files.size(path);
+  }
+
+  move(from: string, to: string): Promise<void> {
+    return this.files.move(from, to);
   }
 
   async eraseCopy(path: string): Promise<void> {
@@ -102,9 +113,14 @@ export class DraftFiles {
     const wanted = new Map(signInIds.map((id) => [safe(id), id]));
     const drafts: LocalDraft[] = [];
     for (const folder of await this.files.list("")) {
+      if (folder === CAMERA) continue;
       const id = wanted.get(folder);
       if (id === undefined) await this.files.erase(folder);
       else drafts.push(...(await this.loadOf(id)));
+    }
+    const awaited = new Set(drafts.flatMap(({ files }) => files.map((file) => file.awaited)));
+    for (const name of await this.files.list(CAMERA)) {
+      if (!awaited.has(`${CAMERA}/${name}`)) await this.eraseCopy(`${CAMERA}/${name}`);
     }
     return drafts;
   }

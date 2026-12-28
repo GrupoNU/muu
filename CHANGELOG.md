@@ -67,6 +67,19 @@ it. Your Mailcow is never modified.
   (`https://github.com/GrupoNU/muu/ns/triage`), and the filter, forwarding and
   forwarding-address model above Sieve (`https://github.com/GrupoNU/muu/ns/filters`).
   A client that never opts in sees a plain RFC 8620/8621 server.
+- **Exact changes.** A client that follows the state strings of `/changes` hears of
+  every change to `Email`, `Mailbox`, `Thread`, `EmailSubmission`, `Identity` and
+  `Prefs`, whatever the size of its pages. The vendor capability
+  `https://github.com/GrupoNU/muu/ns/sync` tells which `epoch` of the store its ids
+  and states are of, and which version of the HTML policy bodies are served with
+  (`htmlPolicy`). A store that is restored or moved gets another epoch, and never
+  gives out an id twice; `muuctl epoch renew` does it by hand after putting back a
+  copy of the disk. State strings of earlier builds get `cannotCalculateChanges`
+  once. Migrations 0021 and
+  0022 take five seconds for a million messages.
+- **One date for a message.** Lists, `before`, `after` and conversations go by the
+  date a message arrived (`receivedAt`), the one that is shown. They went by the
+  one its sender wrote, and mail from a computer with the wrong year stayed on top.
 - A JMAP conformance suite run in CI, cited clause by clause to the RFCs, with
   every gap listed as an explicit skip and its reason.
 
@@ -312,6 +325,12 @@ it. Your Mailcow is never modified.
   `muud` before this release starts on the new table but cannot open a portal
   session: to go back, follow "Rolling back" in
   [`deploy/README.md`](deploy/README.md).
+- **Migration 0020 lets an email be sent once.** A second `EmailSubmission` of an
+  email that has one waiting, being sent or sent, or of another email with the same
+  `Message-ID`, is refused with `alreadyExists` and the id of the one there is. After canceling it, or when the mail server
+  refused it, the email can be submitted again. A database that already has several
+  for one email is taken as it is: what was sent stays sent, and what was waiting
+  still goes out.
 
 ### Known limitations
 

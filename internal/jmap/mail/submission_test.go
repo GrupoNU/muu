@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // EmailSubmission and Identity (W3): the handlers over a fake queue, proving
@@ -44,31 +47,39 @@ func (f *fakeSubmissions) SubmissionsByID(_ context.Context, _ int64, ids []int6
 	return out, nil
 }
 
-func (f *fakeSubmissions) ListSubmissions(_ context.Context, _ int64, _ int) ([]SubmissionRow, error) {
+func (f *fakeSubmissions) ListSubmissions(_ context.Context, _ int64, limit int) ([]SubmissionRow, error) {
 	var out []SubmissionRow
-	for _, r := range f.rows {
-		out = append(out, *r)
+	for _, id := range slices.Backward(slices.Sorted(maps.Keys(f.rows))) {
+		if len(out) == limit {
+			break
+		}
+		out = append(out, *f.rows[id])
 	}
 	return out, nil
 }
 
-func (f *fakeSubmissions) SubmissionState(context.Context, int64) (string, error) {
-	return stateFor(time.Unix(int64(1700000000+f.stateN), 0), int64(len(f.rows))), nil
-}
-
-func (f *fakeSubmissions) SubmissionsChangedSince(_ context.Context, _ int64, since time.Time, _ int) ([]SubmissionRow, error) {
+func (f *fakeSubmissions) ListPendingSubmissions(_ context.Context, _ int64, _ int) ([]SubmissionRow, error) {
 	var out []SubmissionRow
 	for _, r := range f.rows {
-		if r.UpdatedAt.After(since) {
+		if r.UndoStatus == "pending" && !r.Destroyed {
 			out = append(out, *r)
 		}
 	}
 	return out, nil
 }
 
+func (f *fakeSubmissions) SubmissionState(context.Context, int64) (string, error) {
+	return settled(testEpoch, int64(f.stateN)), nil
+}
+
 func (f *fakeSubmissions) Enqueue(_ context.Context, _ int64, spec SubmissionSpec) (SubmissionRow, error) {
 	if f.enqErr != nil {
 		return SubmissionRow{}, f.enqErr
+	}
+	for _, r := range f.rows {
+		if r.EmailID == spec.EmailID && r.UndoStatus != "canceled" && !r.Failed {
+			return SubmissionRow{}, &AlreadySubmittedError{ID: r.ID}
+		}
 	}
 	f.next++
 	f.stateN++
@@ -243,6 +254,41 @@ func TestSubmissionCreateDerivesEnvelopePerRFC(t *testing.T) {
 	}
 	if _, ok := obj["sendAt"]; !ok {
 		t.Error("created answer lacks sendAt")
+	}
+}
+
+// An email is sent once. The refusal names the submission there is, which is how
+// a client that lost the answer to its first request learns what became of it.
+func TestSubmissionOfAnEmailThatHasOneIsRefused(t *testing.T) {
+	_, subs, deps := submissionDeps(t)
+	submit := func() *setResponse {
+		t.Helper()
+		results, merr := deps.handleSubmissionSet(callerCtx(), submissionCreateArgs(t,
+			map[string]any{"identityId": identityID, "emailId": EncodeEmailID(10)},
+			map[string]any{"onSuccessUpdateEmail": map[string]any{"#s1": map[string]any{"keywords/$draft": nil}}}))
+		if merr != nil {
+			t.Fatalf("EmailSubmission/set: %v", merr)
+		}
+		resp := firstResult(t, results)
+		if len(resp.NotCreated) > 0 && len(results) != 1 {
+			t.Error("a refused submission changed its email")
+		}
+		return resp
+	}
+	if resp := submit(); resp.Created["s1"] == nil {
+		t.Fatalf("the first one was refused: %+v", resp.NotCreated)
+	}
+	serr, refused := submit().NotCreated["s1"]
+	if !refused || serr.Type != "alreadyExists" || serr.ExistingID != EncodeSubmissionID(1) {
+		t.Fatalf("the second one = %+v (refused %v), want alreadyExists with the id of the first", serr, refused)
+	}
+	if len(subs.rows) != 1 {
+		t.Errorf("%d submissions, want 1", len(subs.rows))
+	}
+	// Called back, it can be sent again.
+	subs.rows[1].UndoStatus = "canceled"
+	if resp := submit(); resp.Created["s1"] == nil {
+		t.Errorf("after canceling it: %+v", resp.NotCreated)
 	}
 }
 
@@ -712,50 +758,34 @@ func TestSubmissionGetShape(t *testing.T) {
 }
 
 func TestSubmissionChangesClassifies(t *testing.T) {
-	_, subs, deps := submissionDeps(t)
-	wire := enqueueOne(t, deps)
-	_ = wire
+	f, _, deps := submissionDeps(t)
+	deps.Changes = submissionFeed{f, []store.Change{change(1, 0, 5), change(2, 6, 6), gone(change(3, 0, 7))}}
 
-	// From the zero cursor the enqueue is a creation.
 	res, merr := deps.handleSubmissionChanges(callerCtx(), jsonArgs(t, map[string]any{
-		"accountId": testAccountJMAPID(), "sinceState": "0-0",
+		"accountId": testAccountJMAPID(), "sinceState": stateAt(4),
 	}))
 	if merr != nil {
 		t.Fatal(merr)
 	}
 	ch := mustBe[*changesResponse](t, res)
-	if len(ch.Created) != 1 || len(ch.Updated) != 0 {
-		t.Errorf("changes after create: %+v", ch)
+	for what, got := range map[int64][]string{1: ch.Updated, 2: ch.Created, 3: ch.Destroyed} {
+		if len(got) != 1 || got[0] != EncodeSubmissionID(what) {
+			t.Errorf("got %v, want submission %d alone", got, what)
+		}
 	}
+}
 
-	// A tombstoned row created before the cursor reports destroyed; one
-	// created and destroyed inside the window is omitted (§5.2's rules).
-	cursor := subs.rows[1].UpdatedAt.Add(time.Millisecond)
-	subs.rows[1].Destroyed = true
-	subs.rows[1].UpdatedAt = cursor.Add(time.Second)
+// submissionFeed answers for submissions and nothing else.
+type submissionFeed struct {
+	*fakeReaders
+	changes []store.Change
+}
 
-	res, merr = deps.handleSubmissionChanges(callerCtx(), jsonArgs(t, map[string]any{
-		"accountId":  testAccountJMAPID(),
-		"sinceState": stateForCursor(cursor),
-	}))
-	if merr != nil {
-		t.Fatal(merr)
+func (f submissionFeed) ChangesSince(_ context.Context, _ int64, typ store.ChangeType, after store.ChangePosition, limit int) (store.ChangeFeed, error) {
+	if typ != store.SubmissionChanges {
+		return store.ChangeFeed{}, errors.New("asked for another type")
 	}
-	ch = mustBe[*changesResponse](t, res)
-	if len(ch.Destroyed) != 1 {
-		t.Errorf("destroyed = %v", ch)
-	}
-
-	res, merr = deps.handleSubmissionChanges(callerCtx(), jsonArgs(t, map[string]any{
-		"accountId": testAccountJMAPID(), "sinceState": "0-0",
-	}))
-	if merr != nil {
-		t.Fatal(merr)
-	}
-	ch = mustBe[*changesResponse](t, res)
-	if len(ch.Created) != 0 || len(ch.Destroyed) != 0 || len(ch.Updated) != 0 {
-		t.Errorf("created-and-destroyed within the window must be omitted (§5.2): %+v", ch)
-	}
+	return feedOf(f.changes, after, limit), nil
 }
 
 // ---------------------------------------------------------------------------

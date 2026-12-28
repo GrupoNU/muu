@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GrupoNU/muu/internal/jmap"
 )
@@ -297,7 +298,12 @@ func interpretEmailCreate(ctx context.Context, raw json.RawMessage) (*emailCreat
 				continue
 			}
 			if len(ids) == 1 {
-				spec.headers.messageID = strings.Trim(strings.TrimSpace(ids[0]), "<>")
+				id, ok := bareMessageID(ids[0])
+				if !ok {
+					bad(key)
+					continue
+				}
+				spec.headers.messageID = id
 			}
 
 		case "inReplyTo":
@@ -306,7 +312,7 @@ func interpretEmailCreate(ctx context.Context, raw json.RawMessage) (*emailCreat
 				bad(key)
 				continue
 			}
-			spec.headers.inReplyTo = ids
+			spec.headers.inReplyTo = writableIDs(ids)
 
 		case "references":
 			ids, ok := decodeStringList(val)
@@ -314,7 +320,7 @@ func interpretEmailCreate(ctx context.Context, raw json.RawMessage) (*emailCreat
 				bad(key)
 				continue
 			}
-			spec.headers.references = ids
+			spec.headers.references = writableIDs(ids)
 
 		case "bodyValues":
 			var values map[string]struct {
@@ -476,11 +482,59 @@ func decodeCreateAddresses(raw json.RawMessage, key string, bad func(string)) []
 		return nil
 	}
 	for i, a := range addrs {
-		if strings.TrimSpace(a.Email) == "" {
+		if strings.TrimSpace(a.Email) == "" || strings.ContainsFunc(a.Email, unicode.IsControl) {
 			bad(fmt.Sprintf("%s/%d", key, i))
 		}
 	}
 	return addrs
+}
+
+// maxIDLength leaves an identifier and its header name well inside a line of 998
+// octets (RFC 5322 §2.1.1): it has no space where the line could be folded.
+const maxIDLength = 900
+
+// bareMessageID reads a client's Message-ID, with or without its angle
+// brackets. It is written into the header as it is, so it has to be one msg-id
+// (RFC 5322 §3.6.4) and nothing else: a line break here is another header.
+func bareMessageID(s string) (string, bool) {
+	id, ok := bareID(s)
+	if !ok {
+		return "", false
+	}
+	left, right, _ := strings.Cut(id, "@")
+	return id, left != "" && right != "" && !strings.Contains(right, "@")
+}
+
+// bareID reads an identifier that goes between angle brackets: visible ASCII,
+// without spaces or brackets of its own. A Content-ID is asked for no more than
+// this, because the ones that arrive in people's mail often have no "@".
+func bareID(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") {
+		s = s[1 : len(s)-1]
+	}
+	if s == "" || len(s) > maxIDLength {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' || s[i] == '<' || s[i] == '>' {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+// writableIDs drops the references that no header can carry. They come from the
+// mail being answered, which anybody may have written: refusing the answer for
+// one of them would let a sender make a message that cannot be answered.
+func writableIDs(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if !strings.ContainsFunc(id, unicode.IsControl) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func decodeStringList(raw json.RawMessage) ([]string, bool) {
@@ -548,7 +602,11 @@ func decodePartRef(raw json.RawMessage) (createPartRef, bool) {
 		out.disposition = strings.ToLower(*p.Disposition)
 	}
 	if p.Cid != nil {
-		out.cid = strings.Trim(*p.Cid, "<>")
+		cid, ok := bareID(*p.Cid)
+		if !ok && *p.Cid != "" {
+			return createPartRef{}, false
+		}
+		out.cid = cid
 	}
 	// §4.1.4: partId and blobId are mutually exclusive.
 	if out.partID != "" && out.blobID != "" {

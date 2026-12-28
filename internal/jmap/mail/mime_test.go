@@ -279,6 +279,17 @@ func TestAssembleClientMessageIDWins(t *testing.T) {
 	}
 }
 
+// The last net, for whatever reaches the writer without having been checked.
+func TestAHeaderValueNeverStartsAnotherHeader(t *testing.T) {
+	for _, value := range []string{"<a>\r\nX-Evil: b", "<a>\nX-Evil: b", "<a>\rX-Evil: b", "<a>\r\n\r\nbody"} {
+		var b bytes.Buffer
+		writeHeader(&b, "Message-ID", value)
+		if got := b.String(); strings.ContainsAny(strings.TrimSuffix(got, "\r\n"), "\r\n") {
+			t.Errorf("writeHeader(%q) = %q", value, got)
+		}
+	}
+}
+
 func TestAssembleIsDeterministic(t *testing.T) {
 	h := emailHeaders{to: []EmailAddress{{Email: "d@example.test"}}, subject: "det"}
 	part := func() *mimePart {

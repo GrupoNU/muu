@@ -26,6 +26,7 @@ import { MenuDrawer } from "../mail/MenuDrawer";
 import { SearchBar } from "../mail/SearchBar";
 import { SelectionBar } from "../mail/SelectionBar";
 import { UndoBar } from "../mail/UndoBar";
+import { useAct } from "../mail/useAct";
 import { viewTitle } from "../mail/labels";
 import { Banner, Empty, NotUpdatedBanner, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import type { Row } from "../state/rows";
@@ -61,6 +62,7 @@ function ListScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const store = useMailStore();
+  const act = useAct();
   const account = useActiveAccount();
   const offline = useOffline();
   const trouble = useTrouble(account);
@@ -142,7 +144,7 @@ function ListScreen() {
           <SelectionBar
             rows={store.selectedRows()}
             canArchive={canArchive(view, mail?.mailboxes ?? [])}
-            onAction={(action) => void store.act(action, store.selectedRows())}
+            onAction={(action) => { act(action, store.selectedRows()); }}
             onClose={() => {
               store.clearSelection();
             }}

@@ -58,19 +58,18 @@ func (a *SubmissionAdapter) ListSubmissions(ctx context.Context, accountID int64
 	return submissionRows(intents), nil
 }
 
-// SubmissionState implements SubmissionStore — the same watermark-and-count
-// grammar every other state string uses, over the send intents.
-func (a *SubmissionAdapter) SubmissionState(ctx context.Context, accountID int64) (string, error) {
-	return submissionStateString(ctx, a.store, accountID)
-}
-
-// SubmissionsChangedSince implements SubmissionStore.
-func (a *SubmissionAdapter) SubmissionsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SubmissionRow, error) {
-	intents, err := a.store.SendIntentsChangedSince(ctx, accountID, since, limit)
+// ListPendingSubmissions implements SubmissionStore.
+func (a *SubmissionAdapter) ListPendingSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error) {
+	intents, err := a.store.ListPendingSendIntents(ctx, accountID, limit)
 	if err != nil {
 		return nil, err
 	}
 	return submissionRows(intents), nil
+}
+
+// SubmissionState implements SubmissionStore.
+func (a *SubmissionAdapter) SubmissionState(ctx context.Context, accountID int64) (string, error) {
+	return changeState(ctx, a.store, accountID, store.SubmissionChanges)
 }
 
 // Enqueue implements SubmissionStore: the row lands queued with not_before =
@@ -102,6 +101,10 @@ func (a *SubmissionAdapter) Enqueue(ctx context.Context, accountID int64, spec S
 	}
 	in, err := a.store.EnqueueSendIntent(ctx, accountID, spec.EmailID, spec.MessageRFCID, payload, notBefore)
 	if err != nil {
+		var already *store.AlreadySubmittedError
+		if errors.As(err, &already) {
+			return SubmissionRow{}, &AlreadySubmittedError{ID: already.IntentID}
+		}
 		return SubmissionRow{}, err
 	}
 	a.notify(accountID)
@@ -203,21 +206,6 @@ func undoStatusOf(in store.SendIntent) string {
 	}
 }
 
-// submissionStateString is the EmailSubmission state: the send intents'
-// watermark and count in the same "<nanos>-<count>" grammar as every other
-// type's state, so /changes shares cursorFromState with them.
-func submissionStateString(ctx context.Context, st *store.Store, accountID int64) (string, error) {
-	watermark, err := st.SendIntentWatermark(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	count, err := st.CountSendIntents(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	return stateFor(watermark, count), nil
-}
-
 // ---------------------------------------------------------------------------
 // uploads (RFC 8620 §6.1)
 // ---------------------------------------------------------------------------
@@ -255,5 +243,5 @@ func (a *Adapter) UploadBlob(ctx context.Context, accountID int64, r io.Reader) 
 // string equal the one EmailSubmission/get returns, the §7.1 identity the
 // whole push design rests on.
 func (a *Adapter) EmailSubmissionState(ctx context.Context, accountID int64) (string, error) {
-	return submissionStateString(ctx, a.store, accountID)
+	return changeState(ctx, a.store, accountID, store.SubmissionChanges)
 }

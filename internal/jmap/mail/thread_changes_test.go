@@ -3,26 +3,14 @@ package mail
 import (
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
-// Thread/changes — RFC 8621 §3.2 over RFC 8620 §5.2.
-//
-// This method was a DELIBERATE DECLINE through J3 and L3 epic E1, and L3 epic
-// E4 implemented it: migration 0009's threads table supplies the two facts the
-// decline rested on being unavailable — a per-conversation created_at, and a
-// merge tombstone. handleThreadChanges carries the full argument.
-//
-// What these tests pin, in order of what would hurt most if it broke:
-//
-//  1. the §5.2 coalescing rules, one per branch, since a wrong created/updated
-//     answer is what corrupts a client cache;
-//  2. the honest DEGRADATION when the reader is absent — the pre-E4 refusal,
-//     which a deployment on an older schema still gets;
-//  3. the ordering of the validation, so the refusal can never become an
-//     oracle about somebody else's account.
+// Thread/changes — RFC 8621 §3.2 over RFC 8620 §5.2. It is the same code as
+// Email/changes (changes_test.go) over another list; what is here is that it is
+// wired to it, and what it refuses.
 
 // TestE1MethodsAreRegistered is the whole point of registering methods that
 // only ever refuse, plus the ones E1 and E4 genuinely added.
@@ -59,120 +47,20 @@ func TestE1MethodsAreRegistered(t *testing.T) {
 	}
 }
 
-// TestThreadChangesAnswersTheCoalescingRules drives all four §5.2 outcomes
-// through one call, because the rules are about how a row is CLASSIFIED and
-// classifying one wrong is invisible until a client's cache diverges.
-func TestThreadChangesAnswersTheCoalescingRules(t *testing.T) {
-	cursor := time.Unix(0, 1_000).UTC()
-	after := func(d time.Duration) time.Time { return cursor.Add(d) }
-	before := cursor.Add(-time.Hour)
-
+func TestThreadChangesTellsOfThreads(t *testing.T) {
 	f := &fakeReaders{state: "1-1"}
-	f.threadChanges = []ThreadChangeRow{
-		// Existed before the cursor, touched after it -> updated.
-		{ThreadID: 11, CreatedAt: before, UpdatedAt: after(time.Second)},
-		// First appeared after the cursor -> created.
-		{ThreadID: 12, CreatedAt: after(time.Second), UpdatedAt: after(2 * time.Second)},
-		// Existed before, merged away since -> destroyed.
-		{ThreadID: 13, CreatedAt: before, UpdatedAt: after(3 * time.Second), Destroyed: true},
-		// Created AND destroyed since the cursor -> omitted entirely, per
-		// §5.2: "the server SHOULD remove the id from the response entirely".
-		{ThreadID: 14, CreatedAt: after(time.Second), UpdatedAt: after(4 * time.Second), Destroyed: true},
-	}
+	f.threadChanges = []store.Change{change(11, 0, 5), change(12, 6, 6), gone(change(13, 0, 7)), change(10, 0, 3)}
 
 	raw, merr := f.deps().handleThreadChanges(callerCtx(), json.RawMessage(
-		`{"accountId":"`+testAccountJMAPID()+`","sinceState":"1000-1"}`))
+		`{"accountId":"`+testAccountJMAPID()+`","sinceState":"`+stateAt(4)+`"}`))
 	if merr != nil {
 		t.Fatalf("Thread/changes refused: %v", merr)
 	}
-	resp, ok := raw.(*changesResponse)
-	if !ok {
-		t.Fatalf("Thread/changes returned %T, want *changesResponse", raw)
-	}
-
-	wantOne := func(label string, got []string, want int64) {
-		t.Helper()
-		if len(got) != 1 {
-			t.Fatalf("%s = %v, want exactly one id", label, got)
+	resp := mustBe[*changesResponse](t, raw)
+	for what, got := range map[int64][]string{11: resp.Updated, 12: resp.Created, 13: resp.Destroyed} {
+		if len(got) != 1 || got[0] != EncodeThreadID(what) {
+			t.Errorf("got %v, want thread %d alone", got, what)
 		}
-		if got[0] != EncodeThreadID(want) {
-			t.Errorf("%s = %v, want thread %d", label, got, want)
-		}
-	}
-	wantOne("created", resp.Created, 12)
-	wantOne("updated", resp.Updated, 11)
-	wantOne("destroyed", resp.Destroyed, 13)
-
-	// Thread 14 must appear nowhere: a client that never saw it must not be
-	// told it existed and then that it did not.
-	ghost := EncodeThreadID(14)
-	for label, list := range map[string][]string{
-		"created": resp.Created, "updated": resp.Updated, "destroyed": resp.Destroyed,
-	} {
-		for _, id := range list {
-			if id == ghost {
-				t.Errorf("a thread created and destroyed since the cursor appeared in %s", label)
-			}
-		}
-	}
-}
-
-// TestThreadChangesPagesAtTheLastRowReturned holds the cursor contract: when a
-// response is truncated, newState must name the last row IN IT, or the next
-// page either repeats rows or skips them.
-func TestThreadChangesPagesAtTheLastRowReturned(t *testing.T) {
-	base := time.Unix(0, 1_000).UTC()
-	f := &fakeReaders{state: "9999-9"}
-	for i := 1; i <= 5; i++ {
-		f.threadChanges = append(f.threadChanges, ThreadChangeRow{
-			ThreadID:  int64(100 + i),
-			CreatedAt: base.Add(-time.Hour),
-			UpdatedAt: base.Add(time.Duration(i) * time.Second),
-		})
-	}
-
-	raw, merr := f.deps().handleThreadChanges(callerCtx(), json.RawMessage(
-		`{"accountId":"`+testAccountJMAPID()+`","sinceState":"1000-1","maxChanges":2}`))
-	if merr != nil {
-		t.Fatalf("Thread/changes refused: %v", merr)
-	}
-	resp := raw.(*changesResponse) //nolint:errcheck // shape asserted above
-	if !resp.HasMoreChanges {
-		t.Fatal("hasMoreChanges is false with rows left to return")
-	}
-	if got := len(resp.Updated); got != 2 {
-		t.Fatalf("returned %d ids, want the requested 2", got)
-	}
-	// The second row's watermark, which is where the next page must resume.
-	if want := stateForCursor(base.Add(2 * time.Second)); resp.NewState != want {
-		t.Errorf("newState = %q, want %q (the last row RETURNED, not the last row that exists)",
-			resp.NewState, want)
-	}
-}
-
-// TestThreadChangesDeclinesWithoutTheReader is the honest degradation: a
-// deployment whose schema predates migration 0009 has no thread rows to read,
-// and must say cannotCalculateChanges rather than answer an empty diff — which
-// a client would take as "nothing changed" and cache forever.
-func TestThreadChangesDeclinesWithoutTheReader(t *testing.T) {
-	f := &fakeReaders{state: "1-1"}
-	deps := f.deps()
-	deps.ThreadChanges = nil
-
-	_, merr := deps.handleThreadChanges(callerCtx(), json.RawMessage(
-		`{"accountId":"`+testAccountJMAPID()+`","sinceState":"1-1"}`))
-	if merr == nil {
-		t.Fatal("Thread/changes answered with no thread-change reader wired")
-	}
-	if merr.Code != jmap.CodeCannotCalculateChanges {
-		t.Fatalf("got %s, want %s — §5.2 defines this code for exactly this situation",
-			merr.Code, jmap.CodeCannotCalculateChanges)
-	}
-	// §5.2's recovery obliges the client to invalidate its cache; the
-	// description must name what to resync with, or the refusal reads as a
-	// transient failure worth retrying.
-	if !contains(merr.Description, "Email/changes") {
-		t.Errorf("the refusal does not name the recovery: %q", merr.Description)
 	}
 }
 

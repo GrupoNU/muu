@@ -279,6 +279,20 @@ describe("sendScheduledNow", () => {
     expect(result.resubmitted).toBeUndefined();
     expect(result.canceled.failed.s1?.type).toBe("cannotUnsend");
   });
+
+  it("is done when the message was submitted already: the button was pressed twice", async () => {
+    const resubmitted = async (error: Record<string, unknown>) => {
+      const answers = [{ updated: { s1: null } }, { notCreated: { sendNow: error } }];
+      const client = new JmapClient(undefined, {
+        baseUrl: "https://mail.example.com",
+        fetchImpl: () =>
+          Promise.resolve(new Response(JSON.stringify({ methodResponses: [["EmailSubmission/set", answers.shift(), "s"]] }))),
+      });
+      return (await sendScheduledNow(client, ACCOUNT, "s1", "e1", { identityId: "primary", sentMailboxId: "sent" })).resubmitted;
+    };
+    expect((await resubmitted({ type: "alreadyExists", existingId: "s2" }))?.failed).toEqual({});
+    expect((await resubmitted({ type: "tooLarge" }))?.failed.sendNow?.type).toBe("tooLarge");
+  });
 });
 
 describe("schedulePresets", () => {

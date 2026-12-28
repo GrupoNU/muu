@@ -17,13 +17,17 @@ export interface MuuWriteModule {
   erase(path: string): Promise<boolean>;
   move(from: string, to: string): Promise<void>;
   size(path: string): Promise<number>;
+  /** Bytes, as text with one character for each. */
+  search(path: string, texts: readonly string[]): Promise<number[]>;
+  read(path: string, at: number, length: number): Promise<string>;
+  write(path: string, at: number, bytes: string): Promise<void>;
 
   /** Each rejects with ERR_NO_APP when the phone has none for it, and is empty when nothing was chosen. */
   pickPhotos(): Promise<PickedFile[]>;
   pickFiles(): Promise<PickedFile[]>;
-  /** Into this file of ours. True when there is a picture in it. */
+  /** Into this file of the folder "camera", the only one it can lend. True when there is a picture in it. */
   takePhoto(path: string): Promise<boolean>;
-  /** Brings a chosen file here. Rejects with ERR_TOO_LARGE past `most` bytes. */
+  /** Brings a chosen file here. Rejects with ERR_TOO_LARGE past `most` bytes, and with ERR_NO_ROOM. */
   copyIn(uri: string, path: string, most: number): Promise<number>;
   /** A day and an hour, from this one on. Null when the person goes back on it. */
   pickMoment(start: number): Promise<number | null>;

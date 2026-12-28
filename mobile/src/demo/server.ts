@@ -31,6 +31,8 @@ export interface DemoSubmission {
   readonly id: string;
   readonly emailId: string;
   readonly sendAt: string;
+  /** Of the email, that may be gone by the time somebody asks. */
+  readonly messageId?: string;
   readonly canceled?: boolean;
   /** Not taken by the mail server, and why. */
   readonly refusal?: string;
@@ -80,6 +82,8 @@ interface AccountState {
 /** What the real server takes unless its operator says otherwise. */
 const LIMITS = { upload: 50_000_000, attachments: 25_000_000 };
 const UNDO_MS = 10_000;
+/** Farther than this is a date, that keeps its draft until then. */
+const DATED_MS = 30_000;
 
 export class DemoServer {
   private readonly accounts = new Map<string, AccountState>();
@@ -99,6 +103,13 @@ export class DemoServer {
         uploads: new Set(),
       });
     }
+  }
+
+  /** How far its clock is from the one it was given. */
+  ahead = 0;
+
+  private clock(): number {
+    return this.now() + this.ahead;
   }
 
   /** A day went by: loose files are gone. */
@@ -139,6 +150,7 @@ export class DemoServer {
       const request = JSON.parse(init?.body as string) as { methodCalls: Invocation[] };
       answer = json(this.handle(request.methodCalls));
     }
+    answer.headers.set("Date", new Date(this.clock()).toUTCString());
     return Promise.resolve(answer);
   };
 
@@ -188,6 +200,7 @@ export class DemoServer {
   }
 
   private dispatch(name: string, args: Args): Args {
+    if (name === "Core/echo") return args;
     const state = this.accounts.get(args.accountId as string);
     if (state === undefined) throw new MethodFailure("accountNotFound", "no such account");
     switch (name) {
@@ -232,15 +245,17 @@ export class DemoServer {
   }
 
   private submissionsOf(state: AccountState) {
-    return state.submissions.map(({ id, emailId, sendAt, canceled, refusal }) => {
-      const undoStatus = canceled === true ? "canceled" : Date.parse(sendAt) > this.now() ? "pending" : "final";
+    return state.submissions.map(({ id, emailId, messageId, sendAt, canceled, refusal }) => {
+      const undoStatus = canceled === true ? "canceled" : Date.parse(sendAt) > this.clock() ? "pending" : "final";
       const people = state.emails.get(emailId)?.to ?? [];
       const result = { delivered: refusal === undefined ? "unknown" : "no", smtpReply: refusal ?? "250 ok" };
       return {
         id,
         emailId,
+        messageId,
         sendAt,
         undoStatus,
+        failed: refusal !== undefined,
         deliveryStatus: undoStatus === "final" ? Object.fromEntries(people.map(({ email }) => [email, result])) : null,
       };
     });
@@ -266,15 +281,27 @@ export class DemoServer {
         notCreated[key] = { type: "noRecipients" };
         continue;
       }
+      const messageId = email.messageId?.[0];
+      const earlier = this.submissionsOf(state).find(
+        (one) =>
+          (one.emailId === email.id || (messageId !== undefined && one.messageId === messageId)) && one.undoStatus !== "canceled" && !one.failed,
+      );
+      if (earlier !== undefined) {
+        notCreated[key] = { type: "alreadyExists", existingId: earlier.id };
+        continue;
+      }
+      const asked = Date.parse((raw.sendAt as string | undefined) ?? "");
       const submission: DemoSubmission = {
         id: `sub${(this.made += 1)}`,
         emailId: email.id,
-        sendAt: (raw.sendAt as string | undefined) ?? new Date(this.now() + UNDO_MS).toISOString(),
+        ...(messageId === undefined ? {} : { messageId }),
+        // A date that has passed is no date.
+        sendAt: new Date(asked > this.clock() ? asked : this.clock() + UNDO_MS).toISOString(),
       };
       state.submissions = [...state.submissions, submission];
       created[key] = { id: submission.id, undoStatus: "pending", sendAt: submission.sendAt };
       const patch = patches[`#${key}`];
-      if (patch !== undefined && raw.sendAt === undefined) state.emails.set(email.id, applyPatch(email, patch));
+      if (patch !== undefined && !(asked > this.clock() + DATED_MS)) state.emails.set(email.id, applyPatch(email, patch));
     }
     const updated: Record<string, null> = {};
     const notUpdated: Args = {};

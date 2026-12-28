@@ -161,63 +161,8 @@ func TestPrefsUpsertReplacesRatherThanDuplicating(t *testing.T) {
 		t.Errorf("density = %q, want the updated value", got.Prefs.Density)
 	}
 
-	n, err := s.CountPrefs(ctx, acct.ID)
-	if err != nil {
-		t.Fatalf("CountPrefs: %v", err)
-	}
-	if n != 1 {
+	if n := countRows(t, s, "account_prefs", acct.ID); n != 1 {
 		t.Errorf("row count = %d, want exactly 1 after two writes", n)
-	}
-}
-
-// TestPrefsStateCursorInputsMove pins the two values the state string is built
-// from, including the case the count exists for: the transition from "no
-// preferences" to "preferences saved" must be visible.
-func TestPrefsStateCursorInputsMove(t *testing.T) {
-	s := testStore(t)
-	ctx := context.Background()
-	acct := newAccount(t, s)
-
-	mark0, err := s.PrefsWatermark(ctx, acct.ID)
-	if err != nil {
-		t.Fatalf("PrefsWatermark before any write: %v", err)
-	}
-	count0, err := s.CountPrefs(ctx, acct.ID)
-	if err != nil {
-		t.Fatalf("CountPrefs before any write: %v", err)
-	}
-	if !mark0.IsZero() || count0 != 0 {
-		t.Fatalf("before any write: watermark=%v count=%d, want zero/0", mark0, count0)
-	}
-
-	if _, err := s.PutPrefs(ctx, acct.ID, store.DefaultPrefs()); err != nil {
-		t.Fatalf("PutPrefs: %v", err)
-	}
-
-	mark1, err := s.PrefsWatermark(ctx, acct.ID)
-	if err != nil {
-		t.Fatalf("PrefsWatermark after the first write: %v", err)
-	}
-	count1, err := s.CountPrefs(ctx, acct.ID)
-	if err != nil {
-		t.Fatalf("CountPrefs after the first write: %v", err)
-	}
-	// The count is why the first write is visible at all: a watermark alone
-	// would render "never saved" and "saved" in the same shape.
-	if mark1.IsZero() || count1 != 1 {
-		t.Fatalf("after the first write: watermark=%v count=%d, want non-zero/1", mark1, count1)
-	}
-
-	// A second write moves the watermark even when it stores the same values —
-	// the deliberate choice documented on PutPrefs: a harmless extra refresh
-	// beats a save that silently fails to notify the user's other sessions.
-	second, err := s.PutPrefs(ctx, acct.ID, store.DefaultPrefs())
-	if err != nil {
-		t.Fatalf("second PutPrefs: %v", err)
-	}
-	if !second.UpdatedAt.After(mark1) {
-		t.Errorf("a no-op write left updatedAt at %v (was %v); the state would not advance",
-			second.UpdatedAt, mark1)
 	}
 }
 

@@ -19,7 +19,7 @@ import { AddressBook } from "../compose/addressBook";
 import { DraftFiles } from "../compose/draftFiles";
 import { fileBody } from "../compose/fileBody";
 import { MemoryWriting } from "../compose/memoryWriting";
-import { drafts } from "../compose/phoneFiles";
+import { drafts, forgetPlaceOf } from "../compose/phoneFiles";
 import { Writing, type WritingState } from "../compose/writing";
 import { demoConnections } from "../demo/connections";
 import { LiveMail } from "../live/liveMail";
@@ -202,7 +202,7 @@ function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): v
 const DEMO_SIGN_INS: readonly { readonly id: string }[] = [];
 
 const writingFor = (store: MailStore, folder: DraftFiles): Writing =>
-  new Writing({ files: folder, reach: (ref) => store.reach(ref), random: newName, upload: fileBody });
+  new Writing({ files: folder, reach: (ref) => store.reach(ref), random: newName, upload: fileBody, forgetPlace: forgetPlaceOf });
 
 /**
  * Reads what was being written once the accounts are known, and goes on with it

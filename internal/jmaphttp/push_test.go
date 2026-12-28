@@ -44,7 +44,7 @@ func TestOnlyADeviceWithTheScopeSeesPush(t *testing.T) {
 	with, without, push := pushServers(t)
 	const base = "https://mail.example.test"
 	text := func(s *Server, id *Identity) string {
-		b, err := json.Marshal(s.sessionObject(base, id))
+		b, err := json.Marshal(s.sessionObject(t.Context(), base, id))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -35,22 +35,21 @@ func everyMethod(t *testing.T) *Server {
 	deps := &mail.Deps{
 		Mailboxes: emptyMailReaders{}, Emails: emptyMailReaders{}, Threads: emptyMailReaders{},
 		Blobs: emptyMailReaders{}, State: emptyMailReaders{}, Limits: s.cfg.Limits,
-		Search:        struct{ mail.SearchReader }{},
-		Changes:       struct{ mail.ChangesReader }{},
-		ThreadChanges: struct{ mail.ThreadChangeReader }{},
-		Snippets:      struct{ mail.SnippetReader }{},
-		Writer:        struct{ mail.EmailWriter }{},
-		Mailboxer:     struct{ mail.MailboxWriter }{},
-		Creator:       struct{ mail.EmailCreator }{},
-		Submissions:   struct{ mail.SubmissionStore }{},
-		Identities:    struct{ mail.IdentityStore }{},
-		Prefs:         struct{ mail.PrefsStore }{},
-		Triage:        struct{ mail.TriageStore }{},
-		Sieve:         struct{ mail.SieveStore }{},
-		Vacation:      struct{ mail.VacationStore }{},
-		Filters:       struct{ mail.FilterStore }{},
-		Forwarding:    struct{ mail.ForwardingStore }{},
-		Quota:         struct{ mail.QuotaReader }{},
+		Search:      struct{ mail.SearchReader }{},
+		Changes:     struct{ mail.ChangesReader }{},
+		Snippets:    struct{ mail.SnippetReader }{},
+		Writer:      struct{ mail.EmailWriter }{},
+		Mailboxer:   struct{ mail.MailboxWriter }{},
+		Creator:     struct{ mail.EmailCreator }{},
+		Submissions: struct{ mail.SubmissionStore }{},
+		Identities:  struct{ mail.IdentityStore }{},
+		Prefs:       struct{ mail.PrefsStore }{},
+		Triage:      struct{ mail.TriageStore }{},
+		Sieve:       struct{ mail.SieveStore }{},
+		Vacation:    struct{ mail.VacationStore }{},
+		Filters:     struct{ mail.FilterStore }{},
+		Forwarding:  struct{ mail.ForwardingStore }{},
+		Quota:       struct{ mail.QuotaReader }{},
 	}
 	r := s.Registry()
 	mail.RegisterGetMethods(r, deps)
@@ -283,7 +282,7 @@ func TestSessionObjectListsOnlyWhatTheCallerMayUse(t *testing.T) {
 	t.Parallel()
 	s := everyMethod(t)
 	object := func(id *Identity) (sets [3]map[string]any, state string) {
-		obj := s.sessionObject("https://mail.example.test", id)
+		obj := s.sessionObject(t.Context(), "https://mail.example.test", id)
 		body, err := json.Marshal(obj)
 		if err != nil {
 			t.Fatal(err)
@@ -676,7 +675,7 @@ func TestReadOnlyUnderADeviceSession(t *testing.T) {
 	if s.sessionState(request, after) == stateBefore {
 		t.Error("the session's state did not change: the phone would not notice")
 	}
-	obj, err := json.Marshal(s.sessionObject("https://mail.example.test", after))
+	obj, err := json.Marshal(s.sessionObject(t.Context(), "https://mail.example.test", after))
 	if err != nil || !strings.Contains(string(obj), `"isReadOnly":true`) {
 		t.Errorf("the session object does not say it is read-only (%v)", err)
 	}

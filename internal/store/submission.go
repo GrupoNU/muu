@@ -25,6 +25,18 @@ import (
 // already happened). RFC 8621 §7.5 names this condition cannotUnsend.
 var ErrSubmissionNotCancelable = errors.New("store: the submission is no longer cancelable")
 
+// AlreadySubmittedError means the email, or another one with its Message-ID, has a
+// submission that is waiting, being sent or sent, which is the one it may have
+// (migration 0020).
+type AlreadySubmittedError struct {
+	// IntentID is that submission, or 0 when it stopped counting meanwhile.
+	IntentID int64
+}
+
+func (e *AlreadySubmittedError) Error() string {
+	return fmt.Sprintf("store: the email was already submitted (intent %d)", e.IntentID)
+}
+
 // SendIntent is one 'send' row of intents with its execution phase.
 type SendIntent struct {
 	ID        int64
@@ -78,6 +90,12 @@ const sendIntentColumns = `id, account_id, email_id, message_rfc_id, payload,
 // notBefore is the undo window's end (W-A3): the executor's claim query only
 // takes rows whose not_before has passed, so the window needs no timer — it is
 // a property of the row.
+//
+// An email with a submission that is alive or was sent gets no other, and neither
+// does another email with the same Message-ID: the answer is an
+// *AlreadySubmittedError. The database decides it (intents_send_once and
+// intents_send_message_once), so that of two requests at the same moment one is
+// refused.
 func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64, messageRFCID string, payload []byte, notBefore time.Time) (SendIntent, error) {
 	if notBefore.IsZero() {
 		notBefore = time.Now()
@@ -90,9 +108,29 @@ func (s *Store) EnqueueSendIntent(ctx context.Context, accountID, emailID int64,
 
 	in, err := scanSendIntent(row)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return SendIntent{}, s.alreadySubmitted(ctx, accountID, emailID, messageRFCID)
+		}
 		return SendIntent{}, fmt.Errorf("enqueuing send intent: %w", err)
 	}
 	return in, nil
+}
+
+// alreadySubmitted names the submission that keeps another one out.
+func (s *Store) alreadySubmitted(ctx context.Context, accountID, emailID int64, messageRFCID string) error {
+	var id int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT id FROM intents
+		 WHERE account_id = $1 AND kind = 'send'
+		   AND ((email_id = $2 AND NOT email_repeated) OR (message_rfc_id = $3 AND $3 <> '' AND NOT message_repeated))
+		   AND (accepted_at IS NOT NULL OR state IN ('queued', 'in_flight', 'done'))
+		 ORDER BY email_id = $2 DESC, id
+		 LIMIT 1`,
+		accountID, emailID, messageRFCID).Scan(&id)
+	if err != nil && !isNoRows(err) {
+		return fmt.Errorf("reading the submission of email %d: %w", emailID, err)
+	}
+	return &AlreadySubmittedError{IntentID: id}
 }
 
 // GetSendIntent reads one send intent, scoped to the account.
@@ -144,51 +182,21 @@ func (s *Store) ListSendIntents(ctx context.Context, accountID int64, limit int)
 	return collectSendIntents(rows)
 }
 
-// CountSendIntents reports how many send intents the account holds, tombstones
-// included — the count half of the EmailSubmission state string.
-func (s *Store) CountSendIntents(ctx context.Context, accountID int64) (int64, error) {
-	var n int64
-	err := s.pool.QueryRow(ctx, `
-		SELECT count(*) FROM intents
-		 WHERE account_id = $1 AND kind = 'send'`, accountID).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("counting send intents: %w", err)
-	}
-	return n, nil
-}
-
-// SendIntentWatermark returns the newest updated_at across the account's send
-// intents, or the zero time when there are none — the watermark half of the
-// EmailSubmission state string and the /changes cursor, mirroring the Email
-// feed's max(message_state.updated_at).
-func (s *Store) SendIntentWatermark(ctx context.Context, accountID int64) (time.Time, error) {
-	var t *time.Time
-	err := s.pool.QueryRow(ctx, `
-		SELECT max(updated_at) FROM intents
-		 WHERE account_id = $1 AND kind = 'send'`, accountID).Scan(&t)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("reading send intent watermark: %w", err)
-	}
-	if t == nil {
-		return time.Time{}, nil
-	}
-	return *t, nil
-}
-
-// SendIntentsChangedSince returns the account's send intents whose updated_at
-// is strictly after the cursor, oldest first — the EmailSubmission/changes
-// feed, ordered like the Email one and for the same §5.2 reason.
-func (s *Store) SendIntentsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SendIntent, error) {
+// ListPendingSendIntents returns the submissions that have not left and can still
+// be called back, newest first. Unlike in ListSendIntents, how many were sent
+// since does not matter: one with a date can be older than hundreds of them.
+func (s *Store) ListPendingSendIntents(ctx context.Context, accountID int64, limit int) ([]SendIntent, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+sendIntentColumns+` FROM intents
-		 WHERE account_id = $1 AND kind = 'send' AND updated_at > $2
-		 ORDER BY updated_at, id
-		 LIMIT $3`, accountID, since, limit)
+		 WHERE account_id = $1 AND kind = 'send'
+		   AND state = 'queued' AND accepted_at IS NULL AND destroyed_at IS NULL
+		 ORDER BY id DESC
+		 LIMIT $2`, accountID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("reading send intent changes: %w", err)
+		return nil, fmt.Errorf("listing pending send intents: %w", err)
 	}
 	return collectSendIntents(rows)
 }
@@ -406,6 +414,12 @@ const IntentCanceled IntentState = "canceled"
 // internal/submit documents the consequence honestly: the worst outcome of
 // that lag is a duplicate \Sent COPY, never a duplicate SEND.
 func (s *Store) MailboxContainsMessageID(ctx context.Context, mailboxID int64, messageID string) (bool, error) {
+	return s.MailboxHoldsAnother(ctx, mailboxID, messageID, 0)
+}
+
+// MailboxHoldsAnother asks the same leaving out one message, by its id: the
+// answer for that one is known, and is not what the caller has to find out.
+func (s *Store) MailboxHoldsAnother(ctx context.Context, mailboxID int64, messageID string, except int64) (bool, error) {
 	if messageID == "" {
 		return false, nil
 	}
@@ -418,7 +432,8 @@ func (s *Store) MailboxContainsMessageID(ctx context.Context, mailboxID int64, m
 			 WHERE m.message_id = $2
 			   AND st.mailbox_id = $1
 			   AND st.deleted_at IS NULL
-		)`, mailboxID, messageID).Scan(&exists)
+			   AND m.id <> $3
+		)`, mailboxID, messageID, except).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("probing mailbox %d for message-id: %w", mailboxID, err)
 	}

@@ -232,69 +232,6 @@ func (s *Store) UpdateIdentity(ctx context.Context, accountID, id int64, u Ident
 	return out, nil
 }
 
-// IdentityWatermark is max(updated_at) over an account's identities, or the
-// zero time when it has none — the same watermark grammar every other type's
-// state string is built from (adapter.go stateFor).
-func (s *Store) IdentityWatermark(ctx context.Context, accountID int64) (time.Time, error) {
-	var t *time.Time
-	err := s.pool.QueryRow(ctx,
-		`SELECT max(updated_at) FROM identities WHERE account_id = $1`, accountID).Scan(&t)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("reading the identity watermark of account %d: %w", accountID, err)
-	}
-	if t == nil {
-		return time.Time{}, nil
-	}
-	return *t, nil
-}
-
-// CountIdentities is the row count that rides alongside the watermark in the
-// state string. It is what makes a DESTROY move the state even though no
-// surviving row's updated_at changed.
-func (s *Store) CountIdentities(ctx context.Context, accountID int64) (int64, error) {
-	var n int64
-	err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM identities WHERE account_id = $1`, accountID).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("counting the identities of account %d: %w", accountID, err)
-	}
-	return n, nil
-}
-
-// IdentitiesChangedSince returns the identities whose updated_at is strictly
-// after since, oldest change first — the /changes feed.
-//
-// Strictly after, not at-or-after, because the cursor a client holds IS the
-// watermark of the changes it already saw; including that instant again would
-// replay the last change on every poll.
-func (s *Store) IdentitiesChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]Identity, error) {
-	if limit <= 0 {
-		limit = 256
-	}
-	rows, err := s.pool.Query(ctx, `SELECT `+identityColumns+`
-		  FROM identities
-		 WHERE account_id = $1 AND updated_at > $2
-		 ORDER BY updated_at, id
-		 LIMIT $3`, accountID, since, limit)
-	if err != nil {
-		return nil, fmt.Errorf("listing changed identities of account %d: %w", accountID, err)
-	}
-	defer rows.Close()
-
-	var out []Identity
-	for rows.Next() {
-		id, err := scanIdentity(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing changed identities of account %d: %w", accountID, err)
-		}
-		out = append(out, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing changed identities of account %d: %w", accountID, err)
-	}
-	return out, nil
-}
-
 // marshalAddresses renders an optional address list for the jsonb columns.
 //
 // The three states map as: nil pointer -> nil (the CASE leaves the column

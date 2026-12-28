@@ -4,11 +4,15 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
+import android.text.NoCopySpan
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import android.text.style.SuggestionSpan
 import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.Gravity
@@ -26,6 +30,9 @@ private const val BULLET = "\u2022 "
 private const val LINE_SPACING = 1.25f
 private const val KEYBOARD_DELAY_MS = 300L
 
+/** Stands for a picture or another thing that is not text. */
+private const val OBJECT = '\uFFFC'
+
 /** Ours, to tell them from those of the keyboard, which marks what it is still guessing. */
 private interface Mine
 
@@ -36,10 +43,30 @@ private class MyUnderline : UnderlineSpan(), Mine
 private class MyColor(color: Int) : ForegroundColorSpan(color), Mine
 
 /**
+ * The one door every text goes through, whoever brings it. It takes off what is not
+ * text: the look it had in another app, that would be seen here and not be in the
+ * message, and pictures. The marks the keyboard puts on the word it is still
+ * guessing stay, or it could not go on.
+ */
+private object AsText : InputFilter {
+  override fun filter(source: CharSequence, start: Int, end: Int, dest: Spanned, dstart: Int, dend: Int): CharSequence? {
+    val foreign = if (source is Spanned) source.getSpans(start, end, Any::class.java).filterNot { isPlain(source, it) } else emptyList()
+    if (foreign.isEmpty() && source.indexOf(OBJECT, start).let { it < 0 || it >= end }) return null
+    val text = SpannableStringBuilder(source, start, end)
+    foreign.forEach(text::removeSpan)
+    for (at in text.length - 1 downTo 0) if (text[at] == OBJECT) text.delete(at, at + 1)
+    return text
+  }
+
+  private fun isPlain(text: Spanned, span: Any) =
+    span is NoCopySpan || span is SuggestionSpan || span is Mine || text.getSpanFlags(span) and Spanned.SPAN_COMPOSING != 0
+}
+
+/**
  * The field a message is written in: Android's own, with a few styles.
  *
  * It takes and gives text and marks, and never HTML: nothing here reads markup.
- * What is pasted comes in as text. It is as tall as its text, and the page around
+ * Whatever comes in, pasted, dropped, filled in or from the keyboard, comes in as text. It is as tall as its text, and the page around
  * it is what scrolls.
  */
 class RichEditor(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
@@ -258,6 +285,7 @@ class RichEditor(context: Context, appContext: AppContext) : ExpoView(context, a
         InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
       imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
       isVerticalScrollBarEnabled = false
+      filters = arrayOf(AsText)
     }
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {

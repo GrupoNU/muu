@@ -114,7 +114,7 @@ type SearchQuery struct {
 // (date, id) is unique because id is, so the order is total and the boundary is
 // exact.
 type SearchCursor struct {
-	// Date is the last returned row's date.
+	// Date is when the last returned row arrived.
 	Date time.Time
 	// MessageID is the last returned row's message id, which breaks date ties.
 	MessageID int64
@@ -144,6 +144,14 @@ type SearchResult struct {
 	// Rank is set only by SearchByRelevance.
 	Rank float32
 }
+
+// # The date of a list
+//
+// Everywhere in this file "date" is when the message arrived, RFC 8621's
+// receivedAt: COALESCE(internal_date, date), as Email/get answers it. The column
+// messages.date is the Date header, what the sender wrote. The expression is
+// spelled out in every query because the index messages_acct_received is on it
+// (migration 0022), and PostgreSQL recognizes it only when it is the same.
 
 // Search runs the interactive, date-ordered search: shapes #1-#8 of S3.
 //
@@ -225,13 +233,13 @@ func (s *Store) SearchByRelevance(ctx context.Context, q SearchQuery) ([]SearchR
 	sql := `
 		SELECT message_id, date, subject, from_addr, preview, mailbox_id, flags, keywords, rank
 		  FROM (
-			SELECT m.id AS message_id, m.date, m.subject, m.from_addr, m.preview,
+			SELECT m.id AS message_id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview,
 			       ms.mailbox_id, ms.flags, ms.keywords,
 			       ts_rank_cd(m.tsv, websearch_to_tsquery('simple', immutable_unaccent($2))) AS rank
 			  FROM messages m
 			  JOIN message_state ms ON ms.message_id = m.id
 			 WHERE ` + where + `
-			 ORDER BY m.date DESC, m.id DESC
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 			 LIMIT $` + fmt.Sprint(windowArg) + `
 		  ) candidates
 		 ORDER BY rank DESC, date DESC, message_id DESC
@@ -347,11 +355,11 @@ func (s *Store) ListMailboxMessages(ctx context.Context, q MailboxListQuery) ([]
 
 	if q.Since != nil {
 		args = append(args, *q.Since)
-		conds = append(conds, fmt.Sprintf("m.date >= $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) >= $%d", len(args)))
 	}
 	if q.Until != nil {
 		args = append(args, *q.Until)
-		conds = append(conds, fmt.Sprintf("m.date < $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) < $%d", len(args)))
 	}
 	if q.UnreadOnly {
 		// Literal 1 rather than a parameter: it is the \Seen bit by definition,
@@ -363,16 +371,16 @@ func (s *Store) ListMailboxMessages(ctx context.Context, q MailboxListQuery) ([]
 		// Row-value comparison so the page resumes the index walk; see
 		// SearchCursor for why this is not OFFSET and not a disjunction.
 		args = append(args, q.After.Date, q.After.MessageID)
-		conds = append(conds, fmt.Sprintf("(m.date, m.id) < ($%d, $%d)", len(args)-1, len(args)))
+		conds = append(conds, fmt.Sprintf("(COALESCE(m.internal_date, m.date), m.id) < ($%d, $%d)", len(args)-1, len(args)))
 	}
 	args = append(args, q.effectiveLimit())
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT m.id, m.date, m.subject, m.from_addr, m.preview, ms.mailbox_id, ms.flags, ms.keywords
+		SELECT m.id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview, ms.mailbox_id, ms.flags, ms.keywords
 		  FROM messages m
 		  JOIN message_state ms ON ms.message_id = m.id
 		 WHERE `+strings.Join(conds, " AND ")+`
-		 ORDER BY m.date DESC, m.id DESC
+		 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 		 LIMIT $`+fmt.Sprint(len(args)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing mailbox messages: %w", err)
@@ -434,11 +442,11 @@ func (q AccountListQuery) build() (string, []any) {
 
 	if q.Since != nil {
 		args = append(args, *q.Since)
-		conds = append(conds, fmt.Sprintf("m.date >= $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) >= $%d", len(args)))
 	}
 	if q.Until != nil {
 		args = append(args, *q.Until)
-		conds = append(conds, fmt.Sprintf("m.date < $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) < $%d", len(args)))
 	}
 	if q.UnreadOnly {
 		// Literal 1: the \Seen bit by definition, matching the partial index
@@ -458,16 +466,16 @@ func (q AccountListQuery) build() (string, []any) {
 	conds, args = q.Narrow.appendConditions(conds, args, "m", "ms")
 	if q.After != nil {
 		args = append(args, q.After.Date, q.After.MessageID)
-		conds = append(conds, fmt.Sprintf("(m.date, m.id) < ($%d, $%d)", len(args)-1, len(args)))
+		conds = append(conds, fmt.Sprintf("(COALESCE(m.internal_date, m.date), m.id) < ($%d, $%d)", len(args)-1, len(args)))
 	}
 	args = append(args, q.effectiveLimit())
 
 	return `
-		SELECT m.id, m.date, m.subject, m.from_addr, m.preview, ms.mailbox_id, ms.flags, ms.keywords
+		SELECT m.id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview, ms.mailbox_id, ms.flags, ms.keywords
 		  FROM messages m
 		  JOIN message_state ms ON ms.message_id = m.id
 		 WHERE ` + strings.Join(conds, " AND ") + `
-		 ORDER BY m.date DESC, m.id DESC
+		 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 		 LIMIT $` + fmt.Sprint(len(args)), args
 }
 
@@ -603,7 +611,7 @@ func (q SearchQuery) conditions(prefix bool) (string, []any) {
 	}
 	if q.Since != nil {
 		args = append(args, *q.Since)
-		conds = append(conds, fmt.Sprintf("m.date >= $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) >= $%d", len(args)))
 	}
 	if q.UnreadOnly {
 		// Literal 1 rather than a parameter: it is the \Seen bit by
@@ -612,7 +620,7 @@ func (q SearchQuery) conditions(prefix bool) (string, []any) {
 	}
 	if q.Until != nil {
 		args = append(args, *q.Until)
-		conds = append(conds, fmt.Sprintf("m.date < $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("COALESCE(m.internal_date, m.date) < $%d", len(args)))
 	}
 	if q.Keyword != "" {
 		args = append(args, q.Keyword)
@@ -622,14 +630,14 @@ func (q SearchQuery) conditions(prefix bool) (string, []any) {
 	if q.After != nil {
 		// The row-value comparison, not an OR of two predicates.
 		//
-		// (m.date, m.id) < ($n, $n+1) is a single sargable expression that
+		// (received, id) < ($n, $n+1) is a single sargable expression that
 		// PostgreSQL can push into an index walk on (account_id, date DESC),
 		// so a page resumes the scan instead of restarting it. Spelling the
 		// same condition as "date < x OR (date = x AND id < y)" is logically
 		// identical and defeats that: the planner treats the disjunction as a
 		// filter and each deeper page re-walks everything above it.
 		args = append(args, q.After.Date, q.After.MessageID)
-		conds = append(conds, fmt.Sprintf("(m.date, m.id) < ($%d, $%d)", len(args)-1, len(args)))
+		conds = append(conds, fmt.Sprintf("(COALESCE(m.internal_date, m.date), m.id) < ($%d, $%d)", len(args)-1, len(args)))
 	}
 
 	return strings.Join(conds, " AND "), args
@@ -645,11 +653,11 @@ func (q SearchQuery) build(prefix bool) (string, []any) {
 	// arbitrary order, which makes the cursor's "everything after this row"
 	// meaningless.
 	sql := `
-		SELECT m.id, m.date, m.subject, m.from_addr, m.preview, ms.mailbox_id, ms.flags, ms.keywords
+		SELECT m.id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview, ms.mailbox_id, ms.flags, ms.keywords
 		  FROM messages m
 		  JOIN message_state ms ON ms.message_id = m.id
 		 WHERE ` + where + `
-		 ORDER BY m.date DESC, m.id DESC
+		 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 		 LIMIT $` + fmt.Sprint(len(args))
 
 	return sql, args

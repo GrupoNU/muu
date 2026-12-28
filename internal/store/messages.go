@@ -2,10 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -121,7 +122,11 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage, hooks ...
 		// an insert that happened and none for one the conflict clause skipped.
 		// pgx reports the skipped case as ErrNoRows on the query result, which
 		// is why these are QueryRow rather than Exec.
+		//
+		// The account's turn comes first (changes.go), and only now: what was
+		// written above took nearly all the time, and nobody waited for it.
 		stateBatch := &pgx.Batch{}
+		stateBatch.Queue(`SELECT muu_lock_changes(id) FROM unnest($1::bigint[]) AS id`, accountsOf(msgs))
 		for i := range msgs {
 			st := &msgs[i].State
 			stateBatch.Queue(`
@@ -135,6 +140,10 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage, hooks ...
 				textArray(st.Keywords), st.ModSeqSeen)
 		}
 		stateResults := tx.SendBatch(ctx, stateBatch)
+		if _, err := stateResults.Exec(); err != nil {
+			_ = stateResults.Close()
+			return fmt.Errorf("taking the turn of the account: %w", err)
+		}
 		orphans := make([]int64, 0, len(msgs))
 		for i := range msgs {
 			var stored int64
@@ -169,6 +178,16 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []NewMessage, hooks ...
 		return nil, err
 	}
 	return ids, nil
+}
+
+// accountsOf lists the accounts of a batch, in the order their locks are taken.
+func accountsOf(msgs []NewMessage) []int64 {
+	var ids []int64
+	for i := range msgs {
+		ids = append(ids, msgs[i].State.AccountID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // InsertHook adds rows of a derived feature to the transaction that stores new
@@ -231,36 +250,61 @@ func runInsertHooks(ctx context.Context, tx pgx.Tx, ids []int64, hooks []InsertH
 // Any statement here that joins to `messages`, or that updates it, defeats the
 // arbitration. There is a test asserting the tsv is untouched across a flag
 // update; keep it passing.
+//
+// Many of them are several transactions (changeRows). A caller that is cut short
+// writes them again, which changes nothing.
 func (s *Store) UpdateFlags(ctx context.Context, updates []FlagUpdate) error {
-	if len(updates) == 0 {
-		return nil
+	for part := range slices.Chunk(updates, changeRows) {
+		if err := s.updateFlags(ctx, part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// updateFlags is one statement, and not one for each message: they take the turn
+// of the account together, and everybody else waits until they are done.
+func (s *Store) updateFlags(ctx context.Context, updates []FlagUpdate) error {
+	// The last word on a message is the one that counts, as it would be one by one.
+	last := make(map[int64]FlagUpdate, len(updates))
+	for _, u := range updates {
+		last[u.MessageID] = u
+	}
+	ids := slices.Sorted(maps.Keys(last))
+	flags, keywords, modseqs := make([]int64, len(ids)), make([]string, len(ids)), make([]int64, len(ids))
+	for i, id := range ids {
+		u := last[id]
+		words, err := json.Marshal(textArray(u.Keywords))
+		if err != nil {
+			return fmt.Errorf("updating %d flags: %w", len(ids), err)
+		}
+		flags[i], keywords[i], modseqs[i] = u.Flags.toDB(), string(words), u.ModSeqSeen
 	}
 
-	return s.InTx(ctx, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		for _, u := range updates {
-			batch.Queue(`
-				UPDATE message_state
-				   SET flags = $2, keywords = $3, modseq_seen = $4, updated_at = now()
-				 WHERE message_id = $1`,
-				u.MessageID, u.Flags.toDB(), textArray(u.Keywords), u.ModSeqSeen)
-		}
-		results := tx.SendBatch(ctx, batch)
-		defer func() { _ = results.Close() }()
-
-		for i := range updates {
-			if _, err := results.Exec(); err != nil {
-				return fmt.Errorf("updating flags %d of %d: %w", i+1, len(updates), err)
-			}
-		}
-		return nil
-	})
+	batch := &pgx.Batch{}
+	batch.Queue(lockMessages, ids)
+	// Keywords travel as JSON, because an array of arrays has to be a rectangle.
+	batch.Queue(`
+		UPDATE message_state ms
+		   SET flags = u.flags, modseq_seen = u.modseq, updated_at = now(),
+		       keywords = ARRAY(SELECT jsonb_array_elements_text(u.keywords::jsonb))
+		  FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::bigint[]) AS u (id, flags, keywords, modseq)
+		 WHERE ms.message_id = u.id`, ids, flags, keywords, modseqs)
+	if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("updating %d flags: %w", len(ids), err)
+	}
+	return nil
 }
 
 // MoveMessages reassigns messages to a different mailbox and UID.
 //
 // A move is an UPDATE of message_state — the content is never touched (L2
 // §2.3). uids must be parallel to messageIDs.
+//
+// The caller has the server's word that they are there now, so they are alive. The
+// watcher may have seen them leave the old mailbox first, and marked them as
+// deleted: left like that they would not be seen again, because the row that says
+// so holds the new UID too.
 func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxID, uidvalidity int64, uids []int64) error {
 	if len(messageIDs) == 0 {
 		return nil
@@ -271,15 +315,19 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 
 	return s.InTx(ctx, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
+		batch.Queue(lockMessages, messageIDs)
 		for i, id := range messageIDs {
 			batch.Queue(`
 				UPDATE message_state
-				   SET mailbox_id = $2, uid = $3, uidvalidity = $4, updated_at = now()
+				   SET mailbox_id = $2, uid = $3, uidvalidity = $4, deleted_at = NULL, updated_at = now()
 				 WHERE message_id = $1`, id, toMailboxID, uids[i], uidvalidity)
 		}
 		results := tx.SendBatch(ctx, batch)
 		defer func() { _ = results.Close() }()
 
+		if _, err := results.Exec(); err != nil {
+			return fmt.Errorf("taking the turn of the account: %w", err)
+		}
 		for i := range messageIDs {
 			if _, err := results.Exec(); err != nil {
 				return fmt.Errorf("moving message %d of %d: %w", i+1, len(messageIDs), err)
@@ -295,16 +343,15 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 // reporting them as destroyed until every client has caught up. Reaping the
 // tombstones after all clients have moved past them is a later concern.
 func (s *Store) MarkDeleted(ctx context.Context, mailboxID, uidvalidity int64, uids []int64) error {
-	if len(uids) == 0 {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE message_state
-		   SET deleted_at = now(), updated_at = now()
-		 WHERE mailbox_id = $1 AND uidvalidity = $2 AND uid = ANY($3) AND deleted_at IS NULL`,
-		mailboxID, uidvalidity, uids)
-	if err != nil {
-		return fmt.Errorf("marking %d messages deleted: %w", len(uids), err)
+	for part := range slices.Chunk(uids, changeRows) {
+		_, err := s.changeMail(ctx, mailboxID, `
+			UPDATE message_state
+			   SET deleted_at = now(), updated_at = now()
+			 WHERE mailbox_id = $1 AND uidvalidity = $2 AND uid = ANY($3) AND deleted_at IS NULL`,
+			mailboxID, uidvalidity, part)
+		if err != nil {
+			return fmt.Errorf("marking %d messages deleted: %w", len(uids), err)
+		}
 	}
 	return nil
 }
@@ -385,8 +432,8 @@ func (s *Store) ExistingUIDs(ctx context.Context, mailboxID, uidvalidity int64, 
 // UID. ExistingUIDs answers only "is it there"; this answers "what does Muu
 // currently believe about it", which is what makes a no-op change detectable
 // and therefore skippable — a flag update that changes nothing must not move
-// updated_at, because that column is the cursor JMAP Email/changes pages
-// through and every spurious bump makes clients re-fetch.
+// updated_at, because that says to clients that the message changed (migration
+// 0021), and they fetch it again.
 //
 // Tombstoned rows are included. A message the server expunged and Muu has
 // marked deleted still occupies its UID until the tombstone is reaped, and
@@ -433,40 +480,6 @@ func (s *Store) FindMessageByHash(ctx context.Context, accountID int64, sha256 [
 		return Message{}, notFound(err, "message by hash")
 	}
 	return m, nil
-}
-
-// ChangedSince feeds JMAP Email/changes: the message state rows an account has
-// touched since a cursor, oldest first, bounded by limit.
-//
-// Served by the (account_id, updated_at) index. The cursor is a timestamp
-// rather than a counter because updated_at is what the index orders by; the
-// JMAP layer wraps it in whatever opaque state string it hands clients.
-func (s *Store) ChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]MessageState, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.pool.Query(ctx, `SELECT `+messageStateColumns+`
-		FROM message_state
-		 WHERE account_id = $1 AND updated_at > $2
-		 ORDER BY updated_at, message_id
-		 LIMIT $3`, accountID, since, limit)
-	if err != nil {
-		return nil, fmt.Errorf("reading changes: %w", err)
-	}
-	defer rows.Close()
-
-	var out []MessageState
-	for rows.Next() {
-		st, err := scanMessageState(rows)
-		if err != nil {
-			return nil, fmt.Errorf("reading changes: %w", err)
-		}
-		out = append(out, st)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading changes: %w", err)
-	}
-	return out, nil
 }
 
 // CountMailboxMessages returns the total and unread counts of a mailbox,

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 
@@ -76,22 +75,14 @@ func NewDeps(st *store.Store, blobs *blob.Store, limits jmap.Limits) (*Deps, err
 		Threads:   a,
 		Blobs:     a,
 		State:     a,
-		// J3's readers are the same adapter: Search goes through the store's
-		// typed repertoire and Changes through the sync_log/message_state feed.
-		Search:   a,
-		Changes:  a,
-		Snippets: a,
-		// Thread/changes (L3 epic E4) reads the threads table migration 0009
-		// created. It is the same adapter, and it is named here rather than
-		// left to the daemon so that a deployment built through NewDeps —
-		// which is every deployment and every integration test — answers the
-		// method for real. A build that genuinely cannot (an older schema)
-		// clears the field, and handleThreadChanges degrades to the refusal it
-		// gave through J3.
-		ThreadChanges: a,
-		Identities:    identities,
-		Prefs:         prefs,
-		Limits:        limits,
+		// J3's readers are the same adapter, on the store's typed repertoire. The
+		// changes come from the store as it has them (state.go).
+		Search:     a,
+		Changes:    st,
+		Snippets:   a,
+		Identities: identities,
+		Prefs:      prefs,
+		Limits:     limits,
 	}, nil
 }
 
@@ -610,122 +601,27 @@ func (a *Adapter) openPartBlob(ctx context.Context, accountID int64, msgHash str
 // StateReader
 // ---------------------------------------------------------------------------
 
-// The /get "state" strings.
-//
-// RFC 8620 §5.1 wants "a string representing the state on the server for all
-// the data of this type in the account", and §5.2 makes it the cursor for
-// /changes. J3 owns /changes and will define the cursor's real grammar; what
-// J2 must not do is emit a state that LOOKS like a cursor but is not
-// monotonic, because a client would then pass it to Email/changes and get a
-// wrong answer rather than an honest cannotCalculateChanges.
-//
-// So the state is derived from the account's own change watermark — the
-// maximum message_state.updated_at, which is exactly what ChangedSince pages
-// through — rendered as nanoseconds. It moves forward on every change and
-// never backwards, which is the property §5.2 requires of a cursor, and it is
-// already the cursor the store's own /changes read takes.
-
 // EmailState returns the Email type's state string for an account.
 func (a *Adapter) EmailState(ctx context.Context, accountID int64) (string, error) {
-	return a.dataState(ctx, accountID)
+	return changeState(ctx, a.store, accountID, store.EmailChanges)
 }
 
-// MailboxState is the Mailbox type's state.
-//
-// It shares the Email watermark rather than tracking mailbox rows separately,
-// because a Mailbox object's counts change when its MESSAGES change — an
-// unread count moving is a Mailbox/changes event — so a state derived only
-// from the mailboxes table would fail to advance when totalEmails did.
+// MailboxState is the Mailbox type's state. It is Email's: a folder's counts
+// change with its messages, and folders are numbered with them.
 func (a *Adapter) MailboxState(ctx context.Context, accountID int64) (string, error) {
-	return a.dataState(ctx, accountID)
+	return changeState(ctx, a.store, accountID, store.MailboxChanges)
 }
 
-// ThreadsChangedSince implements ThreadChangeReader over the threads table.
-func (a *Adapter) ThreadsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]ThreadChangeRow, error) {
-	rows, err := a.store.ThreadRowsChangedSince(ctx, accountID, since, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ThreadChangeRow, 0, len(rows))
-	for _, t := range rows {
-		out = append(out, ThreadChangeRow{
-			ThreadID:  t.ThreadID,
-			CreatedAt: t.CreatedAt,
-			UpdatedAt: t.UpdatedAt,
-			Destroyed: t.Destroyed(),
-		})
-	}
-	return out, nil
-}
-
-// ThreadState is the Thread type's state.
-//
-// It is the LATER of two watermarks, and both terms are load-bearing since
-// L3 epic E4 made Thread/changes a real method (changes.go):
-//
-//   - the message watermark, because a thread changes when a message joins or
-//     leaves it, and that is what moves message_state;
-//   - the thread-row watermark (migration 0009), because a merge tombstone and
-//     a durable-identity repoint are thread events that may touch no message
-//     row of their own.
-//
-// Taking the max rather than picking one keeps the cursor MONOTONE against
-// both feeds: Thread/changes pages on threads.updated_at, so a state string
-// that could sit behind a thread row would make a client re-see the same
-// change forever, and one that ignored messages would fail to advance when a
-// conversation gained a member.
-//
-// The count term is the message count for the same reason every other type
-// uses one: it is what makes the state differ after a reap that lowers the
-// row count without moving any watermark.
+// ThreadState is the Thread type's state, Email's too: a conversation is its
+// messages.
 func (a *Adapter) ThreadState(ctx context.Context, accountID int64) (string, error) {
-	messages, err := a.dataState(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	threadWatermark, err := a.store.ThreadRowWatermark(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	if threadWatermark.IsZero() {
-		return messages, nil
-	}
-	// The message state's own watermark, re-derived from the string rather
-	// than re-queried: dataState already paid for the scan, and parsing back
-	// the value it produced is what guarantees the two halves are compared as
-	// the same quantity.
-	messageWatermark, count, ok := parseStateString(messages)
-	if !ok || threadWatermark.After(messageWatermark) {
-		return stateFor(threadWatermark, count), nil
-	}
-	return messages, nil
+	return changeState(ctx, a.store, accountID, store.ThreadChanges)
 }
 
-// parseStateString reads back a "<nanos>-<count>" state string.
-//
-// It is the inverse of stateFor and exists so a caller that needs to COMBINE
-// two states does it in the same units stateFor emits, rather than by
-// re-querying and hoping the second read sees the same rows.
-func parseStateString(state string) (watermark time.Time, count int64, ok bool) {
-	nanos, countPart, found := strings.Cut(state, "-")
-	if !found {
-		return time.Time{}, 0, false
-	}
-	n, err := strconv.ParseInt(nanos, 10, 64)
-	if err != nil {
-		return time.Time{}, 0, false
-	}
-	c, err := strconv.ParseInt(countPart, 10, 64)
-	if err != nil {
-		return time.Time{}, 0, false
-	}
-	if n == 0 {
-		return time.Time{}, c, true
-	}
-	return time.Unix(0, n).UTC(), c, true
-}
-
-// stateFor renders a watermark as a state string.
+// stateFor renders the state of a type that has no /changes (scripts, forwarding
+// addresses, snoozes, mutes): the last date something changed and how many there
+// are. It only says "the same" or "not the same" — it is no cursor, and /changes
+// does not take it.
 func stateFor(watermark time.Time, count int64) string {
 	if watermark.IsZero() {
 		// An account with no messages still needs a stable, non-empty state.

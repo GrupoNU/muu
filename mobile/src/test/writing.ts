@@ -86,6 +86,9 @@ export class SendingBench {
   /** Loses a request on its way there ("before"), or its answer ("after"). */
   lose: (methods: readonly string[], moment: Moment) => boolean = () => false;
   offline = false;
+  /** The copies that were looked at for the place they were made in, and whether it could be taken out. */
+  readonly cleaned: string[] = [];
+  canForget = true;
   /** Requests that are neither lost nor there: on their way, until {@link arriveLate}. */
   hold: (methods: readonly string[]) => boolean = () => false;
   private readonly held: (() => Promise<unknown>)[] = [];
@@ -149,6 +152,10 @@ export class SendingBench {
       reach: ({ signInId }) => this.reaches.get(signInId),
       random: () => `id${(this.names += 1)}`,
       upload: fileBody,
+      forgetPlace: (path) => {
+        this.cleaned.push(path);
+        return Promise.resolve(this.canForget);
+      },
       now: () => this.clock.now,
       setTimer: this.clock.setTimer,
       clearTimer: this.clock.clearTimer,

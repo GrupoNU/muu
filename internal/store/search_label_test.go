@@ -301,8 +301,8 @@ func TestAccountWideLabelViewProbesIndexOnly(t *testing.T) {
 	}
 	// The account scope must lead, so the walk is the account's and not the
 	// installation's (S3 §5.2).
-	if !strings.Contains(plan, "messages_acct_date") {
-		t.Errorf("the label view does not walk messages_acct_date; the account-scoped date "+
+	if !strings.Contains(plan, "messages_acct_received") {
+		t.Errorf("the label view does not walk messages_acct_received; the account-scoped date "+
 			"order is what bounds this shape.\nPlan:\n%s", plan)
 	}
 }

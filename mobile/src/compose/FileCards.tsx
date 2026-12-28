@@ -64,6 +64,11 @@ function FileCard({ draft, file }: { readonly draft: LocalDraft; readonly file: 
           <Text size="note" color={problem === undefined ? "muted" : "text"}>
             {line}
           </Text>
+          {file.located === true && problem === undefined && (
+            <Text size="note" color="muted">
+              {t("phone.write.file.located")}
+            </Text>
+          )}
         </View>
         <IconButton
           icon="close"

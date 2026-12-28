@@ -127,6 +127,13 @@ const (
 	// installed app cannot be corrected from here when the draft changes.
 	CapPush = vendorNS + "push"
 
+	// CapSync is Muu's VENDOR capability for a client that keeps a copy of the
+	// mail (docs/specs/L2-exact-changes.md §6 and §8). It has no methods. Its
+	// value in the session says which epoch of the store the ids and the states
+	// are of, and which version of the HTML policy the bodies were served with:
+	// when one changes, so does what the copy is worth.
+	CapSync = vendorNS + "sync"
+
 	// CapWebPushVAPID announces the application server key (RFC 9749 §3).
 	CapWebPushVAPID = "urn:ietf:params:jmap:webpush-vapid" //nolint:gosec // G101: a capability URI, not a credential
 )

@@ -94,7 +94,7 @@ func TestConformanceThreadChangesTellsCreatedFromUpdated(t *testing.T) {
 	// A conversation that exists BEFORE the cursor.
 	seedThreadMessage(t, f, 1, "root@example.test", "", "Presupuesto")
 	before := e4Call(t, f, "Thread/changes",
-		fmt.Sprintf(`{"accountId":%q,"sinceState":"0-0"}`, f.accountID()))
+		fmt.Sprintf(`{"accountId":%q,"sinceState":%q}`, f.accountID(), f.beginning(t)))
 	cursor, _ := before["newState"].(string)
 	if cursor == "" {
 		t.Fatal("Thread/changes returned no newState")
@@ -143,7 +143,7 @@ func TestConformanceThreadChangesReportsAMerge(t *testing.T) {
 	seedThreadMessage(t, f, 2, "b@example.test", "", "Otra cosa")
 
 	baseline := e4Call(t, f, "Thread/changes",
-		fmt.Sprintf(`{"accountId":%q,"sinceState":"0-0"}`, f.accountID()))
+		fmt.Sprintf(`{"accountId":%q,"sinceState":%q}`, f.accountID(), f.beginning(t)))
 	cursor, _ := baseline["newState"].(string)
 
 	// A message naming both: their threads merge, and the loser dies.
@@ -167,7 +167,7 @@ func TestConformanceThreadChangesPages(t *testing.T) {
 	}
 
 	first := e4Call(t, f, "Thread/changes",
-		fmt.Sprintf(`{"accountId":%q,"sinceState":"0-0","maxChanges":2}`, f.accountID()))
+		fmt.Sprintf(`{"accountId":%q,"sinceState":%q,"maxChanges":2}`, f.accountID(), f.beginning(t)))
 	if first["hasMoreChanges"] != true {
 		t.Fatalf("hasMoreChanges = %v with four conversations and maxChanges 2", first["hasMoreChanges"])
 	}

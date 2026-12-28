@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Prefs — Muu's per-account preferences, served as a JMAP object under the
@@ -31,9 +32,8 @@ import (
 // # Why the methods live in this package
 //
 // Everything here is the RFC 8620 §5.1/§5.3/§5.2 skeleton the mail types
-// already use: parseGet, parseSet, getResponse, setError, stateFor,
-// cursorFromState. A separate internal/jmap/prefs package would have to
-// duplicate every one of them or export them, and a second copy of the /set
+// already use: parseGet, parseSet, getResponse, setError, changesOf. A
+// separate internal/jmap/prefs package would have to duplicate every one of them or export them, and a second copy of the /set
 // error vocabulary is exactly the kind of drift that produces two servers
 // answering the same client differently. The CAPABILITY is what isolates
 // preferences from the mail types, and it does so at the dispatch layer
@@ -598,13 +598,14 @@ func (d *Deps) handlePrefsGet(ctx context.Context, args json.RawMessage) (any, *
 			WithDescription("unknown Prefs properties: %s", strings.Join(bad, ", "))
 	}
 
-	rec, err := d.Prefs.GetPrefs(ctx, caller.AccountID)
-	if err != nil {
-		return nil, serverFail("reading preferences", err)
-	}
+	// The state before the object: what changes in between is told again.
 	state, err := d.Prefs.PrefsState(ctx, caller.AccountID)
 	if err != nil {
 		return nil, serverFail("reading the preference state", err)
+	}
+	rec, err := d.Prefs.GetPrefs(ctx, caller.AccountID)
+	if err != nil {
+		return nil, serverFail("reading preferences", err)
 	}
 
 	resp := newGetResponse(req.AccountID, state)
@@ -769,84 +770,18 @@ func prefsOptionalID(id string) any {
 // handlePrefsChanges implements the standard /changes method (RFC 8620 §5.2)
 // over the singleton.
 //
-// The answer is one of three, and all three are exact rather than approximate
-// — which is why this method is implemented instead of declined:
-//
-//	the account has no row yet          -> nothing changed (created/updated
-//	                                       empty). It cannot have: the object
-//	                                       has never been written.
-//	the row's watermark is after the
-//	  client's cursor                   -> the singleton is UPDATED, or CREATED
-//	                                       if the cursor predates its creation.
-//	otherwise                           -> nothing changed.
-//
-// created vs updated is a real distinction here, unlike Identity/changes where
-// created_at is not carried on the row: a cursor whose count term is 0 was
-// taken before the singleton existed, so the object is genuinely new to that
-// client and §5.2's created array is where it belongs. A client that only
-// handles `updated` still refetches, which is the same repair.
-//
-// destroyed is always empty and always will be: the singleton cannot be
-// destroyed (Prefs/set refuses it — see handlePrefsSet), so there is no state
-// in which it could appear.
-//
-// maxChanges needs no honoring beyond validation: one object never exceeds a
-// positive limit, so hasMoreChanges is always false. §5.2 permits exactly this
-// ("if false, the server has returned all the changes").
+// An account that never saved a preference has the defaults, and the first save
+// is when the object is created. It cannot be destroyed (handlePrefsSet).
 func (d *Deps) handlePrefsChanges(ctx context.Context, args json.RawMessage) (any, *jmap.MethodError) {
 	req, caller, merr := parseChanges(ctx, args)
 	if merr != nil {
 		return nil, merr
 	}
-	since, merr := cursorFromState(req.SinceState)
+	resp, _, _, merr := d.changesOf(ctx, caller.AccountID, store.PrefsChanges, req, func(int64) string { return prefsID })
 	if merr != nil {
 		return nil, merr
 	}
-	// The cursor's count term says whether the client's state was taken before
-	// the singleton existed, which is what separates created from updated.
-	existedAtCursor := prefsCursorSawTheObject(req.SinceState)
-
-	rec, err := d.Prefs.GetPrefs(ctx, caller.AccountID)
-	if err != nil {
-		return nil, serverFail("reading preferences", err)
-	}
-	state, err := d.Prefs.PrefsState(ctx, caller.AccountID)
-	if err != nil {
-		return nil, serverFail("reading the preference state", err)
-	}
-
-	resp := newChangesResponse(req.AccountID, req.SinceState)
-	resp.NewState = state
-	// Strictly after, matching every other /changes here: the cursor a client
-	// holds IS the watermark of what it already saw, so including that instant
-	// again would replay the last change on every poll.
-	if rec.Exists && rec.UpdatedAt.After(since) {
-		if existedAtCursor {
-			resp.Updated = append(resp.Updated, prefsID)
-		} else {
-			resp.Created = append(resp.Created, prefsID)
-		}
-	}
 	return resp, nil
-}
-
-// prefsCursorSawTheObject reads the count term of a state string issued by
-// stateFor ("<nanos>-<count>"): a non-zero count means the singleton already
-// existed when the client took its cursor.
-//
-// A string this server did not issue never reaches here — cursorFromState has
-// already answered cannotCalculateChanges for it — so the only parse failure
-// possible is a count term this function cannot read, which is treated as
-// "the object existed". That is the conservative direction: reporting an
-// update for an object the client may already know costs one refetch, whereas
-// reporting a creation for an object it already has could make a naive client
-// duplicate it in a list.
-func prefsCursorSawTheObject(state string) bool {
-	_, count, ok := strings.Cut(state, "-")
-	if !ok {
-		return true
-	}
-	return strings.TrimSpace(count) != "0"
 }
 
 // ---------------------------------------------------------------------------

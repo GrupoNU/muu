@@ -56,30 +56,16 @@ func (a *PrefsAdapter) PutPrefs(ctx context.Context, accountID int64, p PrefsVal
 	return prefsRecord(rec), nil
 }
 
-// PrefsState implements PrefsStore — the same watermark-and-count grammar
-// every other type's state uses (adapter.go stateFor).
+// PrefsState implements PrefsStore.
 func (a *PrefsAdapter) PrefsState(ctx context.Context, accountID int64) (string, error) {
-	return prefsStateString(ctx, a.store, accountID)
-}
-
-// prefsStateString is the Prefs type's state.
-func prefsStateString(ctx context.Context, st *store.Store, accountID int64) (string, error) {
-	watermark, err := st.PrefsWatermark(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	count, err := st.CountPrefs(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	return stateFor(watermark, count), nil
+	return changeState(ctx, a.store, accountID, store.PrefsChanges)
 }
 
 // PrefsState exposes the preference state on the SAME reader every other
 // type's state comes from (deps.State, which jmaphttp's EventSource consults),
 // so a pushed Prefs state string equals the one Prefs/get returns.
 func (a *Adapter) PrefsState(ctx context.Context, accountID int64) (string, error) {
-	return prefsStateString(ctx, a.store, accountID)
+	return changeState(ctx, a.store, accountID, store.PrefsChanges)
 }
 
 // ---------------------------------------------------------------------------

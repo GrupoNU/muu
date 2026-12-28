@@ -2,7 +2,6 @@ package mail
 
 import (
 	"context"
-	"time"
 
 	"github.com/GrupoNU/muu/internal/blob"
 )
@@ -55,33 +54,4 @@ func (a *Adapter) accountReferencesBlob(ctx context.Context, accountID int64, h 
 		return false, err
 	}
 	return exists, nil
-}
-
-// dataState reads the account's change watermark for the /get state string.
-//
-// Served by message_state_acct_updated — the index migration 0002 creates for
-// "Email/changes feeds: everything that moved for an account since a cursor",
-// which makes this a single index scan to the extreme.
-//
-// The count travels with the watermark because a timestamp alone cannot
-// distinguish "nothing changed" from "a row was deleted": a tombstone reap
-// lowers the count while the maximum updated_at stays put, and a client
-// holding the old state must see a different string.
-func (a *Adapter) dataState(ctx context.Context, accountID int64) (string, error) {
-	const q = `
-		SELECT coalesce(max(updated_at), to_timestamp(0)), count(*)
-		  FROM message_state
-		 WHERE account_id = $1`
-
-	var (
-		watermark time.Time
-		count     int64
-	)
-	if err := a.store.Pool().QueryRow(ctx, q, accountID).Scan(&watermark, &count); err != nil {
-		return "", err
-	}
-	if watermark.Unix() <= 0 {
-		watermark = time.Time{}
-	}
-	return stateFor(watermark, count), nil
 }

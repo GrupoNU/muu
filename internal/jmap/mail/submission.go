@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // EmailSubmission and Identity — RFC 8621 §6 and §7 over the outbox queue
@@ -74,6 +75,14 @@ func DecodeSubmissionID(s string) (int64, error) {
 // ErrCannotUnsend means a cancel arrived after the submission stopped being
 // cancelable — RFC 8621 §7.5's cannotUnsend SetError condition.
 var ErrCannotUnsend = errors.New("mail: the submission can no longer be canceled")
+
+// AlreadySubmittedError means the email, or another one with its Message-ID, has a
+// submission that is waiting, being sent or sent: ID, or 0 when that one stopped counting meanwhile.
+type AlreadySubmittedError struct{ ID int64 }
+
+func (e *AlreadySubmittedError) Error() string {
+	return fmt.Sprintf("mail: the email was already submitted (%d)", e.ID)
+}
 
 // SubmissionObserver receives one call per submission canceled through this
 // layer (W4b metrics). It is the mirror of internal/submit's Observer, and
@@ -139,9 +148,13 @@ type SubmissionSpec struct {
 type SubmissionStore interface {
 	SubmissionsByID(ctx context.Context, accountID int64, ids []int64) ([]SubmissionRow, error)
 	ListSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error)
+	// ListPendingSubmissions is every one that can still be called back,
+	// however many were sent after it.
+	ListPendingSubmissions(ctx context.Context, accountID int64, limit int) ([]SubmissionRow, error)
 	SubmissionState(ctx context.Context, accountID int64) (string, error)
-	SubmissionsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]SubmissionRow, error)
 
+	// Enqueue refuses an email that has one alive or sent, or whose
+	// Message-ID has, with an *AlreadySubmittedError.
 	Enqueue(ctx context.Context, accountID int64, spec SubmissionSpec) (SubmissionRow, error)
 	// Cancel implements undoStatus -> "canceled". ErrNotFound for an unknown
 	// or foreign id; ErrCannotUnsend when the executor won the race.
@@ -224,8 +237,8 @@ func RegisterSubmissionMethods(registry *jmap.Registry, deps *Deps) {
 	if registry == nil || deps == nil {
 		panic("mail: RegisterSubmissionMethods requires a registry and deps")
 	}
-	if deps.Submissions == nil || deps.Emails == nil || deps.State == nil {
-		panic("mail: RegisterSubmissionMethods requires Submissions, Emails and State")
+	if deps.Submissions == nil || deps.Emails == nil || deps.State == nil || deps.Changes == nil {
+		panic("mail: RegisterSubmissionMethods requires Submissions, Emails, State and Changes")
 	}
 	if deps.Identities == nil {
 		// §7.1 makes identityId a required property of every submission, and
@@ -437,6 +450,7 @@ const (
 	setErrInvalidRecipients = "invalidRecipients"
 	setErrTooManyRecipients = "tooManyRecipients"
 	setErrCannotUnsend      = "cannotUnsend"
+	setErrAlreadyExists     = "alreadyExists"
 )
 
 // maxRecipients bounds one submission's envelope. Postfix's own default
@@ -1011,6 +1025,25 @@ func (d *Deps) applySubmissionCreate(ctx context.Context, caller jmap.Caller, ra
 
 	row, err := d.Submissions.Enqueue(ctx, caller.AccountID, spec)
 	if err != nil {
+		// An email is sent once (migration 0020). §7 lets a server have several
+		// submissions of one email, and asks for none; here a second one is a
+		// request that was repeated, and the person's mail twice on somebody's
+		// screen. alreadyExists is RFC 8620 §5.4's word for it, with the id of
+		// the record there is: whoever lost the answer to the first request
+		// reads there what became of it.
+		//
+		// It may be a submission of another email, that has the Message-ID of this
+		// one: the same message, made again by a client that forgot the first.
+		// Which of the two it was is seen in its emailId.
+		var already *AlreadySubmittedError
+		if errors.As(err, &already) {
+			se := &setError{Type: setErrAlreadyExists,
+				Description: "this message was already sent, or is waiting to be"}
+			if already.ID != 0 {
+				se.ExistingID = EncodeSubmissionID(already.ID)
+			}
+			return zero, se
+		}
 		return zero, &setError{Type: setErrServerFail, Description: "enqueuing the submission failed"}
 	}
 	return row, nil
@@ -1053,15 +1086,9 @@ func parseSendAt(s string) (time.Time, *setError) {
 // countScheduled reports how many of the account's submissions are pending
 // with a future release — the population the canon's cap of 100 bounds.
 //
-// It counts through the same ListSubmissions the /get path uses rather than a
-// dedicated store query, and that is a deliberate limit worth naming: the list
-// is bounded by maxObjectsInGet, so on an account holding more submissions than
-// that ceiling the count is of the newest window rather than of everything.
-// Since the cap is 100 and the ceiling is 500, an account can never approach
-// the cap without every scheduled row being inside the window — the count is
-// exact for every state the cap can actually refuse.
+// It counts over the pending ones, however many messages were sent after them.
 func (d *Deps) countScheduled(ctx context.Context, accountID int64) (int, error) {
-	rows, err := d.Submissions.ListSubmissions(ctx, accountID, d.Limits.MaxObjectsInGet)
+	rows, err := d.Submissions.ListPendingSubmissions(ctx, accountID, d.Limits.MaxObjectsInGet)
 	if err != nil {
 		return 0, err
 	}
@@ -1210,59 +1237,15 @@ func (d *Deps) observeCancel(row SubmissionRow) {
 // EmailSubmission/changes
 // ---------------------------------------------------------------------------
 
-// handleSubmissionChanges implements EmailSubmission/changes (RFC 8620 §5.2),
-// on the same cursor grammar and the same three coalescing rules as
-// Email/changes — the feed is the intent rows' updated_at, and the tombstone
-// is destroyed_at.
+// handleSubmissionChanges implements EmailSubmission/changes (RFC 8620 §5.2).
 func (d *Deps) handleSubmissionChanges(ctx context.Context, args json.RawMessage) (any, *jmap.MethodError) {
 	req, caller, merr := parseChanges(ctx, args)
 	if merr != nil {
 		return nil, merr
 	}
-	since, merr := cursorFromState(req.SinceState)
+	resp, _, _, merr := d.changesOf(ctx, caller.AccountID, store.SubmissionChanges, req, EncodeSubmissionID)
 	if merr != nil {
 		return nil, merr
-	}
-
-	limit := defaultChangesLimit
-	if req.MaxChanges != nil {
-		capped := min(*req.MaxChanges, uint64(maxChangesCeiling))
-		limit = int(capped) //nolint:gosec // capped to maxChangesCeiling on the line above
-	}
-
-	rows, err := d.Submissions.SubmissionsChangedSince(ctx, caller.AccountID, since, limit+1)
-	if err != nil {
-		return nil, serverFail("reading submission changes", err)
-	}
-
-	resp := newChangesResponse(req.AccountID, req.SinceState)
-	hasMore := false
-	if len(rows) > limit {
-		rows = rows[:limit]
-		hasMore = true
-	}
-	for _, r := range rows {
-		created := since.IsZero() || r.CreatedAt.After(since)
-		switch {
-		case created && r.Destroyed:
-			// §5.2: created AND destroyed since the old state — omitted.
-		case r.Destroyed:
-			resp.Destroyed = append(resp.Destroyed, EncodeSubmissionID(r.ID))
-		case created:
-			resp.Created = append(resp.Created, EncodeSubmissionID(r.ID))
-		default:
-			resp.Updated = append(resp.Updated, EncodeSubmissionID(r.ID))
-		}
-	}
-	resp.HasMoreChanges = hasMore
-	if hasMore {
-		resp.NewState = stateForCursor(rows[len(rows)-1].UpdatedAt)
-	} else {
-		state, err := d.Submissions.SubmissionState(ctx, caller.AccountID)
-		if err != nil {
-			return nil, serverFail("reading submission state", err)
-		}
-		resp.NewState = state
 	}
 	return resp, nil
 }
