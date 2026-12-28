@@ -68,7 +68,7 @@ function ask(what, cut) {
     if (cut !== undefined && waited >= 1500) return undefined;
     pause(250);
   }
-  throw new Error(`${what} did not finish`);
+  throw new Error(`${what} did not finish\n${said().join("\n")}`);
 }
 function report(name, lines) {
   const bad = lines.filter((line) => line.startsWith("FAIL"));

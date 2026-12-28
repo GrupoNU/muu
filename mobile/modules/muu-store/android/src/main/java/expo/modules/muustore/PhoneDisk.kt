@@ -47,9 +47,18 @@ internal class PhoneDisk(private val root: File) : Disk {
   }
 
   override fun delete(path: String) {
-    // A link is deleted, and what it points to is not.
-    at(path).deleteRecursively()
+    remove(at(path))
     if (exists(path)) throw IOException("It could not be deleted")
+  }
+
+  /** `deleteRecursively` goes into the folder that a link points to. This deletes the link. It goes as far as it can. */
+  private fun remove(file: File) {
+    try {
+      if (OsConstants.S_ISDIR(Os.lstat(file.path).st_mode)) file.listFiles()?.forEach(::remove)
+      Os.remove(file.path)
+    } catch (_: ErrnoException) {
+      // Whoever asked looks if it is gone.
+    }
   }
 
   override fun sync(folder: String) {

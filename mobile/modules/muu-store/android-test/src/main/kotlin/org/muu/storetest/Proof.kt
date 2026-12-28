@@ -161,6 +161,17 @@ class Proof : Activity() {
     check("an order reaches it by whose it was") {
       phone.folders().run { carryOut(targets("three", SERVER, ANA, emptyList())) } && phone.letters.isEmpty()
     }
+    check("a link is erased, and what it points to is not") {
+      phone.reset()
+      phone.write()
+      val outside = File(phone.root.parentFile, "outside").apply { mkdirs() }
+      File(outside, "of another").writeText("not mine")
+      android.system.Os.symlink(outside.path, File(phone.root, "one/a1/link").path)
+      val gone = phone.folders().run { carryOut(targets("one", SERVER, ANA, emptyList())) }
+      val there = File(outside, "of another").exists()
+      outside.deleteRecursively()
+      gone && there
+    }
     check("the names of the folders are not the case of the ids") {
       phone.reset()
       phone.folders().create("one", SERVER, ANA)
