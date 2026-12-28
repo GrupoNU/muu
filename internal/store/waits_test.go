@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -83,4 +84,58 @@ func TestDetachingAFolderIsDoneInParts(t *testing.T) {
 	if m, err := s.GetMailbox(t.Context(), mbox.ID); err != nil || m.UIDValidity != nil {
 		t.Errorf("the folder is %+v, %v", m, err)
 	}
+}
+
+// PostgreSQL breaks a cycle of waits by failing one of them. If that one is ours,
+// it is done again: a conversation would stay in pieces, and nobody would try the
+// deletion of an account a second time.
+func TestAVictimOfADeadlockTriesAgain(t *testing.T) {
+	// The session that waits first looks for a cycle first, and is the victim.
+	cycle := func(t *testing.T, s *store.Store, first, second string, ids [2]int64, ours func() error) {
+		t.Helper()
+		o := somebodyElse(t, s)
+		o.takes(first, ids[0])
+		done := make(chan error, 1)
+		go func() { done <- ours() }()
+		waiting(t, s, 1)
+		o.takes(second, ids[1]) // returns when ours has lost
+		if err := o.tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const message = `SELECT 1 FROM messages WHERE id = $1 FOR UPDATE`
+
+	t.Run("threading", func(t *testing.T) {
+		s := freshStore(t)
+		acct := newAccount(t, s)
+		mbox := seedMailbox(t, s, acct.ID, "INBOX", store.RoleInbox)
+		ids := insertN(t, s, acct.ID, mbox.ID, 3, "talk")
+		if _, err := s.Pool().Exec(t.Context(), `UPDATE messages SET message_id = 'root@example.test' WHERE id = $1`, ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		reply := store.ThreadCandidate{References: []string{"root@example.test"}}
+		cycle(t, s, message, message, [2]int64{ids[2], ids[1]}, func() error {
+			_, err := s.AssignThreads(t.Context(), acct.ID, ids[1:], []store.ThreadCandidate{reply, reply})
+			return err
+		})
+		var threads int
+		if err := s.Pool().QueryRow(t.Context(), `SELECT count(DISTINCT thread_id) FROM messages WHERE account_id = $1`, acct.ID).Scan(&threads); err != nil || threads != 1 {
+			t.Errorf("the conversation is in %d, %v", threads, err)
+		}
+	})
+	t.Run("deleting an account", func(t *testing.T) {
+		s := freshStore(t)
+		acct := newAccount(t, s)
+		mbox := seedMailbox(t, s, acct.ID, "INBOX", store.RoleInbox)
+		ids := insertN(t, s, acct.ID, mbox.ID, 1, "mail")
+		cycle(t, s, message, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, [2]int64{ids[0], acct.ID}, func() error {
+			return s.DeleteAccount(t.Context(), acct.ID, time.Now())
+		})
+		if _, err := s.GetAccount(t.Context(), acct.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the account is still there: %v", err)
+		}
+	})
 }

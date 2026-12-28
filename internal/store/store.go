@@ -213,6 +213,24 @@ func (s *Store) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return nil
 }
 
+// again runs a whole transaction once more, twice at most, if PostgreSQL chose it
+// to break a cycle of waits (SQLSTATE 40P01). Nothing of it was written, and the
+// other one goes on.
+//
+// It is for the ones that nobody else would repeat. The sync engine repeats its
+// own, and so does a client.
+func again(fn func() error) error {
+	err := fn()
+	for range 2 {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "40P01" {
+			return err
+		}
+		err = fn()
+	}
+	return err
+}
+
 // isUniqueViolation reports whether err is a PostgreSQL unique-constraint
 // violation (SQLSTATE 23505).
 func isUniqueViolation(err error) bool {
