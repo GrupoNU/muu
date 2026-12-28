@@ -44,6 +44,15 @@ func (s *Store) UpsertMailbox(ctx context.Context, m Mailbox) (Mailbox, error) {
 		if err := lockAccountMail(ctx, tx, m.AccountID); err != nil {
 			return err
 		}
+		// A role goes with what the server says now: the folder that had it was
+		// renamed or deleted, or another took it.
+		if role != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE mailboxes SET role = NULL, updated_at = now()
+				 WHERE account_id = $1 AND role = $2 AND name <> $3`, m.AccountID, *role, m.Name); err != nil {
+				return err
+			}
+		}
 		out, err = scanMailbox(tx.QueryRow(ctx, `
 		INSERT INTO mailboxes (account_id, name, delimiter, role, subscribed, selectable, backfill_state)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
