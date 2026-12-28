@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   deleteDatabase,
@@ -179,6 +179,64 @@ describe("upgradeDatabase", () => {
       request(tx.objectStore(STORE_MAILBOXES).get("mb1")),
     );
     expect(kept).toMatchObject({ id: "mb1" });
+  });
+});
+
+/**
+ * Version 2 was the last whose tabs did not take turns to empty the Outbox. A tab
+ * of it that stays open must not go on doing it beside one of this version.
+ */
+describe("beside a tab of an older version", () => {
+  const LAST_WITHOUT_TURNS = 2;
+  const open = (factory: FakeIndexedDB, version?: number) => openDatabase(factory as unknown as IDBFactory, "shared-db", version);
+  const queued = (db: IDBDatabase) =>
+    withTransaction(db, [STORE_OUTBOX], "readonly", (tx) => request(tx.objectStore(STORE_OUTBOX).getAll()));
+
+  it("takes the queue over, with all it held, and leaves the older tab none", async () => {
+    const factory = new FakeIndexedDB();
+    const older = await open(factory, LAST_WITHOUT_TURNS);
+    await withTransaction(older!, [STORE_OUTBOX], "readwrite", (tx) =>
+      request(tx.objectStore(STORE_OUTBOX).put({ id: "ob-1", accountId: "a1" })),
+    );
+
+    const newer = await open(factory);
+    expect(await queued(newer!)).toEqual([{ id: "ob-1", accountId: "a1" }]);
+    expect(await queued(older!)).toBeUndefined();
+    // Nor when it is loaded again by a cache that still has it.
+    expect(await open(factory, LAST_WITHOUT_TURNS)).toBeUndefined();
+  });
+
+  it("waits for a tab that is finishing something, and not for ever", async () => {
+    vi.useFakeTimers();
+    try {
+      const factory = new FakeIndexedDB();
+      const older = await open(factory, LAST_WITHOUT_TURNS);
+      const stay = (): void => {
+        older!.onversionchange = () => undefined;
+      };
+      stay();
+      const waiting = open(factory);
+      await vi.advanceTimersByTimeAsync(500);
+      older!.close();
+      const newer = await waiting;
+      expect(newer).toBeDefined();
+      newer!.close();
+
+      const other = new FakeIndexedDB();
+      const stuck = await open(other, LAST_WITHOUT_TURNS);
+      stuck!.onversionchange = () => undefined;
+      const late = open(other);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await late).toBeUndefined();
+      // What comes after nobody waits any more holds nothing back.
+      stuck!.close();
+      await vi.advanceTimersByTimeAsync(0);
+      const next = open(other, SCHEMA_VERSION + 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await next).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

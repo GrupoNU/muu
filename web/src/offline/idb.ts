@@ -43,8 +43,15 @@ export const DB_NAME = "muu-offline";
  *
  * v1 (E9b): mailboxes, headers, bodies, outbox.
  * v2 (E7): addresses — the autocomplete index (Gmail's "Other contacts" model).
+ * v3: the same stores. Tabs take turns to empty the Outbox from here on, and those
+ * of an older version do not. The number is what takes the queue away from them:
+ * their connection closes when this one opens, and they cannot open another. They
+ * go on without a copy on the device, and say so if something has to be queued.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+
+/** How long to wait for another tab that is in the middle of something. */
+const BLOCKED_MS = 3_000;
 
 /** The object stores. Named constants because a typo'd string is a silent miss. */
 export const STORE_MAILBOXES = "mailboxes";
@@ -151,10 +158,11 @@ export function defaultFactory(): IdbFactory | undefined {
  * or the open fails for any reason. Every caller treats that as "no cache",
  * which is a supported mode of the whole app.
  *
- * `onblocked` resolves undefined rather than hanging: it fires when ANOTHER tab
- * holds the database open at an older version, and a promise that never settles
- * would freeze whatever awaited it. Degrading that tab to online-only until it
- * reloads is the correct trade.
+ * `onblocked` fires when ANOTHER tab holds the database open at an older version.
+ * It was asked to step aside, and may only be finishing what it is writing (Chrome
+ * does not fire this then; the specification lets a browser do it). So that is
+ * waited for; but not for ever, because a promise that never settles would freeze
+ * whatever awaits it. Then this tab is online-only until it reloads.
  */
 export function openDatabase(
   factory: IdbFactory | undefined = defaultFactory(),
@@ -164,6 +172,7 @@ export function openDatabase(
   if (factory === undefined) return Promise.resolve(undefined);
 
   return new Promise((resolve) => {
+    let gaveUp = false;
     let request: IDBOpenDBRequest;
     try {
       request = factory.open(name, version);
@@ -183,6 +192,11 @@ export function openDatabase(
     };
     request.onsuccess = () => {
       const db = request.result;
+      if (gaveUp) {
+        // Nobody would ever close it.
+        db.close();
+        return;
+      }
       /*
        * Step aside when anyone asks for the database: a sign-out wiping it
        * (`wipe.ts`, possibly from another tab) or a newer build upgrading it.
@@ -200,7 +214,10 @@ export function openDatabase(
       resolve(undefined);
     };
     request.onblocked = () => {
-      resolve(undefined);
+      setTimeout(() => {
+        gaveUp = true;
+        resolve(undefined);
+      }, BLOCKED_MS);
     };
   });
 }
