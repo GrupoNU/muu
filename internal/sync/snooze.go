@@ -197,20 +197,24 @@ func (w *WriteExecutor) ApplySnooze(ctx context.Context, accountID, messageID in
 	if err != nil {
 		return out, err
 	}
-	if snoozeMb.ID == srcMb.ID {
-		return out, fmt.Errorf("%w: the message is already snoozed", ErrSnoozeUnavailable)
-	}
-
-	if _, err := w.ApplyMove(ctx, accountID, messageID, snoozeMb.ID); err != nil {
-		return out, err
-	}
-
 	origin := srcMb.Name
 	if srcMb.Role == store.RoleInbox || strings.EqualFold(origin, "INBOX") {
 		// The empty string means INBOX (migration 0009), which keeps the row
 		// correct across a rename of the inbox — which cannot happen — and,
 		// more usefully, makes the common case one obvious value in the table.
 		origin = ""
+	}
+	if snoozeMb.ID == srcMb.ID {
+		// Snoozed already: another hour, or the same request again from a client
+		// that lost the answer. It stays where it is, and goes back to where it
+		// came from. Without a row, somebody dropped it there: that is the inbox.
+		snoozes, serr := w.store.SnoozesByMessageIDs(ctx, accountID, []string{msg.MessageID})
+		if serr != nil {
+			return out, fmt.Errorf("reading the snooze of message %d: %w", messageID, serr)
+		}
+		origin = snoozes[msg.MessageID].OriginMailbox
+	} else if _, err := w.ApplyMove(ctx, accountID, messageID, snoozeMb.ID); err != nil {
+		return out, err
 	}
 	row, err := w.store.PutSnooze(ctx, store.Snooze{
 		AccountID:     accountID,
