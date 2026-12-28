@@ -28,7 +28,7 @@ Renewing without need is safe. No mail is lost or downloaded again.
 
 type epochStore interface {
 	Epoch(ctx context.Context) (store.Epoch, error)
-	RenewEpoch(ctx context.Context, was string, above int64) (string, error)
+	RenewEpoch(ctx context.Context, r store.Renewal) (string, error)
 	AppendAudit(ctx context.Context, l store.AuditLine) error
 }
 
@@ -73,7 +73,7 @@ func runEpoch(ctx context.Context, e *env, st epochStore, renew bool) error {
 		}
 		return nil
 	}
-	epoch, err := st.RenewEpoch(ctx, now.Epoch, now.Renewals)
+	epoch, err := st.RenewEpoch(ctx, store.Renewal{Was: now.Epoch, Renewals: now.Renewals, LastID: now.LastID})
 	if err != nil {
 		return err
 	}

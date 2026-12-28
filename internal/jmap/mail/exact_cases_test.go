@@ -475,7 +475,7 @@ func TestARenewalLeavesTheMailAndNoState(t *testing.T) {
 
 	was, err := f.store.EpochID(f.ctx)
 	f.must(t, err)
-	_, err = f.store.RenewEpoch(f.ctx, was, 0)
+	_, err = f.store.RenewEpoch(f.ctx, store.Renewal{Was: was})
 	f.must(t, err)
 
 	if got := blobs(); !slices.Equal(got, []string{want, want}) {

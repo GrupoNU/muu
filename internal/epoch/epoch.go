@@ -35,7 +35,7 @@ const Every = 30 * time.Second
 type Store interface {
 	Epoch(ctx context.Context) (store.Epoch, error)
 	ChangeMarks(ctx context.Context) (map[string]int64, error)
-	RenewEpoch(ctx context.Context, was string, above int64) (string, error)
+	RenewEpoch(ctx context.Context, r store.Renewal) (string, error)
 }
 
 // anchor is the content of the file.
@@ -44,6 +44,9 @@ type anchor struct {
 	Renewals        int64            `json:"renewals"`
 	AccountsCreated int64            `json:"accountsCreated"`
 	Marks           map[string]int64 `json:"marks"`
+	// LastID is not compared: PostgreSQL may forget in a crash an id that it gave
+	// to somebody who did not get to use it. It is where a renewal goes from.
+	LastID int64 `json:"lastId"`
 }
 
 // Guard compares the store with the anchor.
@@ -83,7 +86,7 @@ func (g *Guard) Check(ctx context.Context) error {
 		why = wentBack(seen, now, marks)
 	}
 	if why != "" {
-		epoch, err := g.store.RenewEpoch(ctx, now.Epoch, seen.Renewals)
+		epoch, err := g.store.RenewEpoch(ctx, store.Renewal{Was: now.Epoch, Renewals: seen.Renewals, LastID: seen.LastID})
 		if err != nil {
 			return err
 		}
@@ -94,7 +97,7 @@ func (g *Guard) Check(ctx context.Context) error {
 		}
 	}
 
-	want := anchor{Epoch: now.Epoch, Renewals: now.Renewals, AccountsCreated: now.AccountsCreated, Marks: marks}
+	want := anchor{Epoch: now.Epoch, Renewals: now.Renewals, AccountsCreated: now.AccountsCreated, Marks: marks, LastID: now.LastID}
 	err = g.write(want)
 	if err != nil && !g.failing {
 		g.log.Warn("the epoch's anchor cannot be written; until it can, a copy of the disk that is put back "+

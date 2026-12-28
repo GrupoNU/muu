@@ -113,7 +113,7 @@ In the session, and in each state:
 
 `store_epoch` is one row: the epoch, how many times it was renewed, and **who the database is**: the identifier of the PostgreSQL cluster, its timeline, and the object numbers of the database and of the counters' table. A dump restored anywhere, even over the same database, is another set of tables; recovery to a point in time is another timeline.
 
-What that cannot see is a copy of the disk. For it there is an anchor outside: `epoch.json`, next to the blobs, with the epoch, how many times it was renewed, and the last number of each account. `muud` compares when it starts, before it serves, and every 30 seconds, and writes it again.
+What that cannot see is a copy of the disk. For it there is an anchor outside: `epoch.json`, next to the blobs, with the epoch, how many times it was renewed, the last number of each account, and the last id that was given. `muud` compares when it starts, before it serves, and every 30 seconds, and writes it again.
 
 | | What `muud` does |
 |---|---|
@@ -134,7 +134,7 @@ So the file can only ever say "renew" with a number that this database really ga
 
 ### 6.3 Ids are never given twice
 
-The proposal was ids that carry the epoch. This does the same without touching an id: **a renewal moves every id counter to `seconds since 1970 × 2²⁰`**, if it is not beyond.
+The proposal was ids that carry the epoch. This does the same without touching an id: **a renewal moves every id counter** to `seconds since 1970 × 2²⁰`, to 2²⁰ after where it is, or to 2²⁰ after the last id in `epoch.json`: whichever is farthest (0024).
 
 - What was given after the backup, and lost with it, is never given again: a million ids per second would be needed to reach the next renewal.
 - What was given before the backup still names the same message, and stays valid. With an epoch in the id it would have been refused although it is right.
@@ -143,7 +143,7 @@ The proposal was ids that carry the epoch. This does the same without touching a
 
 It is also done by the migration. A store that is filled again from nothing would otherwise start at 1, where the old one did; and a backup made before this version is covered once it is migrated. Existing ids do not change. It covers `accounts` as well: `a1` on a new store must not be another person.
 
-It trusts the clock of the database server to be later than at the last renewal.
+So the clock can be wrong. It is the only net when both volumes come back together, or when `epoch.json` is lost: then the database server's clock has to be later than at the last renewal.
 
 ### 6.4 By hand
 

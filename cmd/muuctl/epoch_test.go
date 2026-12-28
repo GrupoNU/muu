@@ -17,11 +17,11 @@ type fakeEpochs struct {
 
 func (f *fakeEpochs) Epoch(context.Context) (store.Epoch, error) { return f.now, nil }
 
-func (f *fakeEpochs) RenewEpoch(_ context.Context, was string, above int64) (string, error) {
-	if was != f.now.Epoch || above != f.now.Renewals {
+func (f *fakeEpochs) RenewEpoch(_ context.Context, r store.Renewal) (string, error) {
+	if r.Was != f.now.Epoch || r.Renewals != f.now.Renewals {
 		panic("not what was read")
 	}
-	f.now = store.Epoch{Epoch: "new", Renewals: above + 1}
+	f.now = store.Epoch{Epoch: "new", Renewals: r.Renewals + 1}
 	return "new", nil
 }
 
