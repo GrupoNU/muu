@@ -132,6 +132,24 @@ describe("fetchScheduled", () => {
     expect(rows.map((row) => row.id)).toEqual(["s1"]);
   });
 
+  it("INCLUDES one whose time has passed and nobody can tell whether it left", async () => {
+    const [soon, late] = RESPONSES.s.list;
+    const { client } = stub({
+      ...RESPONSES,
+      s: {
+        list: [
+          soon,
+          { ...late, sendAt: iso(-3_600_000), deliveryStatus: { "b@x.com": { smtpReply: "?", delivered: "unknown", displayed: "unknown" } } },
+        ],
+      },
+    });
+    const rows = await fetchScheduled(client, ACCOUNT, { now: NOW, undoWindowSeconds: UNDO_SECONDS });
+    expect(rows.map((row) => [row.id, row.mayHaveLeft])).toEqual([
+      ["s2", true],
+      ["s1", false],
+    ]);
+  });
+
   it("carries subject and recipients from the joined draft", async () => {
     const { client } = stub(RESPONSES);
     const [row] = await fetchScheduled(client, ACCOUNT, {

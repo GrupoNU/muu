@@ -64,6 +64,11 @@
   color: var(--text-strong);
 }
 
+.doubt {
+  font-size: var(--text-sm);
+  color: var(--text-default);
+}
+
 .side {
   flex: none;
   display: flex;

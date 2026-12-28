@@ -1771,6 +1771,8 @@ export const en = {
   "starred.empty": "No starred messages in your inbox.",
   "schedule.explain":
     "These messages are still drafts. They go out at the time you chose, and cancelling one leaves the draft where it is.",
+  "schedule.mayHaveLeft":
+    "The server was restored from a backup, and nobody can tell whether this message was already sent. It will not leave by itself. Look for it in Sent, or ask whoever it is for, before you send it again.",
   "schedule.cancel": "Cancel send",
   "schedule.canceled": "Send cancelled — the message is still in Drafts",
   "schedule.sendNow": "Send now",
@@ -3277,6 +3279,8 @@ export const es: Strings = {
   "starred.empty": "No hay mensajes destacados en Recibidos.",
   "schedule.explain":
     "Estos mensajes siguen siendo borradores. Salen a la hora que elegiste, y si cancelás uno el borrador se queda donde está.",
+  "schedule.mayHaveLeft":
+    "El servidor se restauró desde una copia y no se puede saber si este mensaje ya salió. No va a salir solo. Buscalo en Enviados, o preguntale a quien lo tenía que recibir, antes de enviarlo de nuevo.",
   "schedule.cancel": "Cancelar envío",
   "schedule.canceled": "Envío cancelado — el mensaje sigue en Borradores",
   "schedule.sendNow": "Enviar ahora",

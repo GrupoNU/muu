@@ -68,6 +68,7 @@ export function ScheduledView({
               <span className={styles.subject}>
                 {item.subject === "" ? t("notification.noSubject") : item.subject}
               </span>
+              {item.mayHaveLeft && <span className={styles.doubt}>{t("schedule.mayHaveLeft")}</span>}
             </div>
 
             <div className={styles.side}>

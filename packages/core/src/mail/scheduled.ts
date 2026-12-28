@@ -55,6 +55,18 @@ export interface ScheduledSend {
   readonly sendAt: string;
   readonly subject: string;
   readonly recipients: readonly string[];
+  /**
+   * The server went back to a backup, this one's time has passed, and it cannot
+   * tell whether it was sent. It never sends it by itself: its owner decides.
+   */
+  readonly mayHaveLeft: boolean;
+}
+
+/** Pending and with something to say of its delivery: see {@link ScheduledSend.mayHaveLeft}. */
+function mayHaveLeft(submission: Record<string, unknown>): boolean {
+  const status = submission.deliveryStatus;
+  if (submission.undoStatus !== "pending" || typeof status !== "object" || status === null) return false;
+  return Object.values(status as Record<string, { delivered?: unknown } | null>).some((of) => of?.delivered === "unknown");
 }
 
 /**
@@ -207,7 +219,8 @@ export async function fetchScheduled(
     const emailId = submission.emailId;
     const sendAt = submission.sendAt;
     if (typeof id !== "string" || typeof sendAt !== "string") continue;
-    if (!isScheduled(sendAt, now, undoWindowSeconds)) continue;
+    const unknown = mayHaveLeft(submission);
+    if (!unknown && !isScheduled(sendAt, now, undoWindowSeconds)) continue;
     const email = typeof emailId === "string" ? emailById.get(emailId) : undefined;
     out.push({
       id,
@@ -215,6 +228,7 @@ export async function fetchScheduled(
       sendAt,
       subject: typeof email?.subject === "string" ? email.subject : "",
       recipients: recipientsOf(email),
+      mayHaveLeft: unknown,
     });
   }
   // The server sorts by sentAt, but the join above cannot re-order and a

@@ -24,6 +24,7 @@ const ITEMS: readonly ScheduledSend[] = [
     sendAt: "2026-09-04T08:00:00Z",
     subject: "Propuesta",
     recipients: ["Ana <ana@x.test>"],
+    mayHaveLeft: false,
   },
   {
     id: "s2",
@@ -31,6 +32,7 @@ const ITEMS: readonly ScheduledSend[] = [
     sendAt: "2026-09-07T13:00:00Z",
     subject: "",
     recipients: [],
+    mayHaveLeft: true,
   },
 ];
 
@@ -66,6 +68,12 @@ describe("ScheduledView", () => {
     // Canon §2.3: "cancel reverts to draft". A view that did not say so would
     // leave a user who cancelled hunting for a message they think is gone.
     expect(screen.getByText(/siguen siendo borradores/i)).toBeInTheDocument();
+  });
+
+  it("says of one that may have left, and of no other, that nobody can tell", () => {
+    renderView();
+    expect(screen.getAllByText(/no se puede saber si este mensaje ya salió/i)).toHaveLength(1);
+    expect(within(rowFor("Propuesta")).queryByText(/no se puede saber/i)).toBeNull();
   });
 
   it("renders the send time as a machine-readable instant", () => {
@@ -117,7 +125,7 @@ describe("ScheduledView", () => {
 
   it("falls back to the raw value for an unparseable timestamp, never 'Invalid Date'", () => {
     renderView({
-      items: [{ id: "s9", emailId: "e9", sendAt: "later", subject: "Raro", recipients: [] }],
+      items: [{ id: "s9", emailId: "e9", sendAt: "later", subject: "Raro", recipients: [], mayHaveLeft: false }],
     });
     expect(within(rowFor("Raro")).getByText("later")).toBeInTheDocument();
   });
