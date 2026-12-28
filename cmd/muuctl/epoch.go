@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
+	"os"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/config"
+	"github.com/GrupoNU/muu/internal/epoch"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -30,6 +34,19 @@ wait for their owner, who can cancel them in Scheduled.
 Renewing without need loses no mail and downloads none again. But whoever pressed
 Send in the last seconds has to send again.
 `
+
+// checkEpoch does what muud does when it starts, for a command that may run before
+// it. Without the blobs' directory it only knows what the database says of itself.
+func checkEpoch(ctx context.Context, e *env, st epoch.Store) error {
+	dir := os.Getenv("MUU_BLOB_ROOT")
+	if dir == "" {
+		dir = config.DefaultBlobRoot
+	}
+	if err := epoch.New(st, dir, e.logger).Check(ctx); err != nil {
+		return fmt.Errorf("checking that the store is the one it was (if it was just restored, start muud first): %w", err)
+	}
+	return nil
+}
 
 type epochStore interface {
 	Epoch(ctx context.Context) (store.Epoch, error)
