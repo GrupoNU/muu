@@ -79,6 +79,12 @@ A row that changes again while a client is in the middle moves to a later positi
 
 `/get` and `/query` read the state first and the objects after, so an answer is never older than its state. What commits in between is in the answer and is told again. They do not share a snapshot: it would take a transaction around every method, held while bodies are parsed, and three more trips to the database, and would only save that repetition. The order is what matters, and tests hold it.
 
+A client that keeps a copy has to know three things that are not mistakes:
+
+- the `newState` of a `/set` is not a place to follow from (below);
+- what was created and destroyed since its state is told as `destroyed`, although it never heard of it;
+- a conversation that it was told is `destroyed` may come back as `updated`.
+
 `newState` of a `/set` is what RFC 8620 §5.3 says, the state after it. Another client's change may lie between `oldState` and `newState`, so **it is not a place to follow from**: a client with a copy keeps the state of its last `/changes`. Neither the webmail nor the app uses it.
 
 ## 4. The queue
@@ -87,9 +93,14 @@ Who waits, and for what:
 
 - **The lock comes last.** Storing 100 messages writes `messages` (the text index, nearly all of the time) before it needs a number. Threading changes `messages.thread_id` during the whole transaction; its numbers are given by a **deferred** trigger, at the commit.
 - **Large writes are cut**: flags, expunges, a folder emptied, 500 rows per transaction. They were all repeatable already: the sync engine writes its cursor after them.
+- A folder that gets another UIDVALIDITY is detached in parts of 500 too. It takes no number, but whoever marks one of its messages meanwhile holds the counter.
 - **The order is: the account, its counter, then rows.** Who deletes an account does the same. Every writer of mail takes the lock before it touches a row that others may want, so two of them cannot wait for each other. A writer that does not (somebody in `psql`) is still exact; it may be the victim of a deadlock, which PostgreSQL breaks in a second. The outbox and the settings do the opposite, rows and then counter: their writers take one row, or skip the locked ones.
 
+Threading and the deletion of an account can still cross with each other. Nobody repeats those two, so the store does, twice at most, when PostgreSQL drops one (`40P01`).
+
 What this costs is measured in §10.
+
+**Proposed, and not done: a limit for how long a write waits** (`lock_timeout`). Today a request waits as long as whoever has the counter, which is 500 rows at most. A limit would give an error instead, but a `/set` writes to Dovecot first and to the store after it: failing there tells the client `serverFail` of a change that was made. So it needs, in this order: the store's half of each write repeated by the server and not by the client; a limit of about 5 seconds, only on the connections of JMAP; and a metric of the waits, to know whether it ever happens. Without the first, it is worse than waiting.
 
 ## 5. What stays of the dead
 
@@ -141,6 +152,7 @@ The proposal was ids that carry the epoch. This does the same without touching a
 - What was given before the backup still names the same message, and stays valid. With an epoch in the id it would have been refused although it is right.
 - An id is still what it was, so nothing that keeps, compares or signs one changes: the webmail and its offline copy, the app, push (`push_pending`, and the ids in notices already on a phone), the signatures of the image proxy (they hold the account), and scheduled sends (`intents.email_id`).
 - The numbers stay under 2⁵³ until the year 2242.
+- `muuctl account add` makes the comparison of §6.2 before it takes an id, because it may run between a restore and the start of `muud`.
 
 It is also done by the migration. A store that is filled again from nothing would otherwise start at 1, where the old one did; and a backup made before this version is covered once it is migrated. Existing ids do not change. It covers `accounts` as well: `a1` on a new store must not be another person.
 
@@ -162,7 +174,7 @@ Nothing is decided before the account's Sent and Drafts were read again from the
 | Its date is later than the renewal, and its draft is still in Drafts | It cannot have left. It leaves on its date |
 | Anything else | Nobody can tell. **It is never sent by itself** |
 
-A message without a date is always of the third kind. The client files it in Sent when it submits it, before anything is transmitted, so its being there says nothing. These are the ones of the few seconds of the undo window, and those waiting for a mail server that did not answer.
+A message without a date is always of the third kind. The client files it in Sent when it submits it, before anything is transmitted, so its being there says nothing. These are the ones of the few seconds of the undo window, and those waiting for a mail server that did not answer. One with a date that was tried already is of the third kind as well.
 
 One that nobody can tell about stays `pending` and can be canceled. When its date has passed it says `"delivered": "unknown"`, with the reason in `smtpReply`, and the webmail keeps it in Scheduled with a warning. Sending twice cannot be undone, and a message that waits can still be sent.
 
@@ -207,6 +219,8 @@ PostgreSQL 17 with 128 MB of shared buffers, on a virtual machine of 8 processor
 | 0021 | 0.5 s | 0.9 s |
 | 0022 | 1.0 s | 3.8 s |
 
+0024 to 0026 write to the function of §6.3, to the submissions and to the folders: nothing that grows with the mail. Undoing 0025 cancels the submissions that are held, because the version before would send them.
+
 `muud` logs `applying database migrations` and `database migrations applied`, and serves after it. There is nothing to answer or to run. On the first request each client gets another `sessionState`, and `cannotCalculateChanges` if it asks with an old state.
 
 The lists and searches of 1,000,000 messages take the same with the index of 0022 as with the one before: a folder 3.2 → 3.4 ms, a folder before a date 4.4 → 3.6 ms, a page of 1,000 of the account 7.4 → 7.9 ms, a search 1.3 → 1.5 ms and 2.4 → 2.1 ms.
@@ -233,7 +247,8 @@ It does not fill more slowly: a write for each message in `threads`, and its ind
 | A-2 | One test for each of E-1 to E-9 |
 | A-3 | Another epoch, and the old grammar: `cannotCalculateChanges` for the six types |
 | A-4 | The table of §6.2, and a real dump restored over the same server |
-| A-5 | No id given after a renewal was ever given before |
-| A-6 | A flag while a large account fills: under 100 ms |
+| A-5 | No id given after a renewal was ever given before, also with the clock behind |
+| A-6 | A flag while a large account fills: under 100 ms in the median. Not at the end: 95 of 100 are under 180 ms, on a busy machine (§10) |
 | A-7 | The webmail and the app do not change |
 | A-8 | Lists, searches, collapsed or not, filters and conversations go by the `receivedAt` that is answered, and a walk by date finds everything |
+| A-9 | Nothing that waited in a backup is transmitted before Sent was read again, nor afterwards if nobody can tell |

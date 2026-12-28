@@ -41,6 +41,10 @@ it. Your Mailcow is never modified.
 - A folder that is restored or migrated under a new UIDVALIDITY is matched again
   by the content of its messages: it stays readable meanwhile, and what is
   attached to each message (its conversation, a mute, a scheduled send) stays.
+- A folder that another mail program renames keeps its mail, without downloading
+  it again, and what is snoozed still returns to it. One that another program
+  deletes goes from Muu as well, once the server denies it for some minutes; a
+  server that lost sight of its mail does not empty anybody's account.
 - A reconciler that detects and repairs divergence between the store and the
   server, and reports what it cannot repair.
 - A MIME parser cascade (go-message, then enmime, then the raw message) that
@@ -73,7 +77,8 @@ it. Your Mailcow is never modified.
   `https://github.com/GrupoNU/muu/ns/sync` tells which `epoch` of the store its ids
   and states are of, and which version of the HTML policy bodies are served with
   (`htmlPolicy`). A store that is restored or moved gets another epoch, and never
-  gives out an id twice; `muuctl epoch renew` does it by hand after putting back a
+  gives out an id twice, and does not send again by itself a message that waited
+  when the backup was made; `muuctl epoch renew` does it by hand after putting back a
   copy of the disk. State strings of earlier builds get `cannotCalculateChanges`
   once. Migrations 0021 and
   0022 take five seconds for a million messages.
