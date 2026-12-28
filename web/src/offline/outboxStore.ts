@@ -35,12 +35,16 @@ export class OutboxStore {
 
   /** Everything queued for this account, oldest first. */
   async list(): Promise<readonly OutboxItem[]> {
+    return (await this.read()) ?? [];
+  }
+
+  /** The same, or undefined when it cannot be read, for who must not take that for an empty queue. */
+  async read(): Promise<readonly OutboxItem[] | undefined> {
     const rows = await withTransaction(this.db, [STORE_OUTBOX], "readonly", async (tx) =>
       (await request(tx.objectStore(STORE_OUTBOX).getAll())) as readonly OutboxItem[],
     );
-    if (rows === undefined) return [];
     return rows
-      .filter((row) => row.accountId === this.accountId)
+      ?.filter((row) => row.accountId === this.accountId)
       .sort((a, b) => a.queuedAt - b.queuedAt);
   }
 

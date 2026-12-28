@@ -55,6 +55,7 @@ import {
   type ArrivalState,
 } from "../../mail/notify";
 import { useOffline } from "../../offline/OfflineProvider";
+import { countRows, defaultFactory, STORE_OUTBOX } from "../../offline/idb";
 import { confirmSignOutWithOutbox } from "../../offline/signOutGuard";
 import { bootMode, type BootMode } from "../../offline/boot";
 import { emptyOutbox } from "../../offline/emptyOutbox";
@@ -652,17 +653,17 @@ export function MailScreen(): React.JSX.Element {
   const handleSignOut = useCallback(async (): Promise<void> => {
     const proceed = await confirmSignOutWithOutbox({
       outbox: offline.outbox,
-      known: offline.outboxItems,
+      count: () => countRows(defaultFactory(), STORE_OUTBOX),
       ask: (unsent) =>
         confirm({
           title: t("shell.signOutUnsentTitle"),
-          message: format("shell.signOutUnsent", unsent),
+          message: unsent === undefined ? t("shell.signOutUnknown") : format("shell.signOutUnsent", unsent),
           confirmLabel: t("shell.signOutAnyway"),
           destructive: true,
         }),
     });
     if (proceed) signOut();
-  }, [confirm, format, offline.outbox, offline.outboxItems, signOut, t]);
+  }, [confirm, format, offline.outbox, signOut, t]);
   /*
    * The three write-through helpers, destructured.
    *
