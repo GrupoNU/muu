@@ -20,11 +20,13 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
+import { loadedDigest } from "./loadedDigest.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const android = join(root, "android");
@@ -74,13 +76,13 @@ function checkOpenssl() {
   const cache = join(process.env.GRADLE_USER_HOME ?? join(homedir(), ".gradle"), "caches", "modules-2", "files-2.1", group, name);
   const versions = existsSync(cache) ? readdirSync(cache) : [];
   const files = versions.includes(version) ? readdirSync(join(cache, version), { recursive: true }).map(String) : [];
-  let seen = 0;
+  const seen = [];
   for (const file of files) {
     const expected = sha256[file.split(/[\\/]/).at(-1)];
     const path = join(cache, version, file);
     if (!statSync(path).isFile()) continue;
     if (createHash("sha256").update(readFileSync(path)).digest("hex") !== expected) throw new Error(`${path} is not the file of tools/openssl.json. Nothing was built with it.`);
-    seen += 1;
+    seen.push(path);
   }
   return seen;
 }
@@ -126,8 +128,27 @@ run(
   android,
 );
 
-if (checkOpenssl() === 0) throw new Error("Gradle used an OpenSSL that is not where it keeps its files.");
+/** What was built, and not only what was there to build with: the library inside, against the one that was checked. */
+function checkInside(apk) {
+  const archive = checkOpenssl().find((path) => path.endsWith(".aar"));
+  if (archive === undefined) throw new Error("Gradle used an OpenSSL that is not where it keeps its files.");
+  const digest = (name, zip, path) => {
+    const folder = join(out, "openssl", name);
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    run(join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "jar.exe" : "jar"), ["xf", zip, path], folder);
+    if (!existsSync(join(folder, path))) throw new Error(`${zip} has no ${path}.`);
+    return loadedDigest(readFileSync(join(folder, path)));
+  };
+  for (const abi of values.abi.split(",")) {
+    const inside = digest(`apk-${abi}`, apk, `lib/${abi}/libcrypto.so`);
+    const checked = digest(`aar-${abi}`, archive, `prefab/modules/crypto/libs/android.${abi}/libcrypto.so`);
+    if (inside !== checked) throw new Error(`The libcrypto.so for ${abi} in the APK is not the one of tools/openssl.json. The APK was not kept.`);
+  }
+}
 
+const built = join(android, "app", "build", "outputs", "apk", "release", "app-release.apk");
+checkInside(built);
 const apk = join(out, `muu-${values.abi.replaceAll(",", "+")}.apk`);
-copyFileSync(join(android, "app", "build", "outputs", "apk", "release", "app-release.apk"), apk);
+copyFileSync(built, apk);
 console.log(`\n${apk}\n${(statSync(apk).size / 1024 / 1024).toFixed(1)} MB`);

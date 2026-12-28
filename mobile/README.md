@@ -134,7 +134,9 @@ node tools/store-check/run.mjs --serial emulator-5554
 
 The library of the databases is in `src/store/opSqlite.ts` and nowhere else. `npm ci` changes
 two places of its native code (`tools/patch-native.mjs`), so that no database can load code,
-and OpenSSL, which encrypts, is one file by its checksum (`tools/openssl.json`). To change
+and OpenSSL, which encrypts, is one file by its checksum (`tools/openssl.json`). Both are looked
+at again in what was built: `db.ts` opens nothing where SQL can load code, and `npm run apk`
+keeps no APK whose `libcrypto.so` loads anything else than that file does. To change
 either version, look at what changed first; then the checksums are the ones of Maven Central.
 
 ### How the demonstration works
