@@ -42,9 +42,8 @@ func (s *Store) GetCheckpoint(ctx context.Context, accountID int64, scope string
 // the account is talking to Dovecot again, so leaving a stale error or an open
 // breaker behind would be a lie the next pass has to work around.
 //
-// state_counter is incremented monotonically and never reset, because JMAP
-// hands it to clients as the state string of Email/changes — a counter that
-// moved backwards would make clients silently miss changes.
+// state_counter counts the passes. It was meant for JMAP's state strings, which
+// come from change_counters instead (changes.go).
 func (s *Store) SaveCheckpoint(ctx context.Context, accountID int64, scope string, checkpoint []byte) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO sync_log (account_id, scope, checkpoint, state_counter,
@@ -112,10 +111,8 @@ func (s *Store) RecordSyncError(ctx context.Context, accountID int64, scope, mes
 // last_success_at up to 14 days stale, each reduced to one connection attempt
 // per cooldown, and expunges by other clients going unobserved indefinitely.
 //
-// It deliberately does NOT touch the checkpoint or state_counter. The
-// checkpoint is a resume point that only real progress may move, and
-// state_counter is the JMAP state string handed to clients: bumping it here
-// would make every connected browser re-fetch on every reconnection.
+// It deliberately does NOT touch the checkpoint, a resume point that only real
+// progress may move, nor state_counter, which counts that progress.
 func (s *Store) RecordSyncSuccess(ctx context.Context, accountID int64, scope string) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO sync_log (account_id, scope, last_success_at, consecutive_errors, breaker_state)

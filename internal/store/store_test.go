@@ -539,42 +539,15 @@ func TestMoveMessagesTouchesOnlyState(t *testing.T) {
 	}
 }
 
-// Email/changes: everything an account touched since a cursor, in order.
-func TestChangedSinceFeedsEmailChanges(t *testing.T) {
-	s := testStore(t)
-	ctx := context.Background()
-	acct := newAccount(t, s)
-	mbox := seedMailbox(t, s, acct.ID, "INBOX", store.RoleInbox)
-
-	ids := insertN(t, s, acct.ID, mbox.ID, 5, "changes")
-
-	cursor := time.Now().UTC()
-	// Give the clock room: updated_at has microsecond resolution, and a
-	// strictly-greater cursor comparison needs the update to land after it.
-	time.Sleep(10 * time.Millisecond)
-
-	if err := s.UpdateFlags(ctx, []store.FlagUpdate{
-		{MessageID: ids[1], Flags: store.FlagSeen, ModSeqSeen: 10},
-		{MessageID: ids[3], Flags: store.FlagFlagged, ModSeqSeen: 11},
-	}); err != nil {
-		t.Fatalf("UpdateFlags: %v", err)
+// countRows counts what an account has in a table.
+func countRows(t *testing.T, s *store.Store, table string, accountID int64) int {
+	t.Helper()
+	var n int
+	if err := s.Pool().QueryRow(context.Background(),
+		`SELECT count(*) FROM `+table+` WHERE account_id = $1`, accountID).Scan(&n); err != nil {
+		t.Fatal(err)
 	}
-
-	changed, err := s.ChangedSince(ctx, acct.ID, cursor, 100)
-	if err != nil {
-		t.Fatalf("ChangedSince: %v", err)
-	}
-	if len(changed) != 2 {
-		t.Fatalf("ChangedSince returned %d rows, want 2", len(changed))
-	}
-
-	seen := map[int64]bool{}
-	for _, c := range changed {
-		seen[c.MessageID] = true
-	}
-	if !seen[ids[1]] || !seen[ids[3]] {
-		t.Errorf("ChangedSince returned %v, want messages %d and %d", seen, ids[1], ids[3])
-	}
+	return n
 }
 
 // Content identity survives everything IMAP does to a message (S2 H8): the

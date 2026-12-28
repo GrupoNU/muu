@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -586,11 +587,10 @@ func TestIntegrationEmailChangesRoundTrip(t *testing.T) {
 	if !destroyedIDs[mail.EncodeEmailID(doomed)] {
 		t.Errorf("destroyed = %v, want it to contain the tombstoned message", keys(destroyedIDs))
 	}
-	// §5.2: "If a record has been created AND destroyed since the old state,
-	// the server SHOULD remove the id from the response entirely."
+	// Created and destroyed since the state: told as destroyed (state.go).
 	eph := mail.EncodeEmailID(ephemeral)
-	if createdIDs[eph] || updatedIDs[eph] || destroyedIDs[eph] {
-		t.Errorf("the created-and-destroyed message %s appears in the response; §5.2 says remove it entirely", eph)
+	if createdIDs[eph] || updatedIDs[eph] || !destroyedIDs[eph] {
+		t.Errorf("the created-and-destroyed message %s has to be in destroyed and nowhere else", eph)
 	}
 
 	// Applying the returned newState must leave nothing further to report.
@@ -703,23 +703,21 @@ func TestIntegrationMailboxChanges(t *testing.T) {
 	}
 }
 
-// From the zero cursor — a client that has never synced — the mailbox ROW is
-// itself new, so updatedProperties must be null rather than the count list:
-// RFC 8621 §2.2's property list means "ONLY the counts changed", and for a
-// client that has never seen the folder, everything changed.
-func TestIntegrationMailboxChangesFromTheZeroCursorIsNotCountsOnly(t *testing.T) {
+// To a client that began when the account was empty the folder is new, whatever
+// moved in it since.
+func TestIntegrationMailboxChangesFromTheBeginning(t *testing.T) {
 	f := newFixture(t)
 	f.seedNeedle(t, f.inbox, 1, "Primero", "a@example.test", "cuerpo",
 		0, nil, time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC))
 
 	resp := f.callQuery(t, "Mailbox/changes", fmt.Sprintf(
-		`{"accountId":%q,"sinceState":"0-0"}`, f.accountID()))
+		`{"accountId":%q,"sinceState":%q}`, f.accountID(), f.beginning(t)))
 
 	if v, present := resp["updatedProperties"]; !present || v != nil {
 		t.Errorf("updatedProperties = %v, want null when the mailbox row is itself new to the client", v)
 	}
-	if got := stringSet(t, resp, "updated"); !got[mail.EncodeMailboxID(f.inbox.ID)] {
-		t.Errorf("updated = %v, want the inbox", keys(got))
+	if got := stringSet(t, resp, "created"); !got[mail.EncodeMailboxID(f.inbox.ID)] {
+		t.Errorf("created = %v, want the inbox", keys(got))
 	}
 }
 
@@ -750,6 +748,13 @@ func TestIntegrationQueryChangesDeclines(t *testing.T) {
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+// beginning is the state of a client that began when the account was empty.
+func (f *fixture) beginning(t *testing.T) string {
+	t.Helper()
+	epoch, _, _ := strings.Cut(f.emailState(t), "-")
+	return epoch + "-0"
+}
 
 // emailState reads the current Email state string — the cursor a client would
 // be holding.

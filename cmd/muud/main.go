@@ -119,6 +119,14 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		return fmt.Errorf("startup migrations: %w", err)
 	}
 
+	// Then whether the store is the one it was, before anybody is told of an id
+	// or a state of it.
+	stopGuard, err := startEpochGuard(ctx, cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer stopGuard()
+
 	// One metric set for the whole process, shared by the JMAP server (HTTP and
 	// per-method observations) and the operational endpoint that exposes it.
 	m := metrics.New()

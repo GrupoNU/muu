@@ -3,7 +3,6 @@ package mail
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -63,19 +62,9 @@ func (a *IdentityAdapter) ListIdentities(ctx context.Context, accountID int64) (
 	return identityRows(rows), nil
 }
 
-// IdentityState implements IdentityStore — the same watermark-and-count
-// grammar every other type's state uses (adapter.go stateFor).
+// IdentityState implements IdentityStore.
 func (a *IdentityAdapter) IdentityState(ctx context.Context, accountID int64) (string, error) {
-	return identityStateString(ctx, a.store, accountID)
-}
-
-// IdentitiesChangedSince implements IdentityStore.
-func (a *IdentityAdapter) IdentitiesChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]IdentityRow, error) {
-	rows, err := a.store.IdentitiesChangedSince(ctx, accountID, since, limit)
-	if err != nil {
-		return nil, err
-	}
-	return identityRows(rows), nil
+	return changeState(ctx, a.store, accountID, store.IdentityChanges)
 }
 
 // UpdateIdentity implements IdentityStore.
@@ -97,19 +86,6 @@ func (a *IdentityAdapter) UpdateIdentity(ctx context.Context, accountID, id int6
 		a.notifier.Notify(accountID)
 	}
 	return identityRow(updated), nil
-}
-
-// identityStateString is the Identity type's state.
-func identityStateString(ctx context.Context, st *store.Store, accountID int64) (string, error) {
-	watermark, err := st.IdentityWatermark(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	count, err := st.CountIdentities(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	return stateFor(watermark, count), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -173,5 +149,5 @@ func storeAddressList(in *[]EmailAddress) *[]store.EmailAddress {
 // type's state comes from (deps.State, which jmaphttp's EventSource consults),
 // so a pushed Identity state string equals the one Identity/get returns.
 func (a *Adapter) IdentityState(ctx context.Context, accountID int64) (string, error) {
-	return identityStateString(ctx, a.store, accountID)
+	return changeState(ctx, a.store, accountID, store.IdentityChanges)
 }

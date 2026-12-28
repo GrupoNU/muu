@@ -209,45 +209,14 @@ func TestMergeLeavesATombstone(t *testing.T) {
 		t.Error("the merged-away thread still resolves as LIVE; its row was not tombstoned")
 	}
 
-	changed, err := f.s.ThreadRowsChangedSince(ctx, f.account.ID, time.Time{}, 100)
-	if err != nil {
-		t.Fatalf("ThreadRowsChangedSince: %v", err)
+	var survivor *int64
+	if err := f.s.Pool().QueryRow(ctx, `
+		SELECT merged_into FROM threads WHERE account_id = $1 AND thread_id = $2 AND destroyed_at IS NOT NULL`,
+		f.account.ID, loser).Scan(&survivor); err != nil {
+		t.Fatalf("the merge left no tombstone: %v", err)
 	}
-	tombstones := 0
-	for _, row := range changed {
-		if row.Destroyed() {
-			tombstones++
-			if row.MergedInto == 0 {
-				t.Error("a tombstoned thread does not name its survivor; a client told it died " +
-					"would have no way to find where the conversation went")
-			}
-		}
-	}
-	if tombstones == 0 {
-		t.Error("the merge left no tombstone, so Thread/changes cannot report it destroyed")
-	}
-}
-
-// TestThreadRowsChangedSinceIsStrictlyAfter holds the /changes cursor
-// contract: the watermark a client holds IS what it has seen, so including it
-// again would replay the last change on every poll forever.
-func TestThreadRowsChangedSinceIsStrictlyAfter(t *testing.T) {
-	f := newThreadFixture(t)
-	ctx := context.Background()
-
-	f.insert("root@test", "", "Presupuesto")
-	rows, err := f.s.ThreadRowsChangedSince(ctx, f.account.ID, time.Time{}, 100)
-	if err != nil || len(rows) == 0 {
-		t.Fatalf("ThreadRowsChangedSince from zero: %d rows, %v", len(rows), err)
-	}
-
-	cursor := rows[len(rows)-1].UpdatedAt
-	again, err := f.s.ThreadRowsChangedSince(ctx, f.account.ID, cursor, 100)
-	if err != nil {
-		t.Fatalf("ThreadRowsChangedSince from the watermark: %v", err)
-	}
-	if len(again) != 0 {
-		t.Errorf("polling from the exact watermark returned %d rows, want 0", len(again))
+	if survivor == nil {
+		t.Error("a tombstoned thread does not name its survivor")
 	}
 }
 

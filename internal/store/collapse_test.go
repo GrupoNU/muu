@@ -380,7 +380,7 @@ func TestCollapsePlanStaysBounded(t *testing.T) {
 	//
 	// That was measured rather than assumed, and the fixture was the thing at
 	// fault, not the index. On the SAME query with the SAME index at a realistic
-	// folder size (60,000 messages) the planner walks messages_acct_date, stops
+	// folder size (60,000 messages) the planner walks messages_acct_received, stops
 	// at 1,001 rows, and probes index-only — 8.3 ms against 8.1 ms without the
 	// index, i.e. the plan this test demands. At 2,800 the two plans measured
 	// 29.8-36.4 ms and 18.8-37.2 ms: overlapping, because at that size nothing
@@ -401,12 +401,12 @@ func TestCollapsePlanStaysBounded(t *testing.T) {
 	// except for the parameters being inlined by EXPLAIN's own binding.
 	const q = `
 		WITH w AS (
-			SELECT m.id, m.date, m.subject, m.from_addr, m.preview, m.thread_id,
+			SELECT m.id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview, m.thread_id,
 			       ms.mailbox_id, ms.flags, ms.keywords
 			  FROM messages m
 			  JOIN message_state ms ON ms.message_id = m.id
 			 WHERE m.account_id = $1 AND ms.deleted_at IS NULL AND ms.mailbox_id = $2
-			 ORDER BY m.date DESC, m.id DESC
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 			 LIMIT $3
 		), d AS (
 			SELECT DISTINCT ON (w.thread_id)
@@ -426,8 +426,8 @@ func TestCollapsePlanStaysBounded(t *testing.T) {
 
 	plan := explain(t, s, q, acct.ID, inbox.ID, store.CollapseWindow, 50)
 
-	if !strings.Contains(plan, "messages_acct_date") {
-		t.Errorf("the collapse window is NOT served by messages_acct_date.\n"+
+	if !strings.Contains(plan, "messages_acct_received") {
+		t.Errorf("the collapse window is NOT served by messages_acct_received.\n"+
 			"That index is what makes the window a bounded index walk instead of a scan; "+
 			"without it the shape degrades into the 94 ms candidate this design rejected.\nPlan:\n%s", plan)
 	}

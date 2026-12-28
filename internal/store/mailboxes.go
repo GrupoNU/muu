@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -38,7 +39,12 @@ func (s *Store) UpsertMailbox(ctx context.Context, m Mailbox) (Mailbox, error) {
 		role = &r
 	}
 
-	row := s.pool.QueryRow(ctx, `
+	var out Mailbox
+	err := s.InTx(ctx, func(tx pgx.Tx) (err error) {
+		if err := lockAccountMail(ctx, tx, m.AccountID); err != nil {
+			return err
+		}
+		out, err = scanMailbox(tx.QueryRow(ctx, `
 		INSERT INTO mailboxes (account_id, name, delimiter, role, subscribed, selectable, backfill_state)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (account_id, name) DO UPDATE
@@ -48,9 +54,9 @@ func (s *Store) UpsertMailbox(ctx context.Context, m Mailbox) (Mailbox, error) {
 		       selectable = EXCLUDED.selectable,
 		       updated_at = now()
 		RETURNING `+mailboxColumns,
-		m.AccountID, m.Name, m.Delimiter, role, m.Subscribed, m.Selectable, m.BackfillState)
-
-	out, err := scanMailbox(row)
+			m.AccountID, m.Name, m.Delimiter, role, m.Subscribed, m.Selectable, m.BackfillState))
+		return err
+	})
 	if err != nil {
 		return Mailbox{}, fmt.Errorf("upserting mailbox %q: %w", m.Name, err)
 	}
@@ -197,6 +203,9 @@ func (s *Store) ReattachMessages(ctx context.Context, mailboxID int64, msgs []Ne
 		hashes[i] = msgs[i].Message.RawSHA256
 	}
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT muu_lock_changes(account_id) FROM mailboxes WHERE id = $1`, mailboxID); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `
 			SELECT ms.message_id, m.raw_sha256
 			  FROM message_state ms JOIN messages m ON m.id = ms.message_id
@@ -248,13 +257,39 @@ func (s *Store) ReattachMessages(ctx context.Context, mailboxID int64, msgs []Ne
 // RetireDetached marks as deleted what is still detached once the whole mailbox
 // has been read again: the server does not have it any more.
 func (s *Store) RetireDetached(ctx context.Context, mailboxID int64) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE message_state SET deleted_at = now(), updated_at = now()
-		 WHERE mailbox_id = $1 AND uidvalidity = $2 AND deleted_at IS NULL`, mailboxID, detached)
+	n, err := s.markDeletedInParts(ctx, mailboxID, `uidvalidity = $2`, detached)
 	if err != nil {
-		return 0, fmt.Errorf("removing what mailbox %d does not have any more: %w", mailboxID, err)
+		return n, fmt.Errorf("removing what mailbox %d does not have any more: %w", mailboxID, err)
 	}
-	return tag.RowsAffected(), nil
+	return n, nil
+}
+
+// markDeletedInParts marks the live messages of a folder that match, changeRows
+// at a time. Cut short, it goes on where it was when it is called again.
+func (s *Store) markDeletedInParts(ctx context.Context, mailboxID int64, matching string, args ...any) (int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT message_id FROM message_state
+		 WHERE mailbox_id = $1 AND deleted_at IS NULL AND `+matching+` ORDER BY message_id`,
+		append([]any{mailboxID}, args...)...)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for part := range slices.Chunk(ids, changeRows) {
+		// The folder again: somebody may have moved one of them out meanwhile.
+		n, err := s.changeMail(ctx, mailboxID, `
+			UPDATE message_state SET deleted_at = now(), updated_at = now()
+			 WHERE message_id = ANY($2) AND mailbox_id = $1 AND deleted_at IS NULL`, mailboxID, part)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // RenameMailbox changes a mailbox's IMAP name IN PLACE, carrying its children
@@ -288,6 +323,9 @@ func (s *Store) RenameMailbox(ctx context.Context, accountID, mailboxID int64, n
 
 	var renamed int
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockAccountMail(ctx, tx, accountID); err != nil {
+			return err
+		}
 		var oldName, delimiter string
 		if err := tx.QueryRow(ctx,
 			`SELECT name, delimiter FROM mailboxes WHERE id = $1 AND account_id = $2 FOR UPDATE`,
@@ -407,16 +445,15 @@ func (s *Store) ListChildMailboxes(ctx context.Context, accountID, mailboxID int
 // the change feed and leave clients showing mail that no longer exists.
 //
 // The mailbox row itself is removed separately by DeleteMailbox, AFTER this,
-// so the two are ordered and each is idempotent on replay.
+// so the two are ordered and each is idempotent on replay. DeleteMailbox marks
+// by itself what is left, but all of it at once: this is what keeps a large
+// folder from holding everybody else up (changeRows).
 func (s *Store) TombstoneMailbox(ctx context.Context, mailboxID int64) (int, error) {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE message_state
-		   SET deleted_at = now(), updated_at = now()
-		 WHERE mailbox_id = $1 AND deleted_at IS NULL`, mailboxID)
+	n, err := s.markDeletedInParts(ctx, mailboxID, `true`)
 	if err != nil {
-		return 0, fmt.Errorf("tombstoning the messages of mailbox %d: %w", mailboxID, err)
+		return int(n), fmt.Errorf("tombstoning the messages of mailbox %d: %w", mailboxID, err)
 	}
-	return int(tag.RowsAffected()), nil
+	return int(n), nil
 }
 
 // DistinctKeywordsInMailbox returns the distinct user keywords currently in
@@ -474,13 +511,14 @@ func (s *Store) DistinctKeywordsInMailbox(ctx context.Context, mailboxID int64) 
 	return out, nil
 }
 
-// DeleteMailbox removes a mailbox and its messages.
+// DeleteMailbox removes a mailbox and marks its messages as deleted. They stay,
+// because /changes has to tell of them (migration 0021).
 func (s *Store) DeleteMailbox(ctx context.Context, mailboxID int64) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM mailboxes WHERE id = $1`, mailboxID)
+	n, err := s.changeMail(ctx, mailboxID, `DELETE FROM mailboxes WHERE id = $1`, mailboxID)
 	if err != nil {
 		return fmt.Errorf("deleting mailbox %d: %w", mailboxID, err)
 	}
-	if tag.RowsAffected() == 0 {
+	if n == 0 {
 		return fmt.Errorf("deleting mailbox %d: %w", mailboxID, ErrNotFound)
 	}
 	return nil

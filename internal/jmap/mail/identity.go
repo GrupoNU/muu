@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Identity — RFC 8621 §6, over the identities table (migration 0006).
@@ -120,8 +121,8 @@ func RegisterIdentityMethods(registry *jmap.Registry, deps *Deps) {
 	if registry == nil || deps == nil {
 		panic("mail: RegisterIdentityMethods requires a registry and deps")
 	}
-	if deps.Identities == nil {
-		panic("mail: RegisterIdentityMethods requires Identities")
+	if deps.Identities == nil || deps.Changes == nil {
+		panic("mail: RegisterIdentityMethods requires Identities and Changes")
 	}
 	registry.Register("Identity/get", jmap.CapSubmission, deps.handleIdentityGet)
 	registry.Register("Identity/changes", jmap.CapSubmission, deps.handleIdentityChanges)
@@ -183,7 +184,6 @@ type IdentityStore interface {
 	// provisioned mailbox always has an identity to send from.
 	ListIdentities(ctx context.Context, accountID int64) ([]IdentityRow, error)
 	IdentityState(ctx context.Context, accountID int64) (string, error)
-	IdentitiesChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]IdentityRow, error)
 	UpdateIdentity(ctx context.Context, accountID, id int64, patch IdentityPatch) (IdentityRow, error)
 }
 
@@ -206,13 +206,18 @@ func (d *Deps) handleIdentityGet(ctx context.Context, args json.RawMessage) (any
 		return nil, merr
 	}
 
-	rows, err := d.Identities.ListIdentities(ctx, caller.AccountID)
-	if err != nil {
+	// The first of all makes the default identity, which is a change.
+	if _, err := d.Identities.ListIdentities(ctx, caller.AccountID); err != nil {
 		return nil, serverFail("reading identities", err)
 	}
+	// The state before the objects: what changes in between is told again.
 	state, err := d.Identities.IdentityState(ctx, caller.AccountID)
 	if err != nil {
 		return nil, serverFail("reading the identity state", err)
+	}
+	rows, err := d.Identities.ListIdentities(ctx, caller.AccountID)
+	if err != nil {
+		return nil, serverFail("reading identities", err)
 	}
 
 	byID := make(map[string]IdentityRow, len(rows))
@@ -314,74 +319,31 @@ func (d *Deps) resolveIdentity(ctx context.Context, accountID int64, wire string
 // Identity/changes (§6.2)
 // ---------------------------------------------------------------------------
 
-// maxIdentitiesPerChanges bounds one /changes page. An account has a handful
-// of identities, so this is a safety rail rather than a paging mechanism.
-const maxIdentitiesPerChanges = 256
-
 // handleIdentityChanges implements Identity/changes (§6.2: "This is a standard
 // '/changes' method as described in [RFC8620], Section 5.2").
 //
-// The cursor is the same "<nanos>-<count>" grammar every other type uses
-// (adapter.go stateFor), over max(identities.updated_at) and the row count —
-// so a client that saved a signature sees the state advance, which is what
-// makes the save visible to its other sessions.
-//
-// created vs updated: an identity's created_at is not carried on IdentityRow,
-// so a row that appeared since the cursor is reported as UPDATED rather than
-// CREATED. That is a deliberate, bounded imprecision and not a silent one:
-// §5.2's coalescing rules let a server report a created-and-updated record as
-// created, but reporting a genuinely new record as updated makes a client
-// fetch it — which is the same repair, one round trip later. Since create is
-// refused (§6.3, see the file header), the only way a row appears at all is
-// the account's own provisioning, before any client holds a cursor. When alias
-// creation lands this must become a real created/updated split, exactly as
-// changes.go's classify() does for messages.
+// The default identity has a wire id of its own (EncodeIdentityID), which its
+// number alone does not tell.
 func (d *Deps) handleIdentityChanges(ctx context.Context, args json.RawMessage) (any, *jmap.MethodError) {
 	req, caller, merr := parseChanges(ctx, args)
 	if merr != nil {
 		return nil, merr
 	}
-	since, merr := cursorFromState(req.SinceState)
+	rows, err := d.Identities.ListIdentities(ctx, caller.AccountID)
+	if err != nil {
+		return nil, serverFail("reading identities", err)
+	}
+	wire := func(id int64) string {
+		for _, r := range rows {
+			if r.ID == id {
+				return r.WireID()
+			}
+		}
+		return EncodeIdentityID(id, false)
+	}
+	resp, _, _, merr := d.changesOf(ctx, caller.AccountID, store.IdentityChanges, req, wire)
 	if merr != nil {
 		return nil, merr
-	}
-
-	// The comparison is done in uint64 and the assignment only ever narrows a
-	// value already proven smaller than maxIdentitiesPerChanges, so no
-	// conversion can overflow in either direction.
-	limit := maxIdentitiesPerChanges
-	if req.MaxChanges != nil && *req.MaxChanges < maxIdentitiesPerChanges {
-		limit = int(*req.MaxChanges) //nolint:gosec // bounded by the line above
-	}
-
-	// One row over the limit, so a full page can be distinguished from a page
-	// that happens to end exactly at it — the same probe the other /changes
-	// handlers use for hasMoreChanges.
-	rows, err := d.Identities.IdentitiesChangedSince(ctx, caller.AccountID, since, limit+1)
-	if err != nil {
-		return nil, serverFail("reading identity changes", err)
-	}
-
-	resp := newChangesResponse(req.AccountID, req.SinceState)
-	if len(rows) > limit {
-		rows = rows[:limit]
-		resp.HasMoreChanges = true
-	}
-	for _, r := range rows {
-		resp.Updated = append(resp.Updated, r.WireID())
-	}
-
-	if resp.HasMoreChanges {
-		// A truncated page must hand back a cursor that resumes exactly where
-		// it stopped, not the settled state — otherwise the changes past the
-		// cut are never delivered.
-		resp.NewState = stateForCursor(rows[len(rows)-1].UpdatedAt)
-	} else {
-		state, err := d.Identities.IdentityState(ctx, caller.AccountID)
-		if err != nil {
-			return nil, serverFail("reading the identity state", err)
-		}
-		resp.NewState = state
 	}
 	return resp, nil
 }

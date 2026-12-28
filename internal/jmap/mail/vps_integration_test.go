@@ -312,4 +312,4 @@ func mustJSON(t *testing.T, v any) string {
 // unexported searchFilter/sortSpec (search.go), so only the package's own tests
 // can name it — which is the same encapsulation that keeps the refusal
 // decisions in query.go rather than in callers.
-var _ mail.ChangesReader = (*mail.Adapter)(nil)
+var _ mail.ChangesReader = (*store.Store)(nil)

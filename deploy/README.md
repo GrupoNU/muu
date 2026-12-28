@@ -1766,7 +1766,26 @@ done
 docker compose up -d
 docker compose exec postgres psql -U muu -d muu -Atc 'SHOW plan_cache_mode'   # force_custom_plan
 docker compose exec muud muuctl account list
+docker compose exec muud muuctl epoch show                                    # renewed: one more than before
 ```
+
+Phones keep a copy of the mail, and a restored store is not the one they copied:
+what came after the backup is gone from it. So it gets a new **epoch**, and each
+phone compares its copy with the server once, without downloading it again. After
+`pg_restore` muud notices by itself, and says so in its log (`the store has a new
+epoch`).
+
+**Putting back a copy of the disk is different** (a volume or a machine snapshot,
+`rsync` of `pgdata`): nothing in it says that it is old. If only the database went
+back, muud notices from `epoch.json` in the blobs' volume. If both went back
+together it cannot, and you have to say it, right after starting:
+
+```bash
+docker compose exec muud muuctl epoch renew
+```
+
+Without it, a phone could act on the wrong message. Doing it without need only
+costs that comparison.
 
 muud must **not** run before step 3: it would apply the migrations to the
 empty database, and the restore would then collide with them. Mail that
@@ -1820,7 +1839,9 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. The
-  query below says which ones go before it: 0020 is what lets an email be sent
+  query below says which ones go before it: 0022 and 0021 are what tells a client
+  with a copy of the mail of every change (without them it compares its copy once,
+  and again after upgrading), 0020 is what lets an email be sent
   only once, and 0019 only adds the tables of phone notifications, which nothing
   older knows. All can be undone in place, keeping everything written since,
   except the notification subscriptions of phones. No `muuctl` command is
@@ -1829,7 +1850,11 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0020_send_once.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0022_received_at.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 22;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0021_exact_changes.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 21;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0020_send_once.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 20;'
     sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0019_push.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 19;'

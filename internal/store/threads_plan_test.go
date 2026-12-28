@@ -79,7 +79,7 @@ func TestThreadReadUsesTheThreadIndex(t *testing.T) {
 			   AND m.thread_id = ANY($1)
 			   AND m.account_id = $2
 			   AND ms.deleted_at IS NULL
-			 ORDER BY m.thread_id, m.date, m.id
+			 ORDER BY m.thread_id, COALESCE(m.internal_date, m.date), m.id
 			 LIMIT 500`, []int64{thread}, acct.ID)
 
 		if !strings.Contains(plan, "messages_acct_thread") {
@@ -98,7 +98,7 @@ func TestThreadReadUsesTheThreadIndex(t *testing.T) {
 			SELECT m.id FROM messages m
 			 WHERE m.account_id = $1
 			   AND m.tsv @@ websearch_to_tsquery('simple', immutable_unaccent($2))
-			 ORDER BY m.date DESC LIMIT 50`, acct.ID, "canary")
+			 ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 50`, acct.ID, "canary")
 
 		if strings.Contains(plan, "messages_acct_thread") {
 			t.Errorf("a full-text search reached messages_acct_thread.\n"+

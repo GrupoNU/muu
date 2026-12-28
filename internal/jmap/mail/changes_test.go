@@ -4,14 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Email/changes and Mailbox/changes over the fakes: the RFC 8620 §5.2
-// coalescing rules, the maxChanges split, and the cannotCalculateChanges
-// horizon.
+// rules, the maxChanges split, and which states are refused.
 
 func changes(t *testing.T, f *fakeReaders, method, args string) map[string]any {
 	t.Helper()
@@ -56,15 +55,15 @@ func stringsOf(t *testing.T, resp map[string]any, key string) []string {
 	return out
 }
 
-// changeAt builds a ChangeRow whose creation and update times are expressed in
-// seconds from a fixed base, so a test reads as a timeline.
-var changeBase = time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)
+// stateAt is the state of a client that was told everything up to a number.
+func stateAt(seq int64) string { return settled(testEpoch, seq) }
 
-func at(seconds int) time.Time { return changeBase.Add(time.Duration(seconds) * time.Second) }
+// change is one row of the feed: born at a number, last changed at another.
+func change(id, born, last int64) store.Change {
+	return store.Change{ID: id, CreatedSeq: born, ChangedSeq: last, RowSeq: last}
+}
 
-// stateAt renders the cursor a client would be holding at a point in time —
-// the same grammar J2's stateFor emits, which is what /changes consumes.
-func stateAt(seconds int) string { return fmt.Sprintf("%d-0", at(seconds).UnixNano()) }
+func gone(c store.Change) store.Change { c.Destroyed = true; return c }
 
 // ---------------------------------------------------------------------------
 // the §5.2 coalescing rules
@@ -75,47 +74,48 @@ func stateAt(seconds int) string { return fmt.Sprintf("%d-0", at(seconds).UnixNa
 func TestEmailChangesAppliesTheCoalescingRules(t *testing.T) {
 	cases := []struct {
 		name string
-		row  ChangeRow
+		row  store.Change
 		// which bucket the id must land in; "" means it must not appear at all
 		want string
 	}{{
 		name: "created after the cursor is created",
-		row:  ChangeRow{MessageID: 1, CreatedAt: at(20), UpdatedAt: at(20)},
+		row:  change(1, 20, 20),
 		want: "created",
 	}, {
 		// §5.2: "If a record has been created AND updated since the old state,
 		// the server SHOULD just return the id in the 'created' list".
 		name: "created then updated is reported as created only",
-		row:  ChangeRow{MessageID: 2, CreatedAt: at(20), UpdatedAt: at(30)},
+		row:  change(2, 20, 30),
 		want: "created",
 	}, {
 		name: "an older message touched after the cursor is updated",
-		row:  ChangeRow{MessageID: 3, CreatedAt: at(1), UpdatedAt: at(30)},
+		row:  change(3, 1, 30),
 		want: "updated",
 	}, {
 		// §5.2: "If a record has been updated AND destroyed since the old
 		// state, the server SHOULD just return the id in the 'destroyed'
 		// list".
 		name: "an older message tombstoned is destroyed",
-		row:  ChangeRow{MessageID: 4, CreatedAt: at(1), UpdatedAt: at(30), Destroyed: true},
+		row:  gone(change(4, 1, 30)),
 		want: "destroyed",
 	}, {
-		// §5.2: "If a record has been created AND destroyed since the old
-		// state, the server SHOULD remove the id from the response entirely."
-		name: "created and destroyed within the window appears nowhere",
-		row:  ChangeRow{MessageID: 5, CreatedAt: at(20), UpdatedAt: at(30), Destroyed: true},
-		want: "",
+		// §5.2: "...the server SHOULD remove the id from the response entirely.
+		// However, it MAY include it in just the 'destroyed' list". It does: a
+		// client that found it in a list meanwhile would keep it for ever.
+		name: "created and destroyed since is told as destroyed",
+		row:  gone(change(5, 20, 30)),
+		want: "destroyed",
 	}}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeReaders()
-			f.changes = []ChangeRow{tc.row}
+			f.changes = []store.Change{tc.row}
 
 			resp := changes(t, f, "Email/changes", fmt.Sprintf(
 				`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(10)))
 
-			id := EncodeEmailID(tc.row.MessageID)
+			id := EncodeEmailID(tc.row.ID)
 			for _, bucket := range []string{"created", "updated", "destroyed"} {
 				got := stringsOf(t, resp, bucket)
 				inBucket := len(got) == 1 && got[0] == id
@@ -130,17 +130,17 @@ func TestEmailChangesAppliesTheCoalescingRules(t *testing.T) {
 	}
 }
 
-// A client with no prior state (the "0-0" state J2 emits for an empty account)
-// has seen nothing, so everything it is told about is created.
+// A client that began when the account was empty has seen nothing, so everything
+// it is told about is created.
 func TestEmailChangesFromTheZeroStateReportsEverythingAsCreated(t *testing.T) {
 	f := newFakeReaders()
-	f.changes = []ChangeRow{
-		{MessageID: 1, CreatedAt: at(1), UpdatedAt: at(1)},
-		{MessageID: 2, CreatedAt: at(2), UpdatedAt: at(9)},
+	f.changes = []store.Change{
+		change(1, 1, 1),
+		change(2, 2, 9),
 	}
 
 	resp := changes(t, f, "Email/changes", fmt.Sprintf(
-		`{"accountId":%q,"sinceState":"0-0"}`, testAccountJMAPID()))
+		`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(0)))
 
 	if got := stringsOf(t, resp, "created"); len(got) != 2 {
 		t.Errorf("created = %v, want both messages", got)
@@ -166,11 +166,9 @@ func TestEmailChangesSplitsOnMaxChangesAndResumesExactly(t *testing.T) {
 	const total = 25
 	f := newFakeReaders()
 	for i := 1; i <= total; i++ {
-		f.changes = append(f.changes, ChangeRow{
-			MessageID: int64(i),
-			CreatedAt: at(100 + i), // all created after the cursor
-			UpdatedAt: at(100 + i),
-		})
+		// Three transactions, and none ends where a page does.
+		seq := int64(100 + i/10)
+		f.changes = append(f.changes, change(int64(i), seq, seq))
 	}
 
 	for _, maxChanges := range []int{1, 4, 10, 25, 100} {
@@ -230,27 +228,41 @@ func TestEmailChangesSplitsOnMaxChangesAndResumesExactly(t *testing.T) {
 func TestEmailChangesRejectsZeroMaxChanges(t *testing.T) {
 	f := newFakeReaders()
 	merr := changesError(t, f, "Email/changes", fmt.Sprintf(
-		`{"accountId":%q,"sinceState":"0-0","maxChanges":0}`, testAccountJMAPID()))
+		`{"accountId":%q,"sinceState":%q,"maxChanges":0}`, testAccountJMAPID(), stateAt(0)))
 	if merr.Code != jmap.CodeInvalidArguments {
 		t.Errorf("code = %q, want invalidArguments", merr.Code)
 	}
 }
 
-// When the client is caught up, newState must be the same string a /get would
-// hand out — otherwise a client that alternates between the two would ping-pong
-// between cursors and resync forever.
-func TestEmailChangesCaughtUpAgreesWithTheGetState(t *testing.T) {
+// What changed twice moves ahead of the page it was going to be in. A client
+// that is between two pages hears of it there, and as what it is for this client:
+// something it never saw.
+func TestEmailChangesBetweenPagesRemembersWhereTheClientBegan(t *testing.T) {
 	f := newFakeReaders()
-	f.changes = []ChangeRow{{MessageID: 1, CreatedAt: at(20), UpdatedAt: at(20)}}
-
-	resp := changes(t, f, "Email/changes", fmt.Sprintf(
-		`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(10)))
-
-	if resp["hasMoreChanges"] != false {
-		t.Errorf("hasMoreChanges = %v, want false", resp["hasMoreChanges"])
+	f.changes = []store.Change{change(1, 10, 10), change(2, 10, 10), change(3, 1, 11)}
+	ask := func(state string) map[string]any {
+		return changes(t, f, "Email/changes", fmt.Sprintf(
+			`{"accountId":%q,"sinceState":%q,"maxChanges":1}`, testAccountJMAPID(), state))
 	}
-	if resp["newState"] != f.state {
-		t.Errorf("newState = %v, want the /get state %q", resp["newState"], f.state)
+
+	first := ask(stateAt(9))
+	if got := stringsOf(t, first, "created"); len(got) != 1 || got[0] != EncodeEmailID(1) {
+		t.Fatalf("created = %v, want the first message", got)
+	}
+	f.changes[1] = change(2, 10, 12) // read, before the second page
+
+	next, _ := first["newState"].(string)
+	second := ask(next)
+	if got := stringsOf(t, second, "updated"); len(got) != 1 || got[0] != EncodeEmailID(3) {
+		t.Fatalf("updated = %v, want the third message", got)
+	}
+	next, _ = second["newState"].(string)
+	third := ask(next)
+	if got := stringsOf(t, third, "created"); len(got) != 1 || got[0] != EncodeEmailID(2) {
+		t.Errorf("the message that moved ahead was told as %v, want created", third)
+	}
+	if third["newState"] != stateAt(12) || third["hasMoreChanges"] != false {
+		t.Errorf("the last page leads to %v, want the state of the account", third["newState"])
 	}
 }
 
@@ -266,7 +278,7 @@ func TestEmailChangesCaughtUpAgreesWithTheGetState(t *testing.T) {
 // Foo cache."
 func TestEmailChangesRefusesACursorFromTheFuture(t *testing.T) {
 	f := newFakeReaders()
-	f.changes = []ChangeRow{{MessageID: 1, CreatedAt: at(10), UpdatedAt: at(10)}}
+	f.changes = []store.Change{change(1, 10, 10)}
 
 	merr := changesError(t, f, "Email/changes", fmt.Sprintf(
 		`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(9999)))
@@ -275,22 +287,12 @@ func TestEmailChangesRefusesACursorFromTheFuture(t *testing.T) {
 	}
 }
 
-// THE REGRESSION TEST for the bug this epic's integration run caught: a
-// perfectly valid cursor whose changes have all since been touched must NOT be
-// refused.
-//
-// The tempting horizon check — compare the cursor against min(updated_at) —
-// fails exactly here, because updated_at is rewritten in place, so touching
-// every row moves the minimum PAST a cursor that is merely up to date. That
-// would force a full mailbox reload on every routine sync (changes.go
-// checkCursorReachable).
+// A valid state whose changes have all been changed again since is still valid.
 func TestEmailChangesAcceptsACursorOlderThanEveryCurrentRow(t *testing.T) {
 	f := newFakeReaders()
-	// The client synced at t=10. Since then EVERY row has been rewritten, so
-	// the oldest surviving change (t=100) is far newer than the cursor.
-	f.changes = []ChangeRow{
-		{MessageID: 1, CreatedAt: at(1), UpdatedAt: at(100)},
-		{MessageID: 2, CreatedAt: at(2), UpdatedAt: at(200)},
+	f.changes = []store.Change{
+		change(1, 1, 100),
+		change(2, 2, 200),
 	}
 
 	resp := changes(t, f, "Email/changes", fmt.Sprintf(
@@ -305,7 +307,7 @@ func TestEmailChangesAcceptsACursorOlderThanEveryCurrentRow(t *testing.T) {
 // nothing further.
 func TestEmailChangesAcceptsACursorAtTheWatermark(t *testing.T) {
 	f := newFakeReaders()
-	f.changes = []ChangeRow{{MessageID: 1, CreatedAt: at(100), UpdatedAt: at(100)}}
+	f.changes = []store.Change{change(1, 100, 100)}
 
 	resp := changes(t, f, "Email/changes", fmt.Sprintf(
 		`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(100)))
@@ -316,12 +318,16 @@ func TestEmailChangesAcceptsACursorAtTheWatermark(t *testing.T) {
 	}
 }
 
-// A state string this server never issued must be refused, not silently read
-// as "from the beginning" — which would hand the client the whole mailbox as
-// "created" and look like success.
+// A state that is not one of this epoch is refused, and not read as "from the
+// beginning", which would tell the client of the whole mailbox as created and
+// look like success. The states of the versions before are among them.
 func TestEmailChangesRefusesAForeignStateString(t *testing.T) {
 	f := newFakeReaders()
-	for _, state := range []string{"garbage", "abc-1", "-1"} {
+	f.changes = []store.Change{change(1, 10, 10)}
+	for _, state := range []string{
+		"garbage", "-1", "0-0", "1766600000000000000-26869", settled("another", 5), testEpoch, testEpoch + "-", testEpoch + "-x",
+		testEpoch + "-1-1", testEpoch + "-1-1-1-1",
+	} {
 		t.Run(state, func(t *testing.T) {
 			merr := changesError(t, f, "Email/changes", fmt.Sprintf(
 				`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), state))
@@ -361,7 +367,8 @@ func TestChangesRefusesAnotherAccount(t *testing.T) {
 func TestMailboxChangesReportsUpdatedProperties(t *testing.T) {
 	t.Run("only counts moved: the property list", func(t *testing.T) {
 		f := newFakeReaders()
-		f.mailboxCountChanges = []int64{1, 2}
+		// The first was renamed too, and that was told already.
+		f.mailboxChanges = []store.Change{{ID: 1, ChangedSeq: 20, RowSeq: 10}, {ID: 2, ChangedSeq: 21}}
 
 		resp := changes(t, f, "Mailbox/changes", fmt.Sprintf(
 			`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(10)))
@@ -386,8 +393,7 @@ func TestMailboxChangesReportsUpdatedProperties(t *testing.T) {
 
 	t.Run("a mailbox row moved: null, because more than counts changed", func(t *testing.T) {
 		f := newFakeReaders()
-		f.mailboxCountChanges = []int64{1}
-		f.mailboxRowChanges = []int64{1}
+		f.mailboxChanges = []store.Change{{ID: 1, ChangedSeq: 20, RowSeq: 11}, {ID: 2, ChangedSeq: 21}}
 
 		resp := changes(t, f, "Mailbox/changes", fmt.Sprintf(
 			`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(10)))
@@ -399,6 +405,7 @@ func TestMailboxChangesReportsUpdatedProperties(t *testing.T) {
 
 	t.Run("nothing changed: no updated ids", func(t *testing.T) {
 		f := newFakeReaders()
+		f.mailboxChanges = []store.Change{change(1, 0, 10)}
 
 		resp := changes(t, f, "Mailbox/changes", fmt.Sprintf(
 			`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(10)))
@@ -409,25 +416,21 @@ func TestMailboxChangesReportsUpdatedProperties(t *testing.T) {
 	})
 }
 
-// A mailbox touched both ways must appear once, not twice.
-func TestMailboxChangesDeduplicates(t *testing.T) {
+// A page of folders is as large as the client asked for, and a folder that is
+// gone is told.
+func TestMailboxChangesPagesAndTellsWhatIsGone(t *testing.T) {
 	f := newFakeReaders()
-	f.mailboxCountChanges = []int64{1, 2}
-	f.mailboxRowChanges = []int64{2, 3}
+	f.mailboxChanges = []store.Change{change(1, 0, 20), change(2, 20, 20), gone(change(3, 0, 21))}
 
-	resp := changes(t, f, "Mailbox/changes", fmt.Sprintf(
-		`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), stateAt(10)))
-
-	got := stringsOf(t, resp, "updated")
-	seen := map[string]bool{}
-	for _, id := range got {
-		if seen[id] {
-			t.Errorf("mailbox %s reported twice", id)
-		}
-		seen[id] = true
+	first := changes(t, f, "Mailbox/changes", fmt.Sprintf(
+		`{"accountId":%q,"sinceState":%q,"maxChanges":2}`, testAccountJMAPID(), stateAt(10)))
+	if len(stringsOf(t, first, "updated")) != 1 || len(stringsOf(t, first, "created")) != 1 || first["hasMoreChanges"] != true {
+		t.Fatalf("the first page is %v, want two folders and more to come", first)
 	}
-	if len(got) != 3 {
-		t.Errorf("updated = %v, want three distinct mailboxes", got)
+	second := changes(t, f, "Mailbox/changes", fmt.Sprintf(
+		`{"accountId":%q,"sinceState":%q}`, testAccountJMAPID(), first["newState"]))
+	if got := stringsOf(t, second, "destroyed"); len(got) != 1 || got[0] != EncodeMailboxID(3) {
+		t.Errorf("destroyed = %v, want the folder that is gone", got)
 	}
 }
 

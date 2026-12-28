@@ -183,54 +183,6 @@ func (s *Store) ThreadRowByThreadID(ctx context.Context, accountID, threadID int
 	return t, nil
 }
 
-// ThreadRowsChangedSince feeds Thread/changes: rows of one account whose
-// watermark is strictly after the cursor, oldest first.
-//
-// Strictly after, like every other /changes feed here: the cursor a client
-// holds IS the watermark of what it has seen.
-func (s *Store) ThreadRowsChangedSince(ctx context.Context, accountID int64, since time.Time, limit int) ([]Thread, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+threadRowColumns+` FROM threads
-		 WHERE account_id = $1 AND updated_at > $2
-		 ORDER BY updated_at, id
-		 LIMIT $3`, accountID, since, limit)
-	if err != nil {
-		return nil, fmt.Errorf("reading thread changes: %w", err)
-	}
-	return collectThreadRows(rows)
-}
-
-// ThreadRowWatermark is the newest updated_at across an account's thread rows —
-// the watermark half of the Thread state string.
-func (s *Store) ThreadRowWatermark(ctx context.Context, accountID int64) (time.Time, error) {
-	var t *time.Time
-	err := s.pool.QueryRow(ctx, `
-		SELECT max(updated_at) FROM threads WHERE account_id = $1`, accountID).Scan(&t)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("reading thread watermark: %w", err)
-	}
-	if t == nil {
-		return time.Time{}, nil
-	}
-	return *t, nil
-}
-
-// CountThreadRows counts an account's thread rows, tombstones included — the
-// count half of the state string, and what makes the state move when a reap
-// removes rows without changing the watermark.
-func (s *Store) CountThreadRows(ctx context.Context, accountID int64) (int64, error) {
-	var n int64
-	err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM threads WHERE account_id = $1`, accountID).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("counting thread rows: %w", err)
-	}
-	return n, nil
-}
-
 // BackfillThreadRows creates the missing thread rows for one account, in
 // bounded batches, and returns how many were created.
 //
@@ -309,20 +261,4 @@ func scanThreadRow(row scanner) (Thread, error) {
 		t.MergedInto = *mergedInto
 	}
 	return t, err
-}
-
-func collectThreadRows(rows pgx.Rows) ([]Thread, error) {
-	defer rows.Close()
-	var out []Thread
-	for rows.Next() {
-		t, err := scanThreadRow(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scanning thread rows: %w", err)
-		}
-		out = append(out, t)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("scanning thread rows: %w", err)
-	}
-	return out, nil
 }

@@ -41,6 +41,10 @@ type fixture struct {
 	account store.Account
 	inbox   store.Mailbox
 	ctx     context.Context
+
+	// sharedBlob is one message's bytes, for tests that need many rows and no
+	// content (seedShared).
+	sharedBlob []byte
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -101,6 +105,16 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	return &fixture{store: st, blobs: blobs, deps: deps, account: acct, inbox: inbox, ctx: ctx}
+}
+
+// seedShared stores the one blob of sharedBlob.
+func (f *fixture) seedShared(t *testing.T) {
+	t.Helper()
+	h, _, err := f.blobs.Put(f.ctx, strings.NewReader("x"))
+	if err != nil {
+		t.Fatalf("blob.Put: %v", err)
+	}
+	f.sharedBlob = h.Bytes()
 }
 
 // seedRaw stores a raw message: blob first (so the foreign key holds), then
