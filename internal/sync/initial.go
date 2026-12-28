@@ -331,6 +331,17 @@ func (s *Syncer) Run(ctx context.Context, account store.Account) (Result, error)
 		return res, s.recordFailure(ctx, account.ID, PhaseBackfill, err)
 	}
 
+	// The first LIST came before anybody had read the INBOX.
+	if len(boxes) > 0 && boxes[0].isInbox() {
+		inbox, err := s.store.GetMailbox(ctx, boxes[0].row.ID)
+		if err != nil {
+			return res, s.recordFailure(ctx, account.ID, PhaseBackfill, err)
+		}
+		if _, err := s.store.NoteLIST(ctx, account.ID, inbox.UIDValidityOrZero(), nil, missingFor, missingElsewhere); err != nil {
+			return res, s.recordFailure(ctx, account.ID, PhaseBackfill, err)
+		}
+	}
+
 	res.Complete = true
 	if err := s.saveAccountPhase(ctx, account.ID, PhaseComplete); err != nil {
 		return res, err

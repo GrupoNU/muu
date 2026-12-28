@@ -51,6 +51,13 @@ func (s *Syncer) discover(ctx context.Context, account store.Account, log *slog.
 	}
 
 	oneOfEachRole(stored, infos)
+	inbox := theInbox(stored, infos)
+	if inbox != 0 {
+		if err := s.followRenames(ctx, stored, infos, log); err != nil {
+			return nil, err
+		}
+	}
+
 	out := make([]syncMailbox, 0, len(infos))
 	for _, info := range infos {
 		if info.NoSelect {
@@ -69,6 +76,12 @@ func (s *Syncer) discover(ctx context.Context, account store.Account, log *slog.
 			return nil, fmt.Errorf("upserting mailbox %q: %w", info.Name, err)
 		}
 		out = append(out, syncMailbox{row: row, info: info})
+	}
+
+	if inbox != 0 {
+		if err := s.removeMissing(ctx, account, stored, infos, inbox, log); err != nil {
+			return nil, err
+		}
 	}
 
 	// INBOX first, then the rest by name. The order is not cosmetic: phase B

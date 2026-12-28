@@ -61,6 +61,7 @@ func (s *Store) UpsertMailbox(ctx context.Context, m Mailbox) (Mailbox, error) {
 		       role       = EXCLUDED.role,
 		       subscribed = EXCLUDED.subscribed,
 		       selectable = EXCLUDED.selectable,
+		       missing_since = CASE WHEN EXCLUDED.selectable THEN NULL ELSE mailboxes.missing_since END,
 		       updated_at = now()
 		RETURNING `+mailboxColumns,
 			m.AccountID, m.Name, m.Delimiter, role, m.Subscribed, m.Selectable, m.BackfillState))

@@ -238,6 +238,9 @@ func (cl *client) StatusMailbox(ctx context.Context, name string) (MailboxInfo, 
 	}
 
 	data, err := gc.Status(name, statusOptions()).Wait()
+	if mailboxMissingError(err) {
+		return out, fmt.Errorf("imap: STATUS %q: %w", name, ErrMailboxMissing)
+	}
 	if err != nil {
 		return out, fmt.Errorf("imap: STATUS %q: %w", name, err)
 	}
