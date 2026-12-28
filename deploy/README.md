@@ -1843,11 +1843,29 @@ docker compose logs -f muud                  # "database migrations applied", th
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes
   from where it stopped; nothing is lost.
+- **The server goes before the web, or both together.** The commands above do both,
+  in that order. If you deploy them apart, never put the new web in front of the
+  older muud: the web counts on muud to refuse a message that is submitted a second
+  time (migration 0020), and an older one sends it again. The older web works with
+  the new muud.
 - The PWA updates itself: the edge marks the app shell `no-cache`, so open tabs
   pick up the new version on their next load.
+- **A tab left open from before the first version that numbers the browser's store 3**
+  (`SCHEMA_VERSION`) loses its offline copy as soon as the same browser opens the new
+  one. It goes on working while there is a connection. What was waiting in its Outbox
+  goes out from the new version; a message that it was just sending waits in the
+  Outbox for the person to look in Sent first. Ask for a reload before signing out of
+  such a tab: it does not see the Outbox any more, and deletes it without asking.
 
 ### 5.7 Rolling back
 
+- **The web goes before the server**, the other way round than when upgrading, or
+  both together.
+- **Messages waiting in a browser's Outbox stay there, out of reach**, if the older
+  web numbers the browser's store below the newer one (`SCHEMA_VERSION` in
+  `web/src/offline/idb.ts`): it cannot open it, and works without an offline copy.
+  They go out when the newer web is back. Signing out in between deletes them, and an
+  older web does not say so.
 - **No migration between the two releases:** set `MUU_VERSION` back,
   `git checkout` the old tag, `docker compose up -d`.
 - **A migration in between: never run the older release against the migrated
