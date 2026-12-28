@@ -119,12 +119,21 @@ async function openOnce(driver: Driver, folder: string, key: string, kind: Kind,
     }
     // The first page, that says whether the key is the one.
     await connection.all("SELECT count(*) AS n FROM sqlite_schema");
+    // After it: with a page that does not open, the answer to this is about the page.
+    if (!(await loadsNoCode(connection))) throw new StoreError("unsafe");
     return guarded(connection);
   } catch (error) {
     await connection?.close().catch(() => undefined);
     throw storeError(error);
   }
 }
+
+/** Without tools/patch-native.mjs the library lets any SQL load a file of code. Seen here, no build gets around it. */
+const loadsNoCode = (connection: Connection): Promise<boolean> =>
+  connection.all("SELECT load_extension('none')").then(
+    () => false,
+    (error: unknown) => error instanceof Error && error.message.includes("not authorized"),
+  );
 
 async function ask(connection: Connection, pragma: string): Promise<Value | undefined> {
   const [row] = await connection.all(`PRAGMA ${pragma}`);
