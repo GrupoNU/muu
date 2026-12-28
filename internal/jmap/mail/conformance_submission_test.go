@@ -204,7 +204,8 @@ func TestConformanceASubmissionSaysThatItHasADate(t *testing.T) {
 		t.Fatalf("%v", out)
 	}
 	for _, one := range list {
-		if v, there := one.(map[string]any)["scheduled"]; there {
+		obj, _ := one.(map[string]any)
+		if v, there := obj["scheduled"]; there {
 			t.Errorf("served to a client that did not opt in: %v", v)
 		}
 	}
