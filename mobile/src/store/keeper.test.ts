@@ -260,20 +260,27 @@ describe("a sign-in that leaves while its store is being looked at", () => {
   it.each(["open", "create", "account"] as const)("gets none, and leaves none behind (at %s)", async (call) => {
     const store = await writing();
     if (call === "create") owners = [{ ...owner(), store: undefined }];
+    const made = jest.spyOn(stores, "create");
     const real = stores[call] as (...what: string[]) => Promise<unknown>;
+    // The person takes the account off right now, and its order was carried out.
+    const leave = (): void => {
+      owners = [];
+      stores.held.delete(store);
+      stores.keys.delete(store);
+    };
     Object.assign(stores, {
       [call]: async (...what: string[]) => {
+        if (call === "open") leave();
         const said = await real(...what);
-        // The person takes the account off right now, and its order was carried out.
-        owners = [];
-        stores.held.delete(store);
-        stores.keys.delete(store);
+        leave();
         return said;
       },
     });
     await keeper.listed("s1", [{ id: "a1", address: ANA }, { id: "a2", address: ANA }]);
     expect([...stores.held.keys()]).toEqual([]);
     expect([...stores.keys]).toEqual([]);
+    // Nor for a moment, when it was known before.
+    expect(made.mock.calls.length).toBe(call === "create" ? 1 : 0);
   });
 });
 
@@ -301,6 +308,23 @@ describe("a server with a slow clock", () => {
       await keeper.start();
     }
     expect(stores.writing()).toEqual([]);
+  });
+});
+
+describe("a clock put forward after a sign-in left", () => {
+  it("is known by the server of the one that stays, whatever the other said before", async () => {
+    await writing();
+    owners = [];
+    await restart();
+    owners = [owner({ id: "left", server: "https://left.example" }), owner({ id: "stays", server: "https://stays.example" })];
+    keeper.heardDate("left", now);
+    owners = owners.slice(1);
+    for (const day of [400, 1]) {
+      now += day * DAY;
+      keeper.heardDate("stays", now - 400 * DAY);
+      await keeper.start();
+    }
+    expect(stores.writing()).toHaveLength(1);
   });
 });
 

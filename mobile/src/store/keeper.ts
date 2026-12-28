@@ -214,7 +214,6 @@ export class Keeper {
           }
         }
         for (const { id, address } of accounts) {
-          if (!this.has(signInId, store)) return;
           const known = opened.accounts.find((account) => account.id === id);
           if (known !== undefined && !sameText(known.address, address)) await this.stores.setAside(store, id, "otherAddress");
           await attempt(() => this.stores.account(store, id, address));
