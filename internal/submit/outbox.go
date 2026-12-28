@@ -430,8 +430,9 @@ func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered b
 		return false
 
 	default:
-		// Transient: connection refused, 4yz, timeout. Nothing was accepted,
-		// so retrying is safe — with backoff, up to the attempt cap.
+		// Transient: connection refused, 4yz, timeout. As far as anybody can tell
+		// nothing was accepted (doc.go has the exception), so it is tried again,
+		// with backoff, up to the attempt cap.
 		if in.Attempts >= o.opts.MaxAttempts {
 			o.failPermanently(ctx, in,
 				fmt.Sprintf("giving up after %d attempts; last error: %v", in.Attempts, err), log)

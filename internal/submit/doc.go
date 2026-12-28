@@ -88,6 +88,11 @@
 //     stays down, leaves the row in_flight and logs at Error level — it never
 //     re-queues an acceptance it could not record, so the double-send needs a
 //     SECOND failure (a crash before the store recovers) to materialize.
+//   - The 250 is lost on the network, or Postfix dies between taking the message
+//     and answering. It looks like a message that was not taken, and is tried
+//     again: RFC 5321 §4.5.3.2.6 warns of just this.
+//
+// deploy/README.md (section 5.10) tells the operator.
 //
 // Everything else — crash before claim, during connect, mid-DATA, after
 // persist, between post-send steps — is proven single-delivery by the crash

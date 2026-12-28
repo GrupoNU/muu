@@ -1950,6 +1950,39 @@ and of the protocol flags Mailcow actually enforces. It needs the write key.
 Without it, sign in to the webmail with a test account, send a message and save
 a filter.
 
+### 5.10 When a message can go out twice
+
+muud records that a message left the moment Postfix answers `250`, and never sends
+it again after that. Two failures fall between the answer and the record. Whoever
+the message was for can then get it twice:
+
+- **muud dies, or PostgreSQL does not answer, right after the `250`.** It is a matter
+  of milliseconds with a healthy database. With the database down muud keeps trying
+  for a while, then logs `CRITICAL: acceptance could not be persisted; intent left
+  in_flight for recovery` with the `message_rfc_id`. That message **has left**, and
+  the next start of muud sends it again. To prevent it, bring PostgreSQL back and
+  record it before restarting muud:
+
+  ```bash
+  docker compose exec postgres psql -U muu -d muu -c "
+    UPDATE intents SET accepted_at = now(), accepted_reply = 'recorded by hand'
+     WHERE kind = 'send' AND state = 'in_flight' AND accepted_at IS NULL
+       AND message_rfc_id = '<the message_rfc_id of the log line>'"
+  ```
+
+- **The connection to Postfix is cut after it took the message and before its `250`
+  arrives.** muud cannot tell that from a message that was not taken, and tries
+  again. With both on one host it takes a Postfix that is stopped or killed at that
+  moment.
+
+The two copies have the same Message-ID, and many servers show only one.
+
+`MUU_SMTP_FILES_SENT=1` covers both, but **only for a submission server that puts a
+copy of every message it takes in the sender's Sent folder**. muud then looks for
+that copy before trying again. Mailcow does not file one: leave it at `0`, the
+default. Turned on there it covers nothing, and a message that never left can be
+reported as sent, when another copy of it is in Sent.
+
 ---
 
 ## 6. Security notes
