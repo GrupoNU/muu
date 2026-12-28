@@ -176,6 +176,7 @@ func submissionRow(in store.SendIntent) SubmissionRow {
 		row.MailFrom = env.MailFrom
 		row.RcptTo = env.RcptTo
 	}
+	row.MayHaveLeft = in.HeldSince != nil && in.State == store.IntentQueued && !in.Accepted() && !in.NotBefore.After(time.Now())
 	if in.State == store.IntentFailed && !in.Accepted() {
 		row.Failed = true
 		row.SMTPReply = in.LastError

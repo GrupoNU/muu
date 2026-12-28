@@ -114,6 +114,11 @@ type SubmissionRow struct {
 	// Failed reports a permanent failure (deliveryStatus delivered:"no").
 	Failed bool
 
+	// MayHaveLeft: the store went back to a backup in which this was waiting, its
+	// date has passed, and nobody can tell whether it was sent. It is pending, and
+	// only its owner can put an end to it.
+	MayHaveLeft bool
+
 	// Destroyed reports the record tombstone.
 	Destroyed bool
 
@@ -420,6 +425,11 @@ func submissionObject(r SubmissionRow, threadID string, props map[string]bool) m
 // if the message was delivered successfully"), and a permanent failure
 // reports "no" with the refusal as the smtpReply.
 func deliveryStatus(r SubmissionRow) any {
+	if r.MayHaveLeft {
+		// "unknown" is §7.1's word for it, and with undoStatus "pending" it is
+		// what tells this from a message that just waits.
+		r.SMTPReply = "Muu was restored from a backup, and cannot tell whether this message was sent"
+	}
 	if r.SMTPReply == "" && !r.Failed {
 		return nil
 	}

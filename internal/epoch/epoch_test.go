@@ -91,7 +91,7 @@ func TestWhoNotices(t *testing.T) {
 		}, false},
 		{"the file is of another store", func(_ *fakeStore, put func(string)) {
 			put(`{"epoch":"other","accountsCreated":50,"marks":{"1/mail":1000}}`)
-		}, false},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, g, _, path := bench(t)

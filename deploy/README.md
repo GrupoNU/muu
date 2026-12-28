@@ -1784,8 +1784,15 @@ together it cannot, and you have to say it, right after starting:
 docker compose exec muud muuctl epoch renew
 ```
 
-Without it, a phone could act on the wrong message. Doing it without need only
-costs that comparison.
+Without it, a phone could act on the wrong message, and a scheduled message that
+left after the copy was made is sent again. Doing it without need costs that
+comparison, and whoever pressed Send in those seconds has to send again.
+
+A new epoch also **holds the messages that were waiting to be sent**, because they
+may have left since. muud reads Sent and Drafts again and lets go of those it can
+tell about. The others never leave by themselves: they stay in *Scheduled*, with a
+warning, until their owner cancels them. Tell the people of a restored server to
+look there.
 
 muud must **not** run before step 3: it would apply the migrations to the
 empty database, and the restore would then collide with them. Mail that

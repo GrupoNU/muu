@@ -121,7 +121,8 @@ What that cannot see is a copy of the disk. For it there is an anchor outside: `
 | Same epoch, and an account's number is **lower** than in the file, or fewer accounts were ever created | Renews: the database went back |
 | The file was renewed more times than the database | Renews, above both |
 | The file is behind | Nothing: a file that is late, or came back with a backup, only knows less |
-| The file is of another epoch, renewed as many times or less | It is not about this database. Writes it again |
+| The file is of another epoch, renewed as many times | Renews: another database took the place of the one that was here, for instance one from before there were epochs, restored and migrated |
+| The file is of another epoch, renewed less times | It was renewed by hand since. Writes it again |
 | No file, or not readable as one | Nothing, and writes it |
 | It cannot be written | A warning in the log when it begins to fail. The database's own identity still works |
 | Two daemons with one database | Both see numbers that only grow |
@@ -148,6 +149,24 @@ So the clock can be wrong. It is the only net when both volumes come back togeth
 ### 6.4 By hand
 
 `muuctl epoch show` and `muuctl epoch renew`. The daemon may be running: it reads the epoch with every state. Both use `muu_renew_epoch()`, which an operator without `muuctl` can call from `psql`.
+
+### 6.5 What waits to be sent
+
+A submission that was waiting when the backup was made may have left since, and the restored store does not know. So a renewal **holds** every one that the mail server had not accepted (0025). It holds in the same statement that renews, so there is no moment in which the outbox could take one, whoever renews. What was accepted goes on: only its copy in Sent and its state were missing.
+
+Nothing is decided before the account's Sent and Drafts were read again from the mail server, whole. Then:
+
+| | |
+|---|---|
+| It had a date, and its Message-ID is in Sent | It left. It is finished as any other, and nothing is transmitted |
+| Its date is later than the renewal, and its draft is still in Drafts | It cannot have left. It leaves on its date |
+| Anything else | Nobody can tell. **It is never sent by itself** |
+
+A message without a date is always of the third kind. The client files it in Sent when it submits it, before anything is transmitted, so its being there says nothing. These are the ones of the few seconds of the undo window, and those waiting for a mail server that did not answer.
+
+One that nobody can tell about stays `pending` and can be canceled. When its date has passed it says `"delivered": "unknown"`, with the reason in `smtpReply`, and the webmail keeps it in Scheduled with a warning. Sending twice cannot be undone, and a message that waits can still be sent.
+
+**What this does not see:** the person canceled a dated message after the backup was made: it comes back, and leaves on its date. When only the store went back and the draft was edited or deleted since, the draft in the backup is not the one in Drafts, and it does not leave.
 
 ## 7. Clients of before
 

@@ -75,6 +75,9 @@ type SendIntent struct {
 	// CanceledAt is the undo timestamp (undoStatus "canceled").
 	CanceledAt *time.Time
 
+	// HeldSince is set while it is held after a renewal of the epoch (held.go).
+	HeldSince *time.Time
+
 	// DestroyedAt is the record's tombstone (EmailSubmission/set destroy).
 	DestroyedAt *time.Time
 
@@ -87,7 +90,7 @@ func (s SendIntent) Accepted() bool { return s.AcceptedAt != nil }
 
 const sendIntentColumns = `id, account_id, email_id, message_rfc_id, payload,
 	state, attempts, last_error, not_before, accepted_at, accepted_reply,
-	appended_at, canceled_at, destroyed_at, created_at, updated_at, scheduled`
+	appended_at, canceled_at, destroyed_at, created_at, updated_at, scheduled, held_since`
 
 // EnqueueSendIntent queues one submission for the outbox executor.
 //
@@ -235,7 +238,7 @@ func (s *Store) ListPendingSendIntents(ctx context.Context, accountID int64, lim
 func (s *Store) DueSendAccounts(ctx context.Context) ([]int64, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT account_id FROM intents
-		 WHERE kind = 'send' AND state = 'queued' AND not_before <= now()`)
+		 WHERE kind = 'send' AND state = 'queued' AND not_before <= now() AND `+notHeld)
 	if err != nil {
 		return nil, fmt.Errorf("scanning due send accounts: %w", err)
 	}
@@ -277,7 +280,7 @@ func (s *Store) ClaimDueSendIntents(ctx context.Context, accountID int64, limit 
 		 WHERE id IN (
 		     SELECT id FROM intents
 		      WHERE account_id = $1 AND kind = 'send'
-		        AND state = 'queued' AND not_before <= now()
+		        AND state = 'queued' AND not_before <= now() AND `+notHeld+`
 		      ORDER BY not_before, id
 		      LIMIT $2
 		      FOR UPDATE SKIP LOCKED
@@ -488,7 +491,7 @@ func scanSendIntent(row scanner) (SendIntent, error) {
 	err := row.Scan(&in.ID, &in.AccountID, &emailID, &messageRFCID, &in.Payload,
 		&in.State, &in.Attempts, &lastError, &in.NotBefore,
 		&in.AcceptedAt, &acceptedReply, &in.AppendedAt,
-		&in.CanceledAt, &in.DestroyedAt, &in.CreatedAt, &in.UpdatedAt, &in.Scheduled)
+		&in.CanceledAt, &in.DestroyedAt, &in.CreatedAt, &in.UpdatedAt, &in.Scheduled, &in.HeldSince)
 	if emailID != nil {
 		in.EmailID = *emailID
 	}

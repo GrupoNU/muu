@@ -25,6 +25,8 @@ func (f *fakeEpochs) RenewEpoch(_ context.Context, r store.Renewal) (string, err
 	return "new", nil
 }
 
+func (f *fakeEpochs) CountHeldSends(context.Context) (int, error) { return 3, nil }
+
 func (f *fakeEpochs) AppendAudit(_ context.Context, l store.AuditLine) error {
 	f.audit = append(f.audit, l)
 	return nil
@@ -47,7 +49,7 @@ func TestEpochShowsAndRenews(t *testing.T) {
 	if err := runEpoch(t.Context(), e, st, true); err != nil {
 		t.Fatal(err)
 	}
-	if got := stdout.String(); !strings.Contains(got, "was old and is now new") {
+	if got := stdout.String(); !strings.Contains(got, "was old and is now new") || !strings.Contains(got, "3 messages") {
 		t.Errorf("renew says %q", got)
 	}
 	if len(st.audit) != 1 || st.audit[0].Action != "epoch.renew" {

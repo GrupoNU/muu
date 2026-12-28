@@ -132,8 +132,13 @@ func wentBack(seen anchor, now store.Epoch, marks map[string]int64) string {
 	switch {
 	case seen.Renewals > now.Renewals:
 		return "its epoch was renewed after this copy of the database was made"
+	case seen.Epoch != now.Epoch && seen.Renewals == now.Renewals:
+		// Its epoch did not come from the one of the anchor: another database
+		// took the place of the one that was here. One from before there were
+		// epochs, restored and migrated, looks like this and like nothing else.
+		return "it is not the store that was here"
 	case seen.Epoch != now.Epoch:
-		return "" // of another store, or renewed by hand since
+		return "" // renewed by hand since
 	case seen.AccountsCreated > now.AccountsCreated:
 		return "the database does not know of accounts that it had created"
 	}
