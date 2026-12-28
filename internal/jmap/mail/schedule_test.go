@@ -236,7 +236,7 @@ func TestScheduledSendCapIsTheCanonsHundred(t *testing.T) {
 		id := int64(1000 + i)
 		subs.rows[id] = &SubmissionRow{
 			ID: id, EmailID: 5000 + id, UndoStatus: "pending",
-			SendAt: future, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			SendAt: future, Scheduled: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
 	}
 
@@ -276,9 +276,13 @@ func TestScheduledSendCapCountsOnlyLiveFutureReleases(t *testing.T) {
 	past := time.Now().Add(-time.Hour)
 
 	// One of each kind that must NOT count.
-	subs.rows[1001] = &SubmissionRow{ID: 1001, UndoStatus: "canceled", SendAt: future}
-	subs.rows[1002] = &SubmissionRow{ID: 1002, UndoStatus: "pending", SendAt: future, Destroyed: true}
-	subs.rows[1003] = &SubmissionRow{ID: 1003, UndoStatus: "final", SendAt: past}
+	subs.rows[1001] = &SubmissionRow{ID: 1001, UndoStatus: "canceled", SendAt: future, Scheduled: true}
+	subs.rows[1002] = &SubmissionRow{ID: 1002, UndoStatus: "pending", SendAt: future, Scheduled: true, Destroyed: true}
+	subs.rows[1003] = &SubmissionRow{ID: 1003, UndoStatus: "final", SendAt: past, Scheduled: true}
+	// Ordinary ones that the server puts off: nobody gave them a date.
+	for id := int64(2001); id <= int64(2000+MaxScheduledPerAccount()); id++ {
+		subs.rows[id] = &SubmissionRow{ID: id, EmailID: id, UndoStatus: "pending", SendAt: future}
+	}
 
 	results, merr := deps.handleSubmissionSet(callerCtx(), submissionCreateArgs(t,
 		map[string]any{"identityId": identityID, "emailId": EncodeEmailID(10),
@@ -332,7 +336,7 @@ func TestSubmissionQueryFiltersOnUndoStatus(t *testing.T) {
 func TestSubmissionQueryFindsAPendingOneUnderManySent(t *testing.T) {
 	_, subs, deps := submissionDeps(t)
 	deps.Limits.MaxObjectsInGet = 5
-	subs.rows[1] = &SubmissionRow{ID: 1, EmailID: 77, UndoStatus: "pending", SendAt: time.Now().Add(48 * time.Hour)}
+	subs.rows[1] = &SubmissionRow{ID: 1, EmailID: 77, UndoStatus: "pending", SendAt: time.Now().Add(48 * time.Hour), Scheduled: true}
 	for id := int64(2); id <= 20; id++ {
 		subs.rows[id] = &SubmissionRow{ID: id, EmailID: id, UndoStatus: "final", SendAt: time.Now()}
 	}

@@ -186,7 +186,7 @@ func (e *Engine) Process(ctx context.Context, body []byte, sessionState string) 
 	// the context because the Handler signature must not change per feature —
 	// and because a handler that does not create simply never touches it.
 	created := NewCreationIDs(req.CreatedIDs)
-	ctx = WithCreationIDs(ctx, created)
+	ctx = WithUsing(WithCreationIDs(ctx, created), using)
 
 	// §3.3: "The method calls MUST be processed sequentially, in order."
 	// §3.6.2: after a method-level error, "any further method calls in the

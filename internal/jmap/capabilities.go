@@ -81,8 +81,12 @@ const (
 	// them would make "I understand snooze" and "I understand density" the
 	// same statement.
 	//
+	// It also adds one property to EmailSubmission: "scheduled", a boolean, true
+	// for a submission made with a date that the person chose. sendAt cannot say
+	// it: a retry moves it, for an ordinary message as well.
+	//
 	// A client that never names this URI never sees Snooze/set or Mute/set
-	// exist, and — the property that matters for the Bulwark oracle — is
+	// exist, nor that property, and — the property that matters for the Bulwark oracle — is
 	// completely unaffected by their presence.
 	CapTriage = vendorNS + "triage"
 
