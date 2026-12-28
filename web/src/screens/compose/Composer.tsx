@@ -5,6 +5,8 @@ import { useTranslation } from "../../i18n/I18nProvider";
 import { chipsToWire, hasValidRecipients, type AddressChip } from "@muu/core/mail/addresses";
 import { createAutosaveScheduler, secondsUntil, parseSendAt } from "@muu/core/mail/drafts";
 import { formatBytes, formatFullDate } from "@muu/core/mail/format";
+import { sendNow } from "@muu/core/mail/delivery";
+import { messageIdFor } from "../../mail/messageId";
 import { uploadBlob } from "../../mail/uploadBlob";
 import {
   cancelSubmission,
@@ -14,7 +16,6 @@ import {
   maxAttachmentsSize,
   maxUploadSize,
   saveDraft,
-  sendDraft,
   uploadUrlFor,
   UploadError,
   type DraftSpec,
@@ -132,8 +133,11 @@ export interface ComposerProps {
    * close — see {@link Composer}'s send path. Absent means there is no Outbox,
    * and an offline send fails honestly rather than promising a queue that
    * cannot hold anything.
+   *
+   * `tried`: Send was pressed before, with a connection, and no answer came. The
+   * message may have left under the Message-ID it carries.
    */
-  readonly onQueueOffline?: (spec: DraftSpec) => Promise<boolean>;
+  readonly onQueueOffline?: (spec: DraftSpec, tried: boolean) => Promise<boolean>;
   /** E9: `navigator.onLine`, so Send can queue rather than fail. */
   readonly isOnline?: boolean;
   /**
@@ -477,6 +481,17 @@ export function Composer({
   ]);
 
   const specRef = useRef(spec);
+  /**
+   * The Message-ID this window sends under: chosen at the first press, and the same
+   * when Send is pressed again because no answer came. By it the server knows that
+   * the two are one message.
+   */
+  const messageIdRef = useRef<string | undefined>(undefined);
+  const triedRef = useRef(false);
+  const underOneId = useCallback((message: DraftSpec, address: string): DraftSpec & { readonly messageId: string } => {
+    const messageId = (messageIdRef.current ??= messageIdFor(address));
+    return { ...message, messageId };
+  }, []);
   useEffect(() => {
     specRef.current = spec;
   }, [spec]);
@@ -805,7 +820,7 @@ export function Composer({
      */
     if (!isOnline && onQueueOffline !== undefined) {
       try {
-        const queued = await onQueueOffline(current);
+        const queued = await onQueueOffline(underOneId(current, identity.email), triedRef.current);
         if (!queued) {
           // The write did not commit. Do NOT close: the text on screen is the
           // only copy left, and the message says so.
@@ -824,7 +839,9 @@ export function Composer({
     }
 
     try {
-      const result = await sendDraft(client, accountId, current, {
+      const outgoing = underOneId(current, identity.email);
+      triedRef.current = true;
+      const result = await sendNow(client, accountId, outgoing, {
         identityId: identity.id,
         sentMailboxId,
         previousDraftId: draftIdRef.current,
@@ -867,7 +884,7 @@ export function Composer({
       const sendAt = parseSendAt(result.submission.sendAt);
       if (sendAt === undefined || secondsUntil(sendAt, Date.now()) === 0) {
         // No window (or one already elapsed): the message is on its way.
-        onNotify(archived ? t("send.sentAndArchived") : t("send.sent"));
+        onNotify(result.already ? t("send.alreadySent") : archived ? t("send.sentAndArchived") : t("send.sent"));
         onChanged();
         onClose();
         return;
@@ -894,6 +911,7 @@ export function Composer({
     onQueueOffline,
     onRecordAddresses,
     onSendAndArchive,
+    underOneId,
   ]);
 
   /**
@@ -931,7 +949,9 @@ export function Composer({
       scheduler.cancel();
 
       try {
-        const result = await sendDraft(client, accountId, current, {
+        const outgoing = underOneId(current, identity.email);
+        triedRef.current = true;
+        const result = await sendNow(client, accountId, outgoing, {
           identityId: identity.id,
           sentMailboxId,
           previousDraftId: draftIdRef.current,
@@ -941,7 +961,7 @@ export function Composer({
           setSendError(firstFailureMessage(result.outcome) ?? t("send.failedTitle"));
           return;
         }
-        onNotify(format("schedule.scheduled", formatScheduled(until, locale)));
+        onNotify(result.already ? t("send.alreadySent") : format("schedule.scheduled", formatScheduled(until, locale)));
         onChanged();
         onClose();
       } catch (error) {
@@ -954,6 +974,7 @@ export function Composer({
     [
       client,
       accountId,
+      underOneId,
       identity,
       sentMailboxId,
       scheduler,

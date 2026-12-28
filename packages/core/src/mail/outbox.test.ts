@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  adoptOld,
   drainOutbox,
   drainable,
   hasFailures,
@@ -94,8 +95,31 @@ describe("the state machine", () => {
     expect(failed.state).toBe("failed");
   });
 
+  it("retryItem goes on with the same message, so that trying again never sends two", () => {
+    const failed = item("1", { state: "failed", spec: { ...spec, messageId: "m1@example.com" }, asked: true, emailId: "e1" });
+    expect(retryItem(failed, "m2@example.com")).toMatchObject({ spec: { messageId: "m1@example.com" }, asked: true, emailId: "e1" });
+  });
+
+  it("retryItem makes a new message only of one that nobody could tell about, or that has no Message-ID", () => {
+    const failed = item("1", { state: "failed", spec: { ...spec, messageId: "m1@example.com" }, asked: true, emailId: "e1", unsure: true });
+    for (const one of [failed, item("2", { state: "failed", attempts: 3 })]) {
+      const again = retryItem(one, "m2@example.com");
+      expect(again).toMatchObject({ state: "queued", attempts: 0, spec: { messageId: "m2@example.com" } });
+      expect([again.asked, again.emailId, again.unsure]).toEqual([undefined, undefined, undefined]);
+    }
+  });
+
+  it("adoptOld names an item of an older version, and does not send by itself one that may have left", () => {
+    expect(adoptOld(item("1"), "m1@example.com", "look")).toEqual(item("1", { spec: { ...spec, messageId: "m1@example.com" } }));
+    for (const old of [item("2", { attempts: 1 }), item("3", { state: "sending", attempts: 1 })]) {
+      expect(adoptOld(old, "m1@example.com", "look")).toMatchObject({ state: "failed", unsure: true, lastError: "look", spec: old.spec });
+    }
+    expect(adoptOld(item("4", { state: "failed", attempts: 3 }), "m1@example.com", "look")).toBeUndefined();
+    expect(adoptOld(item("5", { spec: { ...spec, messageId: "own@example.com" }, attempts: 2 }), "m1@example.com", "look")).toBeUndefined();
+  });
+
   it("retryItem resets the budget, because the human is new information", () => {
-    const retried = retryItem(item("1", { state: "failed", attempts: 9, lastError: "x" }));
+    const retried = retryItem(item("1", { state: "failed", attempts: 9, lastError: "x" }), "m1@example.com");
     expect(retried).toMatchObject({ state: "queued", attempts: 0, lastError: undefined });
   });
 });
@@ -131,6 +155,26 @@ describe("the sidebar's view of the queue", () => {
 });
 
 describe("drainOutbox", () => {
+  it("asks nothing of the server when the item could not be written down, and keeps it", async () => {
+    const transport = vi.fn(() => Promise.resolve<SendAttempt>({ kind: "sent" }));
+    const result = await drainOutbox([item("1")], transport, () => Promise.reject(new Error("no room")));
+    expect(transport).not.toHaveBeenCalled();
+    expect(result).toEqual({ sent: [], failed: [], remaining: ["1"] });
+  });
+
+  it("writes a failure on top of what the transport had written, and not over it", async () => {
+    const written: OutboxItem[] = [];
+    await drainOutbox(
+      [item("1")],
+      async (one, save) => {
+        await save({ ...one, asked: true, emailId: "e1" });
+        return { kind: "failed", error: "lost", permanent: false };
+      },
+      (one) => { written.push(one); },
+    );
+    expect(written.at(-1)).toMatchObject({ state: "queued", asked: true, emailId: "e1", lastError: "lost" });
+  });
+
   const sent = (): SendAttempt => ({ kind: "sent" });
 
   it("sends every queued item in order and reports them", async () => {

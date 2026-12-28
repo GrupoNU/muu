@@ -22,6 +22,12 @@ type SubmitConfig struct {
 	// container alias, the certificate carries the public mail hostname.
 	SMTPServerName string
 
+	// SMTPFilesSent says that the submission server itself puts a copy of what
+	// it takes in Sent (MUU_SMTP_FILES_SENT=1), as some do and Mailcow does
+	// not. Only then is a message found there, that is not the one that was
+	// submitted, taken for the proof that it left. Default false.
+	SMTPFilesSent bool
+
 	// UndoWindow is the undo-send window (MUU_UNDO_WINDOW_SECONDS, W-A3):
 	// a submission is released this long after creation and is cancelable
 	// meanwhile. Default 10 s, clamped to [5 s, 30 s] — the clamp rather than
@@ -66,6 +72,14 @@ func loadSubmit() (SubmitConfig, error) {
 		s.SMTPPort = n
 	}
 
+	if v := os.Getenv("MUU_SMTP_FILES_SENT"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return SubmitConfig{}, fmt.Errorf("MUU_SMTP_FILES_SENT: %w", err)
+		}
+		s.SMTPFilesSent = b
+	}
+
 	if v := os.Getenv("MUU_UNDO_WINDOW_SECONDS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
@@ -88,7 +102,7 @@ func loadSubmit() (SubmitConfig, error) {
 // configuration.
 func (s SubmitConfig) String() string {
 	return fmt.Sprintf(
-		"smtp_host=%s smtp_port=%d smtp_server_name=%s undo_window=%s",
-		s.SMTPHost, s.SMTPPort, orUnset(s.SMTPServerName), s.UndoWindow,
+		"smtp_host=%s smtp_port=%d smtp_server_name=%s smtp_files_sent=%t undo_window=%s",
+		s.SMTPHost, s.SMTPPort, orUnset(s.SMTPServerName), s.SMTPFilesSent, s.UndoWindow,
 	)
 }

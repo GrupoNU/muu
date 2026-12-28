@@ -160,6 +160,13 @@ type Options struct {
 	// Observer, when set, is told once per terminal outcome (W4b metrics).
 	Observer Observer
 
+	// ServerFilesSent says that the submission server puts a copy of what it
+	// takes in \Sent. Then a retry first looks for that copy, and one that is
+	// found is the proof that the message left. Without it nothing in \Sent
+	// proves anything: whatever has the Message-ID there was put by a client,
+	// and a message taken for sent for that reason is never sent.
+	ServerFilesSent bool
+
 	// Drafts, when set, retires the draft a SCHEDULED submission held until
 	// its send moment (L3 epic E4). nil leaves the pre-E4 behavior, in which
 	// a scheduled message's draft would remain in Drafts after the send —
@@ -327,8 +334,9 @@ func (o *Outbox) execute(ctx context.Context, in store.SendIntent, recovered boo
 // transaction, and the acceptance persist. It reports whether the intent is
 // now accepted and execution should continue to the post-send steps.
 func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered bool, log *slog.Logger) bool {
-	// The second net (ADR §4): any RE-execution — a recovered in_flight row,
-	// or a retry after a transient — first asks whether the message already
+	// The second net (ADR §4), for a server that files copies: any RE-execution
+	// — a recovered in_flight row, or a retry after a transient — first asks
+	// whether the message already
 	// reached \Sent under its Message-ID, as when the server files a copy of
 	// what it takes. A hit means the message was sent, whatever the row says.
 	//
@@ -336,7 +344,7 @@ func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered b
 	// submits it, before anything was transmitted: counting it would take every
 	// message that needs a second attempt (a server that restarts, a 4xx) for
 	// sent, and it would never leave.
-	if recovered || in.Attempts > 1 {
+	if o.opts.ServerFilesSent && (recovered || in.Attempts > 1) {
 		found, err := o.sent.SentHoldsAnother(ctx, in.AccountID, in.MessageRFCID, in.EmailID)
 		if err != nil {
 			log.Warn("the Sent dedupe probe failed; deferring the intent rather than risking a resend", "error", err)
@@ -508,11 +516,9 @@ func (o *Outbox) postSend(ctx context.Context, in *store.SendIntent, log *slog.L
 //   - the submission was SCHEDULED. An ordinary send's draft was already moved
 //     to Sent by the implicit Email/set; destroying "it" would destroy the
 //     sent message.
-//   - the intent still names a draft. RetireDraft sees to it that it is one: a
-//     retry moves not_before too, and an ordinary send that needed one looks
-//     here like a scheduled one.
+//   - the intent still names a draft. RetireDraft sees to it that it is one.
 func (o *Outbox) retireScheduledDraft(ctx context.Context, in *store.SendIntent, log *slog.Logger) {
-	if o.drafts == nil || in.EmailID == 0 || !ScheduledIntent(*in) {
+	if o.drafts == nil || in.EmailID == 0 || !in.Scheduled {
 		return
 	}
 	if err := o.drafts.RetireDraft(ctx, in.AccountID, in.EmailID); err != nil {
@@ -521,27 +527,6 @@ func (o *Outbox) retireScheduledDraft(ctx context.Context, in *store.SendIntent,
 			"account_id", in.AccountID, "email_id", in.EmailID, "error", err)
 	}
 }
-
-// ScheduledIntent reports whether a send intent is a FUTURE release rather
-// than an ordinary undo-window send.
-//
-// The test is the same one the JMAP layer applies (scheduledSubmission): a
-// not_before more than the maximum undo window past the row's creation. It is
-// derived from the ROW rather than passed as a flag because the row is what
-// survives a restart — a boolean in the payload would have to be written by
-// the enqueuing code and trusted by the executor, and the two would drift the
-// first time somebody enqueued through another path.
-//
-// maxUndoWindow is duplicated here rather than imported: internal/submit must
-// not depend on internal/jmap (the dependency runs the other way), and the
-// pair is pinned by a test in cmd/muud — the same arrangement the three
-// submission-result constants already have.
-func ScheduledIntent(in store.SendIntent) bool {
-	return in.NotBefore.After(in.CreatedAt.Add(maxUndoWindow))
-}
-
-// maxUndoWindow mirrors mail.MaxUndoWindow. See ScheduledIntent.
-const maxUndoWindow = 30 * time.Second
 
 // prepare derives the transmitted bytes and the envelope from the intent —
 // the deterministic function message.go documents.

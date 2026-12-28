@@ -1,110 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { JmapClient, type JmapInvocation } from "../api/jmap";
-import { cancelSubmissionOf, createMessage, fetchPending, fetchSubmissions, findByMessageId, ownSubmission, readSubmission, submitOnce } from "./delivery";
+import type { JmapInvocation } from "../api/jmap";
+import { FakeMail } from "../testing/fakeMail";
+import { cancelSubmissionOf, createMessage, fetchPending, fetchSubmissions, findByMessageId, ownSubmission, readSubmission, sendNow, submitOnce } from "./delivery";
 import type { DraftSpec } from "./write";
-
-type Args = Record<string, unknown>;
-
-/** The part of a Muu that sending touches, with the checks of the real one. */
-class FakeServer {
-  readonly emails = new Map<string, { messageId: string; draft: boolean; mailbox: string }>();
-  readonly submissions: { id: string; emailId: string; undoStatus: string }[] = [];
-  /** Run on each request, before (true) or after (false) it is handled. */
-  weather: (names: readonly string[], before: boolean) => void = () => undefined;
-  readonly calls: JmapInvocation[] = [];
-  refuse: Args | undefined;
-  /** The Message-ID of every email there ever was, as the submissions remember it. */
-  readonly messages = new Map<string, string>();
-  /** The most it lists, newest first. The real one says 500. */
-  most = 500;
-
-  readonly client = new JmapClient(undefined, {
-    baseUrl: "https://mail.example.com",
-    fetchImpl: (_input, init) => {
-      const { methodCalls } = JSON.parse(init?.body as string) as { methodCalls: JmapInvocation[] };
-      const names = methodCalls.map(([name]) => name);
-      try {
-        this.weather(names, true);
-        const body = JSON.stringify({ methodResponses: this.handle(methodCalls), sessionState: "1" });
-        this.weather(names, false);
-        return Promise.resolve(new Response(body, { status: 200 }));
-      } catch {
-        return Promise.reject(new TypeError("connection lost"));
-      }
-    },
-  });
-
-  get state(): string {
-    return String(this.submissions.length);
-  }
-
-  handle(calls: readonly JmapInvocation[]): JmapInvocation[] {
-    const done: JmapInvocation[] = [];
-    for (const call of calls) done.push(this.answer(call, done));
-    return done;
-  }
-
-  private answer([name, args, id]: JmapInvocation, done: readonly JmapInvocation[]): JmapInvocation {
-    this.calls.push([name, args, id]);
-    switch (name) {
-      case "Email/set": {
-        const { message } = args.create as { message: { messageId: string[]; mailboxIds: Args } };
-        if (this.refuse !== undefined) return [name, { notCreated: { message: this.refuse } }, id];
-        const emailId = `e${String(this.messages.size + 1)}`;
-        this.messages.set(emailId, message.messageId[0] ?? "");
-        this.emails.set(emailId, {
-          messageId: message.messageId[0] ?? "",
-          draft: true,
-          mailbox: Object.keys(message.mailboxIds)[0] ?? "",
-        });
-        return [name, { created: { message: { id: emailId } } }, id];
-      }
-      case "Email/query":
-        return [name, { ids: [...this.emails].filter(([, email]) => email.mailbox === (args.filter as { inMailbox: string }).inMailbox).map(([one]) => one).reverse().slice(args.position as number, (args.position as number) + (args.limit as number)) }, id];
-      case "Email/get": {
-        // The query before it, when it takes its ids from there.
-        const ids = (args.ids ?? (done.at(-1)?.[1] as { ids: string[] }).ids) as string[];
-        const list = ids.flatMap((one) => {
-          const email = this.emails.get(one);
-          return email === undefined
-            ? []
-            : [{ id: one, messageId: email.messageId === "" ? null : [email.messageId], keywords: email.draft ? { $draft: true } : {} }];
-        });
-        return [name, { list }, id];
-      }
-      case "EmailSubmission/query":
-        return [name, { ids: this.submissions.filter(({ undoStatus }) => undoStatus === "pending").map((one) => one.id) }, id];
-      case "EmailSubmission/get": {
-        const ids = args.ids === undefined ? (done.at(-1)?.[1] as { ids: string[] }).ids : (args.ids as string[] | null);
-        const list = ids === null ? this.submissions.slice(-this.most) : this.submissions.filter((one) => ids.includes(one.id));
-        return [name, { state: this.state, list }, id];
-      }
-      case "EmailSubmission/set": {
-        if (args.ifInState !== undefined && args.ifInState !== this.state) return ["error", { type: "stateMismatch" }, id];
-        if (this.refuse !== undefined) return [name, { notCreated: { send: this.refuse } }, id];
-        for (const [one, { undoStatus }] of Object.entries((args.update ?? {}) as Record<string, { undoStatus: string }>)) {
-          const found = this.submissions.find((submission) => submission.id === one);
-          if (found !== undefined) found.undoStatus = undoStatus;
-        }
-        if (args.create === undefined) return [name, { updated: args.update }, id];
-        const { send } = args.create as { send: { emailId: string; sendAt?: string } };
-        const messageOf = (one: string): string | undefined => this.messages.get(one);
-        const earlier = this.submissions.find(
-          (one) => (one.emailId === send.emailId || messageOf(one.emailId) === messageOf(send.emailId)) && one.undoStatus !== "canceled",
-        );
-        if (earlier !== undefined) return [name, { notCreated: { send: { type: "alreadyExists", existingId: earlier.id } } }, id];
-        const submission = { id: `s${String(this.submissions.length + 1)}`, emailId: send.emailId, undoStatus: "pending" };
-        this.submissions.push(submission);
-        const email = this.emails.get(send.emailId);
-        if (email !== undefined && send.sendAt === undefined) email.draft = false;
-        return [name, { created: { send: { id: submission.id, undoStatus: "pending", sendAt: "2026-12-24T10:00:10Z" } } }, id];
-      }
-      default:
-        return ["error", { type: "unknownMethod" }, id];
-    }
-  }
-}
 
 const SPEC: DraftSpec & { readonly messageId: string } = {
   messageId: "one@example.com",
@@ -119,8 +18,8 @@ const SPEC: DraftSpec & { readonly messageId: string } = {
 };
 const REQUEST = { emailId: "e1", messageId: "one@example.com", identityId: "primary", sentMailboxId: "sent" };
 
-async function withMessage(): Promise<FakeServer> {
-  const server = new FakeServer();
+async function withMessage(): Promise<FakeMail> {
+  const server = new FakeMail();
   await createMessage(server.client, "a1", SPEC);
   return server;
 }
@@ -143,7 +42,7 @@ describe("making the message", () => {
   });
 
   it("tells a refusal from not knowing", async () => {
-    const server = new FakeServer();
+    const server = new FakeMail();
     server.refuse = { type: "tooLarge" };
     expect(await createMessage(server.client, "a1", SPEC)).toEqual({ kind: "refused", error: { type: "tooLarge" } });
     server.weather = () => {
@@ -305,6 +204,40 @@ describe("submitting once", () => {
   });
 });
 
+describe("sending in one request, with the button pressed again", () => {
+  const options = { identityId: "primary", sentMailboxId: "sent" };
+
+  it("gets the submission there was, and leaves no second draft", async () => {
+    const server = new FakeMail();
+    server.weather = (names, before) => {
+      if (!before && names.includes("EmailSubmission/set")) throw new Error("lost");
+    };
+    await expect(sendNow(server.client, "a1", SPEC, options)).rejects.toThrow();
+    server.weather = () => undefined;
+    const again = await sendNow(server.client, "a1", { ...SPEC, text: "y" }, options);
+    expect(again).toMatchObject({ already: true, emailId: "e1", submission: { id: "s1", undoStatus: "pending" } });
+    expect(server.submissions).toHaveLength(1);
+    expect([...server.emails.keys()]).toEqual(["e1"]);
+  });
+
+  it("is an ordinary send when nothing got there", async () => {
+    const server = new FakeMail();
+    server.weather = (_names, before) => {
+      if (before) throw new Error("lost");
+    };
+    await expect(sendNow(server.client, "a1", SPEC, options)).rejects.toThrow();
+    server.weather = () => undefined;
+    expect(await sendNow(server.client, "a1", SPEC, options)).toMatchObject({ already: false, submission: { id: "s1" } });
+  });
+
+  it("does not take somebody else's submission for this one", async () => {
+    const server = new FakeMail();
+    await sendNow(server.client, "a1", SPEC, options);
+    server.emails.set("e1", { messageId: "another@example.com", draft: false, mailbox: "sent" });
+    expect(await sendNow(server.client, "a1", SPEC, options)).toMatchObject({ already: false, submission: undefined });
+  });
+});
+
 describe("what became of it", () => {
   const read = (undoStatus: unknown, delivered: Record<string, string> = {}) =>
     readSubmission({
@@ -352,7 +285,7 @@ describe("what became of it", () => {
   });
 
   it("finds what is waiting under any number of sent ones", async () => {
-    const server = new FakeServer();
+    const server = new FakeMail();
     server.most = 2;
     server.submissions.push({ id: "s1", emailId: "e1", undoStatus: "pending" });
     for (let more = 2; more < 6; more += 1) server.submissions.push({ id: `s${String(more)}`, emailId: `e${String(more)}`, undoStatus: "final" });
@@ -360,7 +293,7 @@ describe("what became of it", () => {
   });
 
   it("is called back only if it still is the one of that message", async () => {
-    const server = new FakeServer();
+    const server = new FakeMail();
     server.submissions.push({ id: "s1", emailId: "e1", undoStatus: "pending" });
     expect(await cancelSubmissionOf(server.client, "a1", "s1", "e2")).toBe(false);
     expect(await cancelSubmissionOf(server.client, "a1", "s9", "e2")).toBe(false);
