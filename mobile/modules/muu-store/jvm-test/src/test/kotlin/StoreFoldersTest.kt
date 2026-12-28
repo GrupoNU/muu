@@ -372,6 +372,10 @@ class StoreFoldersTest {
     phone.hardware.trouble = { IOException("the Keystore is busy") }
     assertThrows { phone.folders.setAsideAccount("one", "a1", "notListed") }
     assertEquals(before, phone.disk.files())
+    // Nor when they do not.
+    phone.hardware.trouble = { KeyMissing() }
+    assertThrows { phone.folders.setAsideAccount("one", "a1", "notListed") }
+    assertEquals(before, phone.disk.files())
   }
   // ---- the phone stops after each step
 
