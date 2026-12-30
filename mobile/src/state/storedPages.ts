@@ -27,6 +27,8 @@ export interface StoredPagesOptions {
   readonly copy: () => Promise<MailRows>;
   /** How much of a walk is on the phone, as {@link MailSync} says it. */
   readonly covered: MailSync["covered"];
+  /** Resolves when `covered` can answer for what is on the disk, without waiting for any server. */
+  readonly ready?: () => Promise<void>;
   readonly mailboxes: () => readonly Mailbox[];
   /** The conversation as the view shows it. */
   readonly shown?: (view: View, row: Row) => Row | undefined;
@@ -49,23 +51,24 @@ export class StoredPages implements Pages {
   constructor(private readonly options: StoredPagesOptions) {}
 
   async page(view: View, after: After, count: number): Promise<Page> {
-    const { network, covered } = this.options;
+    const { network, covered, ready } = this.options;
+    await ready?.();
     const walk = walkOf(view, this.options.mailboxes());
     const from = walk === undefined ? undefined : covered(walk);
     const last = after === undefined ? undefined : second(after.row);
     const isSeam = last !== undefined && from !== undefined && last >= (from ?? 0);
-    if (from !== undefined && (after === undefined || isSeam)) {
+    // From the top, or going on where the phone still has everything.
+    if (from !== undefined && (last === undefined || isSeam)) {
       const stored = await this.stored(view, after, count).catch(() => undefined);
       if (stored !== undefined && from === null) return stored;
       // Under that second the phone has some and not all. A page that ends there is shorter.
       const whole = stored?.rows.filter((row) => second(row) >= (from ?? 0)) ?? [];
-      if (stored !== undefined && whole.length === stored.rows.length && stored.more) return stored;
+      if (stored?.more === true && whole.length === stored.rows.length) return stored;
       if (whole.length > 0) return { rows: whole, position: (after?.position ?? 0) + whole.length, more: true };
     }
     try {
-      if (after === undefined || !isSeam) return await network.page(view, after, count);
-      const again = Math.min(SEAM, after.position);
-      return await network.page(view, { ...after, position: after.position - again }, count + again);
+      const again = isSeam ? Math.min(SEAM, after?.position ?? 0) : 0;
+      return await network.page(view, after && { ...after, position: after.position - again }, count + again);
     } catch (thrown) {
       const { kind } = apiErrorFromThrown(thrown);
       // An answer that says no is an answer: a session that ended shows no mail.
