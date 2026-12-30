@@ -68,6 +68,10 @@ type Config struct {
 	// default (no timeout); it is offered because an interactive query that
 	// runs for a second has already failed its purpose.
 	StatementTimeout time.Duration
+
+	// ApplicationName is how this program shows in pg_stat_activity, unless the
+	// DSN says something else. `muuctl submission` looks for muud there.
+	ApplicationName string
 }
 
 // Defaults for Config.
@@ -88,7 +92,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, errors.New("store: DSN is required")
 	}
 
-	interactive, err := newPool(ctx, cfg.DSN, cfg.MaxConns, cfg.StatementTimeout)
+	interactive, err := newPool(ctx, cfg.DSN, cfg.ApplicationName, cfg.MaxConns, cfg.StatementTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("interactive pool: %w", err)
 	}
@@ -101,7 +105,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	if analyticTimeout <= 0 {
 		analyticTimeout = DefaultAnalyticStatementTimeout
 	}
-	analytic, err := newPool(ctx, cfg.DSN, analyticMax, analyticTimeout)
+	analytic, err := newPool(ctx, cfg.DSN, cfg.ApplicationName, analyticMax, analyticTimeout)
 	if err != nil {
 		interactive.Close()
 		return nil, fmt.Errorf("analytic pool: %w", err)
@@ -123,7 +127,7 @@ func NewWithPools(interactive, analytic *pgxpool.Pool) *Store {
 	return &Store{pool: interactive, analytic: analytic}
 }
 
-func newPool(ctx context.Context, dsn string, maxConns int32, stmtTimeout time.Duration) (*pgxpool.Pool, error) {
+func newPool(ctx context.Context, dsn, name string, maxConns int32, stmtTimeout time.Duration) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parsing DSN: %w", err)
@@ -134,6 +138,9 @@ func newPool(ctx context.Context, dsn string, maxConns int32, stmtTimeout time.D
 
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	if name != "" && cfg.ConnConfig.RuntimeParams["application_name"] == "" {
+		cfg.ConnConfig.RuntimeParams["application_name"] = name
 	}
 
 	// plan_cache_mode = force_custom_plan (S3 §5.1).
@@ -211,6 +218,24 @@ func (s *Store) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
+}
+
+// again runs a whole transaction once more, twice at most, if PostgreSQL chose it
+// to break a cycle of waits (SQLSTATE 40P01). Nothing of it was written, and the
+// other one goes on.
+//
+// It is for the ones that nobody else would repeat. The sync engine repeats its
+// own, and so does a client.
+func again(fn func() error) error {
+	err := fn()
+	for range 2 {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "40P01" {
+			return err
+		}
+		err = fn()
+	}
+	return err
 }
 
 // isUniqueViolation reports whether err is a PostgreSQL unique-constraint

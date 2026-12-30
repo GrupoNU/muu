@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Android makes the providers of an app before anything else of it, whatever starts
+         the process. This one gives nothing to anybody: it finishes what an order to erase
+         left halfway. -->
+    <provider
+      android:name="expo.modules.muustore.EraseFirst"
+      android:authorities="${applicationId}.erase"
+      android:exported="false"
+      android:initOrder="2000000000" />
+  </application>
+</manifest>

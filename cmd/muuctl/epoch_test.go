@@ -17,13 +17,15 @@ type fakeEpochs struct {
 
 func (f *fakeEpochs) Epoch(context.Context) (store.Epoch, error) { return f.now, nil }
 
-func (f *fakeEpochs) RenewEpoch(_ context.Context, was string, above int64) (string, error) {
-	if was != f.now.Epoch || above != f.now.Renewals {
+func (f *fakeEpochs) RenewEpoch(_ context.Context, r store.Renewal) (string, error) {
+	if r.Was != f.now.Epoch || r.Renewals != f.now.Renewals {
 		panic("not what was read")
 	}
-	f.now = store.Epoch{Epoch: "new", Renewals: above + 1}
+	f.now = store.Epoch{Epoch: "new", Renewals: r.Renewals + 1}
 	return "new", nil
 }
+
+func (f *fakeEpochs) CountHeldSends(context.Context) (int, error) { return 3, nil }
 
 func (f *fakeEpochs) AppendAudit(_ context.Context, l store.AuditLine) error {
 	f.audit = append(f.audit, l)
@@ -47,7 +49,7 @@ func TestEpochShowsAndRenews(t *testing.T) {
 	if err := runEpoch(t.Context(), e, st, true); err != nil {
 		t.Fatal(err)
 	}
-	if got := stdout.String(); !strings.Contains(got, "was old and is now new") {
+	if got := stdout.String(); !strings.Contains(got, "was old and is now new") || !strings.Contains(got, "3 messages") {
 		t.Errorf("renew says %q", got)
 	}
 	if len(st.audit) != 1 || st.audit[0].Action != "epoch.renew" {

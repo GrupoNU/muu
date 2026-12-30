@@ -109,6 +109,12 @@ func accountAdd(ctx context.Context, e *env, args []string) error {
 	}
 	defer st.Close()
 
+	// A new account takes ids. After a restore they must not be the ones that the
+	// store gave before.
+	if err := checkEpoch(ctx, e, st); err != nil {
+		return err
+	}
+
 	// Before the password is asked for: a duplicate is refused without making
 	// the operator type a secret for nothing.
 	if err := refuseDuplicate(ctx, st, email, *replace); err != nil {
@@ -403,7 +409,7 @@ func openStore(ctx context.Context) (*store.Store, error) {
 	if dsn == "" {
 		return nil, fmt.Errorf("%s is not set", envDatabaseURL)
 	}
-	st, err := store.Open(ctx, store.Config{DSN: dsn})
+	st, err := store.Open(ctx, store.Config{DSN: dsn, ApplicationName: programName})
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the database: %w", err)
 	}

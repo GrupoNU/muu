@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
+	"os"
 	"time"
 
+	"github.com/GrupoNU/muu/internal/config"
+	"github.com/GrupoNU/muu/internal/epoch"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -23,12 +27,31 @@ snapshot), before or right after starting muud. Phones then compare the mail
 they keep with the server's, once, and act on no message that is not the one
 they show. After restoring a dump with pg_restore it is not needed: muud notices.
 
-Renewing without need is safe. No mail is lost or downloaded again.
+Messages that wait to be sent are held until Muu has looked for them in Sent,
+because they may have left after the copy was made. Those it cannot tell about
+wait for their owner, who can cancel them in Scheduled.
+
+Renewing without need loses no mail and downloads none again. But whoever pressed
+Send in the last seconds has to send again.
 `
+
+// checkEpoch does what muud does when it starts, for a command that may run before
+// it. Without the blobs' directory it only knows what the database says of itself.
+func checkEpoch(ctx context.Context, e *env, st epoch.Store) error {
+	dir := os.Getenv("MUU_BLOB_ROOT")
+	if dir == "" {
+		dir = config.DefaultBlobRoot
+	}
+	if err := epoch.New(st, dir, e.logger).Check(ctx); err != nil {
+		return fmt.Errorf("checking that the store is the one it was (if it was just restored, start muud first): %w", err)
+	}
+	return nil
+}
 
 type epochStore interface {
 	Epoch(ctx context.Context) (store.Epoch, error)
-	RenewEpoch(ctx context.Context, was string, above int64) (string, error)
+	RenewEpoch(ctx context.Context, r store.Renewal) (string, error)
+	CountHeldSends(ctx context.Context) (int, error)
 	AppendAudit(ctx context.Context, l store.AuditLine) error
 }
 
@@ -73,11 +96,16 @@ func runEpoch(ctx context.Context, e *env, st epochStore, renew bool) error {
 		}
 		return nil
 	}
-	epoch, err := st.RenewEpoch(ctx, now.Epoch, now.Renewals)
+	epoch, err := st.RenewEpoch(ctx, store.Renewal{Was: now.Epoch, Renewals: now.Renewals, LastID: now.LastID})
 	if err != nil {
 		return err
 	}
 	outf(e.stdout, "The epoch of the store was %s and is now %s.\nClients learn of it with their next request. muud does not have to be restarted.\n", now.Epoch, epoch)
+	if held, err := st.CountHeldSends(ctx); err != nil {
+		e.logger.Warn("the messages that are held could not be counted", "error", err)
+	} else if held > 0 {
+		outf(e.stdout, "%d messages that wait to be sent are held until muud has looked for them in Sent.\n", held)
+	}
 	if err := st.AppendAudit(ctx, store.AuditLine{
 		ActorID: "muuctl", Action: "epoch.renew", Result: "ok", Note: now.Epoch + " -> " + epoch,
 	}); err != nil {

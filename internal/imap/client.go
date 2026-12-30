@@ -182,7 +182,8 @@ type Client interface {
 
 	// StatusMailbox returns one mailbox's STATUS counters without selecting it
 	// (RFC 3501 §6.3.10). It is how a caller learns the UIDVALIDITY a freshly
-	// created mailbox was assigned.
+	// created mailbox was assigned. ErrMailboxMissing says that there is no such
+	// mailbox, and nothing else says it.
 	StatusMailbox(ctx context.Context, name string) (MailboxInfo, error)
 
 	// GetQuota reads the quota roots governing INBOX (RFC 9208 GETQUOTAROOT),
@@ -299,7 +300,7 @@ var (
 	// already taken ([ALREADYEXISTS], RFC 9051 §6.3.4).
 	ErrMailboxExists = errors.New("imap: a mailbox with that name already exists")
 
-	// ErrMailboxMissing is returned when a RENAME or DELETE names a mailbox
+	// ErrMailboxMissing is returned when a RENAME, DELETE or STATUS names a mailbox
 	// that is not there ([NONEXISTENT], RFC 9051 §6.3.5). It is distinct from
 	// ErrMailboxStale: the mailbox is gone for everyone, not just for this
 	// session's view of it.

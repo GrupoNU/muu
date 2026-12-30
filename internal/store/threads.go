@@ -101,19 +101,21 @@ func (s *Store) AssignThreads(ctx context.Context, accountID int64, ids []int64,
 	}
 
 	var out []ThreadAssignment
-	err := s.InTx(ctx, func(tx pgx.Tx) error {
-		out = out[:0]
-		for i, id := range ids {
-			if id == 0 {
-				continue
+	err := again(func() error {
+		return s.InTx(ctx, func(tx pgx.Tx) error {
+			out = out[:0]
+			for i, id := range ids {
+				if id == 0 {
+					continue
+				}
+				a, err := assignOne(ctx, tx, accountID, id, candidates[i])
+				if err != nil {
+					return err
+				}
+				out = append(out, a)
 			}
-			a, err := assignOne(ctx, tx, accountID, id, candidates[i])
-			if err != nil {
-				return err
-			}
-			out = append(out, a)
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err

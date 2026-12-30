@@ -27,6 +27,8 @@ import (
 // PG-gated suites prove the SKIP LOCKED and crash-recovery properties against
 // the real thing.
 type Queue interface {
+	// ResolveHeldSends decides about what was held when the epoch was renewed.
+	ResolveHeldSends(ctx context.Context) ([]store.HeldSend, error)
 	DueSendAccounts(ctx context.Context) ([]int64, error)
 	ClaimDueSendIntents(ctx context.Context, accountID int64, limit int) ([]store.SendIntent, error)
 	RecoverInFlightSendIntents(ctx context.Context) ([]store.SendIntent, error)
@@ -269,6 +271,7 @@ func (o *Outbox) Run(ctx context.Context) error {
 // runOnce claims and executes everything currently due. Exported through the
 // tests (and useful for a deterministic tick) rather than public API.
 func (o *Outbox) runOnce(ctx context.Context) {
+	o.resolveHeld(ctx)
 	accounts, err := o.queue.DueSendAccounts(ctx)
 	if err != nil {
 		o.log.Warn("scanning due send accounts failed", "error", err)
@@ -286,6 +289,30 @@ func (o *Outbox) runOnce(ctx context.Context) {
 		for _, in := range intents {
 			o.execute(ctx, in, false)
 		}
+	}
+}
+
+// resolveHeld lets go of the submissions of before a renewal of the epoch that can
+// be told about (store.ResolveHeldSends). The others stay where they are: still
+// pending, with their owner able to cancel them, and never sent from here.
+func (o *Outbox) resolveHeld(ctx context.Context) {
+	held, err := o.queue.ResolveHeldSends(ctx)
+	if err != nil {
+		o.log.Warn("deciding about the submissions of before the restore failed; they stay held", "error", err)
+		return
+	}
+	for _, h := range held {
+		log := o.log.With("intent_id", h.ID, "account_id", h.AccountID)
+		switch h.Verdict {
+		case store.HeldLeft:
+			log.Info("a submission of before the restore had left already: it is in Sent")
+			o.observe(ResultSent)
+		case store.HeldReleased:
+			log.Info("a submission of before the restore had not left, and goes on")
+		case store.HeldUndecided:
+			log.Warn("nobody can tell whether a submission of before the restore had left; it waits for its owner to cancel it, and to send it again if it did not")
+		}
+		o.notify(h.AccountID)
 	}
 }
 
@@ -413,10 +440,13 @@ func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered b
 		if perr := o.persistAcceptance(ctx, in.ID, reply, log); perr != nil {
 			// The store stayed down. The row remains in_flight — it is NOT
 			// re-queued, because re-queueing an unrecorded acceptance is
-			// scheduling a double send. The next startup's recovery pass
-			// re-probes \Sent first; doc.go documents the residue.
+			// scheduling a double send. The next start does send it again: only
+			// where the submission server files the copy (Options.ServerFilesSent)
+			// does the recovery pass look in \Sent first. The operator can
+			// prevent it, and doc.go documents the residue.
 			log.Error("CRITICAL: acceptance could not be persisted; intent left in_flight for recovery",
-				"error", perr, "message_rfc_id", in.MessageRFCID)
+				"error", perr, "message_rfc_id", in.MessageRFCID,
+				"before_restarting", fmt.Sprintf("muuctl submission mark-sent %d", in.ID))
 			return false
 		}
 		o.markAccepted(in, reply)

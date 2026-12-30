@@ -120,6 +120,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = sessionCommand(ctx, env, rest[1:])
 	case "epoch":
 		err = epochCommand(ctx, env, rest[1:])
+	case "submission":
+		err = submissionCommand(ctx, env, rest[1:])
 	case "signin":
 		err = signinCommand(ctx, env, rest[1:])
 	case "help", "-h", "--help":
@@ -150,6 +152,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitFailure
 	}
 }
+
+// programName is how muuctl shows to PostgreSQL and in the audit.
+const programName = "muuctl"
 
 // env carries the process I/O and logger through the command functions.
 type env struct {
@@ -203,6 +208,8 @@ Commands:
   session list            show the phones and portals signed in
   session revoke          end the session of a phone, or of every phone of a mailbox
   epoch show|renew        show the epoch of the store, or give it another after putting back a copy of its disk
+  submission mark-sent <intent_id>
+                          record that a message left, when muud logged that it could not (CRITICAL)
   signin forget <email>   forget the app passwords recognized at a mailbox's sign-ins
 
 Flags:

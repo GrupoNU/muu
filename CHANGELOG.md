@@ -41,6 +41,10 @@ it. Your Mailcow is never modified.
 - A folder that is restored or migrated under a new UIDVALIDITY is matched again
   by the content of its messages: it stays readable meanwhile, and what is
   attached to each message (its conversation, a mute, a scheduled send) stays.
+- A folder that another mail program renames keeps its mail, without downloading
+  it again, and what is snoozed still returns to it. One that another program
+  deletes goes from Muu as well, once the server denies it for some minutes; a
+  server that lost sight of its mail does not empty anybody's account.
 - A reconciler that detects and repairs divergence between the store and the
   server, and reports what it cannot repair.
 - A MIME parser cascade (go-message, then enmime, then the raw message) that
@@ -73,7 +77,8 @@ it. Your Mailcow is never modified.
   `https://github.com/GrupoNU/muu/ns/sync` tells which `epoch` of the store its ids
   and states are of, and which version of the HTML policy bodies are served with
   (`htmlPolicy`). A store that is restored or moved gets another epoch, and never
-  gives out an id twice; `muuctl epoch renew` does it by hand after putting back a
+  gives out an id twice, and does not send again by itself a message that waited
+  when the backup was made; `muuctl epoch renew` does it by hand after putting back a
   copy of the disk. State strings of earlier builds get `cannotCalculateChanges`
   once. Migrations 0021 and
   0022 take five seconds for a million messages.
@@ -116,6 +121,9 @@ it. Your Mailcow is never modified.
 - Preferences stored on the server, so they follow the user between devices:
   reading pane, density, theme, undo-send window, remote images, signature,
   language (English and Spanish), and more.
+- A message that did not leave is said across the top of the webmail: while the
+  server goes on trying, when it gave up, and when a restored server cannot tell
+  whether it left. In Sent it looks like any other.
 
 #### Per-domain branding
 
@@ -311,6 +319,11 @@ it. Your Mailcow is never modified.
 - `muuctl`, the operator CLI: master key generation and rotation, account
   provisioning, listing, disabling and credential rotation, branding, brand
   admins, and service accounts.
+- **`muuctl submission mark-sent <intent_id>`** records that a message left when
+  `muud` could not write it down (a `CRITICAL` line in its log), so that it is not
+  sent again.
+- The JSON log escapes control and direction characters of what others wrote, so
+  that reading it in a terminal is safe.
 - Prometheus metrics on a separate listener (sync lag and health, watcher
   state, HTTP and JMAP method latency, SSE connections, submissions, Sieve,
   snooze and mute, credential state, accounts API and delegated sessions,

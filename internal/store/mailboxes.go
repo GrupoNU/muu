@@ -44,6 +44,15 @@ func (s *Store) UpsertMailbox(ctx context.Context, m Mailbox) (Mailbox, error) {
 		if err := lockAccountMail(ctx, tx, m.AccountID); err != nil {
 			return err
 		}
+		// A role goes with what the server says now: the folder that had it was
+		// renamed or deleted, or another took it.
+		if role != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE mailboxes SET role = NULL, updated_at = now()
+				 WHERE account_id = $1 AND role = $2 AND name <> $3`, m.AccountID, *role, m.Name); err != nil {
+				return err
+			}
+		}
 		out, err = scanMailbox(tx.QueryRow(ctx, `
 		INSERT INTO mailboxes (account_id, name, delimiter, role, subscribed, selectable, backfill_state)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -52,6 +61,7 @@ func (s *Store) UpsertMailbox(ctx context.Context, m Mailbox) (Mailbox, error) {
 		       role       = EXCLUDED.role,
 		       subscribed = EXCLUDED.subscribed,
 		       selectable = EXCLUDED.selectable,
+		       missing_since = CASE WHEN EXCLUDED.selectable THEN NULL ELSE mailboxes.missing_since END,
 		       updated_at = now()
 		RETURNING `+mailboxColumns,
 			m.AccountID, m.Name, m.Delimiter, role, m.Subscribed, m.Selectable, m.BackfillState))
@@ -140,6 +150,15 @@ func (s *Store) SetMailboxSyncState(ctx context.Context, mailboxID, uidvalidity,
 	return nil
 }
 
+// ConfirmMailbox records that the server was asked, and has in a folder what the
+// store has. It is as good as a pass that found nothing.
+func (s *Store) ConfirmMailbox(ctx context.Context, mailboxID int64) error {
+	if _, err := s.pool.Exec(ctx, `UPDATE mailboxes SET last_synced_at = now() WHERE id = $1`, mailboxID); err != nil {
+		return fmt.Errorf("confirming mailbox %d: %w", mailboxID, err)
+	}
+	return nil
+}
+
 // SetBackfillProgress records how far the historical backfill has reached
 // (L2 §2.5 step 3).
 //
@@ -174,23 +193,38 @@ const detached = 0
 // The rows are kept and detached, the deleted ones too: a UIDVALIDITY that comes
 // back would otherwise find its old UIDs there and take other messages for known.
 // updated_at does not move, because nothing a client can see has changed.
+//
+// changeRows at a time: whoever marks one of these messages waits for it with the
+// account's counter taken, and the whole account behind. The folder comes last, so
+// a call that is cut short is made again.
 func (s *Store) DetachMailbox(ctx context.Context, mailboxID int64) error {
-	return s.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
+	rows, err := s.pool.Query(ctx, `
+		SELECT message_id FROM message_state WHERE mailbox_id = $1 AND uidvalidity <> $2 ORDER BY message_id`,
+		mailboxID, detached)
+	if err != nil {
+		return fmt.Errorf("detaching the messages of mailbox %d: %w", mailboxID, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("detaching the messages of mailbox %d: %w", mailboxID, err)
+	}
+	for part := range slices.Chunk(ids, changeRows) {
+		// The folder again: somebody may have moved one of them out meanwhile.
+		if _, err := s.pool.Exec(ctx, `
 			UPDATE message_state SET uidvalidity = $2, uid = message_id, modseq_seen = 0
-			 WHERE mailbox_id = $1 AND uidvalidity <> $2`, mailboxID, detached); err != nil {
+			 WHERE message_id = ANY($3) AND mailbox_id = $1`, mailboxID, detached, part); err != nil {
 			return fmt.Errorf("detaching the messages of mailbox %d: %w", mailboxID, err)
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE mailboxes
-			   SET uidvalidity = NULL, uidnext = NULL, highestmodseq = NULL,
-			       backfill_state = 'pending', backfill_uid_low = NULL,
-			       updated_at = now()
-			 WHERE id = $1`, mailboxID); err != nil {
-			return fmt.Errorf("invalidating mailbox %d: %w", mailboxID, err)
-		}
-		return nil
-	})
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE mailboxes
+		   SET uidvalidity = NULL, uidnext = NULL, highestmodseq = NULL,
+		       backfill_state = 'pending', backfill_uid_low = NULL,
+		       updated_at = now()
+		 WHERE id = $1`, mailboxID); err != nil {
+		return fmt.Errorf("invalidating mailbox %d: %w", mailboxID, err)
+	}
+	return nil
 }
 
 // ReattachMessages gives their new number to the detached messages of a mailbox
@@ -375,6 +409,13 @@ func (s *Store) RenameMailbox(ctx context.Context, accountID, mailboxID int64, n
 			return fmt.Errorf("renaming mailbox %d: %w", mailboxID, ErrNotFound)
 		}
 		renamed += int(tag.RowsAffected())
+		_, err = tx.Exec(ctx, `
+			UPDATE snoozes SET origin_mailbox = $3 || right(origin_mailbox, -length($2)), updated_at = now()
+			 WHERE account_id = $1 AND (origin_mailbox = $2 OR origin_mailbox LIKE $4 || '%')`,
+			accountID, oldName, newName, likeEscape(prefix))
+		if err != nil {
+			return fmt.Errorf("renaming the way back of what is snoozed: %w", err)
+		}
 		return nil
 	})
 	if err != nil {

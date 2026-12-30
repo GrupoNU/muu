@@ -39,6 +39,10 @@ export interface SignInRecord {
   /** The accounts as they were last seen, with their names and colours. */
   readonly accounts: readonly Account[];
   readonly ended?: Ended;
+  /** The folder of its mail (store/stores.ts). A sign-in from before there was one gets it on starting. */
+  readonly store?: string;
+  /** The last time its server answered that the session was valid. */
+  readonly validAt?: number;
 }
 
 export interface PendingRecord {

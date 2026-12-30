@@ -133,6 +133,34 @@ describe("fetchScheduled", () => {
     expect(rows.map((row) => row.id)).toEqual(["s1"]);
   });
 
+  it("INCLUDES one whose time has passed and nobody can tell whether it left", async () => {
+    const [soon, late] = RESPONSES.s.list;
+    const { client } = stub({
+      ...RESPONSES,
+      s: {
+        list: [
+          soon,
+          { ...late, sendAt: iso(-3_600_000), deliveryStatus: { "b@x.com": { smtpReply: "?", delivered: "unknown", displayed: "unknown" } } },
+        ],
+      },
+    });
+    const rows = await fetchScheduled(client, ACCOUNT, { now: NOW, undoWindowSeconds: UNDO_SECONDS });
+    expect(rows.map((row) => [row.id, row.mayHaveLeft])).toEqual([
+      ["s2", true],
+      ["s1", false],
+    ]);
+  });
+
+  it("tells the ones that came back with a backup", async () => {
+    const [soon, late] = RESPONSES.s.list;
+    const { client } = stub({ ...RESPONSES, s: { list: [soon, { ...late, sendAt: iso(60_000), restored: true }] } });
+    const rows = await fetchScheduled(client, ACCOUNT, { now: NOW, undoWindowSeconds: UNDO_SECONDS });
+    expect(rows.map((row) => [row.id, row.restored])).toEqual([
+      ["s2", true],
+      ["s1", false],
+    ]);
+  });
+
   describe("with a server that says which ones have a date", () => {
     const said = (scheduled: boolean, sendAt: string) =>
       stub({ q: { ids: ["s1"] }, s: { list: [{ id: "s1", emailId: "e1", sendAt, undoStatus: "pending", scheduled }] }, e: { list: [] } });

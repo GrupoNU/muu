@@ -11,7 +11,7 @@ const tseslint = require("typescript-eslint");
 const typed = (configs) => configs.map((config) => ({ ...config, files: ["**/*.{ts,tsx}"] }));
 
 module.exports = defineConfig(
-  { ignores: ["node_modules", "android", "ios", "dist", "build", "coverage", ".expo", "expo-env.d.ts"] },
+  { ignores: ["node_modules", "android", "ios", "dist", "**/build", "**/.gradle", "coverage", ".expo", "expo-env.d.ts"] },
   js.configs.recommended,
   ...typed(tseslint.configs.strictTypeChecked),
   ...typed(tseslint.configs.stylisticTypeChecked),

@@ -177,6 +177,7 @@ import type { ConversationControls } from "./ConversationView";
 import { LabelList } from "./LabelList";
 import { useLabels } from "./useLabels";
 import { useFilters } from "./useFilters";
+import { UnsentBanner } from "./UnsentBanner";
 import { VacationBanner } from "./VacationBanner";
 import { blockAdvice, blockDraft } from "@muu/core/mail/blockedSenders";
 import { MailboxList } from "./MailboxList";
@@ -4850,6 +4851,16 @@ export function MailScreen(): React.JSX.Element {
         <VacationBanner
           vacation={filtersApi.vacation}
           onEndNow={() => filtersApi.saveVacationResponse({ isEnabled: false })}
+        />
+      )}
+
+      {client !== undefined && accountId !== "" && (
+        <UnsentBanner
+          key={accountId}
+          client={client}
+          accountId={accountId}
+          refreshToken={refreshToken} // secret-guard:allow — a counter, not a credential
+          undoWindowSeconds={prefs.undoSendSeconds}
         />
       )}
 

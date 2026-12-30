@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Muu store bench",
+    "slug": "muu-store-bench",
+    "version": "0.1.0",
+    "platforms": ["android"],
+    "android": {
+      "package": "com.example.muu.storebench",
+      "allowBackup": false,
+      "blockedPermissions": ["android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.VIBRATE"]
+    },
+    "plugins": [["expo-sqlite", { "useSQLCipher": true, "enableFTS": true }], "./tools/withNoBackup.js", "./tools/withOneCrypto.js"]
+  }
+}

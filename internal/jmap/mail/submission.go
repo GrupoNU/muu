@@ -119,6 +119,16 @@ type SubmissionRow struct {
 	// Failed reports a permanent failure (deliveryStatus delivered:"no").
 	Failed bool
 
+	// MayHaveLeft: the store went back to a backup in which this was waiting, and
+	// nobody can tell whether it was sent, or its date has passed and nobody has
+	// looked yet. It is pending, and
+	// only its owner can put an end to it.
+	MayHaveLeft bool
+
+	// Restored: it waits for its date again after the store went back to a backup,
+	// and its owner may have canceled it since that was made.
+	Restored bool
+
 	// Destroyed reports the record tombstone.
 	Destroyed bool
 
@@ -283,8 +293,11 @@ var submissionProperties = map[string]bool{
 	"deliveryStatus": true, "dsnBlobIds": true, "mdnBlobIds": true,
 }
 
-// submissionScheduled is Muu's own property, under jmap.CapTriage.
-const submissionScheduled = "scheduled"
+// Muu's own properties, under jmap.CapTriage.
+const (
+	submissionScheduled = "scheduled"
+	submissionRestored  = "restored"
+)
 
 // handleSubmissionGet implements EmailSubmission/get (RFC 8620 §5.1 over the
 // §7.1 object).
@@ -298,6 +311,7 @@ func (d *Deps) handleSubmissionGet(ctx context.Context, args json.RawMessage) (a
 	if triage {
 		known = maps.Clone(known)
 		known[submissionScheduled] = true
+		known[submissionRestored] = true
 	}
 	if bad := unknownProperties(req.Properties, known); len(bad) > 0 {
 		return nil, jmap.NewMethodError(jmap.CodeInvalidArguments).
@@ -349,6 +363,9 @@ func (d *Deps) handleSubmissionGet(ctx context.Context, args json.RawMessage) (a
 		obj := submissionObject(r, threadOf[r.EmailID], props)
 		if triage && wants(props, submissionScheduled) {
 			obj[submissionScheduled] = r.Scheduled
+		}
+		if triage && wants(props, submissionRestored) {
+			obj[submissionRestored] = r.Restored
 		}
 		resp.List = append(resp.List, obj)
 	}
@@ -438,6 +455,11 @@ func submissionObject(r SubmissionRow, threadID string, props map[string]bool) m
 // if the message was delivered successfully"), and a permanent failure
 // reports "no" with the refusal as the smtpReply.
 func deliveryStatus(r SubmissionRow) any {
+	if r.MayHaveLeft {
+		// "unknown" is §7.1's word for it, and with undoStatus "pending" it is
+		// what tells this from a message that just waits.
+		r.SMTPReply = "Muu was restored from a backup, and cannot tell whether this message was sent"
+	}
 	if r.SMTPReply == "" && !r.Failed {
 		return nil
 	}
