@@ -308,6 +308,51 @@ func TestAMessageThatWasOnlyMovedIsNewAgain(t *testing.T) {
 	}
 }
 
+// The watcher may store a message where it was moved to before the move is
+// written: then there are two of it, and the one that clients know stays.
+func TestAMoveThatTheWatcherSawFirst(t *testing.T) {
+	f, c, ids := exactFixture(t, 1)
+	other, err := f.store.UpsertMailbox(f.ctx, store.Mailbox{AccountID: f.account.ID, Name: "Other", Subscribed: true, Selectable: true})
+	f.must(t, err)
+	_, err = f.store.EnqueueSendIntent(f.ctx, f.account.ID, ids[0], "x@example.com", nil, time.Now().Add(time.Hour))
+	f.must(t, err)
+	kept := mail.EncodeEmailID(ids[0])
+
+	before, threads := c.now(t, "Email"), c.now(t, "Thread")
+	f.must(t, f.store.MarkDeleted(f.ctx, f.inbox.ID, 1, []int64{1}))
+	twin := f.arrive(t, other, 7, 1)
+	f.must(t, f.store.UpdateFlags(f.ctx, seen(twin...)))
+	between := c.now(t, "Email")
+	f.must(t, f.store.MoveMessages(f.ctx, ids, other.ID, 1, []int64{7}))
+
+	st, err := f.store.GetMessageState(f.ctx, ids[0])
+	f.must(t, err)
+	if st.DeletedAt != nil || st.UID != 7 || !st.Flags.Has(store.FlagSeen) {
+		t.Errorf("the message is %+v, want it alive with the flags the server has there", st)
+	}
+	gone := mail.EncodeEmailID(twin[0])
+	if told, _ := c.heard(t, "Email", between, 1); !slices.Equal(told["destroyed"], []string{gone}) || !slices.Equal(told["created"], []string{kept}) {
+		t.Errorf("who saw both is told of %v", told)
+	}
+	if told, _ := c.heard(t, "Email", before, 10); !slices.Equal(told["created"], []string{kept}) || slices.Contains(told["created"], gone) || slices.Contains(told["updated"], gone) {
+		t.Errorf("who saw neither is told of %v", told)
+	}
+	if told, _ := c.heard(t, "Thread", threads, 10); slices.Contains(told["destroyed"], mail.EncodeThreadID(ids[0])) {
+		t.Errorf("its conversation is told as gone: %v", told)
+	}
+	var sent int
+	f.must(t, f.store.Pool().QueryRow(f.ctx, `SELECT count(*) FROM intents WHERE email_id = $1`, ids[0]).Scan(&sent))
+	if sent != 1 {
+		t.Errorf("it has %d submissions, want 1", sent)
+	}
+	// Said twice, it is the same.
+	after := c.now(t, "Email")
+	f.must(t, f.store.MoveMessages(f.ctx, ids, other.ID, 1, []int64{7}))
+	if told, _ := c.heard(t, "Email", after, 10); len(told["destroyed"]) != 0 {
+		t.Errorf("a move written twice destroyed %v", told["destroyed"])
+	}
+}
+
 // What the sync engine writes for itself is not a change.
 func TestBookkeepingIsNotAChange(t *testing.T) {
 	f, c, _ := exactFixture(t, 3)

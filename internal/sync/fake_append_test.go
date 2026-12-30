@@ -51,5 +51,8 @@ func (c *fakeClient) Append(_ context.Context, mailbox string, raw []byte, flags
 	c.srv.mu.Unlock()
 
 	c.srv.notify(mailbox, status)
+	if c.srv.arrived != nil {
+		c.srv.arrived(mailbox)
+	}
 	return out, nil
 }
