@@ -194,6 +194,14 @@ any ground (`@muu/core/mail/html/darkColors`).
 A WebView costs tens of megabytes. Only the three open messages nearest to the
 screen have one (`nearness.ts`), and messages without HTML never do.
 
+**What a message brings is in clear while it is used**: the WebView and other apps take it from
+`cacheDir/mail`. The pictures go when the conversation is left, everything goes when the process
+starts, before any JavaScript, and what is older than an hour goes as the app leaves the screen
+and as it comes back. One thing stays, for an hour: a file lent to another app. Android closes
+this app to make room for the viewer, and the viewer's question for the file is what starts it
+again, so cleaning everything then would take the file away from who was about to open it.
+`ClearFiles.kt` has the rule, and `gradle -p modules/muu-mail/jvm-test test` its tests.
+
 `modules/muu-mail/android-test/` attacks the real WebView of a phone or an
 emulator, with no sanitizer in the way:
 

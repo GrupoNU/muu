@@ -5,6 +5,9 @@ export class MemoryFiles implements MailFiles {
   private readonly held = new Map<string, Uint8Array>();
   readonly opened: string[] = [];
   readonly shared: string[] = [];
+  /** Another app may be using them. The real rule is in ClearFiles.kt. */
+  readonly lent = new Set<string>();
+  readonly cleaned: number[] = [];
   /** Erasing fails, as with a file another program holds. */
   stuck = false;
 
@@ -21,8 +24,13 @@ export class MemoryFiles implements MailFiles {
     return Promise.resolve();
   }
 
-  size(path: string): Promise<number> {
+  use(path: string): Promise<number> {
     return Promise.resolve(this.held.get(path)?.length ?? -1);
+  }
+
+  release(path: string): Promise<void> {
+    if (!this.lent.has(path)) this.held.delete(path);
+    return Promise.resolve();
   }
 
   move(from: string, to: string): Promise<void> {
@@ -42,17 +50,20 @@ export class MemoryFiles implements MailFiles {
   }
 
   clean(olderThanMs: number): Promise<void> {
-    if (olderThanMs === 0) this.held.clear();
+    this.cleaned.push(olderThanMs);
+    if (olderThanMs === 0) for (const path of this.paths()) if (!this.lent.has(path)) this.held.delete(path);
     return Promise.resolve();
   }
 
   open(path: string): Promise<void> {
     this.opened.push(path);
+    this.lent.add(path);
     return Promise.resolve();
   }
 
   share(path: string): Promise<void> {
     this.shared.push(path);
+    this.lent.add(path);
     return Promise.resolve();
   }
 }
