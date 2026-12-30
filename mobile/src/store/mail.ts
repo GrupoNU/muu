@@ -1,7 +1,11 @@
 import type { Email, Mailbox } from "@muu/core/mail/types";
 
+import { BODY_TABLES, MailContents } from "./contents";
+import { secondOf } from "./dates";
 import { StoreError, type Command, type Connection, type Row } from "./db";
 import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
+
+export { secondOf };
 
 /**
  * What is in `mail.db`: a copy of the mail of one account, that can be downloaded again
@@ -11,7 +15,7 @@ import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
  * no page sorts anything. Conversations are counted when mail arrives and not when it is
  * shown: {@link MailRows.write} does it in the transaction that touched them.
  */
-const VERSION = 1;
+const VERSION = 2;
 const TABLES: readonly Command[] = [
   ["CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"],
   ["CREATE TABLE mailbox (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, role TEXT, data TEXT NOT NULL)"],
@@ -33,8 +37,7 @@ const TABLES: readonly Command[] = [
   ],
   ["CREATE INDEX convo_thread ON convo (thread)"],
   ["CREATE TABLE base (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID"],
-  ["CREATE TABLE body (blob TEXT PRIMARY KEY, data TEXT NOT NULL, stored INTEGER NOT NULL, used INTEGER NOT NULL)"],
-  ["CREATE TABLE file (blob TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL)"],
+  ...BODY_TABLES,
   [
     `CREATE VIRTUAL TABLE words USING fts5 (
       subject, people, content, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2")`, // secret-guard:allow (an FTS5 option)
@@ -54,13 +57,6 @@ export async function prepareMail(connection: Connection): Promise<void> {
 
 /** Room for a million messages in one second. The date times this is still exact in JavaScript. */
 const PER_SECOND = 2 ** 20;
-const LAST_SECOND = 2 ** 33 - 1;
-
-/** The second of a message, for its number. A date that is absurd or missing goes to the edge. */
-export function secondOf(receivedAt: string | undefined): number {
-  const time = Date.parse(receivedAt ?? "");
-  return Number.isNaN(time) ? 0 : Math.min(Math.max(Math.floor(time / 1000), 0), LAST_SECOND);
-}
 
 const dateOf = (pk: number): string => new Date(Math.floor(pk / PER_SECOND) * 1000).toISOString().replace(".000Z", "Z");
 
@@ -144,11 +140,15 @@ export const WALKS = {
 export class MailRows {
   /** One change at a time: the numbers of new messages are looked for before they are written. */
   private line: Promise<unknown> = Promise.resolve();
+  /** What is inside of these messages. */
+  readonly contents: MailContents;
 
   constructor(
     private readonly writer: Connection,
     private readonly reader: Connection = writer,
-  ) {}
+  ) {
+    this.contents = new MailContents(writer, reader);
+  }
 
   // -------------------------------------------------------------------------
   // writing
@@ -345,11 +345,22 @@ export class MailRows {
     const found = (await this.reader.all(sql, params)).map(({ pk, thread }) => ({ pk: Number(pk), thread: String(thread) }));
     if (found.length === 0) return [];
     const messages = await this.members(found.map(({ thread }) => thread));
-    return found.flatMap(({ pk, thread }) => {
+    const pages = found.flatMap(({ pk, thread }) => {
       const all = messages.get(thread) ?? [];
       // Between both questions a change may have come in. The next page has it.
       const latest = all.find((one) => one.pk === pk)?.email;
       return latest === undefined ? [] : [{ latest, messages: all.map(({ email }) => email) }];
+    });
+    // An unread row names what it brings, as those of the server do (state/mailStore.ts).
+    const named = await this.contents.attachments(
+      pages.flatMap(({ latest: { hasAttachment, keywords, blobId } }) => (hasAttachment === true && keywords?.$seen !== true ? (blobId ?? []) : [])),
+    );
+    if (named.size === 0) return pages;
+    return pages.map(({ latest, messages: all }) => {
+      const attachments = latest.keywords?.$seen === true ? undefined : named.get(latest.blobId ?? "");
+      if (attachments === undefined) return { latest, messages: all };
+      const whole = { ...latest, attachments };
+      return { latest: whole, messages: all.map((email) => (email === latest ? whole : email)) };
     });
   }
 
@@ -377,6 +388,12 @@ export class MailRows {
       else list.push({ pk: Number(row.pk), email });
     }
     return all;
+  }
+
+  /** The whole conversation of a message, oldest first. Empty: it is not here. */
+  async conversationOf(id: string): Promise<readonly Email[]> {
+    const [row] = await this.reader.all("SELECT thread FROM message WHERE id = ?", [id]);
+    return row === undefined ? [] : this.conversation(String(row.thread));
   }
 
   async conversation(thread: string): Promise<readonly Email[]> {
