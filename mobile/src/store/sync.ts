@@ -359,12 +359,12 @@ export class MailSync {
       this.options.onChange?.();
     }
     // It came back to the front while the last request was being cut.
-    if (this.wanted && this.goesOn() && this.next() !== undefined) void this.run();
+    if (this.wanted && this.goesOn() && this.next() === "round") void this.run();
   }
 
   // Apart from the fields, that may change while something is awaited.
   private hasMore(): boolean {
-    return this.wanted || this.again;
+    return this.again || (this.wanted && this.until.round <= this.now());
   }
 
   private goesOn(): boolean {

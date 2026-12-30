@@ -266,6 +266,9 @@ describe("a round", () => {
     expect(await bench.sync.hear()).toBe(false);
     expect(bench.sync.status.trouble).toBe("answers");
     expect(bench.sync.covered({ kind: "folder", mailboxId: server.inbox })).toBeUndefined();
+    // Nor adds anything, while it does not know what changed.
+    await settled(() => !isRunning(bench.sync));
+    expect(server.requests.flat()).not.toContain("Email/query");
   });
 
   it("says so when an answer leaves out a message, and writes none of it", async () => {
@@ -543,6 +546,9 @@ describe("another epoch", () => {
   it("a copy in another folder is another message", async () => {
     const server = filled(2);
     const second = START / 1000 - 200 * 86_400;
+    // In another page than its conversation, that would name it.
+    server.limits.query = 2;
+    for (const days of [150, 151, 152]) for (const folder of [server.inbox, server.archive]) server.add(folder, START / 1000 - days * 86_400);
     const old = server.add(server.archive, second, { thread: server.live()[0]!.thread, blob: "same" });
     const bench = await phoneOf(server);
     server.renew();
@@ -718,7 +724,7 @@ describe("a server that does not keep its word", () => {
 
   it.each(["Email/query", "Email/changes"])("more than was asked for, in %s, is not read", async (method) => {
     const server = filled(3);
-    const extra = Array.from({ length: 5000 }, (_none, n) => `x${n}`);
+    const extra = Array.from({ length: 300 }, (_none, n) => `x${n}`);
     const bench = await new PhoneBench(server).open();
     server.spoil = (name, args) => (name === method ? [name, { ...args, [name === "Email/query" ? "ids" : "updated"]: extra }] : [name, args]);
     await bench.sync.hear();
@@ -806,6 +812,41 @@ describe("a server that does not keep its word", () => {
     await bench.sync.hear();
     await settled();
     expect(bench.alarms).toEqual([]);
+  });
+
+  it("a copy that is erased while it is written is not known any more", async () => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    server.change(() => server.add(server.inbox, START / 1000));
+    bench.kill = () => {
+      bench.sync.reset();
+      bench.sync.setFront(false);
+      return undefined;
+    };
+    await bench.sync.hear();
+    await settled(() => !isRunning(bench.sync));
+    expect(bench.sync.status.phase).toBe("empty");
+    bench.kill = () => undefined;
+  });
+
+  it("nor when it leaves with something else that waits for its pause", async () => {
+    const server = filled(3);
+    const bench = await new PhoneBench(server).open();
+    server.spoil = (name, args) => (name === "Email/query" ? ["error", { type: "unsupportedFilter" }] : [name, args]);
+    await bench.sync.hear();
+    await settled(() => !isRunning(bench.sync));
+    expect(bench.alarms).toHaveLength(1);
+    bench.alarms = [];
+    server.change(() => server.add(server.inbox, START / 1000));
+    // At the last thing that the round does.
+    bench.kill = () => {
+      bench.sync.setFront(false);
+      return undefined;
+    };
+    await bench.sync.hear();
+    await settled(() => !isRunning(bench.sync));
+    expect(bench.alarms).toEqual([]);
+    bench.kill = () => undefined;
   });
 });
 
@@ -895,6 +936,20 @@ describe("a walk", () => {
     bench.now += DAY;
     await bench.quiet();
     expect((await bench.rows.known([id])).size).toBe(0);
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("a folder that was all here is not any more when its oldest mail leaves, and one that loses nothing is", async () => {
+    const server = filled(3);
+    const young = server.folder("Young");
+    server.add(young, START / 1000);
+    server.add(server.archive, START / 1000 - 85 * 86_400);
+    const bench = await phoneOf(server);
+    bench.now += 7 * DAY;
+    await bench.quiet();
+    expect(await bench.rows.countIn(server.archive)).toBe(3);
+    expect(bench.sync.covered({ kind: "folder", mailboxId: server.archive })).toBe(bench.now / 1000 - WINDOW_DAYS * 86_400);
+    expect(bench.sync.covered({ kind: "folder", mailboxId: young })).toBeNull();
     expect(await bench.differences()).toEqual([]);
   });
 
