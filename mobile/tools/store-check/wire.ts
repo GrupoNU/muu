@@ -45,16 +45,14 @@ const refused = async (work: () => Promise<unknown>): Promise<string> => {
 async function run(): Promise<void> {
   const stores = nativeStores;
   if (stores === undefined) throw new Error("There are no stores in this build");
-  // The app's own keeper is starting, and what is made here has no record: it would set it
-  // aside in the middle of the test. It is seen doing that with a store that is empty first.
-  await check("a store without a record and with nothing in it is tidied away by the app", async () => {
+  // They are not switched on. When they are, the app's own keeper sets aside what is made
+  // here, that has no record: this has to wait until it did, with an empty store.
+  await check("the app makes no store, and leaves alone one without a record", async () => {
+    if ((await stores.stores()).length > 0) return false;
     const probe = `probe${Date.now().toString(36)}`;
     await stores.create(probe, SERVER, ADDRESS);
-    for (let waited = 0; waited < 120; waited += 1) {
-      if (!(await stores.stores()).includes(probe)) return true;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-    return false;
+    await new Promise((resolve) => setTimeout(resolve, 20_000));
+    return (await stores.stores()).join() === probe;
   });
   const store = `check${Date.now().toString(36)}`;
   let account: AccountStore | undefined;
@@ -98,7 +96,7 @@ async function run(): Promise<void> {
     if (rows.length > 0) throw new Error("half of it stayed");
     return why;
   });
-  await check("another key opens nothing", () => refused(() => db("own", mail)));
+  await check("another key opens nothing, and it is known why", async () => (await refused(() => db("own", mail))) === "damaged 26");
   await check("no key opens nothing", () =>
     refused(async () => {
       const plain = open({ name: "own.db", location: folder });
