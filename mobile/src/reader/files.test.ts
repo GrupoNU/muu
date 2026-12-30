@@ -30,6 +30,8 @@ function server(answer: () => Response): { readonly client: JmapClient; readonly
   return { client, asked };
 }
 
+const saying = (headers: Record<string, string>, ...chunks: readonly string[]): Response => new Response(chunked(...chunks).body, { headers });
+
 const chunked = (...chunks: readonly (string | Error)[]): Response => {
   const left = [...chunks];
   return new Response(
@@ -68,16 +70,28 @@ describe("downloading a part", () => {
     expect(files.text(await download(part(), source))).toBe("abcdef");
   });
 
-  it("takes no file that is not as large as the message said, and stops one that does not end", async () => {
+  it("opens a whole file whose size is not the one of its message", async () => {
+    for (const [answer, text] of [
+      [() => chunked("abc"), "abc"],
+      [() => saying({ "Content-Length": "8" }, "abcd", "efgh"), "abcdefgh"],
+      // The length of what traveled, and not of what it is.
+      [() => saying({ "Content-Length": "3", "Content-Encoding": "gzip" }, "abcdef"), "abcdef"],
+    ] as const) {
+      const files = new MemoryFiles();
+      expect(files.text(await download(part(), { client: server(answer).client, files, signInId: "s1", accountId: "a1" }))).toBe(text);
+    }
+  });
+
+  it("takes no file that is not as large as its answer said, and stops one that does not end", async () => {
     const files = new MemoryFiles();
     let sent = 0;
     const endless = (): Response =>
-      new Response(new ReadableStream<Uint8Array>({ pull: (controller) => { sent += 1; controller.enqueue(new Uint8Array(4)); } }));
-    for (const answer of [endless, () => chunked("abc"), () => chunked("abc", "defg"), () => chunked()]) {
+      new Response(new ReadableStream<Uint8Array>({ pull: (controller) => { sent += 1; controller.enqueue(new Uint8Array(300_000)); } }));
+    for (const answer of [endless, () => saying({ "Content-Length": "6" }, "abc"), () => saying({ "Content-Length": "6" }), () => saying({ "Content-Length": "2" }, "abc")]) {
       await expect(download(part(), { client: server(answer).client, files, signInId: "s1", accountId: "a1" })).rejects.toThrow();
     }
     expect(files.paths()).toEqual([]);
-    expect(sent).toBeLessThan(6);
+    expect(sent).toBeLessThan(8);
     const empty = part({ blobId: "b0", size: 0 });
     expect(files.text(await download(empty, { client: server(() => chunked()).client, files, signInId: "s1", accountId: "a1" }))).toBe("");
   });
@@ -137,9 +151,10 @@ describe("a part that the phone keeps", () => {
     await download(part(), { ...here, client: whole.client, files: new MemoryFiles() });
     const files = new MemoryFiles();
     expect(files.text(await download(part(), { ...here, client: undefined, files }))).toBe("abcdef");
-    // It says six bytes, and brought three: the connection ended as if nothing had happened.
+    // Its message says six bytes, and they are three: it is shown, and not kept.
     const short = part({ blobId: "b2" });
-    await expect(download(short, { ...here, client: server(() => chunked("abc")).client, files })).rejects.toThrow();
+    const shown = new MemoryFiles();
+    expect(shown.text(await download(short, { ...here, client: server(() => chunked("abc")).client, files: shown }))).toBe("abc");
     await expect(download(short, { ...here, client: undefined, files })).rejects.toMatchObject({ kind: "network" });
     // One that is of no message, as in Spam.
     const loose = part({ blobId: "b3" });

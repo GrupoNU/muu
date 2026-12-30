@@ -218,7 +218,7 @@ async function filesCheck(stores: Stores & SealedFiles): Promise<void> {
   const text = `${SUBJECT}. `.repeat(100_000);
   const bytes = Uint8Array.from(text, (char) => char.charCodeAt(0));
   const part = (blobId: string): EmailBodyPart => ({ partId: "2", blobId, size: bytes.length, name: "plan.pdf", type: "application/pdf", charset: null, disposition: "attachment", cid: null, language: null, location: null });
-  const client = { download: () => Promise.resolve({ arrayBuffer: () => Promise.resolve(bytes.buffer) }) } as unknown as JmapClient;
+  const client = { download: () => Promise.resolve({ headers: new Headers(), arrayBuffer: () => Promise.resolve(bytes.buffer) }) } as unknown as JmapClient;
   const source: PartSource = { client, files, signInId: `clear${stamp}`, accountId: "A1", kept: here.kept, message: "b1" };
 
   await check("the phone says how much room it has, and whether it saves battery", async () => {

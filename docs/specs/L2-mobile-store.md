@@ -827,7 +827,7 @@ What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`,
 | The names of files in the list | Come from the body. A row that has none, as with mobile data after seven days, shows the clip and no name |
 | A conversation from the phone | Only when nothing is left to hear, or nobody answers. While a round is due, the server is asked as before |
 | Reading without its text | Does not mark the message as read |
-| Files | Kept when somebody opens them, and with them the pictures inside a message, as it is read. Only one that came with the size that it said: any other is not opened either, and one that goes on past it is cut. At most 125 MB each, with 500 MB left on the phone. They go when their message does |
+| Files | Kept when somebody opens them, and with them the pictures inside a message, as it is read. Whether one came whole is for its HTTP answer to say (`Content-Length`, or an end without an error). The size in the message can be of another version of the server: one that differs opens, and is not kept, and one that goes a tenth and 1 MB past it is cut. At most 125 MB each, with 500 MB left on the phone. They go when their message does |
 | **Pictures inside a message are in clear while it is read** (§5.4) | The WebView takes them from the folder of `MailFiles`, as before this epic. They go when the conversation is left, and when the process starts. Drawing them from the sealed file is native work, and has no slice yet |
 | `size` | Is that of the whole message, with its files, and the only thing known before asking. So few of the large ones go in each request |
 

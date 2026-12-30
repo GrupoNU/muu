@@ -35,8 +35,10 @@ export const KEEP_MS = 60 * 60_000;
  * Downloads a part, unless it is already here, and says where it is.
  *
  * The bytes go to the file as they arrive. Until the last one has, the file has
- * another name: one that was cut short is never taken for the whole. Nor is one that is not
- * as large as the message said: a server that goes on sending does not fill the phone.
+ * another name: one that was cut short is never taken for the whole. Whether it is whole is
+ * for the answer that brings it to say. The size in the message is what its server counted some
+ * day, perhaps with another version: it only says when to stop one that does not end, and which
+ * ones are worth keeping.
  *
  * What was opened before may be on the phone, sealed. It comes from there, and what comes from
  * the server is sealed on its way. The file that this gives is in clear, as an app that opens
@@ -54,23 +56,25 @@ export async function download(
   if ((await files.use(path)) >= 0) return path;
   await files.clean(KEEP_MS);
 
+  const most = part.size + part.size / 10 + MARGIN;
   // Two of the same part can begin in the same instant.
   const unfinished = `${folder}/.${Date.now().toString(36)}-${(begun += 1)}`;
-  const put = async (chunks: AsyncGenerator<Uint8Array>, keeping?: Keeping): Promise<string> => {
+  const put = async (chunks: AsyncGenerator<Uint8Array>, length?: number, keeping?: Keeping): Promise<string> => {
     try {
       let written = 0;
       await files.write(unfinished, new Uint8Array(0), false);
       for await (const chunk of chunks) {
         if (signal?.aborted === true) throw new Error("cancelled");
         written += chunk.length;
-        if (written > part.size) throw new Error("It is larger than it said");
+        if (written > most) throw new Error("It is much larger than it said");
         await files.write(unfinished, chunk, true);
         await keeping?.add(chunk);
         onProgress(written);
       }
-      if (written < part.size) throw new Error("It ended before its end");
+      if (length !== undefined && written !== length) throw new Error("It ended before its end");
       await files.move(unfinished, path);
-      await keeping?.end();
+      // With another size than the one it had to have, nobody can say later that it is that one.
+      await (written === part.size ? keeping?.end() : keeping?.cancel());
       return path;
     } catch (error) {
       await keeping?.cancel();
@@ -89,9 +93,18 @@ export async function download(
   }
   if (client === undefined) throw new ApiError("network", "The file is not on the phone");
   const response = await client.download(accountId, part.blobId, fileName(part), part.type, signal);
-  return put(chunksOf(response), message === undefined ? undefined : await kept?.keep(part.blobId, message, part.size));
+  return put(chunksOf(response), lengthOf(response), message === undefined ? undefined : await kept?.keep(part.blobId, message, part.size));
 }
 
+/** What the answer says that it brings. Of a compressed one it is another number, and says nothing here. */
+function lengthOf({ headers }: Response): number | undefined {
+  const said = headers.get("Content-Length");
+  const encoding = headers.get("Content-Encoding") ?? "identity";
+  return said !== null && /^\d+$/.test(said) && encoding === "identity" ? Number(said) : undefined;
+}
+
+/** On top of a tenth, how much larger than its message says a file can be. */
+const MARGIN = 1024 * 1024;
 let begun = 0;
 
 async function* chunksOf(response: Response): AsyncGenerator<Uint8Array> {
