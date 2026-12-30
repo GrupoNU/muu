@@ -48,6 +48,11 @@ class Server {
             notUpdated[id] = { type: "notFound" };
             continue;
           }
+          // As muud, and as the RFC says: a member is there, with `true`, or is taken away, with `null`.
+          if (Object.values(patch).some((value) => value !== true && value !== null)) {
+            notUpdated[id] = { type: "invalidProperties", properties: Object.keys(patch) };
+            continue;
+          }
           const where = new Set([email.folder]);
           for (const [key, value] of Object.entries(patch)) {
             const [property, one = ""] = key.split("/");
