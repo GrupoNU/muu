@@ -65,8 +65,8 @@ func TestQueryBareLabelDoesNotInheritTheSpamExclusion(t *testing.T) {
 	}
 }
 
-// A BARE SYSTEM FLAG STAYS REFUSED — the decision this change deliberately did
-// not widen.
+// A BARE SYSTEM FLAG STAYS REFUSED, except $flagged: migration 0028 gave it an
+// index of its own.
 //
 // The four IMAP system flags are BITS in message_state.flags, not entries in
 // the keywords array (arbitration A6, migration 0002). They therefore never
@@ -79,7 +79,7 @@ func TestQueryBareLabelDoesNotInheritTheSpamExclusion(t *testing.T) {
 // Account-wide and unbounded, that is the shape the repertoire exists to make
 // unrepresentable.
 func TestQueryBareSystemFlagIsStillRefused(t *testing.T) {
-	for _, kw := range []string{KeywordFlagged, KeywordAnswered, KeywordDraft, KeywordSeen} {
+	for _, kw := range []string{KeywordAnswered, KeywordDraft, KeywordSeen} {
 		t.Run(kw, func(t *testing.T) {
 			_, merr := translateFilter(json.RawMessage(fmt.Sprintf(`{"hasKeyword":%q}`, kw)))
 			if merr == nil {
@@ -166,5 +166,36 @@ func TestQueryLabelIsFoundWhateverItsCapitals(t *testing.T) {
 	f := newFakeReaders()
 	if got := runQuery(t, f, `{"hasKeyword":"$label:Clientes"}`); got.keyword != "$label:clientes" {
 		t.Errorf("keyword = %q, want %q", got.keyword, "$label:clientes")
+	}
+}
+
+// Filters that people use alone, over the whole account and without Spam or Trash.
+func TestQueryFiltersAloneSearchTheAccount(t *testing.T) {
+	for _, filter := range []string{
+		`{"hasAttachment":true}`,
+		`{"notKeyword":"$seen"}`,
+		`{"hasKeyword":"$flagged"}`,
+		`{"after":"2026-01-01T00:00:00Z"}`,
+		`{"hasAttachment":false}`,
+		`{"hasKeyword":"$seen","before":"2026-01-01T00:00:00Z"}`,
+		`{"notKeyword":"$seen","minSize":5000000}`,
+	} {
+		got, merr := translateFilter(json.RawMessage(filter))
+		if merr != nil {
+			t.Errorf("%s: %v", filter, merr)
+			continue
+		}
+		if !got.accountWide || !got.defaultExclusion {
+			t.Errorf("%s: accountWide=%v defaultExclusion=%v, want both", filter, got.accountWide, got.defaultExclusion)
+		}
+	}
+	got, merr := translateFilter(json.RawMessage(`{"notKeyword":"$seen","inMailboxOtherThan":[]}`))
+	if merr != nil || !got.accountWide || got.defaultExclusion {
+		t.Errorf("in:anywhere: %+v, %v; want the account with nothing left out", got, merr)
+	}
+	for _, filter := range []string{`{"minSize":1}`, `{"cc":"ana"}`, `{"hasKeyword":"$draft"}`, `{"hasKeyword":"$seen"}`} {
+		if _, merr := translateFilter(json.RawMessage(filter)); merr == nil {
+			t.Errorf("%s was accepted: it can read the whole account to find nothing", filter)
+		}
 	}
 }

@@ -198,8 +198,8 @@ func TestQueryUnsupportedFiltersAreRefusedByName(t *testing.T) {
 		mustName:  "someInThreadHaveKeyword",
 		errorCode: jmap.CodeUnsupportedFilter,
 	}, {
-		name:      "a date-only filter cannot be enumerated",
-		filter:    `{"after":"2026-01-01T00:00:00Z"}`,
+		name:      "a size can be true of nothing, and finding out reads the account",
+		filter:    `{"after":"2026-01-01T00:00:00Z","minSize":5000000}`,
 		mustName:  "inMailbox",
 		errorCode: jmap.CodeUnsupportedFilter,
 	}, {
@@ -207,7 +207,7 @@ func TestQueryUnsupportedFiltersAreRefusedByName(t *testing.T) {
 		// OR branch that would scan the account alone scans it inside the OR
 		// too, because a disjunction only ever widens.
 		name:      "an OR branch that is not answerable alone is refused by branch",
-		filter:    `{"operator":"OR","conditions":[{"text":"a"},{"hasAttachment":true}]}`,
+		filter:    `{"operator":"OR","conditions":[{"text":"a"},{"minSize":5000000}]}`,
 		mustName:  "branch 1",
 		errorCode: jmap.CodeUnsupportedFilter,
 	}, {

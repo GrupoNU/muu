@@ -92,6 +92,13 @@ const (
 	// completely unaffected by their presence.
 	CapTriage = vendorNS + "triage"
 
+	// CapSearch says what this server answers of Email/query beyond what every
+	// Muu did. A filter is refused with unsupportedFilter, which a client learns
+	// by asking: this is for it to know what to offer. `filtersAlone`: unread,
+	// starred, with an attachment and dates are searched over a whole account
+	// without a folder or words.
+	CapSearch = vendorNS + "search"
+
 	// CapSieve is the JMAP Sieve capability (RFC 9661 §1.2.1): the
 	// SieveScript data type and its /get, /set, /validate and /query methods
 	// (L3 epic E6). This is the standard surface that unlocks Bulwark's

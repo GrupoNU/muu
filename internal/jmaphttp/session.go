@@ -121,6 +121,9 @@ func (s *Server) sessionObject(ctx context.Context, base string, id *Identity) m
 		accountCapabilities[jmap.CapTriage] = triageAccountCapability()
 		primaryAccounts[jmap.CapTriage] = id.AccountID
 	}
+	capabilities[jmap.CapSearch] = map[string]any{"filtersAlone": true}
+	accountCapabilities[jmap.CapSearch] = map[string]any{}
+	primaryAccounts[jmap.CapSearch] = id.AccountID
 	if s.cfg.Sieve != nil {
 		// RFC 9661 §1.2.1 puts the values in the account capability; the
 		// session-level value is an empty object like the other IETF
