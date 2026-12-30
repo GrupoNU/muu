@@ -1,4 +1,3 @@
-import type { OutboxItem } from "@muu/core/mail/outbox";
 import type { OutboxStore } from "./outboxStore";
 
 /**
@@ -14,31 +13,23 @@ import type { OutboxStore } from "./outboxStore";
  * intact, to send it once the connection is back.
  *
  * Every message in the queue counts, `failed` included: a failed item is still
- * a message the user wrote and has not delivered.
+ * a message the user wrote and has not delivered. And a queue that cannot be read
+ * is not an empty one: the person is asked, without a number.
  *
  * Resolves `true` when sign-out should proceed.
  */
 export async function confirmSignOutWithOutbox({
   outbox,
-  known,
+  count,
   ask,
 }: {
   /** The store, read fresh: the rendered list can lag a just-queued item. */
-  readonly outbox: Pick<OutboxStore, "list"> | undefined;
-  /** The rendered copy, used when there is no store to read. */
-  readonly known: readonly OutboxItem[];
-  /** Shows the confirmation for `unsent` messages; resolves the answer. */
-  readonly ask: (unsent: number) => Promise<boolean>;
+  readonly outbox: Pick<OutboxStore, "read"> | undefined;
+  /** Counts what is waiting without the store: it is not open yet, or was closed. */
+  readonly count: () => Promise<number | undefined>;
+  /** Shows the confirmation for `unsent` messages, or nobody knows how many; resolves the answer. */
+  readonly ask: (unsent: number | undefined) => Promise<boolean>;
 }): Promise<boolean> {
-  let items: readonly OutboxItem[] = known;
-  if (outbox !== undefined) {
-    try {
-      items = await outbox.list();
-    } catch {
-      // The store never rejects by contract; if it did, the rendered copy is
-      // the best evidence there is.
-    }
-  }
-  if (items.length === 0) return true;
-  return ask(items.length);
+  const unsent = (await outbox?.read())?.length ?? (await count());
+  return unsent === 0 || ask(unsent);
 }

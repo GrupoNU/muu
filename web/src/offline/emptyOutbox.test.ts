@@ -109,6 +109,20 @@ describe("what an older version queued", () => {
     expect([...server.messages.values()]).toEqual([expect.stringMatching(/^[0-9a-f]{32}@example\.com$/)]);
   });
 
+  it("waits for the person, all of it, when a tab of that version was in the middle of sending it", async () => {
+    // It has the whole list in its memory, and goes on with it.
+    await store.put({ ...OLD, state: "sending", attempts: 1 });
+    await store.put({ ...OLD, id: "ob-2", queuedAt: 2 });
+    await store.put({ ...ITEM, id: "ob-3", queuedAt: 3 });
+    await store.reclaimStuck();
+    expect(await emptyOutbox(store, server.client, WORDS)).toBe(1);
+    expect([...server.messages.values()]).toEqual(["one@example.com"]);
+    expect(await store.list()).toMatchObject([
+      { id: "ob-1", state: "failed", unsure: true },
+      { id: "ob-2", state: "failed", unsure: true },
+    ]);
+  });
+
   it.each(["queued", "sending"] as const)("waits for the person when it was tried and may have left: %s", async (state) => {
     await store.put({ ...OLD, state, attempts: 1 });
     await store.reclaimStuck();

@@ -1843,11 +1843,29 @@ docker compose logs -f muud                  # "database migrations applied", th
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes
   from where it stopped; nothing is lost.
+- **The server goes before the web, or both together.** The commands above do both,
+  in that order. If you deploy them apart, never put the new web in front of the
+  older muud: the web counts on muud to refuse a message that is submitted a second
+  time (migration 0020), and an older one sends it again. The older web works with
+  the new muud.
 - The PWA updates itself: the edge marks the app shell `no-cache`, so open tabs
   pick up the new version on their next load.
+- **A tab left open from before the first version that numbers the browser's store 3**
+  (`SCHEMA_VERSION`) loses its offline copy as soon as the same browser opens the new
+  one. It goes on working while there is a connection. What was waiting in its Outbox
+  goes out from the new version; a message that it was just sending waits in the
+  Outbox for the person to look in Sent first. Ask for a reload before signing out of
+  such a tab: it does not see the Outbox any more, and deletes it without asking.
 
 ### 5.7 Rolling back
 
+- **The web goes before the server**, the other way round than when upgrading, or
+  both together.
+- **Messages waiting in a browser's Outbox stay there, out of reach**, if the older
+  web numbers the browser's store below the newer one (`SCHEMA_VERSION` in
+  `web/src/offline/idb.ts`): it cannot open it, and works without an offline copy.
+  They go out when the newer web is back. Signing out in between deletes them, and an
+  older web does not say so.
 - **No migration between the two releases:** set `MUU_VERSION` back,
   `git checkout` the old tag, `docker compose up -d`.
 - **A migration in between: never run the older release against the migrated
@@ -1949,6 +1967,44 @@ against a dedicated test mailbox: it is the only test of the app-password API
 and of the protocol flags Mailcow actually enforces. It needs the write key.
 Without it, sign in to the webmail with a test account, send a message and save
 a filter.
+
+### 5.10 When a message can go out twice
+
+muud records that a message left the moment Postfix answers `250`, and never sends
+it again after that. Two failures fall between the answer and the record. Whoever
+the message was for can then get it twice:
+
+- **muud dies, or PostgreSQL does not answer, right after the `250`.** It is a matter
+  of milliseconds with a healthy database. With the database down muud keeps trying
+  for a while, then logs `CRITICAL: acceptance could not be persisted; intent left
+  in_flight for recovery` with an `intent_id`, which is a number. That message
+  **has left**, and the next start of muud sends it again. To prevent it, bring
+  PostgreSQL back and record it while muud is stopped:
+
+  ```bash
+  docker compose logs muud | grep '"msg":"CRITICAL'   # the intent_id
+  docker compose stop muud
+  docker compose run --rm --no-deps --entrypoint /usr/local/bin/muuctl muud submission mark-sent 1234
+  docker compose up -d
+  ```
+
+  It shows the message and asks before it writes anything. **Only for the number of
+  a `CRITICAL` line.** Any other message that was being sent when muud stopped has
+  not left, as far as anybody knows: recorded as sent, nobody ever gets it, and its
+  sender is not told. muud sends those by itself when it starts.
+
+- **The connection to Postfix is cut after it took the message and before its `250`
+  arrives.** muud cannot tell that from a message that was not taken, and tries
+  again. With both on one host it takes a Postfix that is stopped or killed at that
+  moment.
+
+The two copies have the same Message-ID, and many servers show only one.
+
+`MUU_SMTP_FILES_SENT=1` covers both, but **only for a submission server that puts a
+copy of every message it takes in the sender's Sent folder**. muud then looks for
+that copy before trying again. Mailcow does not file one: leave it at `0`, the
+default. Turned on there it covers nothing, and a message that never left can be
+reported as sent, when another copy of it is in Sent.
 
 ---
 
@@ -2226,6 +2282,7 @@ file reads, with defaults. The compose file sets muud's internal variables
 | `service-account create\|list\|revoke` | Accounts-API keys (section 4.5) |
 | `session list [-account <email>] [-all]` | The phones and portals signed in (section 4.8) |
 | `session revoke (-id <dv_…>\|-account <email>) [-wipe [-yes]]` | End the session of a phone, or of every phone of a mailbox |
+| `submission mark-sent <intent_id>` | Record that a message left, when muud logged that it could not (section 5.10) |
 | `signin forget <email>` | Forget the app passwords recognized at a mailbox's sign-ins (section 4.4) |
 
 Run them as `docker compose exec muud muuctl …`, or as `docker compose run

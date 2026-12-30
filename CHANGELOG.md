@@ -116,6 +116,8 @@ it. Your Mailcow is never modified.
 - Preferences stored on the server, so they follow the user between devices:
   reading pane, density, theme, undo-send window, remote images, signature,
   language (English and Spanish), and more.
+- A message that did not leave is said across the top of the webmail: while the
+  server goes on trying, and when it gave up. In Sent it looks like any other.
 
 #### Per-domain branding
 
@@ -311,6 +313,11 @@ it. Your Mailcow is never modified.
 - `muuctl`, the operator CLI: master key generation and rotation, account
   provisioning, listing, disabling and credential rotation, branding, brand
   admins, and service accounts.
+- **`muuctl submission mark-sent <intent_id>`** records that a message left when
+  `muud` could not write it down (a `CRITICAL` line in its log), so that it is not
+  sent again.
+- The JSON log escapes control and direction characters of what others wrote, so
+  that reading it in a terminal is safe.
 - Prometheus metrics on a separate listener (sync lag and health, watcher
   state, HTTP and JMAP method latency, SSE connections, submissions, Sieve,
   snooze and mute, credential state, accounts API and delegated sessions,

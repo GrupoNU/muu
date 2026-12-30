@@ -35,12 +35,16 @@ export class OutboxStore {
 
   /** Everything queued for this account, oldest first. */
   async list(): Promise<readonly OutboxItem[]> {
+    return (await this.read()) ?? [];
+  }
+
+  /** The same, or undefined when it cannot be read, for who must not take that for an empty queue. */
+  async read(): Promise<readonly OutboxItem[] | undefined> {
     const rows = await withTransaction(this.db, [STORE_OUTBOX], "readonly", async (tx) =>
       (await request(tx.objectStore(STORE_OUTBOX).getAll())) as readonly OutboxItem[],
     );
-    if (rows === undefined) return [];
     return rows
-      .filter((row) => row.accountId === this.accountId)
+      ?.filter((row) => row.accountId === this.accountId)
       .sort((a, b) => a.queuedAt - b.queuedAt);
   }
 
@@ -73,11 +77,21 @@ export class OutboxStore {
    * forever in a state that looks like progress. Whether it left is not known
    * here. Trying again finds out, by its Message-ID (`sendQueued`). Only when no
    * other tab is sending it right now: see {@link exclusively}.
+   *
+   * One left by an older version, that queued without a Message-ID, may be of a tab
+   * that is still at it. It has the whole list in its memory, so none of that list
+   * can be said to be untried (`adoptOld`).
    */
   async reclaimStuck(): Promise<readonly OutboxItem[]> {
     const items = await this.list();
     const stuck = items.filter((item) => item.state === "sending");
     for (const item of stuck) await this.put({ ...item, state: "queued" });
+    const isOld = (item: OutboxItem): boolean => item.spec.messageId === undefined;
+    if (stuck.some(isOld)) {
+      for (const item of items) {
+        if (isOld(item) && item.state === "queued" && item.attempts === 0) await this.put({ ...item, attempts: 1 });
+      }
+    }
     return stuck;
   }
 }

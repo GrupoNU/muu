@@ -223,6 +223,8 @@ services:
       MUU_JMAP_IMAP_PORT: "143"
       MUU_SMTP_HOST: ${MUU_POSTFIX_HOST:-postfix-mailcow}
       MUU_SMTP_PORT: "587"
+      # Whether that server files what it takes in Sent by itself. Mailcow does not.
+      MUU_SMTP_FILES_SENT: "${MUU_SMTP_FILES_SENT:-0}"
       # muuctl, run inside this container (`docker compose exec muud muuctl
       # account add …`), records this host on the account it provisions; the
       # sync engine then dials it. Same name as above, or the two diverge.

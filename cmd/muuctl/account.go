@@ -403,7 +403,7 @@ func openStore(ctx context.Context) (*store.Store, error) {
 	if dsn == "" {
 		return nil, fmt.Errorf("%s is not set", envDatabaseURL)
 	}
-	st, err := store.Open(ctx, store.Config{DSN: dsn})
+	st, err := store.Open(ctx, store.Config{DSN: dsn, ApplicationName: programName})
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the database: %w", err)
 	}

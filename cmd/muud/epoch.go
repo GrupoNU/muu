@@ -19,7 +19,7 @@ func startEpochGuard(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if !cfg.Sync.Enabled && !cfg.JMAP.Enabled {
 		return func() {}, nil // nothing here speaks of ids
 	}
-	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL, MaxConns: 1, AnalyticMaxConns: 1})
+	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL, ApplicationName: "muud", MaxConns: 1, AnalyticMaxConns: 1})
 	if err != nil {
 		return nil, fmt.Errorf("opening the store to check its epoch: %w", err)
 	}

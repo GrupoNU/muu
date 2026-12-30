@@ -31,6 +31,7 @@ export interface DemoSubmission {
   readonly id: string;
   readonly emailId: string;
   readonly sendAt: string;
+  readonly scheduled?: boolean;
   /** Of the email, that may be gone by the time somebody asks. */
   readonly messageId?: string;
   readonly canceled?: boolean;
@@ -245,7 +246,7 @@ export class DemoServer {
   }
 
   private submissionsOf(state: AccountState) {
-    return state.submissions.map(({ id, emailId, messageId, sendAt, canceled, refusal }) => {
+    return state.submissions.map(({ id, emailId, messageId, sendAt, scheduled, canceled, refusal }) => {
       const undoStatus = canceled === true ? "canceled" : Date.parse(sendAt) > this.clock() ? "pending" : "final";
       const people = state.emails.get(emailId)?.to ?? [];
       const result = { delivered: refusal === undefined ? "unknown" : "no", smtpReply: refusal ?? "250 ok" };
@@ -254,6 +255,7 @@ export class DemoServer {
         emailId,
         messageId,
         sendAt,
+        scheduled: scheduled === true,
         undoStatus,
         failed: refusal !== undefined,
         deliveryStatus: undoStatus === "final" ? Object.fromEntries(people.map(({ email }) => [email, result])) : null,
@@ -297,11 +299,12 @@ export class DemoServer {
         ...(messageId === undefined ? {} : { messageId }),
         // A date that has passed is no date.
         sendAt: new Date(asked > this.clock() ? asked : this.clock() + UNDO_MS).toISOString(),
+        scheduled: asked > this.clock() + DATED_MS,
       };
       state.submissions = [...state.submissions, submission];
       created[key] = { id: submission.id, undoStatus: "pending", sendAt: submission.sendAt };
       const patch = patches[`#${key}`];
-      if (patch !== undefined && !(asked > this.clock() + DATED_MS)) state.emails.set(email.id, applyPatch(email, patch));
+      if (patch !== undefined && submission.scheduled !== true) state.emails.set(email.id, applyPatch(email, patch));
     }
     const updated: Record<string, null> = {};
     const notUpdated: Args = {};
