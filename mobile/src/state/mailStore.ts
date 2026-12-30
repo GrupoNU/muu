@@ -24,7 +24,7 @@ import { fetchScheduled } from "@muu/core/mail/scheduled";
 import { fetchMutedThreadIds, fetchSnoozes, sessionHasTriage, snoozeMailboxName } from "@muu/core/mail/triage";
 import type { Email, Mailbox } from "@muu/core/mail/types";
 import { fetchUnsent, type UnsentMessage } from "@muu/core/mail/unsent";
-import { deletionOf, gathered, wishesFor, withWish, type Folders, type Verb, type Wish } from "@muu/core/mail/wishes";
+import { deletionOf, gathered, wishesFor, withoutNames, withWish, type Folders, type Verb, type Wish } from "@muu/core/mail/wishes";
 import { fetchIdentities, type Identity } from "@muu/core/mail/write";
 
 import type { Reach } from "../compose/writing";
@@ -90,17 +90,30 @@ export interface AccountMail {
   readonly unsent: readonly UnsentMessage[];
 }
 
-/** What the bar at the bottom says: something was done, and how to take it back; or it was not. */
+/** What the bar at the bottom says: something was done, and how to take it back. */
 export interface UndoOffer {
   readonly id: number;
   readonly verb: Verb;
   /** Where a move went, by the name of its folder on the server. */
   readonly folder?: Mailbox | undefined;
+  /** Those it was done to, once the server has said it. */
   readonly conversations: number;
   readonly messages: number;
   readonly reversible: boolean;
-  /** It did not go through, and everything is as it was. */
-  readonly failed: boolean;
+}
+
+/** What the bar says when it did not go well. Apart from the offer, that may be of a newer action. */
+export interface Failure {
+  readonly id: number;
+  /** "unknown": nobody answered, and it may have been done. */
+  readonly kind: "refused" | "partly" | "folderGone" | "unknown";
+  /** It was the way back that failed. */
+  readonly undoing: boolean;
+  /** Messages. */
+  readonly done: number;
+  readonly refused: number;
+  /** The list has what the server says now of what was acted on. */
+  readonly readAgain: boolean;
 }
 
 /** Something that was done here, and nobody took back. */
@@ -133,9 +146,10 @@ export interface MailState {
   readonly list: ListState;
   readonly selection: ReadonlySet<string>;
   readonly undo?: UndoOffer | undefined;
+  readonly failure?: Failure | undefined;
   /** What was done lately, oldest first: for a screen that read its mail before. */
   readonly acts: readonly Act[];
-  /** An action the server refused; the list is already back as it was. */
+  /** How many actions did not go well: a screen with mail of its own reads it again. */
   readonly failedAction: number;
 }
 
@@ -164,6 +178,7 @@ interface Job {
   /** Its messages, as the person saw them. */
   readonly before: readonly Email[];
 }
+type Run = Outcome & { readonly account: AccountKey };
 
 /** What it takes to put back the last action. */
 interface Way {
@@ -269,7 +284,7 @@ export class MailStore {
     this.news.clear();
     this.way = undefined;
     this.listRequest += 1;
-    this.patch({ ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, acts: [], selection: NO_SELECTION });
+    this.patch({ ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, failure: undefined, acts: [], selection: NO_SELECTION });
   }
 
   /** Adds one sign-in to the others, and shows its inbox. */
@@ -640,13 +655,11 @@ export class MailStore {
   }
 
   /** The next ones after `page`, with what was done here and its server may not have done yet. */
-  private async fetchPage({ account: { key }, source }: AccountRuntime, view: View, page?: Page): Promise<Page> {
+  private async fetchPage({ source }: AccountRuntime, view: View, page?: Page): Promise<Page> {
     const asked = this.actCount;
     const row = page?.rows.at(-1);
     const next = await source.page(view, page === undefined || row === undefined ? undefined : { row, position: page.position }, PAGE_SIZE);
-    const wishes = this.state.acts.filter(({ id, pending }) => pending || id > asked).flatMap((act) => act.wishes[key] ?? []);
-    if (wishes.length === 0) return next;
-    return { ...next, rows: next.rows.flatMap((one) => this.painted(one, wishes, view) ?? []) };
+    return { ...next, rows: next.rows.flatMap((one) => this.withWhatFollows(one, asked, view) ?? []) };
   }
 
   /** The row once these are done, or undefined when it is not in this view any more. */
@@ -796,35 +809,80 @@ export class MailStore {
     });
     const rows = this.paint(wishes);
     this.patch({ acts: [...this.state.acts, { id, wishes, pending: true }].slice(-ACTS) });
+    const count = (runs: readonly Run[]): Pick<UndoOffer, "conversations" | "messages"> => countOf(jobs, runs);
     if (!quiet) {
       const reversible = runs.every((run) => run.reversible);
       this.way = reversible ? { id, runs, rows, place } : undefined;
       const folder = verb.kind === "move" ? accounts.flatMap((key) => this.mailboxes(key)).find((mailbox) => mailbox.id === verb.to) : undefined;
-      const messages = new Set(Object.entries(wishes).flatMap(([key, some]) => some.flatMap((wish) => (wish.kind === "mute" ? [] : wish.ids.map((one) => key + one)))));
-      this.patch({ undo: { id, verb, folder, conversations: jobs.length, messages: messages.size, reversible, failed: false } });
+      this.patch({ undo: { id, verb, folder, ...count([]), reversible } });
     }
 
     this.writing += 1;
-    const outcomes = await Promise.all(runs.map(({ settled }) => settled));
+    const outcomes = await Promise.all(runs.map(async ({ account, settled }): Promise<Run> => ({ account, ...(await settled) })));
+    // Taken back meanwhile: what counts is how that ends.
     const undone = !this.state.acts.some((act) => act.id === id);
-    if (outcomes.some(wentWrong) && !undone) {
-      this.patch({ acts: this.state.acts.filter((act) => act.id !== id) });
-      this.putBack(rows, place);
-      for (const key of accounts) this.news.add(key);
-      if (!quiet) this.sayFailed(verb, id);
-    } else this.patch({ acts: this.state.acts.map((act) => (act.id === id ? { ...act, pending: false } : act)) });
+    const wrong = outcomes.some(wentWrong);
+    if (!undone) {
+      const done = count(outcomes);
+      if (wrong) {
+        const left = doneOf(wishes, outcomes);
+        this.patch({ acts: this.state.acts.flatMap((act) => (act.id !== id ? act : Object.keys(left).length === 0 ? [] : { ...act, wishes: left, pending: false })) });
+        this.putBack(rows, place);
+        this.paint(left);
+        for (const key of accounts) this.news.add(key);
+      } else this.patch({ acts: this.state.acts.map((act) => (act.id === id ? { ...act, pending: false } : act)) });
+      if (this.state.undo?.id === id) {
+        if (done.conversations === 0) this.dismissUndo(id);
+        else if (outcomes.some(({ refused, missed }) => refused.length + missed.length > 0)) this.patch({ undo: { ...this.state.undo, ...done } });
+      }
+      if (wrong || outcomes.some(({ missed }) => missed.length > 0)) {
+        const readAgain = await this.readAgain(rows, place);
+        if (wrong && !quiet) this.say(outcomes, done.messages, readAgain);
+      }
+    }
     await this.settled(accounts);
   }
 
-  /** In the place of the offer to undo it, unless there is a newer one. */
-  private sayFailed(verb: Verb, id: number): void {
-    const { undo, failedAction } = this.state;
-    const mine = undo === undefined || undo.id === id;
-    if (mine) this.way = undefined;
-    this.patch({
-      failedAction: failedAction + 1,
-      ...(mine ? { undo: { id: -id, verb, conversations: 0, messages: 0, reversible: false, failed: true } } : {}),
-    });
+  private say(outcomes: readonly Outcome[], done: number, readAgain: boolean, undoing = false): void {
+    const refused = new Set(outcomes.flatMap((outcome) => outcome.refused)).size;
+    const kind = outcomes.some(({ lost }) => lost) ? "unknown" : outcomes.some(({ folderGone }) => folderGone) ? "folderGone" : done > 0 ? "partly" : "refused";
+    const id = this.state.failedAction + 1;
+    this.patch({ failedAction: id, failure: { id, kind, undoing, done, refused, readAgain } });
+  }
+
+  dismissFailure(id: number): void {
+    if (this.state.failure?.id === id) this.patch({ failure: undefined });
+  }
+
+  /** Asks for these conversations, wherever in the list they are. False if nobody answers. */
+  private async readAgain(rows: readonly Row[], place: Place): Promise<boolean> {
+    // Another list has asked for itself since.
+    if (rows.length === 0 || !this.isHere(place)) return true;
+    const asked = this.actCount;
+    const { view } = place;
+    try {
+      const answers = await Promise.all(
+        [...new Set(rows.map(({ account }) => account))].map(async (key) =>
+          this.runtimes.get(key)?.source.again(view, rows.filter(({ account }) => account === key)),
+        ),
+      );
+      if (!this.isHere(place)) return true;
+      const now = new Map(answers.flatMap((answer) => [...(answer ?? [])]));
+      const fresh = [...now.values()].flatMap((row) => (row === undefined ? [] : (this.withWhatFollows(row, asked, view) ?? [])));
+      const kept = new Set(fresh.map(({ key }) => key));
+      this.mapPages((current) => current.filter(({ key }) => !now.has(key) || kept.has(key)));
+      this.replaceRows(new Map(fresh.map((row) => [row.key, row])));
+      this.insertRows(fresh);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** What an answer says, with what was done here and its server may not have done when it gave it. */
+  private withWhatFollows(row: Row, asked: number, view: View): Row | undefined {
+    const wishes = this.state.acts.filter(({ id, pending }) => pending || id > asked).flatMap((act) => act.wishes[row.account] ?? []);
+    return wishes.length === 0 ? row : this.painted(row, wishes, view);
   }
 
   /** Changes reached a server, or did not. What it announced meanwhile is read now. */
@@ -886,9 +944,13 @@ export class MailStore {
     return before;
   }
 
+  private isHere({ view, active }: Place): boolean {
+    return sameView(view, this.state.view) && active === this.state.active;
+  }
+
   /** The rows as they were, if their list is still the one on the screen. */
-  private putBack(rows: readonly Row[], { view, active }: Place): boolean {
-    if (!sameView(view, this.state.view) || active !== this.state.active) return false;
+  private putBack(rows: readonly Row[], place: Place): boolean {
+    if (!this.isHere(place)) return false;
     this.replaceRows(new Map(rows.map((row) => [row.key, row])));
     this.insertRows(rows);
     return true;
@@ -897,15 +959,19 @@ export class MailStore {
   async undo(): Promise<void> {
     const { way } = this;
     this.way = undefined;
-    const verb = this.state.undo?.verb;
     this.patch({ undo: undefined });
-    if (way === undefined || verb === undefined) return;
+    if (way === undefined) return;
     this.patch({ acts: this.state.acts.filter(({ id }) => id !== way.id) });
     const here = this.putBack(way.rows, way.place);
     this.writing += 1;
-    const outcomes = await Promise.all(way.runs.map(async ({ account, action }) => await this.runtimes.get(account)?.source.undo(action)));
+    const outcomes = await Promise.all(
+      way.runs.map(async ({ account, action }): Promise<Outcome> => (await this.runtimes.get(account)?.source.undo(action)) ?? FORGOTTEN),
+    );
     for (const { account } of way.runs) this.news.add(account);
-    if (outcomes.some((outcome) => outcome !== undefined && wentWrong(outcome))) this.sayFailed(verb, way.id);
+    if (outcomes.some((outcome) => wentWrong(outcome) || outcome.missed.length > 0)) {
+      const readAgain = await this.readAgain(way.rows, way.place);
+      if (outcomes.some(wentWrong)) this.say(outcomes, 0, readAgain, true);
+    }
     await this.settled(way.runs.map(({ account }) => account));
     // Another list has to ask: what came back may be anywhere in it.
     if (!here) await this.reload();
@@ -948,6 +1014,30 @@ const verbOf = (action: Action): Verb => (typeof action === "string" ? { kind: a
 export function sinceThen(emails: readonly Email[], acts: readonly Act[], since: number, account: AccountKey, snoozed: string | undefined): readonly Email[] {
   const wishes = acts.filter(({ id }) => id > since).flatMap((act) => act.wishes[account] ?? []);
   return wishes.length === 0 ? emails : emails.map((email) => wishes.reduce((now, wish) => withWish(now, wish, snoozed), email));
+}
+
+/** Of a way back that nobody knows any more. */
+const FORGOTTEN: Outcome = { refused: [""], missed: [], folderGone: false, lost: false };
+
+/** Of what was asked for, what was done: nothing of an account that did not answer. */
+function doneOf(wishes: Act["wishes"], outcomes: readonly Run[]): Act["wishes"] {
+  return Object.fromEntries(
+    outcomes.flatMap(({ account, lost, refused }) => {
+      const left = lost ? [] : withoutNames(wishes[account] ?? [], new Set(refused));
+      return left.length === 0 ? [] : [[account, left]];
+    }),
+  );
+}
+
+/** To how many it was done, as far as the servers have said. */
+function countOf(jobs: readonly Job[], outcomes: readonly Run[]): Pick<UndoOffer, "conversations" | "messages"> {
+  const left = jobs.map(({ account, wishes }) => {
+    const mine = outcomes.find((outcome) => outcome.account === account);
+    if (mine === undefined) return wishes;
+    return mine.lost ? [] : withoutNames(wishes, new Set([...mine.refused, ...mine.missed]));
+  });
+  const messages = left.map((wishes) => new Set(wishes.flatMap((wish) => (wish.kind === "mute" ? [] : wish.ids))).size);
+  return { conversations: left.filter((wishes) => wishes.length > 0).length, messages: messages.reduce((sum, one) => sum + one, 0) };
 }
 
 const wentWrong = ({ refused, lost }: Outcome): boolean => lost || refused.length > 0;

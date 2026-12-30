@@ -3,7 +3,7 @@ import type { JmapClient } from "@muu/core/api/jmap";
 import { isTemporary, pause, type Pause } from "@muu/core/api/patience";
 import { fetchEmailsByIds, queryEmails } from "@muu/core/mail/api";
 import { isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
-import { carryOut, inverseOf, isRepeatable, type Wish } from "@muu/core/mail/wishes";
+import { carryOut, inverseOf, isFolderGone, isRepeatable, type Outcome as WishOutcome, type Wish } from "@muu/core/mail/wishes";
 import { refetchEmails } from "@muu/core/mail/write";
 
 import type { AccountKey } from "./accounts";
@@ -21,8 +21,12 @@ export interface Page {
 export type ActionId = number;
 
 export interface Outcome {
-  /** The messages the server did not want to change. */
+  /** The messages the server did not want to change; of muting, the conversations. */
   readonly refused: readonly string[];
+  /** Nothing was done to these: another device moved them before, or they are not anywhere any more. */
+  readonly missed: readonly string[];
+  /** They were refused because the folder they had to go to is not there. */
+  readonly folderGone: boolean;
   /** Nobody answered, or not in time: it may have been done. */
   readonly lost: boolean;
 }
@@ -49,6 +53,8 @@ export interface MailSource {
   act(wishes: readonly Wish[], before: readonly Email[]): Acted;
   /** Undefined: there is no way back, or it is too late to know it. */
   undo(id: ActionId): Promise<Outcome> | undefined;
+  /** These conversations as they are now, each undefined if this view has nothing of it any more. Rejects when nobody answers. */
+  again(view: View, rows: readonly Row[]): Promise<ReadonlyMap<string, Row | undefined>>;
 }
 
 /** How long to wait before asking again for what nobody answered. */
@@ -108,8 +114,10 @@ export class NetworkSource implements MailSource {
 
   /** One after another: a star that is asked for again must not come after its removal. */
   private inLine(wishes: () => readonly Wish[]): Promise<Outcome> {
-    const mine = this.line.then(async () => {
+    const mine = this.line.then(async (): Promise<Outcome> => {
       const refused: string[] = [];
+      const missed: string[] = [];
+      let folderGone = false;
       let lost = false;
       for (const wish of wishes()) {
         const outcome = await this.insist(wish);
@@ -118,19 +126,21 @@ export class NetworkSource implements MailSource {
           // What comes after rests on it.
           break;
         }
-        refused.push(...outcome);
+        refused.push(...Object.keys(outcome.refused));
+        missed.push(...outcome.elsewhere, ...outcome.gone);
+        folderGone ||= isFolderGone(outcome);
       }
-      return { refused, lost };
+      return { refused, missed, folderGone, lost };
     });
     this.line = mine;
     return mine;
   }
 
-  /** The messages refused, or undefined when nobody knows. */
-  private async insist(wish: Wish): Promise<readonly string[] | undefined> {
+  /** Undefined when nobody knows. */
+  private async insist(wish: Wish): Promise<WishOutcome | undefined> {
     for (let tries = 0; ; tries += 1) {
       try {
-        return Object.keys((await carryOut(this.client, this.accountId, wish, { again: tries > 0 })).refused);
+        return await carryOut(this.client, this.accountId, wish, { again: tries > 0 });
       } catch (thrown) {
         const error = apiErrorFromThrown(thrown);
         const delay = PAUSES_MS[tries];
@@ -138,6 +148,23 @@ export class NetworkSource implements MailSource {
         await this.wait(delay);
       }
     }
+  }
+
+  async again(view: View, rows: readonly Row[]): Promise<ReadonlyMap<string, Row | undefined>> {
+    const ids = rows.flatMap(({ messages }) => messages.map((email) => email.id));
+    const found = new Map((await fetchEmailsByIds(this.client, this.accountId, ids)).map((email) => [email.id, email]));
+    const { mailboxes } = this.known();
+    return new Map(
+      rows.map((row) => {
+        // The names of the files are not among what a list asks for.
+        const messages = row.messages.flatMap((email) => {
+          const now = found.get(email.id);
+          return now === undefined ? [] : { ...email, ...now };
+        });
+        const latest = messages.find(({ id }) => id === row.latest.id) ?? messages.at(-1);
+        return [row.key, latest === undefined ? undefined : shownIn(view, mailboxes, { ...row, messages, latest })];
+      }),
+    );
   }
 
   async page(view: View, after: { readonly position: number } | undefined, count: number): Promise<Page> {

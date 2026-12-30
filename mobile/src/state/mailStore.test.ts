@@ -194,7 +194,7 @@ describe("archiving", () => {
     broken.active = true;
     await store.act("archive", [store.getState().list.rows[0]!]);
     expect(subjects(store, 1)).toEqual(["Re: Planos de la casa Rivas"]);
-    expect(store.getState()).toMatchObject({ failedAction: 1, undo: { failed: true, reversible: false } });
+    expect(store.getState()).toMatchObject({ failedAction: 1, undo: undefined, failure: { kind: "unknown", undoing: false } });
     // Saying so is all that is left of it.
     await store.undo();
     expect(store.getState()).toMatchObject({ undo: undefined, acts: [] });
@@ -253,7 +253,7 @@ describe("archiving", () => {
       losing.active = true;
       await store.act("delete", [row]);
       // It was asked for three times, and the list says what the server has.
-      expect(store.getState()).toMatchObject({ failedAction: 1, undo: { failed: true } });
+      expect(store.getState()).toMatchObject({ failedAction: 1, undo: undefined, failure: { kind: "unknown", readAgain: true } });
       expect(subjects(store, 1)).not.toEqual([row.latest.subject]);
       expect(await inTrash(store)).toEqual([row.latest.subject]);
       losing.active = false;
@@ -443,6 +443,144 @@ describe("while the server has not answered", () => {
     await Promise.all([work, undone]);
     await store.refresh();
     expect(store.getState().list.rows).toEqual(before);
+  });
+});
+
+describe("what does not go well", () => {
+  /** The first account, with its writes in the hands of the test. */
+  const meddled = async (olderCount = 5) => {
+    const links = [...demoConnections(NOW, olderCount)];
+    const original = links[0]!.fetchImpl;
+    /** Called with each request that writes; what it returns is the answer. */
+    const hand: { write: ((ask: (instead?: string) => Promise<Response>, body: string) => Promise<Response>) | undefined; offline: boolean } = { write: undefined, offline: false };
+    links[0] = {
+      ...links[0]!,
+      fetchImpl: (input, init) => {
+        if (hand.offline) return Promise.reject(new TypeError("offline"));
+        const ask = (instead?: string): Promise<Response> => original(input, instead === undefined ? init : { ...init, body: instead });
+        const { body } = init ?? {};
+        return hand.write !== undefined && typeof body === "string" && /"(Email|Snooze)\/set"/.test(body) ? hand.write(ask, body) : ask();
+      },
+    };
+    const store = patient();
+    await store.start(links);
+    const { key, ref } = store.account(store.getState().active)!;
+    const call = (method: string, args: Record<string, unknown>): Promise<unknown> => store.client(key)!.call([[method, { accountId: ref.accountId, ...args }, "x"]]);
+    return { store, hand, call };
+  };
+  const lose = (): Promise<Response> => Promise.reject(new TypeError("offline"));
+  const loseAnswer = async (ask: () => Promise<Response>): Promise<Response> => {
+    await ask();
+    throw new TypeError("offline");
+  };
+
+  it("does not say that it moved something to a folder that is gone", async () => {
+    const { store, call } = await meddled();
+    const before = store.getState().list.rows;
+    await call("Mailbox/set", { destroy: ["proveedores"] });
+    await store.act({ kind: "move", to: "proveedores" }, [before[0]!]);
+    expect(store.getState()).toMatchObject({ undo: undefined, failure: { kind: "folderGone", undoing: false } });
+    expect(store.getState().list.rows).toEqual(before);
+  });
+
+  it("nor that it undid what has no folder to go back to", async () => {
+    const { store, call } = await meddled();
+    const [row] = store.getState().list.rows;
+    await store.act({ kind: "move", to: "proveedores" }, [row!]);
+    await store.show({ kind: "mailbox", mailboxId: "proveedores" });
+    await store.act("delete", store.getState().list.rows);
+    await call("Mailbox/set", { destroy: ["proveedores"] });
+    await store.undo();
+    expect(store.getState()).toMatchObject({ failure: { kind: "folderGone", undoing: true }, list: { rows: [] } });
+    await store.show({ kind: "mailbox", mailboxId: "trash" });
+    expect(subjects(store, 1)).toEqual([row!.latest.subject]);
+  });
+
+  it("is said also when something else was done after it", async () => {
+    const { store, hand } = await meddled();
+    const [first, second] = store.getState().list.rows;
+    hand.write = (ask, body) => (body.includes(first!.latest.id) ? lose() : ask());
+    const lost = store.act("archive", [first!]);
+    await Promise.all([lost, store.act("archive", [second!])]);
+    // Each has its line, and the way back is of the second.
+    expect(store.getState()).toMatchObject({ failure: { kind: "unknown" }, undo: { id: 2, messages: 1 } });
+    expect(subjects(store, 1)).toEqual([first!.latest.subject]);
+    store.dismissFailure(store.getState().failure!.id);
+    expect(store.getState()).toMatchObject({ failure: undefined, undo: { id: 2 } });
+    await store.undo();
+    expect(subjects(store, 2)).toEqual([first!.latest.subject, second!.latest.subject]);
+  });
+
+  it("reads again what it acted on, as far down the list as it is", async () => {
+    const { store, hand } = await meddled(120);
+    while (store.getState().list.more) await store.loadMore();
+    const { rows } = store.getState().list;
+    const far = rows[100]!;
+    hand.write = loseAnswer;
+    await store.act("delete", [far]);
+    // Nobody answered, and it was done.
+    expect(store.getState().failure).toMatchObject({ kind: "unknown", readAgain: true });
+    expect(store.getState().list.rows.map(({ key }) => key)).toEqual(rows.filter((row) => row !== far).map(({ key }) => key));
+  });
+
+  it("does not know whether it erased, and says so", async () => {
+    const { store, hand } = await meddled();
+    await store.act("delete", store.getState().list.rows.slice(0, 2));
+    await store.show({ kind: "mailbox", mailboxId: "trash" });
+    const [erased, other] = store.getState().list.rows;
+    let asked = 0;
+    hand.write = (ask) => {
+      asked += 1;
+      return loseAnswer(ask);
+    };
+    await store.act("delete", [erased!]);
+    expect(asked).toBe(1);
+    expect(store.getState()).toMatchObject({ undo: undefined, failure: { kind: "unknown", readAgain: true }, list: { rows: [other] } });
+  });
+
+  it("says that the list may be old when there is no connection to read it", async () => {
+    const { store, hand } = await meddled();
+    const before = store.getState().list.rows;
+    hand.offline = true;
+    await store.act("archive", [before[0]!]);
+    expect(store.getState().failure).toMatchObject({ kind: "unknown", readAgain: false });
+    expect(store.getState().list.rows).toEqual(before);
+  });
+
+  it("puts back only what was refused, and undoes the rest", async () => {
+    const { store, hand } = await meddled();
+    const before = store.getState().list.rows;
+    const [first, second] = before;
+    const { id } = second!.latest;
+    // The server does everything but one, and says why.
+    hand.write = async (ask, body) => {
+      hand.write = undefined;
+      const request = JSON.parse(body) as { methodCalls: [string, { update: Record<string, unknown> }, string][] };
+      const args = request.methodCalls[0]![1];
+      args.update = Object.fromEntries(Object.entries(args.update).filter(([one]) => one !== id));
+      const said = (await (await ask(JSON.stringify(request))).json()) as { methodResponses: [string, Record<string, unknown>, string][] };
+      said.methodResponses[0]![1].notUpdated = { [id]: { type: "forbidden" } };
+      return new Response(JSON.stringify(said));
+    };
+    await store.act("archive", [first!, second!]);
+    expect(store.getState()).toMatchObject({ failure: { kind: "partly", done: 2, refused: 1 }, undo: { conversations: 1, messages: 2, reversible: true } });
+    expect(subjects(store, 1)).toEqual([second!.latest.subject]);
+    await store.undo();
+    await store.refresh();
+    expect(store.getState().list.rows).toEqual(before);
+  });
+
+  it("counts what was done, and not what another device had taken", async () => {
+    const { store, call } = await meddled();
+    const [first, second] = store.getState().list.rows;
+    await call("Email/set", { update: { [first!.latest.id]: { "mailboxIds/inbox": null, "mailboxIds/junk": true } } });
+    await store.act("delete", [first!, second!]);
+    // Of the three that were asked for, one was in Spam already.
+    expect(store.getState()).toMatchObject({ failure: undefined, undo: { conversations: 2, messages: 2 } });
+    await call("Email/set", { update: { [second!.latest.id]: { "mailboxIds/trash": null, "mailboxIds/junk": true } } });
+    // And when nothing was left to do, there is nothing to say.
+    await store.act("delete", [second!]);
+    expect(store.getState()).toMatchObject({ failure: undefined, undo: undefined });
   });
 });
 

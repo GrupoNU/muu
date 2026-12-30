@@ -30,6 +30,7 @@ import { thisPhonesSettings } from "../settings/thisPhone";
 import { accountKey, type Account, type Trouble } from "../state/accounts";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
+import { BarClock } from "./BarClock";
 
 export interface Demo {
   /** The invented mail is on the screen, and no real account is. */
@@ -173,7 +174,10 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
   );
   return (
     <MailContext value={value}>
-      <BrandedTheme>{children}</BrandedTheme>
+      <BrandedTheme>
+        {children}
+        <BarClock />
+      </BrandedTheme>
     </MailContext>
   );
 }

@@ -183,6 +183,14 @@ export function gathered(wishes: readonly Wish[]): readonly Wish[] {
   return [...out.values()];
 }
 
+/** These wishes, but not about those: messages, or the conversations of a mute. */
+export function withoutNames(wishes: readonly Wish[], names: ReadonlySet<string>): readonly Wish[] {
+  const others = (all: readonly string[]): readonly string[] => all.filter((name) => !names.has(name));
+  return wishes
+    .map((wish): Wish => (wish.kind === "mute" ? { ...wish, threadIds: others(wish.threadIds) } : { ...wish, ids: others(wish.ids) }))
+    .filter((wish) => (wish.kind === "mute" ? wish.threadIds : wish.ids).length > 0);
+}
+
 /** The message as it is once the wish was done. Muting does not show on a message. */
 export function withWish(email: Email, wish: Wish, snoozed?: string): Email {
   if (wish.kind === "mute" || !wish.ids.includes(email.id)) return email;

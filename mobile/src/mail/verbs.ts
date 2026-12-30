@@ -3,7 +3,7 @@ import type { Verb } from "@muu/core/mail/wishes";
 
 import type { Translator } from "../i18n/useStrings";
 import type { Swipe } from "../settings/phoneSettings";
-import type { MailState, MailStore, PlainVerb, UndoOffer } from "../state/mailStore";
+import type { Action, Failure, MailState, MailStore, PlainVerb, UndoOffer } from "../state/mailStore";
 import { isRowStarred, isRowUnread, type Row } from "../state/rows";
 import { canArchive } from "../state/view";
 import type { Colors } from "../theme/tokens";
@@ -40,7 +40,7 @@ export function verbsFor(store: MailStore, rows: readonly Row[]): readonly RowVe
   const [first] = accounts;
   const known = first === undefined ? undefined : mail[first];
   if (known === undefined) return [];
-  const some = (verb: PlainVerb): boolean => rows.some((row) => store.can(verb, row));
+  const some = (verb: Action): boolean => rows.some((row) => store.can(verb, row));
   const triage = [...accounts].every((key) => mail[key]?.triage === true);
   const out: RowVerb[] = [];
   if (canArchive(view, known.mailboxes) && some("archive")) out.push("archive");
@@ -49,7 +49,7 @@ export function verbsFor(store: MailStore, rows: readonly Row[]): readonly RowVe
   out.push(rows.every(isRowStarred) ? "unstar" : "star");
   if (triage) {
     if (some("wake")) out.push("wake");
-    out.push("snooze");
+    if (some({ kind: "snooze", until: "" })) out.push("snooze");
   }
   // The folders and the labels are of one account.
   if (accounts.size === 1) out.push("move", "labels");
@@ -94,11 +94,10 @@ const BY_MESSAGE: Partial<Record<Verb["kind"], MobileFormatKey>> = {
 
 /** "3 mensajes a la Papelera": what was done, and to how many. */
 export function whatWasDone(offer: UndoOffer, strings: Translator): string {
-  const { verb, messages, conversations, reversible, folder, failed } = offer;
-  const { t, region } = strings;
+  const { verb, messages, conversations, reversible, folder } = offer;
+  const { region } = strings;
   // Only counts are left to say here.
   const format = strings.format as (key: MobileFormatKey, count: number) => string;
-  if (failed) return t("action.failedTitle");
   if (verb.kind === "move") return strings.format("phone.moved", messages, folder === undefined ? "" : formatMailbox(folder, strings));
   if (verb.kind === "snooze") return strings.format("phone.snoozed", messages, formatWake(verb.until, region));
   // From Trash there is no way back.
@@ -107,6 +106,20 @@ export function whatWasDone(offer: UndoOffer, strings: Translator): string {
   if (byMessage !== undefined) return format(byMessage, messages);
   const key = BY_CONVERSATION[verb.kind];
   return key === undefined ? "" : format(key, conversations);
+}
+
+/** What did not go well, and what the person can count on. */
+export function whatFailed({ kind, undoing, done, refused, readAgain }: Failure, { t, format }: Translator): string {
+  switch (kind) {
+    case "unknown":
+      return t(`phone.${undoing ? "undo." : ""}unknown${readAgain ? "" : "Offline"}`);
+    case "folderGone":
+      return t(undoing ? "phone.undo.folderGone" : "phone.folderGone");
+    case "partly":
+      return format("action.partialFailure", done, refused);
+    case "refused":
+      return t(undoing ? "action.undoFailed" : "action.failedTitle");
+  }
 }
 
 /** "18:00" today, "vie 8:00" this week, and with its date after that. */

@@ -26,7 +26,7 @@ import {
 import { MenuDrawer } from "../mail/MenuDrawer";
 import { SearchBar } from "../mail/SearchBar";
 import { SelectionBar } from "../mail/SelectionBar";
-import { UndoBar } from "../mail/UndoBar";
+import { UndoBar, useBarsHeight } from "../mail/UndoBar";
 import { useTriage } from "../mail/useTriage";
 import { viewTitle } from "../mail/labels";
 import { Banner, Empty, NotUpdatedBanner, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
@@ -70,7 +70,8 @@ function ListScreen() {
   const resumed = useResumed();
   const state = useMail((current) => current);
   const [overlay, setOverlay] = useState<"menu" | "accounts">();
-  const { view, selection, undo } = state;
+  const { view, selection } = state;
+  const bars = useBarsHeight();
   const sendBar = useSendBar();
   const selected = selection.size > 0;
   const open = useCallback(
@@ -201,7 +202,7 @@ function ListScreen() {
       {readOnly && !blocked && !selected && <ReadOnlyBanner bottom={foot} />}
       {!selected && !blocked && !readOnly && (
         <ComposeButton
-          bottom={undo === undefined && !sendBar ? foot : foot + 64}
+          bottom={foot + Math.max(bars, sendBar ? 64 : 0)}
           onPress={() => {
             go("/compose");
           }}

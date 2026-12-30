@@ -1,73 +1,61 @@
-import { UNDO_WINDOW_MS } from "@muu/core/mail/undo";
 import { useIsFocused } from "expo-router";
-import { useEffect } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
-import type { UndoOffer } from "../state/mailStore";
 import { useTheme } from "../theme/ThemeProvider";
 import { Text } from "../ui/Text";
 import { useMail, useMailStore } from "./MailProvider";
-import { whatWasDone } from "./verbs";
+import { whatFailed, whatWasDone } from "./verbs";
 
-/** Says what was done, and takes it back while it is on screen. */
+/**
+ * Says what was done, and takes it back while it is on screen. And what did not go
+ * well, that may be of an action before that one: each has its own line.
+ */
 export function UndoBar({ bottom }: { readonly bottom: number }) {
-  const offer = useMail((state) => state.undo);
-  // Of the screens there are, the one in front says it.
-  const front = useIsFocused();
-  return offer !== undefined && front && <Offer key={offer.id} offer={offer} bottom={bottom} />;
-}
-
-function Offer({ offer, bottom }: { readonly offer: UndoOffer; readonly bottom: number }) {
-  const { colors } = useTheme();
   const strings = useStrings();
   const { t } = strings;
   const store = useMailStore();
-  const message = whatWasDone(offer, strings);
-  const { reversible } = offer;
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let gone = false;
-    // The system knows when somebody needs longer to reach a button.
-    void AccessibilityInfo.getRecommendedTimeoutMillis(UNDO_WINDOW_MS)
-      .catch(() => UNDO_WINDOW_MS)
-      .then((delay) => {
-        if (gone) return;
-        timer = setTimeout(() => {
-          store.dismissUndo(offer.id);
-        }, delay);
-      });
-    AccessibilityInfo.announceForAccessibility(reversible ? `${message}. ${t("action.undo")}` : message);
-    return () => {
-      gone = true;
-      clearTimeout(timer);
-    };
-  }, [offer.id, message, reversible, store, t]);
-
+  const offer = useMail((state) => state.undo);
+  const failure = useMail((state) => state.failure);
+  // Of the screens there are, the one in front says it.
+  const front = useIsFocused();
+  if (!front || (offer === undefined && failure === undefined)) return null;
   return (
-    <View style={[styles.bar, { bottom, backgroundColor: colors.snack }]}>
+    <View pointerEvents="box-none" style={[styles.bars, { bottom }]}>
+      {failure !== undefined && <Line text={whatFailed(failure, strings)} />}
+      {offer !== undefined && (
+        <Line text={whatWasDone(offer, strings)} {...(offer.reversible ? { button: t("action.undo"), onPress: () => void store.undo() } : {})} />
+      )}
+    </View>
+  );
+}
+
+/** How much room these take, for what has to move out of their way. */
+export function useBarsHeight(): number {
+  return useMail(({ undo, failure }) => (undo === undefined ? 0 : 64) + (failure === undefined ? 0 : 84));
+}
+
+function Line({ text, button, onPress }: { readonly text: string; readonly button?: string; readonly onPress?: () => void }) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.bar, { backgroundColor: colors.snack }]}>
       <Text size="subject" color="onSnack" style={styles.message}>
-        {message}
+        {text}
       </Text>
-      {reversible && <Pressable
-        accessibilityRole="button"
-        onPress={() => void store.undo()}
-        style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-      >
-        <Text size="subject" weight="semibold" color="onSnack">
-          {t("action.undo")}
-        </Text>
-      </Pressable>}
+      {button !== undefined && (
+        <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
+          <Text size="subject" weight="semibold" color="onSnack">
+            {button}
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  bars: { position: "absolute", left: 12, right: 12, gap: 8 },
   bar: {
-    position: "absolute",
-    left: 12,
-    right: 12,
     minHeight: 52,
     borderRadius: 10,
     flexDirection: "row",
