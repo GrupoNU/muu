@@ -475,6 +475,12 @@ function setEmails(state: AccountState, args: Args): Args {
       notUpdated[id] = { type: "notFound" };
       continue;
     }
+    // A member is there, with `true`, or is taken away, with `null` (RFC 8621 §4.1.1).
+    const wrong = Object.keys(patch).filter((path) => path.includes("/") && patch[path] !== true && patch[path] !== null);
+    if (wrong.length > 0) {
+      notUpdated[id] = { type: "invalidProperties", properties: wrong };
+      continue;
+    }
     const next = applyPatch(email, patch);
     if (Object.keys(next.mailboxIds ?? {}).length !== 1) {
       // As in the real one, a message is in one folder: another device moved this one meanwhile.
