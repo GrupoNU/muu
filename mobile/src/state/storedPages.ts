@@ -5,15 +5,10 @@ import { secondOf, type Below, type Conversation, type MailRows, type Walk } fro
 import type { MailSync } from "../store/sync";
 import type { AccountKey } from "./accounts";
 import { makeRow, type Row } from "./rows";
+import type { Page } from "./source";
 import { byRole, hiddenMailboxes, type View } from "./view";
 
-/** Some conversations of a view, newest first. */
-export interface Page {
-  readonly rows: readonly Row[];
-  /** Conversations asked for so far, hidden ones included. */
-  readonly position: number;
-  readonly more: boolean;
-}
+export type { Page };
 type After = { readonly row: Row; readonly position: number } | undefined;
 
 export interface Pages {
@@ -121,17 +116,6 @@ export class StoredPages implements Pages {
 }
 
 const second = ({ latest }: Row): number => secondOf(latest.receivedAt);
-
-/** A source of the list that reads its pages from here, and does everything else as before. */
-export const readingFrom = <S extends Pages>(pages: Pages, source: S): S =>
-  // Only `page` is another one. The rest goes on being the source's, with what it remembers.
-  new Proxy(source, {
-    get: (target, name) => {
-      if (name === "page") return pages.page.bind(pages);
-      const value: unknown = Reflect.get(target, name, target);
-      return typeof value === "function" ? (value.bind(target) as unknown) : value;
-    },
-  });
 
 /** How the store walks a view. Undefined: it cannot, as with a search for now. */
 export function walkOf(view: View, mailboxes: readonly Mailbox[]): Walk | undefined {

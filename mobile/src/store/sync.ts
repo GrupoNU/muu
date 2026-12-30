@@ -19,6 +19,16 @@ import { isSame, secondOf, threadOf, type Light, type MailRows, type Walk } from
  * And: **a conversation is whole or it is not here.** No transaction cuts one in two.
  */
 
+/** The epoch of a server that keeps docs/specs/L2-exact-changes.md. Null: it does not say that it does. */
+export function epochOf({ capabilities }: Pick<JmapSession, "capabilities">): string | null {
+  const { epoch } = (capabilities[CAP_SYNC] ?? {}) as { readonly epoch?: unknown };
+  return typeof epoch === "string" && epoch !== "" ? epoch : null;
+}
+
+/** A Muu of before it, that should be updated. Of another server there is nothing to say. */
+export const isOldMuu = (session: Pick<JmapSession, "capabilities">): boolean =>
+  epochOf(session) === null && Object.keys(session.capabilities).some((name) => name.startsWith(VENDOR_NS));
+
 /** What this needs of the client of @muu/core. */
 export interface Server {
   call(calls: readonly JmapInvocation[], signal: AbortSignal): Promise<JmapResponse>;
@@ -32,6 +42,8 @@ export interface SyncOptions {
   readonly copy: () => Promise<MailRows>;
   /** Data that costs money, or that nobody knows whether it does (§7.8). */
   readonly isMetered?: () => boolean;
+  /** Nothing is kept of a server without the contract: what was done with ids of days ago has to be checked first, and nobody does it yet (§7.1). */
+  readonly onlyExact?: boolean;
   /** Messages of one folder that are kept. Past them, the list asks the server. */
   readonly most?: number;
   /** A phone with little memory: less in each transaction (§10.1). */
@@ -56,7 +68,7 @@ export interface SyncStatus {
   readonly trouble: SyncTrouble | undefined;
 }
 /** `answers`: what the server says makes no sense. `resting`: it made the phone look at everything too many times. */
-export type SyncTrouble = "network" | "session" | "answers" | "resting" | "store";
+export type SyncTrouble = "network" | "session" | "answers" | "resting" | "store" | "oldServer";
 
 /** The capability with which a server promises docs/specs/L2-exact-changes.md. */
 export const CAP_SYNC = `${VENDOR_NS}sync`;
@@ -149,6 +161,7 @@ class Resting extends Error {
   }
 }
 class Stopped extends Error {}
+class OldServer extends Error {}
 
 /** Lets so many through at once. */
 export class Gate {
@@ -183,6 +196,8 @@ export class MailSync {
   private running = false;
   private wanted = false;
   private again = false;
+  /** How many times it heard everything there was. */
+  rounds = 0;
   private waiters: ((equal: boolean) => void)[] = [];
   private abort = new AbortController();
   private loading: Promise<void> | undefined;
@@ -190,11 +205,12 @@ export class MailSync {
   private state: State | undefined;
   private mailboxes: readonly Mailbox[] = [];
   /** What the session said last. Undefined: it was not asked since the app started. */
-  private session: { readonly heard: string; readonly epoch: string | null; readonly isMuu: boolean; readonly inGet: number } | undefined;
+  private session: { readonly heard: string; readonly epoch: string | null; readonly inGet: number } | undefined;
   /** Not before this, after so many failures in a row. */
   private until: Record<Kind, number> = { round: 0, fill: 0 };
   private tries: Record<Kind, number> = { round: 0, fill: 0 };
   private failing: Kind | undefined;
+  private isOldMuu = false;
   private renewals = 0;
   private empty = 0;
   private alarm = 0;
@@ -268,7 +284,7 @@ export class MailSync {
       phase: state === undefined ? "empty" : state.checking ? "checking" : this.nextWalk(state) === undefined ? "equal" : "filling",
       lastSync: state?.lastSync,
       waitsForWifi: this.isWaiting,
-      oldServer: this.session?.isMuu === true && this.session.epoch === null,
+      oldServer: this.isOldMuu,
       trouble: this.trouble,
     };
   }
@@ -324,7 +340,10 @@ export class MailSync {
             this.failing = undefined;
             this.trouble = undefined;
           }
-          if (kind === "round" && !this.wanted) this.settle(true);
+          if (kind === "round" && !this.wanted) {
+            this.rounds += 1;
+            this.settle(true);
+          }
           this.options.onChange?.();
           if (!did && !this.hasMore()) break;
         } catch (thrown) {
@@ -396,6 +415,13 @@ export class MailSync {
       this.wanted = true;
       return true;
     }
+    if (thrown instanceof OldServer) {
+      this.session = undefined;
+      fail("oldServer", HOUR, ["round", "fill"]);
+      this.failing = "round";
+      this.wanted = true;
+      return false;
+    }
     if (thrown instanceof StoreError) {
       // Whoever opens it decides what to do with one that is damaged (copy.ts).
       this.loading = undefined;
@@ -442,8 +468,11 @@ export class MailSync {
   private load(): Promise<void> {
     return (this.loading ??= (async () => {
       const rows = await this.options.copy();
-      const stored = await rows.meta(KEY);
-      this.mailboxes = await rows.mailboxes();
+      const { signal } = this.abort;
+      const [stored, mailboxes] = [await rows.meta(KEY), await rows.mailboxes()];
+      // It was erased while it was read.
+      if (signal !== this.abort.signal && !this.closed && this.loading === undefined) throw new StoreError("closed");
+      this.mailboxes = mailboxes;
       this.state = stored === undefined ? undefined : (JSON.parse(stored) as State);
       this.rows = rows;
     })().catch((error: unknown) => {
@@ -469,14 +498,27 @@ export class MailSync {
     const session = await this.gated(() => this.options.server.session(signal));
     this.stillHere();
     if (session.accounts[this.options.accountId] === undefined) throw new ApiError("not-provisioned", "the session does not list the account");
-    const { epoch } = (session.capabilities[CAP_SYNC] ?? {}) as { readonly epoch?: unknown };
+    const epoch = epochOf(session);
+    this.isOldMuu = isOldMuu(session);
     const { maxObjectsInGet } = (session.capabilities["urn:ietf:params:jmap:core"] ?? {}) as { readonly maxObjectsInGet?: unknown };
     this.session = {
       heard: session.state,
-      epoch: typeof epoch === "string" && epoch !== "" ? epoch : null,
-      isMuu: Object.keys(session.capabilities).some((name) => name.startsWith(VENDOR_NS)),
+      epoch,
       inGet: typeof maxObjectsInGet === "number" && maxObjectsInGet > 0 ? Math.max(Math.min(maxObjectsInGet, MOST_IN_GET), LEAST_IN_GET) : MOST_IN_GET,
     };
+    if (epoch === null && this.options.onlyExact === true) throw new OldServer();
+  }
+
+  /** The copy is being erased. What was on its way is not written, and it begins again from what there is. */
+  reset(): void {
+    this.abort.abort();
+    this.abort = new AbortController();
+    this.loading = undefined;
+    this.rows = undefined;
+    this.state = undefined;
+    this.mailboxes = [];
+    this.odd = new Set();
+    if (this.front) void this.hear();
   }
 
   private gated<T>(work: () => Promise<T>): Promise<T> {
@@ -585,12 +627,15 @@ export class MailSync {
 
   private async save(state: State, change: Parameters<MailRows["write"]>[0] = {}): Promise<void> {
     this.stillHere();
-    if (this.rows === undefined) throw new Stopped();
+    const { rows } = this;
+    if (rows === undefined) throw new Stopped();
     const { mailboxes } = change;
     const folders = new Set((mailboxes ?? this.mailboxes).map(({ id }) => id));
     // A folder that is not there any more is not walked, nor remembered.
     const next = { ...state, walks: Object.fromEntries(Object.entries(state.walks).filter(([id]) => folders.has(id))) };
-    await this.rows.write({ ...change, pass: next.pass, meta: { [KEY]: JSON.stringify(next) } });
+    await rows.write({ ...change, pass: next.pass, meta: { [KEY]: JSON.stringify(next) } });
+    // It was erased meanwhile, and what is known is of the one before.
+    if (this.rows !== rows) throw new Stopped();
     this.state = next;
     if (mailboxes !== undefined) this.mailboxes = mailboxes;
   }

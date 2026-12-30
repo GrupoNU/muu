@@ -12,7 +12,7 @@ import { emailOf, MailServer, type Message } from "../test/mailServer";
 import type { AccountKey } from "./accounts";
 import { mergePages } from "./mailStore";
 import { makeRow, type Row } from "./rows";
-import { readingFrom, StoredPages, type Page, type Pages } from "./storedPages";
+import { StoredPages, type Page, type Pages } from "./storedPages";
 import { INBOX, type View } from "./view";
 
 const NOW = Date.parse("2026-12-24T12:00:00Z");
@@ -213,24 +213,6 @@ it("goes on with the network alone while the copy cannot be used", async () => {
   const { id } = bench.server.add(bench.inbox, NOW / 1000);
   const pages = new StoredPages({ account: bench.key, mailboxes: () => bench.server.mailboxes(), copy: () => Promise.reject(new StoreError("closed")), network: bench.network, covered: () => null });
   expect(ids(await pages.page(INBOX, undefined, 3))).toEqual([id]);
-});
-
-it("only the pages of a source are other ones", async () => {
-  class Source implements Pages {
-    private done = 0;
-    page = (): Promise<Page> => Promise.reject(new Error("the network"));
-    act(): number {
-      return (this.done += 1);
-    }
-  }
-  const bench = new Bench("a");
-  bench.server.add(bench.inbox, NOW / 1000);
-  await bench.equal();
-  const [source, before] = [new Source(), new Source()];
-  before.act();
-  const reading = readingFrom(bench.pages, source);
-  expect([reading.act(), reading.act(), source.act()]).toEqual([1, 2, 3]);
-  expect((await reading.page(...([INBOX, undefined, 3] as unknown as []))).rows).toHaveLength(1);
 });
 
 it("a copy of another version, or damaged, begins again once, and any other error erases nothing", async () => {

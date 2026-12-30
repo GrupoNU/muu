@@ -49,6 +49,8 @@ export interface Acted {
 export interface MailSource {
   /** After the last row there is; `position` is for who counts instead of looking for it. */
   page(view: View, after: { readonly row: Row; readonly position: number } | undefined, count: number): Promise<Page>;
+  /** There is news on the server, or the person asks: what comes next has to have it. */
+  heed?(): void;
   /** In the order they were made. `before`: the messages as the person saw them. */
   act(wishes: readonly Wish[], before: readonly Email[]): Acted;
   /** Undefined: there is no way back, or it is too late to know it. */

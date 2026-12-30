@@ -60,6 +60,14 @@ export interface KeeperListener {
   readonly settled?: (signInId: string) => void;
 }
 
+/** Who keeps the copies equal to their servers. Told before anything is closed or erased, and not waited for. */
+export interface CopiesListener {
+  /** From here on nothing may be asked nor written for them. Without an account: all those of the sign-in. */
+  readonly leaving?: (signInId: string, accountId?: string) => void;
+  /** It goes, and may begin again from nothing. */
+  readonly erasing?: (signInId: string, accountId: string) => void;
+}
+
 /** An order on its way. */
 export interface Erasure extends Targets {
   /** Undefined when it could not be written down. It is carried out all the same. */
@@ -131,6 +139,7 @@ export class Keeper {
   /** Sign-ins whose store is on its way to another. */
   private readonly released = new Set<string>();
   private listener: KeeperListener = {};
+  private copies: CopiesListener = {};
   /** Something set aside came to its end without its key: what was written in it is lost. */
   lostForGood = false;
   /** One thing at a time. */
@@ -165,6 +174,11 @@ export class Keeper {
   /** The same, for what somebody else ends by its date. */
   time(): number {
     return this.now();
+  }
+
+  /** There is one, too. */
+  watchCopies(copies: CopiesListener): void {
+    this.copies = copies;
   }
 
   private inLine<T>(work: () => Promise<T>): Promise<T> {
@@ -265,6 +279,7 @@ export class Keeper {
   /** The copy of one account goes, to be downloaded again. What somebody was writing stays, and stays open. */
   eraseMail(signInId: string, accountId: string): Promise<void> {
     return this.inLine(async () => {
+      this.copies.erasing?.(signInId, accountId);
       const key = `${signInId} ${accountId} mail`;
       const held = this.held.get(key);
       // One that did not close is still there for whoever asks: a second one over the same file is worse.
@@ -353,6 +368,7 @@ export class Keeper {
    * worth a wait. False when one did not close.
    */
   private async close(signInId: string, accountId?: string, erasing = false): Promise<boolean> {
+    this.copies.leaving?.(signInId, accountId);
     const these = [...this.held].filter(([, one]) => one.signInId === signInId && (accountId === undefined || one.account.id === accountId));
     if (!erasing) {
       await this.limited(Promise.all([...new Set(these.map(([, { account }]) => account.id))].map((id) => (this.listener.closing?.(signInId, id) ?? Promise.resolve()).catch(() => undefined))));

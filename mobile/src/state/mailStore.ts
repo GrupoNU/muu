@@ -40,6 +40,7 @@ import {
   type Trouble,
 } from "./accounts";
 import { compareRows, type Row } from "./rows";
+import type { KeptMails } from "./keptMail";
 import { NetworkSource, type ActionId, type Known, type MailSource, type Outcome, type Page } from "./source";
 import { INBOX, mailboxOf, sameView, shownIn, type View } from "./view";
 
@@ -228,8 +229,14 @@ export class MailStore {
   private uncounted = new Set<AccountKey>();
   private way: Way | undefined;
 
-  /** `wait`: how to let time go by before asking again. */
-  constructor(private readonly wait: Pause = pause) {}
+  /**
+   * `wait`: how to let time go by before asking again. `kept`: the mail kept on the phone, for
+   * the list to read from there. Nobody hands one yet.
+   */
+  constructor(
+    private readonly wait: Pause = pause,
+    private readonly kept?: Pick<KeptMails, "keep" | "close">,
+  ) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -278,6 +285,7 @@ export class MailStore {
   close(): void {
     for (const { timer } of this.retries.values()) clearTimeout(timer);
     this.retries.clear();
+    this.kept?.close();
     this.connections.clear();
     this.runtimes.clear();
     this.pages.clear();
@@ -316,6 +324,7 @@ export class MailStore {
   private forget(signInId: string): void {
     clearTimeout(this.retries.get(signInId)?.timer);
     this.retries.delete(signInId);
+    this.kept?.close(signInId);
     const gone = new Set<string>();
     for (const [key, { account }] of this.runtimes) {
       if (account.ref.signInId !== signInId) continue;
@@ -446,7 +455,13 @@ export class MailStore {
       this.retries.delete(id);
       this.setTrouble(id, undefined);
       onAccounts?.(accounts);
-      return runtimes;
+      const { kept } = this;
+      if (kept === undefined) return runtimes;
+      // Only now that it stays: what is kept is asked for until somebody says that it ends.
+      return runtimes.map((runtime) => {
+        const { account, source } = runtime;
+        return { ...runtime, source: kept.keep({ account, client, source, mailboxes: () => this.known(account.key).mailboxes }) };
+      });
     } catch (thrown) {
       if (!current()) return [];
       const error = apiErrorFromThrown(thrown);
@@ -485,9 +500,22 @@ export class MailStore {
     if (this.writing > 0) return;
     const news = this.news;
     this.news = new Set();
+    const heard = [...news].flatMap((one) => this.runtimes.get(one) ?? []);
+    for (const { source } of heard) source.heed?.();
+    await this.readTops(heard);
+  }
+
+  /** The mail kept on the phone has news, that it already heard: what is on the screen was read before. */
+  async reread(key: AccountKey): Promise<void> {
+    const runtime = this.runtimes.get(key);
+    // What is being done reads it again when it ends.
+    if (runtime === undefined || this.writing > 0) return;
+    await this.readTops([runtime]);
+  }
+
+  private async readTops(heard: readonly AccountRuntime[]): Promise<void> {
     const request = this.listRequest;
     const { view } = this.state;
-    const heard = [...news].flatMap((one) => this.runtimes.get(one) ?? []);
     await this.reloadFolders(heard);
     await Promise.all(
       heard
@@ -587,6 +615,7 @@ export class MailStore {
   async refresh(): Promise<void> {
     this.patch({ list: { ...this.state.list, refreshing: true } });
     await this.reopen();
+    for (const { source } of this.activeRuntimes(this.state.view)) source.heed?.();
     await Promise.all([this.reload(), this.reloadFolders()]);
   }
 

@@ -184,8 +184,12 @@ const pickAs = (email: Email): Email => {
 const isRunning = (sync: MailSync): boolean => (sync as unknown as { running: boolean }).running;
 
 async function settled(isDone: () => boolean = () => true): Promise<void> {
-  do await new Promise((resolve) => setImmediate(resolve));
-  while (!isDone());
+  // Without an end, one that fails would go on behind the others, and Jest would not finish.
+  const until = Date.now() + 60_000;
+  do {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (Date.now() > until) throw new Error("It did not come to that");
+  } while (!isDone());
 }
 
 /** An account with its folders, `count` messages a minute apart, and the same in Archive. */
