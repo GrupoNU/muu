@@ -1,0 +1,113 @@
+/** @jest-environment node */
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { nodeDriver } from "../test/database";
+import { openDatabase, StoreError, storeError, type Driver } from "./db";
+
+const KEY = "0123456789abcdef".repeat(4);
+let folder: string;
+
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), "muu-db-"));
+});
+afterEach(() => {
+  rmSync(folder, { recursive: true, force: true });
+});
+
+const troubleOf = (work: Promise<unknown>): Promise<unknown> => work.then(() => "none", (error: unknown) => (error instanceof StoreError ? error.trouble : error));
+
+it("writes what is the person's to the disk before saying so, and is in less of a hurry with the copy", async () => {
+  const own = await openDatabase(nodeDriver(), { folder, key: KEY, kind: "own" });
+  expect(await own.all("PRAGMA synchronous")).toEqual([{ synchronous: 2 }]);
+  const mail = await openDatabase(nodeDriver(), { folder, key: KEY, kind: "mail" });
+  expect(await mail.all("PRAGMA synchronous")).toEqual([{ synchronous: 1 }]);
+  await own.close();
+  await mail.close();
+});
+
+it.each(["synchronous", "journal_mode", "temp_store", "auto_vacuum"])("does not go on when %s was not taken", async (ignore) => {
+  expect(await troubleOf(openDatabase(nodeDriver({ ignore }), { folder, key: KEY, kind: "own" }))).toBe("unsafe");
+});
+
+it("does not go on with a library that lets two threads into one connection", async () => {
+  const driver: Driver = async (...where) => {
+    const connection = await nodeDriver()(...where);
+    return {
+      ...connection,
+      all: (sql, params) => (sql === "PRAGMA compile_options" ? Promise.resolve([{ compile_options: "ENABLE_FTS5" }, { compile_options: "THREADSAFE=2" }]) : connection.all(sql, params)),
+    };
+  };
+  expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("unsafe");
+});
+
+it("writes nothing with a library that has no encryption", async () => {
+  expect(await troubleOf(openDatabase(nodeDriver({ cipher: false }), { folder, key: KEY, kind: "own" }))).toBe("unsafe");
+  expect(existsSync(join(folder, "own.db")) ? statSync(join(folder, "own.db")).size : 0).toBe(0);
+  expect(existsSync(join(folder, "own.db-wal"))).toBe(false);
+});
+
+it.each(["", "00", KEY.toUpperCase(), `${KEY}'; ATTACH 'x' AS y; --`])("takes no key but a raw one: %p", async (key) => {
+  const driver: Driver = jest.fn();
+  expect(await troubleOf(openDatabase(driver, { folder, key, kind: "own" }))).toBe("unsafe");
+  expect(driver).not.toHaveBeenCalled();
+});
+
+it("does all of a batch or nothing", async () => {
+  const own = await openDatabase(nodeDriver(), { folder, key: KEY, kind: "own" });
+  await own.batch([["CREATE TABLE t (a INTEGER PRIMARY KEY)"], ["INSERT INTO t VALUES (?)", [1]]]);
+  await expect(own.batch([["INSERT INTO t VALUES (?)", [2]], ["INSERT INTO t VALUES (?)", [1]]])).rejects.toBeInstanceOf(StoreError);
+  expect(await own.all("SELECT a FROM t")).toEqual([{ a: 1 }]);
+  await own.close();
+});
+
+describe("damage", () => {
+  async function damaged(): Promise<void> {
+    writeFileSync(join(folder, "own.db"), Buffer.alloc(8192, 7));
+    await Promise.resolve();
+  }
+
+  it("is said after finding it twice, and the file is as it was", async () => {
+    await damaged();
+    const driver = jest.fn(nodeDriver());
+    expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("damaged");
+    expect(driver).toHaveBeenCalledTimes(2);
+    expect(readFileSync(join(folder, "own.db"))).toEqual(Buffer.alloc(8192, 7));
+  });
+
+  it("that is not there the second time was not damage", async () => {
+    let times = 0;
+    const real = nodeDriver();
+    const driver: Driver = (...where) => {
+      times += 1;
+      return times === 1 ? Promise.reject(Object.assign(new Error("x"), { code: 26 })) : real(...where);
+    };
+    await (await openDatabase(driver, { folder, key: KEY, kind: "own" })).close();
+    expect(times).toBe(2);
+  });
+
+  it("is not what any other error is taken for, nor is it tried twice", async () => {
+    for (const code of [undefined, 1, 7, 8, 10, 14, 15, 21, 99]) {
+      const driver = jest.fn(() => Promise.reject(Object.assign(new Error("x"), code === undefined ? {} : { code })));
+      expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("unknown");
+      expect(driver).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+it("reads the primary code out of the extended one, and repeats no words of the library", () => {
+  const error = storeError(Object.assign(new Error(`fts5: syntax error near "my secret"`), { code: 11, extendedCode: 267 }));
+  expect(error).toMatchObject({ trouble: "damaged", code: 267 });
+  expect(`${error.message}${error.stack ?? ""}${JSON.stringify(error)}`).not.toContain("secret");
+  expect(storeError({ code: 13 }).trouble).toBe("full");
+  expect(storeError({ code: 5 }).trouble).toBe("busy");
+  expect(storeError("nothing we know").trouble).toBe("unknown");
+});
+
+it("closes what it opened when it does not go on", async () => {
+  const close = jest.fn(() => Promise.resolve());
+  const driver: Driver = () => Promise.resolve({ all: () => Promise.resolve([]), batch: () => Promise.resolve(), interrupt: () => undefined, close });
+  expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "mail" }))).toBe("unsafe");
+  expect(close).toHaveBeenCalledTimes(1);
+});

@@ -29,6 +29,7 @@ export const thisPhone: Phone = {
   vault: secureVault,
   files: nativeMail,
   drafts,
+  // No `stores`: nothing is kept in them yet (docs/specs/L2-mobile-store.md §14, S2).
   openPage,
   resolveSrv: systemSrv(native),
   isNewInstall,

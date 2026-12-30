@@ -1,0 +1,142 @@
+package mail_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/GrupoNU/muu/internal/jmap/mail"
+	"github.com/GrupoNU/muu/internal/store"
+)
+
+func probeSeed(t *testing.T, f *fixture, n int) []int64 {
+	var ids []int64
+	for i := 0; i < n; i++ {
+		raw := fmt.Sprintf("From: a@example.com\r\nTo: b@example.com\r\nSubject: s%d\r\nMessage-ID: <%d.%d@example.com>\r\n\r\nx\r\n", i, i, f.account.ID)
+		ids = append(ids, f.seedRaw(t, []byte(raw), f.inbox, int64(i+1), 0, nil))
+	}
+	return ids
+}
+
+func (f *fixture) drain(t *testing.T, state string, page int) (int, string) {
+	seen := map[string]bool{}
+	for i := 0; i < 50; i++ {
+		r := f.call(t, "Email/changes", fmt.Sprintf(`{"accountId":%q,"sinceState":%q,"maxChanges":%d}`, f.accountID(), state, page))
+		for _, k := range []string{"created", "updated", "destroyed"} {
+			for _, id := range array(t, r, k) {
+				seen[id.(string)] = true
+			}
+		}
+		state = r["newState"].(string)
+		if r["hasMoreChanges"] != true {
+			break
+		}
+	}
+	return len(seen), state
+}
+
+func (f *fixture) state(t *testing.T) string {
+	return f.call(t, "Email/get", fmt.Sprintf(`{"accountId":%q,"ids":[]}`, f.accountID()))["state"].(string)
+}
+
+// Ten messages marked as read in one go, read four changes at a time.
+func TestProbePageCutsATransaction(t *testing.T) {
+	f := newFixture(t)
+	ids := probeSeed(t, f, 10)
+	before := f.state(t)
+	var up []store.FlagUpdate
+	for _, id := range ids {
+		up = append(up, store.FlagUpdate{MessageID: id, Flags: store.FlagSeen})
+	}
+	if err := f.store.UpdateFlags(f.ctx, up); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := f.drain(t, before, 4)
+	t.Logf("PROBE page: 10 messages changed, the client heard of %d", n)
+	if n != 10 {
+		t.Errorf("lost %d", 10-n)
+	}
+}
+
+// A slow transaction that began first and ends last.
+func TestProbeLateCommit(t *testing.T) {
+	f := newFixture(t)
+	ids := probeSeed(t, f, 2)
+	before := f.state(t)
+	slow, err := f.store.Pool().BeginTx(f.ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slow.Exec(f.ctx, `UPDATE message_state SET flags = 1, updated_at = now() WHERE message_id = $1`, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpdateFlags(f.ctx, []store.FlagUpdate{{MessageID: ids[1], Flags: store.FlagSeen}}); err != nil {
+		t.Fatal(err)
+	}
+	n1, state := f.drain(t, before, 100)
+	defer func() { _ = slow.Rollback(f.ctx) }()
+	if err := slow.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	n2, _ := f.drain(t, state, 100)
+	t.Logf("PROBE late commit: 2 messages changed, the client heard of %d and then %d", n1, n2)
+	if n1+n2 != 2 {
+		t.Errorf("lost %d", 2-n1-n2)
+	}
+}
+
+type hookedState struct {
+	mail.StateReader
+	before func()
+}
+
+func (h *hookedState) EmailState(ctx context.Context, id int64) (string, error) {
+	if h.before != nil {
+		run := h.before
+		h.before = nil
+		run()
+	}
+	return h.StateReader.EmailState(ctx, id)
+}
+
+// A change that lands after the rows were read and before the state is.
+func TestProbeBetweenRowsAndState(t *testing.T) {
+	f := newFixture(t)
+	ids := probeSeed(t, f, 2)
+	before := f.state(t)
+	f.deps.State = &hookedState{StateReader: f.deps.State, before: func() {
+		if err := f.store.UpdateFlags(f.ctx, []store.FlagUpdate{{MessageID: ids[0], Flags: store.FlagSeen}}); err != nil {
+			t.Error(err)
+		}
+	}}
+	n1, state := f.drain(t, before, 100)
+	n2, _ := f.drain(t, state, 100)
+	t.Logf("PROBE between: 1 message changed, the client heard of %d and then %d", n1, n2)
+	if n1+n2 != 1 {
+		t.Errorf("lost %d", 1-n1-n2)
+	}
+}
+
+// The store as it was before, and new mail in it: what the client asks with is
+// from a time that this store never had.
+func TestProbeRestoredFromBackup(t *testing.T) {
+	f := newFixture(t)
+	ids := probeSeed(t, f, 3)
+	backup := f.state(t)
+	if err := f.store.MarkDeleted(f.ctx, f.inbox.ID, 1, []int64{1}); err != nil {
+		t.Fatal(err)
+	}
+	client := f.state(t)
+	// The restore: the row is as it was, and so is its date.
+	if _, err := f.store.Pool().Exec(f.ctx, `UPDATE message_state SET deleted_at = NULL, updated_at = (SELECT max(updated_at) FROM message_state WHERE account_id = $1 AND message_id <> $2) WHERE message_id = $2`, f.account.ID, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("backup %s client %s", backup, client)
+	if err := f.store.UpdateFlags(f.ctx, []store.FlagUpdate{{MessageID: ids[2], Flags: store.FlagSeen}}); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := f.drain(t, client, 100)
+	t.Logf("PROBE restore: message 1 is back on the server; the client was told of %d changes, and was not told that its copy is worthless", n)
+}

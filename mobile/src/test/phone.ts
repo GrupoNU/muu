@@ -10,6 +10,7 @@ import { DemoServer, type DemoServerData } from "../demo/server";
 import type { HeldKey } from "../device/keys";
 import { addressOf } from "../net/fetchAdapter";
 import { MemoryFiles } from "./files";
+import type { MemoryStores } from "./stores";
 
 const APP: AppIdentity = {
   clientName: "Test build",
@@ -31,6 +32,8 @@ export class TestPhone implements Phone {
   readonly pages: string[] = [];
   readonly files = new MemoryFiles();
   readonly writing = new MemoryWriting();
+  /** As the real phone, that has none yet. A test that wants them brings them. */
+  stores: MemoryStores | undefined;
   readonly drafts = new DraftFiles(this.writing);
   online = true;
   private readonly servers: readonly FakeMuu[];

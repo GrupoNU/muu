@@ -396,6 +396,11 @@ jobs:
       - name: Generate the native projects
         run: npx expo prebuild --no-install
 
+      # Plain Kotlin, without Android: what erases the mail of a phone, and what sets
+      # aside what somebody was writing, on a disk that stops at every step.
+      - name: Rules of the stored mail
+        run: sh android/gradlew -p modules/muu-store/jvm-test test --console=plain
+
   govulncheck:
     name: Go vulnerability scan (govulncheck)
     runs-on: ubuntu-24.04
