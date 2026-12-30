@@ -380,6 +380,43 @@ describe("when the server cleans in another way", () => {
     expect(error).toBe("network");
   });
 
+  it("coming back after a while is as starting: what was heard before does not count", async () => {
+    const one = server.add(inbox, NOW - DAY);
+    const sync = begin();
+    await quiet(sync);
+    const message = await row(one);
+    sync.setFront(false);
+    await settled();
+    server.policy = "2";
+    sync.setFront(true);
+    expect(textOf((await sync.read([message])).texts.get(one.id))).toBe(`<p>${one.blob} by 2</p>`);
+    // And without a server it waits once, and not for ever.
+    await settled(() => !isRunning(sync));
+    server.fault = () => "before";
+    sync.setFront(false);
+    await settled();
+    sync.setFront(true);
+    expect((await sync.read([message])).texts.size).toBe(1);
+  });
+
+  it("who has a message open is told, once", async () => {
+    server.add(inbox, NOW - DAY);
+    const sync = begin();
+    await quiet(sync);
+    let told = 0;
+    const stop = sync.onRenewed(() => (told += 1));
+    await quiet(sync);
+    expect(told).toBe(0);
+    server.policy = "2";
+    await quiet(sync);
+    await quiet(sync);
+    expect(told).toBe(1);
+    stop();
+    server.policy = "3";
+    await quiet(sync);
+    expect(told).toBe(1);
+  });
+
   it("without a connection, what the phone knows is what it was told last", async () => {
     const one = server.add(inbox, NOW - DAY);
     const before = begin();

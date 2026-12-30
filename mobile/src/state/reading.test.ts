@@ -10,7 +10,7 @@ const HERE = [{ id: "m1", subject: "On the phone" }] as unknown as readonly Emai
 function reading({ isSound, answer, isOpen = true, isShut = false }: { readonly isShut?: boolean; readonly isSound: boolean; readonly answer: ApiErrorKind | "gone"; readonly isOpen?: boolean }): KeptReading {
   return new KeptReading({
     ref: { server: "https://mail.example.com", signInId: "s1", accountId: "a1" },
-    sync: { isSound, isShut, folders: [], read: () => Promise.reject(new Error("not asked")) },
+    sync: { isSound, isShut, onRenewed: () => () => undefined, folders: [], read: () => Promise.reject(new Error("not asked")) },
     copy: () => (isOpen ? Promise.resolve({ conversationOf: (id: string) => Promise.resolve(id === "m1" ? HERE : []) } as unknown as MailRows) : Promise.reject(new Error("closed"))),
     client: {
       call: () =>

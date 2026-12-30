@@ -204,8 +204,11 @@ export class MailSync {
   private readonly bodies: Bodies;
   /** Who waits to know what the session says. */
   private hearers: (() => void)[] = [];
+  /** Since the app came to the front, the server answered, or nobody can expect it to. */
+  private isTold = false;
   /** The server said no to the session, and has not said yes since. A network that fails later does not change it. */
   private isRefused = false;
+  private readonly renewed = new Set<() => void>();
 
   constructor(private readonly options: SyncOptions) {
     this.bodies = new Bodies({
@@ -232,6 +235,7 @@ export class MailSync {
     this.front = front;
     if (front) {
       this.abort = new AbortController();
+      this.isTold = false;
       void this.hear();
     } else {
       this.alarm += 1;
@@ -331,6 +335,12 @@ export class MailSync {
     return this.closed || this.isRefused;
   }
 
+  /** Told when what was read is of a policy that the server does not have any more, and should be read again. */
+  onRenewed(listener: () => void): () => void {
+    this.renewed.add(listener);
+    return () => this.renewed.delete(listener);
+  }
+
   /** Whether a conversation of the phone is what there is, as far as anybody can know now. */
   get isSound(): boolean {
     const { state } = this;
@@ -376,11 +386,14 @@ export class MailSync {
   }
 
   private async heardSession(): Promise<void> {
-    if (this.session !== undefined || this.trouble !== undefined || !this.goesOn()) return;
+    if (this.isTold || !this.goesOn()) return;
     await within(new Promise<void>((resolve) => this.hearers.push(resolve)), POLICY_WAIT_MS, undefined, this.options.timer);
+    // Once is enough: whoever opens the next one does not wait for the same.
+    this.isTold = true;
   }
 
   private tellHearers(): void {
+    this.isTold = true;
     for (const resolve of this.hearers.splice(0)) resolve();
   }
 
@@ -555,8 +568,9 @@ export class MailSync {
     // A server that does not say it has one that never changes: none, or the one it always had.
     const policy = typeof htmlPolicy === "string" ? htmlPolicy : "";
     // Before anything else is asked: from here on, nothing that was kept under another one is given.
-    if (this.rows !== undefined && (await this.rows.contents.policy()) !== policy) {
-      await this.rows.contents.setPolicy(policy);
+    const isOther = this.rows !== undefined && (await this.rows.contents.policy()) !== policy;
+    if (isOther) {
+      await this.rows?.contents.setPolicy(policy);
       this.bodies.renewed();
     }
     const { maxObjectsInGet } = (session.capabilities["urn:ietf:params:jmap:core"] ?? {}) as { readonly maxObjectsInGet?: unknown };
@@ -569,6 +583,7 @@ export class MailSync {
     };
     this.isRefused = false;
     this.tellHearers();
+    if (isOther) for (const listener of this.renewed) listener();
   }
 
   private gated<T>(work: () => Promise<T>): Promise<T> {
@@ -596,6 +611,7 @@ export class MailSync {
       }
     }
     this.isRefused = false;
+    this.tellHearers();
     return new Answers(response.methodResponses, this.options.accountId);
   }
 

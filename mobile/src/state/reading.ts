@@ -20,6 +20,8 @@ export interface Reading {
   read(messages: readonly Email[]): Promise<Texts>;
   /** As the phone knows them, for before the server says them. */
   readonly folders: readonly Mailbox[];
+  /** Told when what was read should be read again. */
+  onRenewed(listener: () => void): () => void;
   /** The files kept on the phone. */
   readonly files: KeptFiles | undefined;
 }
@@ -28,6 +30,7 @@ export interface Reading {
 export class NetworkReading implements Reading {
   readonly files = undefined;
   readonly folders = [];
+  readonly onRenewed = () => () => undefined;
 
   constructor(
     readonly ref: AccountRef,
@@ -54,7 +57,7 @@ export class NetworkReading implements Reading {
 
 export interface KeptReadingOptions {
   readonly ref: AccountRef;
-  readonly sync: Pick<MailSync, "folders" | "isShut" | "isSound" | "read">;
+  readonly sync: Pick<MailSync, "folders" | "isShut" | "isSound" | "onRenewed" | "read">;
   readonly copy: () => Promise<MailRows>;
   readonly client: JmapClient;
   readonly files: KeptFiles | undefined;
@@ -92,6 +95,10 @@ export class KeptReading implements Reading {
       if (here.length > 0 && !sync.isShut && NO_ANSWER.includes(apiErrorFromThrown(thrown).kind)) return here;
       throw thrown;
     }
+  }
+
+  onRenewed(listener: () => void): () => void {
+    return this.options.sync.onRenewed(listener);
   }
 
   read(messages: readonly Email[]): Promise<Texts> {
