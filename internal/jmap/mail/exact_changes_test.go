@@ -270,6 +270,14 @@ func (w *writer) step(ctx context.Context) error {
 		for i := range uids {
 			uids[i] = w.nextUID()
 		}
+		// Sometimes the watcher has stored one of them there already.
+		if w.rng.IntN(2) == 0 && len(ids) > 0 {
+			if there, err := w.arrive(ctx, to[0], 1); err != nil {
+				return err
+			} else if s, err := st.GetMessageState(ctx, there[0]); err == nil && s.MailboxID == to[0] {
+				uids[0] = s.UID
+			}
+		}
 		return st.MoveMessages(ctx, ids, to[0], 1, uids)
 	case 3: // an expunge, and sometimes it was a move after all
 		if dead := w.some(ctx, `SELECT message_id FROM message_state WHERE account_id = $1 AND deleted_at IS NOT NULL`, 1); len(dead) > 0 && w.rng.IntN(4) == 0 {
@@ -371,6 +379,11 @@ func (w *writer) deliver(ctx context.Context, n int) error {
 	if len(to) == 0 {
 		return nil
 	}
+	_, err := w.arrive(ctx, to[0], n)
+	return err
+}
+
+func (w *writer) arrive(ctx context.Context, to int64, n int) ([]int64, error) {
 	msgs := make([]store.NewMessage, n)
 	candidates := make([]store.ThreadCandidate, n)
 	for i := range msgs {
@@ -385,15 +398,15 @@ func (w *writer) deliver(ctx context.Context, n int) error {
 				AccountID: w.f.account.ID, RawSHA256: w.f.sharedBlob, RawSize: 1, Date: time.Now(),
 				MessageID: candidates[i].MessageID, ReferencesIDs: candidates[i].References, Subject: "s",
 			},
-			State: store.MessageState{AccountID: w.f.account.ID, MailboxID: to[0], UID: w.nextUID(), UIDValidity: 1},
+			State: store.MessageState{AccountID: w.f.account.ID, MailboxID: to, UID: w.nextUID(), UIDValidity: 1},
 		}
 	}
 	ids, err := w.f.store.InsertMessages(ctx, msgs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, err = w.f.store.AssignThreads(ctx, w.f.account.ID, ids, candidates)
-	return err
+	return ids, err
 }
 
 // expected is what two writers that meet may answer: the engine meets the same,
@@ -405,6 +418,9 @@ func expected(err error) bool {
 		return true
 	}
 	if errors.As(err, &pg) {
+		if pg.ConstraintName == "message_state_mbox_uid_key" {
+			return false
+		}
 		return pg.Code == "40P01" || pg.Code == "23503" || pg.Code == "23505"
 	}
 	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSubmissionNotCancelable)
