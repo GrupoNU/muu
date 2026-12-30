@@ -1,6 +1,6 @@
 # Spec L2: the list and triage on the phone (epic M7)
 
-> **Status:** v1, in construction. **Level:** L2.
+> **Status:** v1, built. The measurements of §4 (16) on a phone are pending. **Level:** L2.
 > **Base:** `L3-mobile-app-plan.md` (M7, A-M3, P7), canon 08 §4, §5 and §7, canon 06 §2, and `L2-mobile-store.md` §8 and §12.1 for what comes under it.
 
 ## 1. What there is, and what is missing
