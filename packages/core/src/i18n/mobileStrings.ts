@@ -393,7 +393,7 @@ const en = {
   "phone.set.theme": "Theme",
   "phone.set.themeSystem": "Automatic",
   "phone.set.threads": "Group replies",
-  "phone.set.later": "Notifications, mail without a connection, your devices, the theme and grouping replies show how the app will be. They cannot be changed yet.",
+  "phone.set.later": "Notifications, mail without a connection, your devices, the theme and “Group replies” show how the app will be. They cannot be changed yet.",
   "phone.set.onComputer": "Filters and the automatic reply are changed on the computer.",
 
   // --- the demonstration ---
