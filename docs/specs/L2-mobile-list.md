@@ -33,6 +33,10 @@
 | ML-8 | The gestures and "when removing" are of the phone. Where the reader goes afterwards is of the account, because the webmail has it already (`autoAdvance`) | Canon 08 §3.14 |
 | ML-9 | Without a choice, both gestures do what "when removing" says | Canon 08 §5.4 |
 | ML-10 | A gesture that means nothing for a row (archiving in Archive, muting without the capability) does not move the row | Better than a gesture that ends in an error |
+| ML-12 | **One message can go to Trash without the rest of its conversation**, from the menu of that message. Deleting the conversation takes, as in Gmail, what is in the folder on the screen, and the bar says how many messages that was | It surprised the first person who used it |
+| ML-13 | What is in Trash or in Spam is no part of a conversation seen from anywhere else. The reader says that there is some in Trash, and shows it if asked | If not, a message somebody has just deleted would go on being there |
+| ML-14 | The bar counts messages when they moved, and conversations when they were only marked | It is what changed of each |
+| ML-15 | What is painted is what the server said with the actions on their way on top, also for a page that comes later | Store §8.2, in memory |
 | ML-11 | No new dependency. The settings of the phone go where the app already keeps small things (`expo-secure-store`) | |
 
 ## 3. One interface
@@ -41,15 +45,17 @@
 
 ```ts
 interface MailSource {
-  page(view, after, count): Promise<Page>;      // rows, newest first
-  act(wishes): Acted;                           // on its way
-  undo(id): Promise<Outcome>;                   // the inverse, or nothing if it never left
+  page(view, after: { row, position } | undefined, count): Promise<Page>;   // rows, newest first
+  act(wishes, before): Acted;                    // on its way; `before`: the messages as the person saw them
+  undo(id): Promise<Outcome> | undefined;        // the wishes that put it back, or nothing if there is no way
 }
-interface Acted { id: ActionId; settled: Promise<Outcome> }
-interface Outcome { refused: number; elsewhere: number }
+interface Acted { id: ActionId; reversible: boolean; settled: Promise<Outcome> }
+interface Outcome { refused: readonly string[]; lost: boolean }
 ```
 
-- It differs from store §12.1 in one thing: `act` takes the wishes and not a verb. What a verb means for a row (which folder, which messages) is one function of `@muu/core` that both use, so the store does not decide it again.
+- It differs from store §12.1 in one thing: `act` takes the wishes and not a verb. What a verb means for a row (which folder, which messages) is one function of `@muu/core` that both use, so the store does not decide it again. `before` is what §8.4 calls the same.
+- `page` gets the last row, that is what the store looks for, and its position, that is what the network counts by.
+- Which part of a conversation belongs to a view is `shownIn` (`state/view.ts`), pure, for whoever gives the rows.
 - `settled` is there because the network can fail while the person looks. The store settles as soon as the action is on the disk.
 - `watch`, `search`, `conversation` and `status` come with M6, that is who needs them.
 

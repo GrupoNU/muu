@@ -1,7 +1,7 @@
 import type { Email, Mailbox } from "@muu/core/mail/types";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
-import { AccessibilityInfo, ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
+import { useCallback, useState } from "react";
+import { ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AddAccount } from "../accounts/AddAccount";
@@ -26,11 +26,11 @@ import { MenuDrawer } from "../mail/MenuDrawer";
 import { SearchBar } from "../mail/SearchBar";
 import { SelectionBar } from "../mail/SelectionBar";
 import { UndoBar } from "../mail/UndoBar";
-import { useAct } from "../mail/useAct";
+import { useTriage } from "../mail/useTriage";
 import { viewTitle } from "../mail/labels";
 import { Banner, Empty, NotUpdatedBanner, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import type { Row } from "../state/rows";
-import { canArchive, INBOX, type View as MailView } from "../state/view";
+import { INBOX, type View as MailView } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
 
 /** The app's first screen: the mail, or how to begin when there is none. */
@@ -62,14 +62,14 @@ function ListScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const store = useMailStore();
-  const act = useAct();
+  const triage = useTriage();
   const account = useActiveAccount();
   const offline = useOffline();
   const trouble = useTrouble(account);
   const resumed = useResumed();
   const state = useMail((current) => current);
   const [overlay, setOverlay] = useState<"menu" | "accounts">();
-  const { view, selection, undo, failedAction } = state;
+  const { view, selection, undo } = state;
   const sendBar = useSendBar();
   const selected = selection.size > 0;
   const open = useCallback(
@@ -94,10 +94,6 @@ function ListScreen() {
   useBack(!selected && view.kind !== "inbox" && view.kind !== "allInboxes", () => {
     void store.show(INBOX);
   });
-
-  useEffect(() => {
-    if (failedAction > 0) AccessibilityInfo.announceForAccessibility(t("action.failedTitle"));
-  }, [failedAction, t]);
 
   if (account === undefined) {
     return (
@@ -141,14 +137,7 @@ function ListScreen() {
         ]}
       >
         {selected ? (
-          <SelectionBar
-            rows={store.selectedRows()}
-            canArchive={canArchive(view, mail?.mailboxes ?? [])}
-            onAction={(action) => { act(action, store.selectedRows()); }}
-            onClose={() => {
-              store.clearSelection();
-            }}
-          />
+          <SelectionBar triage={triage} />
         ) : (
           <SearchBar
             account={account}
@@ -177,6 +166,7 @@ function ListScreen() {
           <MailList
             bottomSpace={readOnly ? 12 : foot + 76}
             onOpen={open}
+            onVerb={triage.run}
             header={
               <>
                 {offline ? <OfflineBanner /> : state.list.error !== undefined && <NotUpdatedBanner />}
@@ -215,7 +205,8 @@ function ListScreen() {
           }}
         />
       )}
-      {undo !== undefined && <UndoBar key={undo.id} offer={undo} bottom={insets.bottom + 8} />}
+      <UndoBar bottom={insets.bottom + 8} />
+      {triage.sheet}
       <MenuDrawer
         open={overlay === "menu"}
         onClose={() => {

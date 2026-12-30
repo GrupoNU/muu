@@ -1,3 +1,4 @@
+import type { Email } from "@muu/core/mail/types";
 import { displaySubject, senderLabel } from "@muu/core/mail/threading";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -7,44 +8,54 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStrings } from "../i18n/useStrings";
 import { useMail, useMailFiles, useMailStore, useOffline } from "../mail/MailProvider";
 import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
-import { useAct } from "../mail/useAct";
+import { UndoBar } from "../mail/UndoBar";
+import { useTriage } from "../mail/useTriage";
+import { VERBS, verbsFor, type RowVerb } from "../mail/verbs";
 import { MessageView } from "../reader/MessageView";
-import { MoreSheet } from "../reader/MoreSheet";
+import { MessageSheet } from "../reader/MessageSheet";
 import { Nearness, NearnessProvider } from "../reader/nearness";
 import { useConversation } from "../reader/useConversation";
 import type { AccountKey } from "../state/accounts";
-import type { RowAction } from "../state/mailStore";
 import { isRowStarred, makeRow } from "../state/rows";
-import { canArchive } from "../state/view";
+import { byRole } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import type { IconName } from "../ui/iconPaths";
 import { MORE_ICON, ScreenHeader } from "../ui/ScreenHeader";
+import { SettingRow } from "../ui/SettingRow";
 import { Text } from "../ui/Text";
 
 /** Older messages stay listed up to here; more of them fold into one line. */
 const LISTED = 4;
 
+/** What stays in the bar of the reader. */
+const IN_BAR: readonly RowVerb[] = ["archive", "delete"];
+
 export default function ConversationScreen() {
-  const params = useLocalSearchParams<{ account: string; email: string }>();
-  const account = params.account as AccountKey;
+  const { account, email } = useLocalSearchParams<{ account: string; email: string }>();
+  // The next conversation comes to this same screen, and starts from nothing.
+  return <Reader key={`${account}/${email}`} account={account as AccountKey} opened={email} />;
+}
+
+function Reader({ account, opened }: { readonly account: AccountKey; readonly opened: string }) {
   const { colors, largeText } = useTheme();
   const { t, format } = useStrings();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const store = useMailStore();
-  const actOn = useAct();
+  const triage = useTriage();
   const offline = useOffline();
   const mail = useMail((state) => state.mail[account]);
-  const view = useMail((state) => state.view);
-  const { status, messages, expanded, toggle } = useConversation(account, params.email);
-  /** The ⋮ of the conversation, or that of one message, by its id. */
-  const [more, setMore] = useState<string | boolean>(false);
+  // What can be done depends on the list behind.
+  useMail((state) => state.view);
+  const { status, messages: all, expanded, toggle } = useConversation(account, opened);
+  /** The message whose ⋮ is open, by its id. */
+  const [more, setMore] = useState<string>();
+  const [showTrash, setShowTrash] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [notice, setNotice] = useState<string>();
-  const [starred, setStarred] = useState<boolean>();
 
   const files = useMailFiles();
   const [nearness] = useState(() => new Nearness());
@@ -64,14 +75,18 @@ export default function ConversationScreen() {
   useEffect(() => {
     nearness.resize(height);
   }, [nearness, height]);
-  const latest = messages.find((email) => email.id === params.email) ?? messages[messages.length - 1];
+  const trash = byRole(mail?.mailboxes ?? [], "trash")?.id ?? "";
+  const isThrown = (email: Email): boolean => email.mailboxIds?.[trash] === true;
+  // Somebody reading in Trash sees what is there. Elsewhere, what was thrown away is only named.
+  const [inTrash, setInTrash] = useState<boolean>();
+  if (inTrash === undefined && status === "ready") setInTrash(all.some((email) => email.id === opened && isThrown(email)));
+  const thrown = inTrash === true ? [] : all.filter(isThrown);
+  const gone = all.length - thrown.length === 0;
+  const messages = showTrash || gone ? all : all.filter((email) => !thrown.includes(email));
+  const latest = messages.find((email) => email.id === opened) ?? messages[messages.length - 1];
   const newest = messages[messages.length - 1];
   const back = (): void => {
     router.back();
-  };
-  const later = (verb: string): void => {
-    setMore(false);
-    setNotice(format("phone.verbLater", verb));
   };
 
   if (status !== "ready" || latest === undefined || newest === undefined || owner === undefined) {
@@ -90,19 +105,38 @@ export default function ConversationScreen() {
   }
 
   const row = makeRow(account, latest, messages);
-  const act = (action: RowAction): void => {
-    actOn(action, [row]);
+  /** To where the account says: the list, or the conversation next to this one on it. */
+  const leave = (): void => {
+    const { rows } = store.getState().list;
+    const at = rows.findIndex(({ key }) => key === row.key);
+    const advance = mail?.autoAdvance ?? "list";
+    const next = advance === "list" || at < 0 ? undefined : rows[advance === "newer" ? at - 1 : at + 1];
+    // A draft is not read, it is gone on with.
+    if (next === undefined || next.latest.keywords?.$draft === true) back();
+    else router.replace({ pathname: "/conversation", params: { account: next.account, email: next.latest.id } });
   };
-  const leave = (action: RowAction): void => {
-    actOn(action, [row], back);
+  const deleteOne = (email: Email): void => {
+    setMore(undefined);
+    const left = messages.filter((other) => other.id !== email.id && !thrown.includes(other));
+    if (left.length === 0) {
+      triage.deleteMessage(account, email, leave);
+      return;
+    }
+    const last = left[left.length - 1];
+    triage.deleteMessage(account, email, () => {
+      // The last one is always open: it is what the person comes for.
+      if (last !== undefined && !expanded.has(last.id)) toggle(last.id);
+    });
   };
+  const verbs = verbsFor(store, [row]);
   // The draft of an answer is in its conversation too: that one is gone on with, not answered.
   const answered = messages.filter((email) => email.keywords?.$draft !== true).at(-1) ?? newest;
   const reply = (intent: "reply" | "replyAll" | "forward" | "draft", id = answered.id): void => {
-    setMore(false);
+    setMore(undefined);
     router.push({ pathname: "/compose", params: { account, email: id, intent } });
   };
-  const isStarred = starred ?? isRowStarred(row);
+  const isStarred = isRowStarred(row);
+  const chosen = all.find(({ id }) => id === more);
   const folder = mail?.mailboxes.find((mailbox) => latest.mailboxIds?.[mailbox.id] === true);
   const folded = messages.filter((email) => !expanded.has(email.id));
   const gather = !showAll && folded.length > (largeText ? 0 : LISTED);
@@ -117,12 +151,23 @@ export default function ConversationScreen() {
       ]}
     >
       <ScreenHeader onBack={back}>
-        {canArchive(view, mail?.mailboxes ?? []) && (
-          <IconButton icon="archive" label={t("action.archive")} onPress={() => { leave("archive"); }} />
-        )}
-        <IconButton icon="delete" label={t("phone.delete")} onPress={() => { leave("delete"); }} />
-        <IconButton icon="mark_email_unread" label={t("action.markUnread")} onPress={() => { leave("markUnread"); }} />
-        <IconButton icon={MORE_ICON} label={t("action.more")} onPress={() => { setMore(true); }} />
+        {verbs
+          .filter((verb) => IN_BAR.includes(verb))
+          .map((verb) => (
+            <IconButton key={verb} icon={VERBS[verb].icon} label={t(VERBS[verb].label)} onPress={() => { triage.run(verb, [row], leave); }} />
+          ))}
+        <IconButton icon="mark_email_unread" label={t("action.markUnread")} onPress={() => { triage.run("markUnread", [row], back); }} />
+        <IconButton
+          icon={MORE_ICON}
+          label={t("action.more")}
+          onPress={() => {
+            triage.more([row], {
+              onLeave: leave,
+              title: displaySubject(latest.subject),
+              extra: <BlockRow sender={senderLabel(newest) ?? ""} onPress={(verb) => { triage.close(); setNotice(format("phone.verbLater", verb)); }} />,
+            });
+          }}
+        />
       </ScreenHeader>
       <NearnessProvider value={nearness}>
       <ScrollView
@@ -155,8 +200,7 @@ export default function ConversationScreen() {
             color={isStarred ? "star" : "text"}
             label={t(isStarred ? "action.unflag" : "action.flag")}
             onPress={() => {
-              setStarred(!isStarred);
-              act(isStarred ? "unstar" : "star");
+              triage.run(isStarred ? "unstar" : "star", [row]);
             }}
           />
         </View>
@@ -198,13 +242,30 @@ export default function ConversationScreen() {
             }}
             onNotice={setNotice}
             onSpam={() => {
-              later(t("action.spam"));
+              triage.run("spam", [row], leave);
             }}
             inSpam={mail?.mailboxes.some(({ id, role }) => role === "junk" && email.mailboxIds?.[id] === true) ?? false}
             askImages={mail?.imagesPolicy === "ask"}
             source={source}
           />
         ))}
+        {thrown.length > 0 && !gone && !showTrash && (
+          <View style={[styles.thrown, { borderTopColor: colors.line }]}>
+            <Text size="note" color="muted" style={styles.fill}>
+              {format("phone.inTrash", thrown.length)}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${t("phone.showThem")}: ${format("phone.inTrash", thrown.length)}`}
+              onPress={() => { setShowTrash(true); }}
+              style={styles.show}
+            >
+              <Text size="subject" weight="semibold" color="link">
+                {t("phone.showThem")}
+              </Text>
+            </Pressable>
+          </View>
+        )}
       </ScrollView>
       </NearnessProvider>
       {notice !== undefined && <Notice text={notice} onClose={() => { setNotice(undefined); }} />}
@@ -222,24 +283,25 @@ export default function ConversationScreen() {
         <FootButton icon="forward" onPress={() => { reply("forward"); }} label={t("action.forward")} />
       </View>
       )}
-      <MoreSheet
-        open={more !== false}
-        onReply={
-          owner.readOnly || typeof more !== "string"
-            ? undefined
-            : (intent) => {
-                reply(intent, more);
-              }
-        }
-        title={displaySubject(latest.subject) ?? ""}
-        sender={senderLabel(newest) ?? ""}
-        onClose={() => {
-          setMore(false);
-        }}
-        onVerb={later}
+      <UndoBar bottom={insets.bottom + 76} />
+      <MessageSheet
+        open={chosen !== undefined}
+        title={chosen === undefined ? "" : [senderLabel(chosen), chosen.preview].filter(Boolean).join(" · ")}
+        inTrash={chosen !== undefined && isThrown(chosen)}
+        onReply={owner.readOnly || more === undefined || chosen?.keywords?.$draft === true ? undefined : (intent) => { reply(intent, more); }}
+        onDelete={() => { if (chosen !== undefined) deleteOne(chosen); }}
+        onClose={() => { setMore(undefined); }}
       />
+      {triage.sheet}
     </View>
   );
+}
+
+/** Its place is final. What it does needs the filters, that are of another epic. */
+function BlockRow({ sender, onPress }: { readonly sender: string; readonly onPress: (verb: string) => void }) {
+  const { format } = useStrings();
+  const verb = format("phone.blockSender", sender);
+  return <SettingRow first icon="block" iconColor="text" title={verb} onPress={() => { onPress(verb); }} />;
 }
 
 /** A line about something that did not happen, dismissed with a tap. */
@@ -308,6 +370,8 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
   },
   number: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+  thrown: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: MARGIN, borderTopWidth: 1 },
+  show: { minHeight: 48, minWidth: 48, justifyContent: "center" },
   notice: {
     flexDirection: "row",
     alignItems: "center",

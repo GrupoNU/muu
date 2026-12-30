@@ -1,4 +1,5 @@
 import { UNDO_WINDOW_MS } from "@muu/core/mail/undo";
+import { useIsFocused } from "expo-router";
 import { useEffect } from "react";
 import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
 
@@ -6,14 +7,24 @@ import { useStrings } from "../i18n/useStrings";
 import type { UndoOffer } from "../state/mailStore";
 import { useTheme } from "../theme/ThemeProvider";
 import { Text } from "../ui/Text";
-import { useMailStore } from "./MailProvider";
+import { useMail, useMailStore } from "./MailProvider";
+import { whatWasDone } from "./verbs";
 
 /** Says what was done, and takes it back while it is on screen. */
-export function UndoBar({ offer, bottom }: { readonly offer: UndoOffer; readonly bottom: number }) {
+export function UndoBar({ bottom }: { readonly bottom: number }) {
+  const offer = useMail((state) => state.undo);
+  // Of the screens there are, the one in front says it.
+  const front = useIsFocused();
+  return offer !== undefined && front && <Offer key={offer.id} offer={offer} bottom={bottom} />;
+}
+
+function Offer({ offer, bottom }: { readonly offer: UndoOffer; readonly bottom: number }) {
   const { colors } = useTheme();
-  const { t, format } = useStrings();
+  const strings = useStrings();
+  const { t } = strings;
   const store = useMailStore();
-  const message = format(offer.kind === "archive" ? "phone.archived" : "phone.trashed", offer.count);
+  const message = whatWasDone(offer, strings);
+  const { reversible } = offer;
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -27,19 +38,19 @@ export function UndoBar({ offer, bottom }: { readonly offer: UndoOffer; readonly
           store.dismissUndo(offer.id);
         }, delay);
       });
-    AccessibilityInfo.announceForAccessibility(`${message}. ${t("action.undo")}`);
+    AccessibilityInfo.announceForAccessibility(reversible ? `${message}. ${t("action.undo")}` : message);
     return () => {
       gone = true;
       clearTimeout(timer);
     };
-  }, [offer.id, message, store, t]);
+  }, [offer.id, message, reversible, store, t]);
 
   return (
     <View style={[styles.bar, { bottom, backgroundColor: colors.snack }]}>
       <Text size="subject" color="onSnack" style={styles.message}>
         {message}
       </Text>
-      <Pressable
+      {reversible && <Pressable
         accessibilityRole="button"
         onPress={() => void store.undo()}
         style={({ pressed }) => [styles.button, pressed && styles.pressed]}
@@ -47,7 +58,7 @@ export function UndoBar({ offer, bottom }: { readonly offer: UndoOffer; readonly
         <Text size="subject" weight="semibold" color="onSnack">
           {t("action.undo")}
         </Text>
-      </Pressable>
+      </Pressable>}
     </View>
   );
 }

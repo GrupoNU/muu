@@ -1,0 +1,188 @@
+import { apiErrorFromThrown } from "@muu/core/api/errors";
+import type { JmapClient } from "@muu/core/api/jmap";
+import { isTemporary, pause, type Pause } from "@muu/core/api/patience";
+import { fetchEmailsByIds, queryEmails } from "@muu/core/mail/api";
+import { isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
+import { carryOut, inverseOf, isRepeatable, type Wish } from "@muu/core/mail/wishes";
+import { refetchEmails } from "@muu/core/mail/write";
+
+import type { AccountKey } from "./accounts";
+import { makeRow, type Row } from "./rows";
+import { filterFor, hiddenMailboxes, shownIn, type View } from "./view";
+
+/** Some conversations of a view, newest first. */
+export interface Page {
+  readonly rows: readonly Row[];
+  /** Conversations asked for so far, hidden ones included. */
+  readonly position: number;
+  readonly more: boolean;
+}
+
+export type ActionId = number;
+
+export interface Outcome {
+  /** The messages the server did not want to change. */
+  readonly refused: readonly string[];
+  /** Nobody answered, or not in time: it may have been done. */
+  readonly lost: boolean;
+}
+
+export interface Acted {
+  readonly id: ActionId;
+  /** {@link MailSource.undo} can take it back. */
+  readonly reversible: boolean;
+  /** Never rejects. */
+  readonly settled: Promise<Outcome>;
+}
+
+/**
+ * Where the list of one account reads from, and where its actions go.
+ *
+ * Today it is the network. Epic M6 puts the store of the phone behind the same
+ * three calls (docs/specs/L2-mobile-store.md §12.1), and a row then comes from
+ * the disk with the pending actions already on it.
+ */
+export interface MailSource {
+  /** After the last row there is; `position` is for who counts instead of looking for it. */
+  page(view: View, after: { readonly row: Row; readonly position: number } | undefined, count: number): Promise<Page>;
+  /** In the order they were made. `before`: the messages as the person saw them. */
+  act(wishes: readonly Wish[], before: readonly Email[]): Acted;
+  /** Undefined: there is no way back, or it is too late to know it. */
+  undo(id: ActionId): Promise<Outcome> | undefined;
+}
+
+/** How long to wait before asking again for what nobody answered. */
+const PAUSES_MS = [1_000, 4_000];
+/** Actions whose way back is remembered. The bar offers one. */
+const REMEMBERED = 5;
+
+/** What the account has at a moment. */
+export interface Known {
+  readonly mailboxes: readonly Mailbox[];
+  /** The folder of what is snoozed, once there is one. */
+  readonly snoozed: string | undefined;
+  /** When each snoozed message comes back, by its id. */
+  readonly hours: Readonly<Record<string, string>>;
+}
+
+interface Done {
+  readonly wishes: readonly Wish[];
+  readonly before: readonly Email[];
+  readonly hours: Known["hours"];
+}
+
+export class NetworkSource implements MailSource {
+  private line: Promise<unknown> = Promise.resolve();
+  private count = 0;
+  private readonly done = new Map<ActionId, Done>();
+
+  constructor(
+    private readonly key: AccountKey,
+    private readonly client: JmapClient,
+    private readonly accountId: string,
+    /** As they are when something is asked, and not when this was made. */
+    private readonly known: () => Known,
+    private readonly wait: Pause = pause,
+  ) {}
+
+  act(wishes: readonly Wish[], before: readonly Email[]): Acted {
+    const id = (this.count += 1);
+    const { hours } = this.known();
+    const done = { wishes, before, hours };
+    this.done.set(id, done);
+    this.done.delete(id - REMEMBERED);
+    return { id, reversible: this.wayBack(done) !== undefined, settled: this.inLine(() => wishes) };
+  }
+
+  private wayBack({ wishes, before, hours }: Done): readonly Wish[] | undefined {
+    return inverseOf(wishes, before, this.known().snoozed, hours);
+  }
+
+  undo(id: ActionId): Promise<Outcome> | undefined {
+    const done = this.done.get(id);
+    this.done.delete(id);
+    if (done === undefined || this.wayBack(done) === undefined) return undefined;
+    // Asked again then: the folder of what is snoozed may have been made by the action itself.
+    return this.inLine(() => this.wayBack(done) ?? []);
+  }
+
+  /** One after another: a star that is asked for again must not come after its removal. */
+  private inLine(wishes: () => readonly Wish[]): Promise<Outcome> {
+    const mine = this.line.then(async () => {
+      const refused: string[] = [];
+      let lost = false;
+      for (const wish of wishes()) {
+        const outcome = await this.insist(wish);
+        if (outcome === undefined) {
+          lost = true;
+          // What comes after rests on it.
+          break;
+        }
+        refused.push(...outcome);
+      }
+      return { refused, lost };
+    });
+    this.line = mine;
+    return mine;
+  }
+
+  /** The messages refused, or undefined when nobody knows. */
+  private async insist(wish: Wish): Promise<readonly string[] | undefined> {
+    for (let tries = 0; ; tries += 1) {
+      try {
+        return Object.keys((await carryOut(this.client, this.accountId, wish, { again: tries > 0 })).refused);
+      } catch (thrown) {
+        const error = apiErrorFromThrown(thrown);
+        const delay = PAUSES_MS[tries];
+        if (delay === undefined || !isRepeatable(wish) || !isTemporary(error)) return undefined;
+        await this.wait(delay);
+      }
+    }
+  }
+
+  async page(view: View, after: { readonly position: number } | undefined, count: number): Promise<Page> {
+    const { client, accountId } = this;
+    const { mailboxes } = this.known();
+    const position = after?.position ?? 0;
+    const filter = filterFor(view, mailboxes);
+    if (filter === undefined) return { rows: [], position: 0, more: false };
+    const page = await queryEmails(client, accountId, filter, { limit: count, position, collapseThreads: true });
+
+    // The query brings the newest message of each conversation and the ids of
+    // the rest. Who took part, and whether an older one is unread, needs them.
+    const present = new Set(page.ids);
+    const others = page.threads
+      .filter((thread) => thread.emailIds.length > 1)
+      .flatMap((thread) => thread.emailIds)
+      .filter((id) => !present.has(id));
+    // An unread row names its attachment. The list properties of the core leave
+    // file names out because they cost the server more, so only those are asked.
+    const withFiles = page.emails.filter((email) => email.hasAttachment === true && !isSeen(email));
+    const [older, files] = await Promise.all([
+      fetchEmailsByIds(client, accountId, others),
+      withFiles.length === 0
+        ? []
+        : refetchEmails(client, accountId, withFiles.map((email) => email.id), ["id", "attachments"]).catch(() => []),
+    ]);
+    const attachments = new Map(files.map((email) => [email.id, email.attachments]));
+    const newest = page.emails.map((email) => {
+      const named = attachments.get(email.id);
+      return named === undefined ? email : { ...email, attachments: named };
+    });
+    const byThread = new Map<string, Email[]>();
+    for (const email of [...newest, ...older]) {
+      const thread = byThread.get(email.threadId ?? email.id);
+      if (thread === undefined) byThread.set(email.threadId ?? email.id, [email]);
+      else thread.push(email);
+    }
+
+    const hidden = hiddenMailboxes(view, mailboxes);
+    return {
+      rows: newest
+        .filter((email) => !Object.keys(email.mailboxIds ?? {}).some((id) => hidden.has(id)))
+        .flatMap((email) => shownIn(view, mailboxes, makeRow(this.key, email, byThread.get(email.threadId ?? email.id) ?? [])) ?? []),
+      position: position + page.ids.length,
+      more: page.total === undefined ? page.ids.length === count : position + page.ids.length < page.total,
+    };
+  }
+}

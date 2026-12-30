@@ -1,9 +1,12 @@
 import type { MailboxLabelKey } from "@muu/core/mail/mailboxLabels";
 import { mailboxLabel } from "@muu/core/mail/mailboxLabels";
+import type { Mailbox } from "@muu/core/mail/types";
 
 import type { Translator } from "../i18n/useStrings";
 import type { AccountMail } from "../state/mailStore";
 import type { View } from "../state/view";
+
+export const formatMailbox = (mailbox: Mailbox, { t }: Pick<Translator, "t">): string => mailboxLabel(mailbox, (key: MailboxLabelKey) => t(key));
 
 /** The name of what the list is showing, in the person's language. */
 export function viewTitle(view: View, mail: AccountMail | undefined, { t }: Translator): string {
@@ -26,7 +29,7 @@ export function viewTitle(view: View, mail: AccountMail | undefined, { t }: Tran
       if (mailbox.role === null && mailbox.name === mail?.snoozeMailboxName) {
         return t("snooze.mailboxName");
       }
-      return mailboxLabel(mailbox, (key: MailboxLabelKey) => t(key));
+      return formatMailbox(mailbox, { t });
     }
   }
 }

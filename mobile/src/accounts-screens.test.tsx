@@ -15,6 +15,7 @@ let mockParams: Record<string, string> = {};
 /** The address the system opened the app with. */
 let mockAnswer: string | null = null;
 jest.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => mockRouter,
   useLocalSearchParams: () => mockParams,
   useFocusEffect: () => undefined,

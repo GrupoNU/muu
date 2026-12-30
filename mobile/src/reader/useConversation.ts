@@ -15,16 +15,16 @@ import {
   type ConversationState,
 } from "@muu/core/mail/conversation";
 import type { Email } from "@muu/core/mail/types";
-import { setKeyword } from "@muu/core/mail/write";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useMailStore } from "../mail/MailProvider";
+import { useMail, useMailStore } from "../mail/MailProvider";
 import type { AccountKey } from "../state/accounts";
+import { sinceThen, snoozedFolder } from "../state/mailStore";
 
 export interface Conversation {
   readonly status: "loading" | "ready" | "failed" | "gone";
   readonly error?: ApiErrorKind;
-  /** Oldest first. Those with `bodyValues` can be shown whole. */
+  /** Oldest first, with what was done to them here since they were read. Those with `bodyValues` can be shown whole. */
   readonly messages: readonly Email[];
   readonly expanded: ReadonlySet<string>;
   readonly toggle: (id: string) => void;
@@ -40,6 +40,7 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
     status: "loading",
     messages: [],
   });
+  const [since, setSince] = useState(0);
   const [state, setState] = useState<ConversationState>(EMPTY_CONVERSATION);
 
   const complete = useCallback(
@@ -59,6 +60,7 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
   useEffect(() => {
     let current = true;
     const load = async (): Promise<void> => {
+      const asked = store.answeredActs();
       const client = store.client(account);
       const accountId = store.account(account)?.ref.accountId;
       if (client === undefined || accountId === undefined) {
@@ -78,23 +80,15 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
       };
       const messages = await complete(next, rows);
       if (!current) return;
+      setSince(asked);
       setState(next);
       setLoaded({ status: "ready", messages });
       const unread = messagesToMarkRead(next, messages);
-      if (unread.length > 0) {
-        await setKeyword(client, accountId, unread, "$seen", true);
-        store.noteRead(account, unread);
-      }
+      void store.markRead(account, messages.filter(({ id }) => unread.includes(id)));
     };
     load().catch((error: unknown) => {
       if (!current) return;
-      // Marking as read may fail after the text is on screen: that is no
-      // reason to take the text away.
-      setLoaded((before) =>
-        before.status === "ready"
-          ? before
-          : { status: "failed", error: apiErrorFromThrown(error).kind, messages: [] },
-      );
+      setLoaded({ status: "failed", error: apiErrorFromThrown(error).kind, messages: [] });
     });
     return () => {
       current = false;
@@ -102,6 +96,9 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
   }, [store, account, emailId, complete]);
 
   const { messages } = loaded;
+  const acts = useMail((state) => state.acts);
+  const snoozed = useMail((state) => (state.mail[account] === undefined ? undefined : snoozedFolder(state.mail[account])?.id));
+  const now = useMemo(() => sinceThen(messages, acts, since, account, snoozed), [messages, acts, since, account, snoozed]);
   const toggle = useCallback(
     (id: string) => {
       const next = toggleExpanded(state, id);
@@ -118,5 +115,5 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
     [state, messages, complete],
   );
 
-  return { ...loaded, expanded: state.expanded, toggle };
+  return { ...loaded, messages: now, expanded: state.expanded, toggle };
 }

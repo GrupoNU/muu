@@ -1,9 +1,8 @@
 import { JmapClient } from "@muu/core/api/jmap";
 import { ApiError, apiErrorFromThrown, type ApiErrorKind } from "@muu/core/api/errors";
-import { isTemporary, pauseBeforeReopening } from "@muu/core/api/patience";
+import { isTemporary, pause, pauseBeforeReopening, type Pause } from "@muu/core/api/patience";
 import { fetchBranding } from "@muu/core/branding/branding";
-import { deletion, type MessageAction } from "@muu/core/mail/actions";
-import { fetchEmailsByIds, fetchMailboxes, queryEmails } from "@muu/core/mail/api";
+import { fetchMailboxes } from "@muu/core/mail/api";
 import { isLabelKeyword } from "@muu/core/mail/labels";
 import {
   deriveLabels,
@@ -15,23 +14,18 @@ import {
   fetchPrefs,
   savePrefs,
   sessionHasPrefs,
+  type AutoAdvance,
+  type FolderVisibility,
   type ImagesPolicy,
   type Prefs,
   type SignaturePrefs,
 } from "@muu/core/mail/prefs";
 import { fetchScheduled } from "@muu/core/mail/scheduled";
-import { snoozeMailboxName } from "@muu/core/mail/triage";
-import { isFlagged, isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
-import { inverseActionFor } from "@muu/core/mail/undo";
-import {
-  deleteMessages,
-  fetchIdentities,
-  hasFailures,
-  moveMessages,
-  refetchEmails,
-  setKeyword,
-  type Identity,
-} from "@muu/core/mail/write";
+import { fetchMutedThreadIds, fetchSnoozes, sessionHasTriage, snoozeMailboxName } from "@muu/core/mail/triage";
+import type { Email, Mailbox } from "@muu/core/mail/types";
+import { fetchUnsent, type UnsentMessage } from "@muu/core/mail/unsent";
+import { deletionOf, gathered, wishesFor, withWish, type Folders, type Verb, type Wish } from "@muu/core/mail/wishes";
+import { fetchIdentities, type Identity } from "@muu/core/mail/write";
 
 import type { Reach } from "../compose/writing";
 
@@ -45,8 +39,9 @@ import {
   type SignIn,
   type Trouble,
 } from "./accounts";
-import { compareRows, makeRow, type Row } from "./rows";
-import { byRole, filterFor, hiddenMailboxes, INBOX, mailboxOf, sameView, type View } from "./view";
+import { compareRows, type Row } from "./rows";
+import { NetworkSource, type ActionId, type Known, type MailSource, type Outcome, type Page } from "./source";
+import { INBOX, mailboxOf, sameView, shownIn, type View } from "./view";
 
 /** How a sign-in reaches its server. The demonstration hands in its own. */
 export interface Connection {
@@ -82,12 +77,38 @@ export interface AccountMail {
   readonly signatures: SignaturePrefs;
   /** For how long a message can be called back. The server holds it. */
   readonly undoSeconds: number;
+  /** Where the reader goes when what it shows leaves. */
+  readonly autoAdvance: AutoAdvance;
+  readonly folderVisibility: Readonly<Record<string, FolderVisibility>>;
+  /** The server can snooze and mute. */
+  readonly triage: boolean;
+  /** The conversations that are muted, by their id. */
+  readonly muted: readonly string[];
+  /** When each snoozed message comes back, by its id. */
+  readonly snoozes: Readonly<Record<string, string>>;
+  /** What did not leave, or may not have. */
+  readonly unsent: readonly UnsentMessage[];
 }
 
+/** What the bar at the bottom says: something was done, and how to take it back; or it was not. */
 export interface UndoOffer {
   readonly id: number;
-  readonly kind: "archive" | "delete";
-  readonly count: number;
+  readonly verb: Verb;
+  /** Where a move went, by the name of its folder on the server. */
+  readonly folder?: Mailbox | undefined;
+  readonly conversations: number;
+  readonly messages: number;
+  readonly reversible: boolean;
+  /** It did not go through, and everything is as it was. */
+  readonly failed: boolean;
+}
+
+/** Something that was done here, and nobody took back. */
+export interface Act {
+  readonly id: number;
+  readonly wishes: Readonly<Record<AccountKey, readonly Wish[]>>;
+  /** Its server did not answer yet. */
+  readonly pending: boolean;
 }
 
 export interface ListState {
@@ -112,12 +133,15 @@ export interface MailState {
   readonly list: ListState;
   readonly selection: ReadonlySet<string>;
   readonly undo?: UndoOffer | undefined;
+  /** What was done lately, oldest first: for a screen that read its mail before. */
+  readonly acts: readonly Act[];
   /** An action the server refused; the list is already back as it was. */
   readonly failedAction: number;
 }
 
-/** What can be done to conversations from the list or the reader. */
-export type RowAction = "archive" | "delete" | "markRead" | "markUnread" | "star" | "unstar";
+/** A verb that needs nothing else said. */
+export type PlainVerb = Exclude<Verb, { readonly to: string } | { readonly set: unknown } | { readonly until: string }>["kind"];
+export type Action = PlainVerb | Verb;
 
 export const PAGE_SIZE = 40;
 
@@ -129,22 +153,37 @@ export interface AccountRuntime {
   readonly client: JmapClient;
   readonly fetchImpl: typeof fetch;
   readonly live: boolean;
+  /** Where its list comes from and its actions go. */
+  readonly source: MailSource;
 }
 
-/** One account's share of the list on screen. */
-interface Page {
-  readonly rows: readonly Row[];
-  /** Conversations asked for so far, hidden ones included. */
-  readonly position: number;
-  readonly more: boolean;
+/** What an action does to one conversation. */
+interface Job {
+  readonly account: AccountKey;
+  readonly wishes: readonly Wish[];
+  /** Its messages, as the person saw them. */
+  readonly before: readonly Email[];
 }
+
+/** What it takes to put back the last action. */
+interface Way {
+  readonly id: number;
+  readonly runs: readonly { readonly account: AccountKey; readonly action: ActionId }[];
+  readonly rows: readonly Row[];
+  readonly place: Place;
+}
+type Place = Pick<MailState, "view" | "active">;
+
+/** Acts that are remembered for a reader that is open. */
+const ACTS = 200;
 
 /**
  * The state behind every screen.
  *
  * It holds no transport of its own: each sign-in brings one, and everything
- * is asked through the JMAP client of @muu/core. Epic M6 puts a local database
- * between the two; the shape of {@link MailState} is what stays.
+ * is asked through the JMAP client of @muu/core. The list and the actions go
+ * through {@link MailSource}: epic M6 puts a local database behind it, and the
+ * shape of {@link MailState} is what stays.
  */
 export class MailStore {
   private state: MailState = {
@@ -156,6 +195,7 @@ export class MailStore {
     view: INBOX,
     list: LOADING,
     selection: NO_SELECTION,
+    acts: [],
     failedAction: 0,
   };
   private readonly listeners = new Set<() => void>();
@@ -164,13 +204,17 @@ export class MailStore {
   /** Each list request takes a number; an answer to an old one is dropped. */
   private listRequest = 0;
   private loadingMore = false;
-  private undoCount = 0;
+  private actCount = 0;
   private connections = new Map<string, Connection>();
   private readonly retries = new Map<string, { readonly timer: ReturnType<typeof setTimeout> | undefined; readonly tries: number }>();
   /** Changes on their way to a server. News from it waits for them. */
   private writing = 0;
   private news = new Set<AccountKey>();
-  private undoWork: (() => Promise<void>) | undefined;
+  private uncounted = new Set<AccountKey>();
+  private way: Way | undefined;
+
+  /** `wait`: how to let time go by before asking again. */
+  constructor(private readonly wait: Pause = pause) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -206,6 +250,7 @@ export class MailStore {
       list: LOADING,
       selection: NO_SELECTION,
       undo: undefined,
+      acts: [],
     });
     if (known.length > 0) {
       await Promise.all(connections.map((connection) => this.open([connection])));
@@ -222,9 +267,9 @@ export class MailStore {
     this.runtimes.clear();
     this.pages.clear();
     this.news.clear();
-    this.undoWork = undefined;
+    this.way = undefined;
     this.listRequest += 1;
-    this.patch({ ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING });
+    this.patch({ ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, acts: [], selection: NO_SELECTION });
   }
 
   /** Adds one sign-in to the others, and shows its inbox. */
@@ -266,7 +311,7 @@ export class MailStore {
     }
     const mail = Object.fromEntries(Object.entries(this.state.mail).filter(([key]) => !gone.has(key)));
     // An undo may hold rows of this mail. The offer goes with it.
-    this.undoWork = undefined;
+    this.way = undefined;
     this.listRequest += 1;
     this.patch({ mail, undo: undefined, selection: NO_SELECTION });
     if (this.pages.size > 0) this.publish();
@@ -374,7 +419,8 @@ export class MailStore {
       });
       const runtimes = await Promise.all(
         accounts.map(async (account) => {
-          const runtime = { account, client, fetchImpl, live: connection.live === true };
+          const source = new NetworkSource(account.key, client, account.ref.accountId, () => this.known(account.key), this.wait);
+          const runtime = { account, client, fetchImpl, live: connection.live === true, source };
           return { ...runtime, mail: await loadAccountMail(runtime) };
         }),
       );
@@ -429,7 +475,7 @@ export class MailStore {
       heard
         .filter((runtime) => this.activeRuntimes(view).includes(runtime))
         .map(async (runtime) => {
-          const top = await this.fetchPage(runtime, view, 0).catch(() => undefined);
+          const top = await this.fetchPage(runtime, view).catch(() => undefined);
           const before = this.pages.get(runtime.account.key);
           // A list that changed meanwhile has asked for itself.
           if (top === undefined || request !== this.listRequest || this.writing > 0) return;
@@ -461,22 +507,30 @@ export class MailStore {
   }
 
   /** A preference of the account, and so also of the webmail. True when the server took it. */
-  async setImagesPolicy(key: AccountKey, imagesPolicy: ImagesPolicy): Promise<boolean> {
+  async setPreference(key: AccountKey, change: Partial<Pick<AccountMail, "imagesPolicy" | "autoAdvance">>): Promise<boolean> {
     const runtime = this.runtimes.get(key);
     const before = this.state.mail[key];
     if (runtime === undefined || before === undefined) return false;
-    const paint = (policy: ImagesPolicy): void => {
-      const mail = this.state.mail[key];
-      if (mail !== undefined) this.patch({ mail: { ...this.state.mail, [key]: { ...mail, imagesPolicy: policy } } });
-    };
-    paint(imagesPolicy);
+    this.patchMail(key, change);
     try {
-      await savePrefs(runtime.client, runtime.account.ref.accountId, { imagesPolicy });
+      await savePrefs(runtime.client, runtime.account.ref.accountId, change);
       return true;
     } catch {
-      paint(before.imagesPolicy);
+      const { imagesPolicy, autoAdvance } = before;
+      this.patchMail(key, { imagesPolicy, autoAdvance });
       return false;
     }
+  }
+
+  private patchMail(key: AccountKey, change: Partial<AccountMail>): void {
+    const mail = this.state.mail[key];
+    if (mail !== undefined) this.patch({ mail: { ...this.state.mail, [key]: { ...mail, ...change } } });
+  }
+
+  /** What an action needs to know of its account, as it is now. */
+  private known(key: AccountKey): Known {
+    const mail = this.state.mail[key];
+    return { mailboxes: mail?.mailboxes ?? [], snoozed: mail === undefined ? undefined : snoozedFolder(mail)?.id, hours: mail?.snoozes ?? {} };
   }
 
   private activeRuntimes(view: View): readonly AccountRuntime[] {
@@ -524,7 +578,7 @@ export class MailStore {
       return;
     }
     const answers = await Promise.allSettled(
-      runtimes.map(async (runtime) => [runtime.account.key, await this.fetchPage(runtime, view, 0)] as const),
+      runtimes.map(async (runtime) => [runtime.account.key, await this.fetchPage(runtime, view)] as const),
     );
     if (request !== this.listRequest) return;
     const pages = answers.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
@@ -563,17 +617,19 @@ export class MailStore {
           return [
             runtime.account.key,
             page,
-            await this.fetchPage(runtime, view, page.position),
+            await this.fetchPage(runtime, view, page),
           ] as const;
         }),
       );
       if (request !== this.listRequest) return;
       for (const item of next) {
         if (item === undefined) continue;
-        const [key, before, page] = item;
+        const [key, asked, page] = item;
+        // Some may have left meanwhile.
+        const before = this.pages.get(key) ?? asked;
         const known = new Set(before.rows.map((row) => row.key));
         const fresh = page.rows.filter((row) => !known.has(row.key));
-        this.pages.set(key, { ...page, rows: [...before.rows, ...fresh] });
+        this.pages.set(key, { ...page, position: page.position + before.position - asked.position, rows: [...before.rows, ...fresh] });
       }
       this.publish();
     } catch {
@@ -583,72 +639,36 @@ export class MailStore {
     }
   }
 
-  private async fetchPage(
-    { account, client }: AccountRuntime,
-    view: View,
-    position: number,
-  ): Promise<Page> {
-    const mailboxes = this.mailboxes(account.key);
-    const filter = filterFor(view, mailboxes);
-    if (filter === undefined) return { rows: [], position: 0, more: false };
-    const { accountId } = account.ref;
-    const page = await queryEmails(client, accountId, filter, {
-      limit: PAGE_SIZE,
-      position,
-      collapseThreads: true,
-    });
+  /** The next ones after `page`, with what was done here and its server may not have done yet. */
+  private async fetchPage({ account: { key }, source }: AccountRuntime, view: View, page?: Page): Promise<Page> {
+    const asked = this.actCount;
+    const row = page?.rows.at(-1);
+    const next = await source.page(view, page === undefined || row === undefined ? undefined : { row, position: page.position }, PAGE_SIZE);
+    const wishes = this.state.acts.filter(({ id, pending }) => pending || id > asked).flatMap((act) => act.wishes[key] ?? []);
+    if (wishes.length === 0) return next;
+    return { ...next, rows: next.rows.flatMap((one) => this.painted(one, wishes, view) ?? []) };
+  }
 
-    // The query brings the newest message of each conversation and the ids of
-    // the rest. Who took part, and whether an older one is unread, needs them.
-    const present = new Set(page.ids);
-    const others = page.threads
-      .filter((thread) => thread.emailIds.length > 1)
-      .flatMap((thread) => thread.emailIds)
-      .filter((id) => !present.has(id));
-    // An unread row names its attachment. The list properties of the core leave
-    // file names out because they cost the server more, so only those are asked.
-    const withFiles = page.emails.filter((email) => email.hasAttachment === true && !isSeen(email));
-    const [older, files] = await Promise.all([
-      fetchEmailsByIds(client, accountId, others),
-      withFiles.length === 0
-        ? []
-        : refetchEmails(
-            client,
-            accountId,
-            withFiles.map((email) => email.id),
-            ["id", "attachments"],
-          ).catch(() => []),
-    ]);
-    const attachments = new Map(files.map((email) => [email.id, email.attachments]));
-    const newest = page.emails.map((email) => {
-      const named = attachments.get(email.id);
-      return named === undefined ? email : { ...email, attachments: named };
-    });
-    const members = [...newest, ...older];
-    const byThread = new Map<string, Email[]>();
-    for (const email of members) {
-      const thread = byThread.get(email.threadId ?? email.id);
-      if (thread === undefined) byThread.set(email.threadId ?? email.id, [email]);
-      else thread.push(email);
-    }
-
-    const hidden = hiddenMailboxes(view, mailboxes);
-    return {
-      rows: newest
-        .filter((email) => !Object.keys(email.mailboxIds ?? {}).some((id) => hidden.has(id)))
-        .map((email) => makeRow(account.key, email, byThread.get(email.threadId ?? email.id) ?? [])),
-      position: position + page.ids.length,
-      more: page.total === undefined ? page.ids.length === PAGE_SIZE : position + page.ids.length < page.total,
-    };
+  /** The row once these are done, or undefined when it is not in this view any more. */
+  private painted(row: Row, wishes: readonly Wish[], view: View): Row | undefined {
+    const { snoozed, mailboxes } = this.known(row.account);
+    const messages = row.messages.map((email) => wishes.reduce((now, wish) => withWish(now, wish, snoozed), email));
+    if (messages.every((email, index) => email === row.messages[index])) return row;
+    const latest = messages.find(({ id }) => id === row.latest.id) ?? row.latest;
+    return shownIn(view, mailboxes, { ...row, messages, latest });
   }
 
   /** Puts the accounts' pages together, newest first. */
   private publish(error?: ApiErrorKind): void {
     const pages = [...this.pages.values()];
+    const rows = mergePages(pages);
+    const { selection } = this.state;
+    const here = selection.size === 0 ? [] : rows.filter(({ key }) => selection.has(key));
     this.patch({
+      ...(here.length === selection.size ? {} : { selection: new Set(here.map(({ key }) => key)) }),
       list: {
         status: "ready",
-        rows: mergePages(pages),
+        rows,
         more: pages.some((page) => page.more),
         refreshing: false,
         error,
@@ -684,6 +704,11 @@ export class MailStore {
     this.patch({ selection });
   }
 
+  /** Every conversation that is on the list, and not those further down that were not asked for. */
+  selectAll(): void {
+    this.patch({ selection: new Set(this.state.list.rows.map(({ key }) => key)) });
+  }
+
   clearSelection(): void {
     if (this.state.selection.size > 0) this.patch({ selection: NO_SELECTION });
   }
@@ -695,176 +720,202 @@ export class MailStore {
 
   /** How many messages deleting these erases: those in Trash, for somebody looking at it. Ask first. */
   erases(rows: readonly Row[]): number {
-    const { view } = this.state;
-    if (view.kind !== "mailbox") return 0;
-    return rows.reduce((sum, row) => {
-      const folder = mailboxOf(view, this.mailboxes(row.account));
-      return folder?.role === "trash" ? sum + row.messages.filter((email) => email.mailboxIds?.[folder.id] === true).length : sum;
-    }, 0);
+    return rows.flatMap((row) => this.wishes({ kind: "delete" }, row)).reduce((sum, wish) => sum + (wish.kind === "erase" ? wish.ids.length : 0), 0);
+  }
+
+  /** Whether an action would do anything to a conversation, here. */
+  can(action: Action, row: Row): boolean {
+    return this.wishes(verbOf(action), row).length > 0;
+  }
+
+  private wishes(verb: Verb, row: Row): readonly Wish[] {
+    if (verb.kind === "mute" && this.isMuted(row)) return [];
+    return wishesFor(verb, row, this.folders(row.account));
+  }
+
+  private folders(key: AccountKey): Folders {
+    const { mailboxes, snoozed } = this.known(key);
+    return { mailboxes, snoozed, shown: mailboxOf(this.state.view, mailboxes)?.id };
+  }
+
+  isMuted({ account, threadId }: Pick<Row, "account" | "threadId">): boolean {
+    return this.state.mail[account]?.muted.includes(threadId) === true;
   }
 
   /**
    * Applies an action at once on screen, then on the server.
    *
-   * If the server refuses, the list goes back to how it was and the failure is
-   * announced. Archiving and deleting leave an offer to undo.
+   * It is about the messages of these rows, as the person saw them, and nothing
+   * that arrived since. Without an answer it is asked for again. If that does not
+   * help, or the server refuses, the list goes back to how it was, the person is
+   * told, and the server is asked how things are.
    */
-  async act(action: RowAction, rows: readonly Row[]): Promise<void> {
-    if (rows.length === 0) return;
-    const { view } = this.state;
-    const jobs = rows.flatMap((row) => {
-      const job = this.jobFor(action, row, view);
-      return job === undefined ? [] : [job];
-    });
-    if (jobs.length === 0) return;
-
-    const leaves = action === "archive" || action === "delete";
-    const before = new Map(jobs.map(({ row }) => [row.key, row]));
-    if (leaves) {
-      this.removeRows(new Set(before.keys()));
-      this.offerUndo(action, jobs);
-    } else {
-      this.replaceRows(new Map(jobs.map(({ row }) => [row.key, paint(action, row)])));
-    }
+  async act(action: Action, rows: readonly Row[]): Promise<void> {
+    const verb = verbOf(action);
+    const jobs = rows.map((row) => ({ account: row.account, wishes: this.wishes(verb, row), before: row.messages }));
     this.clearSelection();
-
-    const offer = this.undoCount;
-    this.writing += 1;
-    try {
-      const outcomes = await Promise.all(jobs.map((job) => job.run()));
-      if (outcomes.some(hasFailures)) throw new Error("the server refused");
-    } catch {
-      if (leaves) this.insertRows([...before.values()]);
-      else this.replaceRows(before);
-      this.patch({
-        failedAction: this.state.failedAction + 1,
-        ...(leaves && this.state.undo?.id === offer ? { undo: undefined } : {}),
-      });
-    }
-    await this.settled();
+    await this.perform(verb, jobs);
   }
 
-  /** A change reached the server, or did not. What it announced meanwhile is read now. */
-  private async settled(): Promise<void> {
+  /** To Trash with one message, wherever it is: the rest of its conversation stays. */
+  async deleteMessage(account: AccountKey, email: Email): Promise<void> {
+    await this.perform({ kind: "delete" }, [{ account, wishes: deletionOf(email, this.folders(account)), before: [email] }]);
+  }
+
+  /** The reader showed these. Nobody asked for it, so there is nothing to undo. */
+  async markRead(account: AccountKey, emails: readonly Email[]): Promise<void> {
+    const ids = emails.map(({ id }) => id);
+    if (ids.length === 0) return;
+    await this.perform({ kind: "markRead" }, [{ account, wishes: [{ kind: "keywords", ids, set: { $seen: true } }], before: emails }], true);
+  }
+
+  /** The number of the last action before which every one has its answer: what is read from now on has them. */
+  answeredActs(): number {
+    const waiting = this.state.acts.find(({ pending }) => pending);
+    return waiting === undefined ? this.actCount : waiting.id - 1;
+  }
+
+  private async perform(verb: Verb, all: readonly Job[], quiet = false): Promise<void> {
+    const jobs = all.filter(({ account, wishes }) => wishes.length > 0 && this.runtimes.has(account));
+    if (jobs.length === 0) return;
+    const id = (this.actCount += 1);
+    const { view, active } = this.state;
+    const place = { view, active };
+    const accounts = [...new Set(jobs.map(({ account }) => account))];
+    const wishes = Object.fromEntries(
+      accounts.map((key) => [key, gathered(jobs.flatMap((job) => (job.account === key ? job.wishes : [])))]),
+    );
+
+    // Before painting: the way back starts from how things are now.
+    const runs = accounts.flatMap((account) => {
+      const acted = this.runtimes.get(account)?.source.act(
+        wishes[account] ?? [],
+        jobs.flatMap((job) => (job.account === account ? job.before : [])),
+      );
+      return acted === undefined ? [] : [{ account, action: acted.id, reversible: acted.reversible, settled: acted.settled }];
+    });
+    const rows = this.paint(wishes);
+    this.patch({ acts: [...this.state.acts, { id, wishes, pending: true }].slice(-ACTS) });
+    if (!quiet) {
+      const reversible = runs.every((run) => run.reversible);
+      this.way = reversible ? { id, runs, rows, place } : undefined;
+      const folder = verb.kind === "move" ? accounts.flatMap((key) => this.mailboxes(key)).find((mailbox) => mailbox.id === verb.to) : undefined;
+      const messages = new Set(Object.entries(wishes).flatMap(([key, some]) => some.flatMap((wish) => (wish.kind === "mute" ? [] : wish.ids.map((one) => key + one)))));
+      this.patch({ undo: { id, verb, folder, conversations: jobs.length, messages: messages.size, reversible, failed: false } });
+    }
+
+    this.writing += 1;
+    const outcomes = await Promise.all(runs.map(({ settled }) => settled));
+    const undone = !this.state.acts.some((act) => act.id === id);
+    if (outcomes.some(wentWrong) && !undone) {
+      this.patch({ acts: this.state.acts.filter((act) => act.id !== id) });
+      this.putBack(rows, place);
+      for (const key of accounts) this.news.add(key);
+      if (!quiet) this.sayFailed(verb, id);
+    } else this.patch({ acts: this.state.acts.map((act) => (act.id === id ? { ...act, pending: false } : act)) });
+    await this.settled(accounts);
+  }
+
+  /** In the place of the offer to undo it, unless there is a newer one. */
+  private sayFailed(verb: Verb, id: number): void {
+    const { undo, failedAction } = this.state;
+    const mine = undo === undefined || undo.id === id;
+    if (mine) this.way = undefined;
+    this.patch({
+      failedAction: failedAction + 1,
+      ...(mine ? { undo: { id: -id, verb, conversations: 0, messages: 0, reversible: false, failed: true } } : {}),
+    });
+  }
+
+  /** Changes reached a server, or did not. What it announced meanwhile is read now. */
+  private async settled(accounts: readonly AccountKey[]): Promise<void> {
     this.writing -= 1;
     const [key] = this.news;
-    if (this.writing === 0 && key !== undefined) await this.hear(key);
-    else await this.reloadFolders();
+    for (const one of accounts) this.uncounted.add(one);
+    // Not while another one is on its way: the answer would be from before it.
+    if (this.writing > 0) return;
+    const uncounted = [...this.uncounted];
+    this.uncounted = new Set();
+    const counted = this.recount(uncounted);
+    if (key !== undefined) await this.hear(key);
+    await counted;
   }
 
-  /** The reader marked these as read; the list and the counters follow. */
-  noteRead(account: AccountKey, ids: readonly string[]): void {
-    const read = new Set(ids);
-    this.mapPages((rows, key) =>
-      key !== account
-        ? rows
-        : rows.map((row) => {
-            if (!row.messages.some((email) => read.has(email.id))) return row;
-            return mapEmails(row, (email) =>
-              read.has(email.id) ? withKeyword(email, "$seen", true) : email,
-            );
-          }),
+  /** What an action changes of an account: its counters, what is snoozed and what is muted. */
+  private async recount(accounts: readonly AccountKey[]): Promise<void> {
+    await Promise.all(
+      accounts.map(async (key) => {
+        const runtime = this.runtimes.get(key);
+        const before = this.state.mail[key];
+        if (runtime === undefined || before === undefined) return;
+        const [mailboxes, triage] = await Promise.all([
+          fetchMailboxes(runtime.client, runtime.account.ref.accountId).catch(() => before.mailboxes),
+          before.triage ? fetchTriage(runtime).catch(() => ({})) : {},
+        ]);
+        if (this.writing > 0) this.uncounted.add(key);
+        else this.patchMail(key, { mailboxes: same(before.mailboxes, mailboxes), ...triage });
+      }),
     );
-    void this.reloadFolders();
   }
 
-  private jobFor(action: RowAction, row: Row, view: View): Job | undefined {
-    const runtime = this.runtimes.get(row.account);
-    if (runtime === undefined) return undefined;
-    const { client, account } = runtime;
-    const { accountId } = account.ref;
-    const mailboxes = this.mailboxes(row.account);
-    const ids = (emails: readonly Email[]): string[] => emails.map((email) => email.id);
-
-    switch (action) {
-      case "archive":
-      case "delete": {
-        const origin = mailboxOf(view, mailboxes) ?? folderOf(row.latest, mailboxes);
-        const archive = byRole(mailboxes, "archive");
-        const forever = view.kind === "mailbox" && origin?.role === "trash";
-        if (origin === undefined || (action === "archive" && archive === undefined)) return undefined;
-        // Only what is in this folder moves: my own replies stay in Sent.
-        const here = ids(row.messages.filter((email) => email.mailboxIds?.[origin.id] === true));
-        const message: MessageAction =
-          action === "archive"
-            ? { kind: "archive", ids: here, mailboxId: archive?.id ?? "" }
-            : deletion(here, byRole(mailboxes, "trash")?.id, forever);
-        const inverse = inverseActionFor(message, origin.id, {
-          wasPermanent: action === "delete" && forever,
-        });
-        return {
-          row,
-          run: () =>
-            action === "delete"
-              ? deleteMessages(client, accountId, here, { trashMailboxId: message.mailboxId, forever })
-              : moveMessages(client, accountId, here, message.mailboxId ?? ""),
-          ...(inverse?.mailboxId !== undefined
-            ? { undo: () => moveMessages(client, accountId, inverse.ids, inverse.mailboxId ?? "") }
-            : {}),
-        };
+  /** Paints these on the list, and returns the rows they changed as they were. */
+  private paint(wishes: Act["wishes"]): readonly Row[] {
+    const { view } = this.state;
+    const before: Row[] = [];
+    this.mapPages((rows, key) => {
+      const mine = wishes[key];
+      if (mine === undefined) return rows;
+      return rows.flatMap((row) => {
+        const next = this.painted(row, mine, view);
+        if (next !== row) before.push(row);
+        return next ?? [];
+      });
+    });
+    for (const { account: { key } } of this.runtimes.values()) {
+      const mine = wishes[key];
+      const mail = this.state.mail[key];
+      if (mine === undefined || mail === undefined) continue;
+      const muted = new Set(mail.muted);
+      const snoozes = { ...mail.snoozes };
+      for (const wish of mine) {
+        if (wish.kind === "mute") for (const thread of wish.threadIds) if (wish.muted) muted.add(thread); else muted.delete(thread);
+        if (wish.kind === "snooze") for (const one of wish.ids) snoozes[one] = wish.until;
       }
-      case "markRead":
-        return {
-          row,
-          run: () =>
-            setKeyword(client, accountId, ids(row.messages.filter((e) => !isSeen(e))), "$seen", true),
-        };
-      case "markUnread":
-        return { row, run: () => setKeyword(client, accountId, [row.latest.id], "$seen", false) };
-      case "star":
-        return { row, run: () => setKeyword(client, accountId, [row.latest.id], "$flagged", true) };
-      case "unstar":
-        return {
-          row,
-          run: () =>
-            setKeyword(client, accountId, ids(row.messages.filter(isFlagged)), "$flagged", false),
-        };
+      if (mine.some(({ kind }) => kind === "mute" || kind === "snooze")) this.patchMail(key, { muted: [...muted], snoozes });
     }
+    return before;
   }
 
-  private offerUndo(kind: UndoOffer["kind"], jobs: readonly Job[]): void {
-    const reversible = jobs.filter((job) => job.undo !== undefined);
-    if (reversible.length === 0) return;
-    this.undoCount += 1;
-    this.patch({ undo: { id: this.undoCount, kind, count: reversible.length } });
-    const { view, active } = this.state;
-    this.undoWork = async () => {
-      const outcomes = await Promise.all(reversible.flatMap((job) => job.undo?.() ?? []));
-      if (outcomes.some(hasFailures)) {
-        throw new Error("the server refused");
-      }
-      // Back into the list they left; another list has to ask.
-      if (sameView(view, this.state.view) && active === this.state.active) {
-        this.insertRows(reversible.map((job) => job.row));
-      } else {
-        await this.reload();
-      }
-    };
+  /** The rows as they were, if their list is still the one on the screen. */
+  private putBack(rows: readonly Row[], { view, active }: Place): boolean {
+    if (!sameView(view, this.state.view) || active !== this.state.active) return false;
+    this.replaceRows(new Map(rows.map((row) => [row.key, row])));
+    this.insertRows(rows);
+    return true;
   }
 
   async undo(): Promise<void> {
-    const work = this.undoWork;
-    this.undoWork = undefined;
+    const { way } = this;
+    this.way = undefined;
+    const verb = this.state.undo?.verb;
     this.patch({ undo: undefined });
-    if (work === undefined) return;
+    if (way === undefined || verb === undefined) return;
+    this.patch({ acts: this.state.acts.filter(({ id }) => id !== way.id) });
+    const here = this.putBack(way.rows, way.place);
     this.writing += 1;
-    try {
-      await work();
-    } catch {
-      this.patch({ failedAction: this.state.failedAction + 1 });
-    }
-    await this.settled();
+    const outcomes = await Promise.all(way.runs.map(async ({ account, action }) => await this.runtimes.get(account)?.source.undo(action)));
+    for (const { account } of way.runs) this.news.add(account);
+    if (outcomes.some((outcome) => outcome !== undefined && wentWrong(outcome))) this.sayFailed(verb, way.id);
+    await this.settled(way.runs.map(({ account }) => account));
+    // Another list has to ask: what came back may be anywhere in it.
+    if (!here) await this.reload();
   }
 
   /** The offer expired, or was dismissed. */
   dismissUndo(id: number): void {
     if (this.state.undo?.id !== id) return;
-    this.undoWork = undefined;
+    this.way = undefined;
     this.patch({ undo: undefined });
-  }
-
-  private removeRows(keys: ReadonlySet<string>): void {
-    this.mapPages((rows) => rows.filter((row) => !keys.has(row.key)));
   }
 
   private replaceRows(rows: ReadonlyMap<string, Row>): void {
@@ -891,45 +942,19 @@ export class MailStore {
   }
 }
 
-interface Job {
-  readonly row: Row;
-  readonly run: () => ReturnType<typeof moveMessages>;
-  readonly undo?: () => ReturnType<typeof moveMessages>;
+const verbOf = (action: Action): Verb => (typeof action === "string" ? { kind: action } : action);
+
+/** Messages that were read when the actions up to `since` were done, with what was done to them after. */
+export function sinceThen(emails: readonly Email[], acts: readonly Act[], since: number, account: AccountKey, snoozed: string | undefined): readonly Email[] {
+  const wishes = acts.filter(({ id }) => id > since).flatMap((act) => act.wishes[account] ?? []);
+  return wishes.length === 0 ? emails : emails.map((email) => wishes.reduce((now, wish) => withWish(now, wish, snoozed), email));
 }
 
-/** The row as it will be once the server has done it. */
-function paint(action: RowAction, row: Row): Row {
-  return mapEmails(row, (email) => {
-    const newest = email.id === row.latest.id;
-    switch (action) {
-      case "markRead":
-        return withKeyword(email, "$seen", true);
-      case "markUnread":
-        return newest ? withKeyword(email, "$seen", false) : email;
-      case "star":
-        return newest ? withKeyword(email, "$flagged", true) : email;
-      case "unstar":
-        return withKeyword(email, "$flagged", false);
-      default:
-        return email;
-    }
-  });
-}
+const wentWrong = ({ refused, lost }: Outcome): boolean => lost || refused.length > 0;
 
-function mapEmails(row: Row, change: (email: Email) => Email): Row {
-  const messages = row.messages.map(change);
-  const latest = messages.find((email) => email.id === row.latest.id) ?? row.latest;
-  return { ...row, messages, latest };
-}
-
-const withKeyword = (email: Email, keyword: string, value: boolean): Email => ({
-  ...email,
-  keywords: { ...email.keywords, [keyword]: value },
-});
-
-function folderOf(email: Email, mailboxes: readonly Mailbox[]): Mailbox | undefined {
-  return mailboxes.find((mailbox) => email.mailboxIds?.[mailbox.id] === true);
-}
+/** The folder of what is snoozed. It has no role, and the server says its name. */
+export const snoozedFolder = ({ mailboxes, snoozeMailboxName: name }: AccountMail): Mailbox | undefined =>
+  name === undefined ? undefined : mailboxes.find((mailbox) => mailbox.role === null && mailbox.name === name);
 
 /**
  * Several accounts' pages as one list.
@@ -970,12 +995,19 @@ function withNewTop(before: Page, top: Page): Page {
     : { rows: [...top.rows, ...older], position: top.position + older.length, more: before.more };
 }
 
+async function fetchTriage({ account, client }: Pick<AccountRuntime, "account" | "client">): Promise<Pick<AccountMail, "muted" | "snoozes">> {
+  const { accountId } = account.ref;
+  const [muted, snoozes] = await Promise.all([fetchMutedThreadIds(client, accountId), fetchSnoozes(client, accountId)]);
+  return { muted: [...muted], snoozes: Object.fromEntries(snoozes.map(({ id, until }) => [id, until])) };
+}
+
 async function loadAccountMail({ account, client }: Pick<AccountRuntime, "account" | "client">): Promise<AccountMail> {
   const { accountId } = account.ref;
   const mailboxes = await fetchMailboxes(client, accountId);
   const session = client.currentSession;
+  const triage = sessionHasTriage(session, accountId);
   // Labels and their colours are a nicety: without them the mail still reads.
-  const [{ labels, ...prefs }, scheduled, identities] = await Promise.all([
+  const [{ labels, ...prefs }, scheduled, identities, { muted, snoozes }, unsent] = await Promise.all([
     sessionHasPrefs(session, accountId)
       ? fetchPrefs(client, accountId).then(
           ({ prefs }) => {
@@ -992,6 +1024,8 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
       () => 0,
     ),
     fetchIdentities(client, accountId).catch(() => undefined),
+    triage ? fetchTriage({ account, client }).catch(() => NO_TRIAGE) : NO_TRIAGE,
+    fetchUnsent(client, accountId, { now: Date.now(), undoWindowSeconds: 30 }).catch(() => []),
   ]);
   return {
     mailboxes,
@@ -1000,16 +1034,26 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
     scheduled,
     ownName: identities?.[0]?.name || account.address,
     identities,
+    triage,
+    muted,
+    snoozes,
+    unsent,
     ...prefs,
   };
 }
+
+const NO_TRIAGE: Pick<AccountMail, "muted" | "snoozes"> = { muted: [], snoozes: {} };
 
 const chosen = ({
   imagesPolicy,
   signatures,
   undoSendSeconds,
-}: Prefs): Pick<AccountMail, "imagesPolicy" | "signatures" | "undoSeconds"> => ({
+  autoAdvance,
+  folderVisibility,
+}: Prefs): Pick<AccountMail, "imagesPolicy" | "signatures" | "undoSeconds" | "autoAdvance" | "folderVisibility"> => ({
   imagesPolicy,
   signatures,
   undoSeconds: undoSendSeconds,
+  autoAdvance,
+  folderVisibility,
 });

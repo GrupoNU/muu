@@ -1,5 +1,5 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react-native";
-import { AccessibilityInfo, Dimensions } from "react-native";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react-native";
+import { AccessibilityInfo, Alert, Dimensions } from "react-native";
 
 import AccountsScreen from "./app/accounts/index";
 import ConversationScreen from "./app/conversation";
@@ -7,9 +7,10 @@ import ListScreen from "./app/index";
 import type { MailStore } from "./state/mailStore";
 import { openStore, renderWith } from "./test/render";
 
-const mockRouter = { push: jest.fn(), back: jest.fn(), dismissAll: jest.fn() };
+const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), dismissAll: jest.fn() };
 let mockParams: Record<string, string> = {};
 jest.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => mockRouter,
   useLocalSearchParams: () => mockParams,
   useFocusEffect: () => undefined,
@@ -54,11 +55,12 @@ describe("the inbox", () => {
     await renderWith(store, <ListScreen />);
     const row = rowNamed(PLANS);
     const names = (row.props.accessibilityActions as { name: string }[]).map(({ name }) => name);
-    expect(names).toEqual(["archive", "delete", "markRead", "star", "select"]);
+    expect(names).toEqual(["archive", "delete", "markRead", "star", "snooze", "move", "labels", "mute", "spam", "select"]);
 
     await fireEvent(row, "accessibilityAction", { nativeEvent: { actionName: "archive" } });
     await waitFor(() => { expect(screen.queryByRole("button", { name: PLANS })).toBeNull(); });
-    expect(screen.getByText("Correo archivado")).toBeTruthy();
+    // The two that were in the inbox. One's own answer stays in Sent.
+    expect(screen.getByText("2 mensajes archivados")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "Deshacer" }));
     await waitFor(() => { expect(rowNamed(PLANS)).toBeTruthy(); });
   });
@@ -95,6 +97,83 @@ describe("the inbox", () => {
     for (const name of ["Abrir el menú", "Redactar", /Aurora Arquitectura. Cambiar de cuenta/]) {
       expect(screen.getByRole("button", { name })).toBeTruthy();
     }
+  });
+});
+
+describe("what is done to several", () => {
+  const PRESS = /Presupuesto de imprenta/;
+  const select = async (): Promise<void> => {
+    await renderWith(store, <ListScreen />);
+    await fireEvent(rowNamed(PLANS), "longPress");
+    await fireEvent.press(rowNamed(PRESS));
+    expect(screen.getByLabelText("2 seleccionados")).toBeTruthy();
+  };
+  const more = async (name: string): Promise<void> => {
+    await fireEvent.press(screen.getByRole("button", { name: "Más acciones" }));
+    await fireEvent.press(screen.getByRole("button", { name }));
+  };
+
+  it("moves them to a folder", async () => {
+    await select();
+    await more("Mover a");
+    expect(screen.queryByRole("button", { name: "Pospuestos" })).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "Proveedores" }));
+    expect(screen.getByText("3 mensajes a Proveedores")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: PRESS })).toBeNull();
+    expect(screen.getByRole("button", { name: "Redactar" })).toBeTruthy();
+  });
+
+  it("shows a label some of them have, and changes only that one", async () => {
+    await select();
+    await more("Etiquetas");
+    const label = (name: string): ReturnType<typeof screen.getByRole> => screen.getByRole("checkbox", { name });
+    // On one of the two.
+    expect(label("Clientes").props.accessibilityState).toEqual({ checked: "mixed" });
+    await fireEvent.press(label("Clientes"));
+    expect(label("Clientes").props.accessibilityState).toEqual({ checked: true });
+    await fireEvent.press(screen.getByRole("button", { name: "Aplicar" }));
+    expect(store.getState().undo).toMatchObject({ verb: { kind: "label", set: { "$label:Clientes": true } }, conversations: 1 });
+    expect(rowNamed(/Planos.*etiquetas: Clientes/)).toBeTruthy();
+  });
+
+  it("snoozes them until a moment, and says when they come back", async () => {
+    await select();
+    await more("Posponer");
+    await fireEvent.press(screen.getByRole("button", { name: /^Mañana/ }));
+    expect(screen.getByText(/^3 mensajes pospuestos hasta \w+, 08:00$/)).toBeTruthy();
+    await store.show({ kind: "mailbox", mailboxId: "snoozed" });
+    await waitFor(() => { expect(rowNamed(/Presupuesto de imprenta.*Vuelve \w+, 08:00/)).toBeTruthy(); });
+  });
+
+  it("takes all there are on the list", async () => {
+    await select();
+    await more("Seleccionar todo");
+    expect(store.getState().selection.size).toBe(store.getState().list.rows.length);
+  });
+
+  it("does not move, nor label, the mail of two accounts at once", async () => {
+    await store.show({ kind: "allInboxes" });
+    await renderWith(store, <ListScreen />);
+    await fireEvent(rowNamed(PLANS), "longPress");
+    await fireEvent.press(rowNamed(/Pedido de semillas/));
+    await fireEvent.press(screen.getByRole("button", { name: "Más acciones" }));
+    expect(screen.getByRole("button", { name: "Posponer" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Mover a" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Etiquetas" })).toBeNull();
+  });
+
+  it("asks before it erases", async () => {
+    const alert = jest.spyOn(Alert, "alert");
+    await store.act("delete", store.getState().list.rows.slice(0, 1));
+    await store.show({ kind: "mailbox", mailboxId: "trash" });
+    await renderWith(store, <ListScreen />);
+    await fireEvent(rowNamed(PLANS), "accessibilityAction", { nativeEvent: { actionName: "delete" } });
+    expect(alert).toHaveBeenCalledWith("¿Eliminar estos 2 mensajes definitivamente? No se puede deshacer.", undefined, expect.anything());
+    expect(rowNamed(PLANS)).toBeTruthy();
+    const [, erase] = alert.mock.calls[0]![2]!;
+    await act(() => { erase!.onPress!(); });
+    await waitFor(() => { expect(screen.getByText("2 mensajes eliminados definitivamente")).toBeTruthy(); });
+    expect(screen.queryByRole("button", { name: "Deshacer" })).toBeNull();
   });
 });
 
@@ -151,7 +230,47 @@ describe("the reader", () => {
     await open(PLANS);
     await fireEvent.press(screen.getByRole("button", { name: "Archivar" }));
     expect(mockRouter.back).toHaveBeenCalled();
-    expect(store.getState().undo).toMatchObject({ kind: "archive" });
+    expect(store.getState().undo).toMatchObject({ verb: { kind: "archive" } });
+  });
+
+  it("throws away one message, says how many, and brings it back", async () => {
+    await open(PLANS);
+    await fireEvent.press(screen.getByRole("button", { name: "Opciones de este mensaje" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Eliminar este mensaje" }));
+    expect(mockRouter.back).not.toHaveBeenCalled();
+    expect(screen.getByText("1 mensaje a la Papelera")).toBeTruthy();
+    // The one before is open now, and it says where the other one is.
+    await waitFor(() => { expect(screen.getByText(/Por mí está perfecto/)).toBeTruthy(); });
+    expect(screen.queryByText(/Te mando la versión 3/)).toBeNull();
+    expect(screen.getByText("1 mensaje de esta conversación está en la Papelera")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Deshacer" }));
+    await waitFor(() => { expect(screen.getByText(/Te mando la versión 3/)).toBeTruthy(); });
+    expect(screen.queryByText(/está en la Papelera/)).toBeNull();
+  });
+
+  it("says how many went with the whole conversation", async () => {
+    await open(PLANS);
+    await fireEvent.press(screen.getByRole("button", { name: "Borrar" }));
+    expect(mockRouter.back).toHaveBeenCalled();
+    expect(store.getState().undo).toMatchObject({ verb: { kind: "delete" }, messages: 2 });
+  });
+
+  it("goes on to the next one if the account says so", async () => {
+    await store.setPreference(store.getState().active!, { autoAdvance: "older" });
+    const next = store.getState().list.rows[1]!;
+    await open(PLANS);
+    await fireEvent.press(screen.getByRole("button", { name: "Borrar" }));
+    expect(mockRouter.replace).toHaveBeenCalledWith({ pathname: "/conversation", params: { account: next.account, email: next.latest.id } });
+  });
+
+  it("stars in place, and mutes from the menu", async () => {
+    await open(PLANS);
+    await fireEvent.press(screen.getByRole("button", { name: "Destacar" }));
+    expect(screen.getByRole("button", { name: "Quitar el destaque" })).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Más acciones" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Silenciar" }));
+    expect(store.getState().undo).toMatchObject({ verb: { kind: "mute" } });
+    expect(mockRouter.back).toHaveBeenCalled();
   });
 });
 

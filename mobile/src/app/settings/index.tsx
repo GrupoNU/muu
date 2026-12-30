@@ -1,15 +1,19 @@
+import { AUTO_ADVANCE } from "@muu/core/mail/prefs";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, Switch, View } from "react-native";
 
 import { useStrings } from "../../i18n/useStrings";
-import { useActiveAccount, useDemo, useMail, useMailStore } from "../../mail/MailProvider";
+import { useActiveAccount, useDemo, useMail, useMailStore, usePhoneSettings, usePhoneSettingsStore } from "../../mail/MailProvider";
+import { VERBS, type RowVerb } from "../../mail/verbs";
+import { swipeOf, SWIPES, type Side, type Swipe } from "../../settings/phoneSettings";
 import { useTheme } from "../../theme/ThemeProvider";
 import { MARGIN } from "../../theme/tokens";
 import { Card, GroupNote, GroupTitle } from "../../ui/Card";
 import { CompanyLogo } from "../../ui/CompanyLogo";
 import { Dialog } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
+import type { IconName } from "../../ui/iconPaths";
 import { Screen } from "../../ui/Screen";
 import { SettingRow } from "../../ui/SettingRow";
 import { Text } from "../../ui/Text";
@@ -23,9 +27,29 @@ export default function SettingsScreen() {
   const demo = useDemo();
   const account = useActiveAccount();
   const policy = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.imagesPolicy));
-  const [choosing, setChoosing] = useState(false);
+  const advance = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.autoAdvance));
+  const onPhone = usePhoneSettingsStore();
+  const phone = usePhoneSettings();
+  const [choosing, setChoosing] = useState<"images" | "advance" | "removal" | Side>();
   const [failed, setFailed] = useState(false);
   const arrow = <Icon name="chevron_right" size={20} color="muted" />;
+
+  const close = (): void => {
+    setChoosing(undefined);
+  };
+  const prefer = (change: Parameters<typeof store.setPreference>[1]): void => {
+    close();
+    if (account === undefined) return;
+    void store.setPreference(account.key, change).then((saved) => {
+      setFailed(!saved);
+    });
+  };
+  const swipeOption = <S extends Swipe>(id: S): Option<S> => {
+    if (id === "none") return { id, icon: "close", title: t("phone.set.swipeNone") };
+    if (id === "read") return { id, icon: "mark_email_read", title: t("phone.set.swipeRead") };
+    const { icon, label } = VERBS[id as RowVerb];
+    return { id, icon, title: t(label) };
+  };
 
   const empty = async (): Promise<void> => {
     await store.show({ kind: "inbox" });
@@ -132,48 +156,57 @@ export default function SettingsScreen() {
           icon="image"
           title={t("phone.set.images")}
           value={t(policy === "ask" ? "phone.set.imagesAsk" : "phone.set.imagesAlways")}
-          onPress={
-            policy === undefined
-              ? undefined
-              : () => {
-                  setChoosing(true);
-                }
-          }
+          onPress={policy === undefined ? undefined : () => { setChoosing("images"); }}
+        />
+        <SettingRow
+          icon="forward"
+          title={t("phone.set.advance")}
+          {...(advance === undefined ? {} : { value: t(`settings.autoAdvance.${advance}`), onPress: () => { setChoosing("advance"); } })}
         />
         <SettingRow icon="devices" title={t("phone.set.devices")} />
       </Card>
       {failed && <GroupNote>{t("phone.set.failed")}</GroupNote>}
-      <Dialog
-        open={choosing}
-        onClose={() => {
-          setChoosing(false);
-        }}
-        from="bottom"
-      >
-        <GroupTitle>{t("phone.set.images")}</GroupTitle>
-        <Card>
-          {(["always", "ask"] as const).map((option, index) => (
-            <SettingRow
-              key={option}
-              first={index === 0}
-              icon={option === "always" ? "image" : "hide_image"}
-              title={t(option === "always" ? "phone.set.imagesAlways" : "phone.set.imagesAsk")}
-              chosen={policy === option}
-              onPress={() => {
-                setChoosing(false);
-                if (account === undefined) return;
-                void store.setImagesPolicy(account.key, option).then((saved) => {
-                  setFailed(!saved);
-                });
-              }}
-            />
-          ))}
-        </Card>
-        <GroupNote>{t("phone.set.imagesBody")}</GroupNote>
+      <Dialog open={choosing !== undefined} onClose={close} from="bottom">
+        {choosing === "images" ? (
+          <Options
+            title={t("phone.set.images")}
+            note={t("phone.set.imagesBody")}
+            options={[
+              { id: "always", icon: "image", title: t("phone.set.imagesAlways") },
+              { id: "ask", icon: "hide_image", title: t("phone.set.imagesAsk") },
+            ]}
+            chosen={policy}
+            onChoose={(imagesPolicy) => { prefer({ imagesPolicy }); }}
+          />
+        ) : choosing === "advance" ? (
+          <Options
+            title={t("phone.set.advance")}
+            options={AUTO_ADVANCE.map((id) => ({ id, icon: id === "list" ? "inbox" : "draft", title: t(`settings.autoAdvance.${id}`) }))}
+            chosen={advance}
+            onChoose={(autoAdvance) => { prefer({ autoAdvance }); }}
+          />
+        ) : choosing === "removal" ? (
+          <Options
+            title={t("phone.set.removal")}
+            note={t("phone.set.removalBody")}
+            options={(["archive", "delete"] as const).map(swipeOption)}
+            chosen={phone.removal}
+            onChoose={(removal) => { close(); onPhone.change({ removal }); }}
+          />
+        ) : choosing !== undefined ? (
+          <Options
+            title={t(choosing === "right" ? "phone.set.swipeRight" : "phone.set.swipeLeft")}
+            options={SWIPES.map(swipeOption)}
+            chosen={swipeOf(phone, choosing)}
+            onChoose={(swipe) => { close(); onPhone.setSwipe(choosing, swipe); }}
+          />
+        ) : null}
       </Dialog>
       <GroupTitle>{t("phone.thisPhone")}</GroupTitle>
       <Card>
-        <SettingRow first icon="swipe" title={t("phone.set.swipe")} value={t("action.archive")} />
+        <SettingRow first icon="archive" title={t("phone.set.removal")} value={swipeOption(phone.removal).title} onPress={() => { setChoosing("removal"); }} />
+        <SettingRow icon="swipe" title={t("phone.set.swipeRight")} value={swipeOption(swipeOf(phone, "right")).title} onPress={() => { setChoosing("right"); }} />
+        <SettingRow icon="swipe" title={t("phone.set.swipeLeft")} value={swipeOption(swipeOf(phone, "left")).title} onPress={() => { setChoosing("left"); }} />
         <SettingRow icon="dark_mode" title={t("phone.set.theme")} value={t("phone.set.themeSystem")} />
         <SettingRow icon="forum" title={t("phone.set.threads")} />
       </Card>
@@ -194,6 +227,38 @@ export default function SettingsScreen() {
         </Card>
       </View>
     </Screen>
+  );
+}
+
+interface Option<T extends string> {
+  readonly id: T;
+  readonly icon: IconName;
+  readonly title: string;
+}
+
+function Options<T extends string>({
+  title,
+  note,
+  options,
+  chosen,
+  onChoose,
+}: {
+  readonly title: string;
+  readonly note?: string;
+  readonly options: readonly Option<T>[];
+  readonly chosen: T | undefined;
+  readonly onChoose: (id: T) => void;
+}) {
+  return (
+    <>
+      <GroupTitle>{title}</GroupTitle>
+      <Card>
+        {options.map((option, index) => (
+          <SettingRow key={option.id} first={index === 0} icon={option.icon} title={option.title} chosen={chosen === option.id} onPress={() => { onChoose(option.id); }} />
+        ))}
+      </Card>
+      {note !== undefined && <GroupNote>{note}</GroupNote>}
+    </>
   );
 }
 
