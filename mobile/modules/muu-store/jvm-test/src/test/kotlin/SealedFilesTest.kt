@@ -103,6 +103,10 @@ class SealedFilesTest {
   fun `what was arriving when an order erased the account brings nothing back`() {
     val part = ByteArray(BLOCK)
     files.add(account, "f1", key, "b1", 0, part, false)
+    files.erase(account, "f1")
+    refused { files.add(account, "f1", key, "b1", 1, part, true) }
+    assertEquals(emptyList<String>(), files.names(account))
+    files.add(account, "f1", key, "b1", 0, part, false)
     File(account, "files").deleteRecursively()
     refused { files.add(account, "f1", key, "b1", 1, part, true) }
     assertEquals(emptyList<String>(), File(account).list()?.toList())
@@ -116,6 +120,7 @@ class SealedFilesTest {
   fun `reaches the files of an account, and no other thing`() {
     keep("f1", ByteArray(5))
     File(account, "own.db").writeText("Dear Luis")
+    File(disk.root, ".aside/x").mkdirs()
     val elsewhere = disk.newFolder("other", "ana", "files").parentFile.path
     for (name in listOf("", "..", "../own.db", "a/b", ".x", "f1\u0000")) refused { files.erase(account, name) }
     for (folder in listOf(disk.root.path, File(disk.root, "store").path, "$account/files", "$account/../../..", File(disk.root, ".aside/x").path, "")) {
