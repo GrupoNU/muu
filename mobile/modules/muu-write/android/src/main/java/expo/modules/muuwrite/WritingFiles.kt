@@ -23,6 +23,13 @@ private const val PIECE = 256 * 1024
 /** The same as in src/compose/photoPlace.ts. */
 private const val MOST_HITS = 4096
 
+/**
+ * The files to attach of an account whose mail is kept on the phone: in the folder of that
+ * account, so that they go where its writing goes (docs/specs/L2-mobile-store.md §4.1). It
+ * is the only part of those folders that this module reaches.
+ */
+private val OUTGOING = Regex("""mail/((?:\.aside/)?[A-Za-z0-9_-]{1,64}/[a-z0-9_=-]{1,80})/outgoing(?:/.*)?""")
+
 /** Lends one empty file to the camera app, for it to leave the picture there. It knows no other folder. */
 class WritingFileProvider : FileProvider()
 
@@ -37,19 +44,47 @@ class WritingFileProvider : FileProvider()
  */
 internal class WritingFiles(private val context: Context) {
   private val root get() = File(context.filesDir, "writing").apply { mkdirs() }
+  private val mail get() = File(context.noBackupFilesDir, "mail")
   private val keystore: KeyStore by lazy { KeyStore.getInstance(KEYSTORE).apply { load(null) } }
 
   /** A path that stays inside, whatever it is made of. */
   fun file(path: String): File {
-    val folder = root.canonicalFile
+    val account = accountOf(path) ?: return inside(root, path)
+    val rest = path.substringAfter("/outgoing").trim('/')
+    return File(account, "outgoing").let { if (rest.isEmpty()) it.canonicalFile else inside(it, rest) }
+  }
+
+  /** The folder of an account, when the path is in one. */
+  private fun accountOf(path: String): File? = OUTGOING.matchEntire(path)?.let { File(mail, it.groupValues[1]) }
+
+  /**
+   * Makes the folder where a file goes. Never the one of an account: when it is not there
+   * it was erased, and a file that arrives late must not bring it back.
+   */
+  fun makeRoom(path: String): File {
+    val file = file(path)
+    val account = accountOf(path)?.canonicalFile
+    if (account == null) {
+      file.parentFile?.mkdirs()
+      return file
+    }
+    if (!account.isDirectory) throw IOException("The account is not on this phone")
+    val folders = generateSequence(file.parentFile) { it.parentFile }.takeWhile { it != account }.toList().asReversed()
+    for (folder in folders) if (!folder.mkdir() && !folder.isDirectory) throw IOException("The folder could not be made")
+    return file
+  }
+
+  private fun inside(parent: File, path: String): File {
+    val folder = parent.canonicalFile
     val file = File(folder, path).canonicalFile
     if (!file.path.startsWith(folder.path + File.separator)) throw IOException("Outside of the folder")
     return file
   }
 
   fun seal(path: String, text: String) {
-    val file = file(path)
-    file.parentFile?.mkdirs()
+    // Text of an account with a folder of its own goes to its database.
+    if (accountOf(path) != null) throw IOException("Only files go there")
+    val file = makeRoom(path)
     val cipher = Cipher.getInstance(CIPHER).apply {
       init(Cipher.ENCRYPT_MODE, key(path) ?: newKey(path))
       updateAAD(path.toByteArray())
@@ -125,8 +160,7 @@ internal class WritingFiles(private val context: Context) {
   }
 
   fun move(from: String, to: String) {
-    val target = file(to)
-    target.parentFile?.mkdirs()
+    val target = makeRoom(to)
     if (!file(from).renameTo(target)) throw IOException("The file could not be put in its place")
   }
 

@@ -21,6 +21,7 @@ class MuuStoreModule : Module() {
     AsyncFunction("stores") { folders.stores() }
     AsyncFunction("create") { name: String, server: String, address: String -> folders.create(name, server, address) }
     AsyncFunction("open") { name: String -> said(name, folders.open(name)) }
+    AsyncFunction("openAside") { name: String -> said(StoreFolders.asideAt(name), folders.openAside(name)) }
     AsyncFunction("account") { name: String, id: String, address: String -> said(name, folders.account(name, id, address)) }
     AsyncFunction("eraseCopy") { name: String, id: String? ->
       if (id == null) folders.eraseCopies(name) else folders.eraseCopy(name, id)
@@ -32,7 +33,7 @@ class MuuStoreModule : Module() {
     AsyncFunction("asides") {
       folders.asides().map {
         mapOf(
-          "name" to it.name, "reason" to it.reason, "since" to it.since.toDouble(), "shown" to it.shown.toDouble(),
+          "name" to it.name, "reason" to it.reason, "store" to it.store, "since" to it.since.toDouble(), "shown" to it.shown.toDouble(),
           "days" to it.days, "lastDay" to it.lastDay.toDouble(), "overdue" to it.overdue.toDouble()
         )
       }

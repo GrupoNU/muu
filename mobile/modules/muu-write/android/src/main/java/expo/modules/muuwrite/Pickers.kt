@@ -63,8 +63,7 @@ internal class Pickers(private val files: WritingFiles) {
    */
   fun takePhoto(activity: Activity, path: String, promise: Promise) =
     start(activity, CAMERA, promise) {
-      val file = files.file(path)
-      file.parentFile?.mkdirs()
+      val file = files.makeRoom(path)
       val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.writing", file)
       lent = uri
       Intent(MediaStore.ACTION_IMAGE_CAPTURE)
@@ -135,8 +134,7 @@ internal class Pickers(private val files: WritingFiles) {
   fun copyIn(context: Context, address: String, path: String, most: Double): Long {
     val uri = Uri.parse(address)
     if (!isTheirs(context, uri)) throw IOException("Not a file of another app")
-    val file = files.file(path)
-    file.parentFile?.mkdirs()
+    val file = files.makeRoom(path)
     // Whatever size it says that it has: whoever offers it may never stop.
     val room = (file.parentFile?.usableSpace ?: 0L) - ROOM
     var written = 0L

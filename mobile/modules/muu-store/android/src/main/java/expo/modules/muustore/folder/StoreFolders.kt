@@ -26,7 +26,7 @@ sealed interface Opened {
 }
 
 /** Something set aside, by what can be known without opening anything. */
-class Aside(val name: String, val reason: String, val since: Long, val shown: Long, val days: Int, val lastDay: Long, val overdue: Long)
+class Aside(val name: String, val reason: String, val store: String, val since: Long, val shown: Long, val days: Int, val lastDay: Long, val overdue: Long)
 
 /** The folders an order reaches: stores, and what was set aside. */
 class Targets(val stores: List<String>, val asides: List<String>)
@@ -255,7 +255,7 @@ class StoreFolders(
       return@mapNotNull null
     }
     val about = about(name)
-    Aside(name, about["reason"] ?: "unknown", long(about, "since"), long(about, "shown"), long(about, "days").toInt(), long(about, "lastDay"), long(about, "overdue"))
+    Aside(name, about["reason"] ?: "unknown", about["key"].orEmpty(), long(about, "since"), long(about, "shown"), long(about, "days").toInt(), long(about, "lastDay"), long(about, "overdue"))
   }
 
   private fun asideNames(): List<String> = if (disk.exists(ASIDE)) disk.list(ASIDE) else emptyList()
@@ -445,6 +445,9 @@ class StoreFolders(
     private val PLAIN = Regex("[a-z0-9_-]{1,64}")
 
     private fun isCopy(file: String) = file == "files" || file == "mail.db" || file.startsWith("mail.db-")
+
+    /** Where something set aside is, from the folder of all of them. */
+    fun asideAt(name: String) = "$ASIDE/$name"
 
     /** The folder of an account. Not every disk tells "A" from "a", so whatever is not plain gets another name. */
     fun folderOf(id: String): String =

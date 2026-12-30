@@ -18,6 +18,8 @@ export interface Stores {
   /** A store, or one account of it. Its name there, or null when there was nothing to keep. */
   setAside(name: string, id: string | null, reason: AsideReason): Promise<string | null>;
   asides(): Promise<Aside[]>;
+  /** Its keys and its folders, where they are now. For whoever has a right to see it: that is not looked at here. */
+  openAside(name: string): Promise<OpenedStore>;
   /** Those that were of that address at that server. */
   asidesOf(server: string, address: string): Promise<string[]>;
   note(name: string, shown: number, days: number, lastDay: number, overdue: number): Promise<void>;
@@ -59,6 +61,8 @@ export type OrderReason = "wipe" | "removed" | "ended";
 export interface Aside {
   readonly name: string;
   readonly reason: string;
+  /** The store it was in, or was. */
+  readonly store: string;
   /** When it was set aside, and when somebody was told for the first time (0: nobody yet). */
   readonly since: number;
   readonly shown: number;

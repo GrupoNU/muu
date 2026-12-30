@@ -127,6 +127,7 @@ class StoreFoldersTest {
     assertEquals(setOf("own.db", "own.db-wal", "outgoing/d1/photo.jpg").map { ".aside/$aside/a1/$it" }.toSet(), left)
     assertEquals(emptyList<String>(), phone.folders.stores())
     val about = phone.folders.asides().single()
+    assertEquals("one", about.store)
     assertEquals(listOf(aside, "noRecord", 77L), listOf(about.name, about.reason, about.since))
     assertTrue("one" in phone.hardware.keys)
   }
