@@ -83,8 +83,27 @@ export interface Conversation {
 export interface Change {
   /** As the server has them now, with every property of the list. */
   readonly emails?: readonly Email[];
+  /** What can change of messages that are here already, with the same bytes and the same date. */
+  readonly light?: readonly Light[];
   /** Ids that name nothing any more. */
   readonly gone?: readonly string[];
+  /** The folders of the account, all of them. One that is not there any more takes its places with it. */
+  readonly mailboxes?: readonly Mailbox[];
+  /** Folders that the server calls by another id now. */
+  readonly renamed?: ReadonlyMap<string, string>;
+  /** Kept next to the mail, in the same transaction. */
+  readonly meta?: Readonly<Record<string, string>>;
+  /** The reconciliation that saw these messages (§7.4). */
+  readonly pass?: number;
+}
+
+export type Light = Pick<Email, "id" | "blobId" | "mailboxIds" | "keywords" | "threadId" | "receivedAt">;
+
+/** What is known here of a message, to tell whether an answer is about the same one. */
+export interface Known {
+  readonly blob: string;
+  readonly thread: string;
+  readonly second: number;
 }
 
 const COLUMNS = `m.pk, m.id, m.blob, m.thread, m.flags, m.from_name, m.from_email, m.subject, m.preview, m.rest,
@@ -142,43 +161,65 @@ export class MailRows {
     return mine;
   }
 
-  private async writeNow({ emails = [], gone = [] }: Change): Promise<void> {
-    // The last word about a message is the one that counts.
+  private async writeNow({ emails = [], light: lights = [], gone = [], mailboxes, renamed, meta = {}, pass = 0 }: Change): Promise<void> {
+    // The last word about a message is the one that counts, and the whole one before a part of it.
     const now = [...new Map(emails.map((email) => [email.id, email])).values()];
-    const known = new Map(
-      (await this.writer.all("SELECT id, pk, blob, thread FROM message WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify([...now.map(({ id }) => id), ...gone])])).map(
-        (row) => [String(row.id), { pk: Number(row.pk), blob: String(row.blob), thread: String(row.thread) }],
-      ),
-    );
-    const leaving = gone.flatMap((id) => (now.some((email) => email.id === id) ? [] : (known.get(id) ?? [])));
+    const whole = new Set(now.map(({ id }) => id));
+    const light = [...new Map(lights.map((email) => [email.id, email])).values()].filter(({ id }) => !whole.has(id));
+    const said = new Set([...whole, ...light.map(({ id }) => id)]);
+    const known = await this.rowsOf([...said, ...gone]);
+    const leaving = gone.flatMap((id) => (said.has(id) ? [] : (known.get(id) ?? [])));
+    const changed = light.map((email) => {
+      const row = known.get(email.id);
+      // Whoever asked had to look first. Passing over it would leave the copy wrong and nobody told.
+      if (row === undefined || !isSame(row, email)) throw new StoreError("unknown");
+      return { email, pk: row.pk };
+    });
     const stay = new Map<string, number>();
     for (const email of now) {
       const before = known.get(email.id);
       if (before === undefined) continue;
       // Its id names other bytes: another message, that takes nothing of the one there was.
-      const isOther = before.blob !== "" && email.blobId !== undefined && before.blob !== email.blobId;
-      if (isOther || secondOf(email.receivedAt) !== Math.floor(before.pk / PER_SECOND)) leaving.push(before);
+      if (!isSame(before, email)) leaving.push(before);
       else stay.set(email.id, before.pk);
     }
     const numbers = await this.numbers(now.filter(({ id }) => !stay.has(id)), new Set(leaving.map(({ pk }) => pk)));
     const pkOf = (email: Email): number => stay.get(email.id) ?? numbers.get(email.id) ?? 0;
 
-    const touched = JSON.stringify([...stay.values(), ...leaving.map(({ pk }) => pk)]);
-    const threads = JSON.stringify([...new Set([...known.values()].map(({ thread }) => thread).concat(now.map(threadOf)))]);
-    const places = now.flatMap((email) => Object.entries(email.mailboxIds ?? {}).flatMap(([id, isIn]) => (isIn ? [[pkOf(email), id] as const] : [])));
-    const labels = now.flatMap((email) => filterKeywords(email.keywords).map((keyword) => [pkOf(email), keyword] as const));
-    if (now.length === 0 && leaving.length === 0) return;
+    const rewritten = [...stay.values(), ...leaving.map(({ pk }) => pk)];
+    const touched = JSON.stringify([...rewritten, ...changed.map(({ pk }) => pk)]);
+    const placed = [...now.map((email) => ({ email, pk: pkOf(email) })), ...changed];
+    const threads = JSON.stringify([...new Set([...[...known.values()].map(({ thread }) => thread), ...placed.map(({ email }) => threadOf(email))])]);
+    const places = placed.flatMap(({ email, pk }) => Object.entries(email.mailboxIds ?? {}).flatMap(([id, isIn]) => (isIn ? [[pk, id] as const] : [])));
+    const labels = placed.flatMap(({ email, pk }) => filterKeywords(email.keywords).map((keyword) => [pk, keyword] as const));
+    const around: Command[] = [
+      ...(renamed === undefined ? [] : renameCommands(renamed)),
+      ...(mailboxes === undefined ? [] : mailboxCommands(mailboxes)),
+      ...Object.entries(meta).map(([key, value]): Command => ["INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [key, value]]),
+    ];
+    if (placed.length === 0 && leaving.length === 0) {
+      if (around.length > 0) await this.writer.batch(around);
+      return;
+    }
     await this.writer.batch([
+      ...around,
       ["DELETE FROM place WHERE pk IN (SELECT value FROM json_each(?))", [touched]],
       ["DELETE FROM label WHERE pk IN (SELECT value FROM json_each(?))", [touched]],
-      ["DELETE FROM words WHERE rowid IN (SELECT value FROM json_each(?))", [touched]],
+      ["DELETE FROM words WHERE rowid IN (SELECT value FROM json_each(?))", [JSON.stringify(rewritten)]],
       ["DELETE FROM message WHERE pk IN (SELECT value FROM json_each(?))", [JSON.stringify(leaving.map(({ pk }) => pk))]],
       [
         `INSERT INTO message (pk, id, blob, thread, flags, from_name, from_email, subject, preview, rest, seen)
-         SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8, value->>9, 0 FROM json_each(?) WHERE true
+         SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8, value->>9, ? FROM json_each(?) WHERE true
          ON CONFLICT (pk) DO UPDATE SET blob = iif(excluded.blob = '', blob, excluded.blob), thread = excluded.thread, flags = excluded.flags, from_name = excluded.from_name, from_email = excluded.from_email,
-           subject = excluded.subject, preview = excluded.preview, rest = excluded.rest`,
-        [JSON.stringify(now.map((email) => columnsOf(email, pkOf(email))))],
+           subject = excluded.subject, preview = excluded.preview, rest = excluded.rest, seen = excluded.seen`,
+        [pass, JSON.stringify(now.map((email) => columnsOf(email, pkOf(email))))],
+      ],
+      [
+        // Its words stay: they are what costs the most, and none of them changed.
+        `UPDATE message SET thread = v.thread, flags = (message.flags & ${HAS_ATTACHMENT}) | v.flags, seen = ?,
+           rest = iif(v.own, json_set(message.rest, '$.ownThread', json('true')), json_remove(message.rest, '$.ownThread'))
+         FROM (SELECT value->>0 AS pk, value->>1 AS thread, value->>2 AS flags, value->>3 AS own FROM json_each(?)) v WHERE message.pk = v.pk`,
+        [pass, JSON.stringify(changed.map(({ email, pk }) => [pk, threadOf(email), flagsOf(email.keywords), email.threadId === undefined ? 1 : 0]))],
       ],
       ["INSERT OR IGNORE INTO mailbox (id, data) SELECT DISTINCT value->>1, '{}' FROM json_each(?)", [JSON.stringify(places)]],
       ["INSERT OR IGNORE INTO place (mailbox, pk) SELECT b.n, e.value->>0 FROM json_each(?) e JOIN mailbox b ON b.id = e.value->>1", [JSON.stringify(places)]],
@@ -219,24 +260,73 @@ export class MailRows {
     return numbers;
   }
 
-  /** The folders of the account, all of them. One that is not there any more takes its places with it. */
   setMailboxes(mailboxes: readonly Mailbox[]): Promise<void> {
-    const ids = JSON.stringify(mailboxes.map(({ id }) => id));
-    const left = "(SELECT n FROM mailbox WHERE id NOT IN (SELECT value FROM json_each(?)))";
-    const mine = this.line.then(() =>
-      this.writer.batch([
-        [`DELETE FROM place WHERE mailbox IN ${left}`, [ids]],
-        [`DELETE FROM convo WHERE mailbox IN ${left}`, [ids]],
-        ["DELETE FROM mailbox WHERE id NOT IN (SELECT value FROM json_each(?))", [ids]],
-        [
-          `INSERT INTO mailbox (id, role, data) SELECT value->>'id', value->>'role', value FROM json_each(?) WHERE true
-           ON CONFLICT (id) DO UPDATE SET role = excluded.role, data = excluded.data`,
-          [JSON.stringify(mailboxes)],
-        ],
-      ]),
+    return this.write({ mailboxes });
+  }
+
+  /** Gives the disk back the room of what left. */
+  async shrink(): Promise<void> {
+    await this.writer.all("PRAGMA incremental_vacuum(1000)");
+  }
+
+  // -------------------------------------------------------------------------
+  // for the rounds, that write what they find here (sync.ts)
+  // -------------------------------------------------------------------------
+
+  private async rowsOf(ids: readonly string[]): Promise<ReadonlyMap<string, Known & { readonly pk: number }>> {
+    const rows = await this.writer.all("SELECT id, pk, blob, thread FROM message WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)]);
+    return new Map(
+      rows.map(({ id, pk, blob, thread }) => [String(id), { pk: Number(pk), blob: String(blob), thread: String(thread), second: Math.floor(Number(pk) / PER_SECOND) }]),
     );
-    this.line = mine.catch(() => undefined);
-    return mine;
+  }
+
+  known(ids: readonly string[]): Promise<ReadonlyMap<string, Known>> {
+    return this.rowsOf(ids);
+  }
+
+  /** Which of these conversations have a message here. */
+  async knownThreads(threads: readonly string[]): Promise<ReadonlySet<string>> {
+    const rows = await this.writer.all("SELECT DISTINCT thread FROM message WHERE thread IN (SELECT value FROM json_each(?))", [JSON.stringify(threads)]);
+    return new Set(rows.map(({ thread }) => String(thread)));
+  }
+
+  /** One message for each of these bytes, whatever its id, and the reconciliation that last saw it. */
+  async byBlob(blobs: readonly string[]): Promise<ReadonlyMap<string, readonly { readonly email: Email; readonly seen: number }[]>> {
+    const rows = await this.writer.all(`SELECT ${COLUMNS}, m.seen FROM message m WHERE m.blob <> '' AND m.blob IN (SELECT value FROM json_each(?)) ORDER BY m.pk`, [JSON.stringify(blobs)]);
+    const found = new Map<string, { readonly email: Email; readonly seen: number }[]>();
+    for (const row of rows) {
+      const email = emailOf(row);
+      if (email === undefined) continue;
+      found.set(String(row.blob), [...(found.get(String(row.blob)) ?? []), { email, seen: Number(row.seen) }]);
+    }
+    return found;
+  }
+
+  /** Messages that this reconciliation did not see yet, newest first. */
+  async unseen(pass: number, count: number): Promise<readonly string[]> {
+    return (await this.writer.all("SELECT id FROM message WHERE seen < ? ORDER BY pk DESC LIMIT ?", [pass, count])).map(({ id }) => String(id));
+  }
+
+  async countIn(mailboxId: string): Promise<number> {
+    const [row] = await this.writer.all("SELECT count(*) AS n FROM place WHERE mailbox = (SELECT n FROM mailbox WHERE id = ?)", [mailboxId]);
+    return Number(row?.n ?? 0);
+  }
+
+  /** Whole conversations with nothing in the `whole` folder, nor newer than `floor` in any other. */
+  async outside(whole: string | undefined, floor: number, count: number): Promise<readonly (readonly string[])[]> {
+    const rows = await this.writer.all(
+      `SELECT json_group_array(m.id) AS ids FROM message m WHERE m.thread IN (
+         SELECT o.thread FROM message o WHERE o.pk < ? AND NOT EXISTS (
+           SELECT 1 FROM message w JOIN place p ON p.pk = w.pk WHERE w.thread = o.thread AND (w.pk >= ? OR p.mailbox = (SELECT n FROM mailbox WHERE id = ?)))
+         GROUP BY o.thread LIMIT ?) GROUP BY m.thread`,
+      [floor * PER_SECOND, floor * PER_SECOND, whole ?? null, count],
+    );
+    return rows.map(({ ids }) => JSON.parse(String(ids)) as string[]);
+  }
+
+  async meta(key: string): Promise<string | undefined> {
+    const [row] = await this.writer.all("SELECT value FROM meta WHERE key = ?", [key]);
+    return row === undefined ? undefined : String(row.value);
   }
 
   // -------------------------------------------------------------------------
@@ -327,12 +417,45 @@ export function numbered(sql: string, params: readonly (string | number)[]): [st
   return [text, values];
 }
 
-const threadOf = (email: Email): string => email.threadId ?? email.id;
+export const threadOf = (email: Pick<Email, "id" | "threadId">): string => email.threadId ?? email.id;
+
+/** An id that names other bytes, or another date, is another message, and takes nothing of the one there was. */
+export const isSame = ({ blob, second }: Known, { blobId, receivedAt }: Pick<Email, "blobId" | "receivedAt">): boolean =>
+  (blob === "" || blobId === undefined || blob === blobId) && second === secondOf(receivedAt);
+
+function mailboxCommands(mailboxes: readonly Mailbox[]): readonly Command[] {
+  const ids = JSON.stringify(mailboxes.map(({ id }) => id));
+  const left = "(SELECT n FROM mailbox WHERE id NOT IN (SELECT value FROM json_each(?)))";
+  return [
+    [`DELETE FROM place WHERE mailbox IN ${left}`, [ids]],
+    [`DELETE FROM convo WHERE mailbox IN ${left}`, [ids]],
+    ["DELETE FROM mailbox WHERE id NOT IN (SELECT value FROM json_each(?))", [ids]],
+    [
+      `INSERT INTO mailbox (id, role, data) SELECT value->>'id', value->>'role', value FROM json_each(?) WHERE true
+       ON CONFLICT (id) DO UPDATE SET role = excluded.role, data = excluded.data`,
+      [JSON.stringify(mailboxes)],
+    ],
+  ];
+}
+
+/** Two folders may have changed ids with each other: meanwhile none has its own, but one that no server gives. */
+function renameCommands(renamed: ReadonlyMap<string, string>): readonly Command[] {
+  const pairs = JSON.stringify([...renamed]);
+  return [
+    ["UPDATE mailbox SET id = ' ' || id"],
+    ["UPDATE mailbox SET id = (SELECT value->>1 FROM json_each(?) WHERE ' ' || (value->>0) = mailbox.id) WHERE id IN (SELECT ' ' || (value->>0) FROM json_each(?))", [pairs, pairs]],
+  ];
+}
+
+function flagsOf(keywords: Email["keywords"] = {}): number {
+  let flags = 0;
+  for (const [keyword, bit] of Object.entries(KEYWORD_FLAGS)) if (keywords[keyword] === true) flags |= bit;
+  return flags;
+}
 
 function columnsOf(email: Email, pk: number): readonly unknown[] {
-  const { id, blobId, threadId, mailboxIds: _places, keywords = {}, from, subject, preview, hasAttachment, receivedAt, ...others } = email;
-  let flags = hasAttachment === true ? HAS_ATTACHMENT : 0;
-  for (const [keyword, bit] of Object.entries(KEYWORD_FLAGS)) if (keywords[keyword] === true) flags |= bit;
+  const { id, blobId, threadId, mailboxIds: _places, keywords, from, subject, preview, hasAttachment, receivedAt, ...others } = email;
+  const flags = (hasAttachment === true ? HAS_ATTACHMENT : 0) | flagsOf(keywords);
   const [first] = from ?? [];
   const rest = {
     ...others,

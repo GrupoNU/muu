@@ -1,10 +1,10 @@
-import type { Email } from "@muu/core/mail/types";
+import type { Email, Mailbox } from "@muu/core/mail/types";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { nodeDriver } from "../test/database";
-import { openDatabase, type Connection } from "./db";
+import { openDatabase, StoreError, type Connection } from "./db";
 import { MailRows, numbered, prepareMail, secondOf, WALKS, type Conversation, type Walk } from "./mail";
 
 const KEY = "cd".repeat(32);
@@ -188,3 +188,49 @@ it("after any changes the lists say the same as counting everything again", asyn
     }
   }
 }, 60_000);
+
+describe("what the rounds write", () => {
+  it("changes folders and keywords of a message, and nothing of its headers nor its words", async () => {
+    await rows.write({ emails: [mail("m1", 0, { hasAttachment: true, keywords: { $flagged: true } }), mail("m2", 1)] });
+    const { from: _from, to: _to, subject: _subject, preview: _preview, hasAttachment: _has, ...light } = mail("m1", 0, { keywords: { $seen: true, $label1: true }, mailboxIds: { archive: true }, threadId: "tm2" });
+    await rows.write({ light: [light], pass: 3 });
+    expect(await rows.conversation("tm2")).toEqual([{ ...mail("m1", 0, { hasAttachment: true }), ...light }, mail("m2", 1)]);
+    expect(ids(await rows.page(INBOX, undefined, 9))).toEqual(["m2"]);
+    expect((await rows.page(INBOX, undefined, 9))[0]?.messages).toHaveLength(2);
+    expect(await connection.all("SELECT rowid FROM words WHERE words MATCH 'subject'")).toHaveLength(2);
+    expect(await rows.unseen(3, 9)).toEqual(["m2"]);
+  });
+
+  it("refuses a part of a message that is not here, or that has other bytes, and does nothing of the rest", async () => {
+    await rows.write({ emails: [mail("m1", 0)] });
+    for (const light of [mail("m9", 0), mail("m1", 0, { blobId: "other" }), mail("m1", 7)]) {
+      await expect(rows.write({ light: [light], gone: ["m1"], meta: { a: "1" } })).rejects.toThrow(StoreError);
+    }
+    expect(await rows.conversation("tm1")).toEqual([mail("m1", 0)]);
+    expect(await rows.meta("a")).toBeUndefined();
+  });
+
+  it("follows folders that exchanged their ids, with the mail in them", async () => {
+    const folder = (id: string, name: string): Mailbox => ({ id, name, role: null, parentId: null }) as unknown as Mailbox;
+    await rows.write({ mailboxes: [folder("a", "Work"), folder("b", "Home"), folder("c", "Old")] });
+    await rows.write({ emails: [mail("m1", 0, { mailboxIds: { a: true } }), mail("m2", 1, { mailboxIds: { b: true } }), mail("m3", 2, { mailboxIds: { c: true } })] });
+    await rows.write({ renamed: new Map([["a", "b"], ["b", "a"]]), mailboxes: [folder("b", "Work"), folder("a", "Home")] });
+    expect(ids(await rows.page({ kind: "folder", mailboxId: "b" }, undefined, 9))).toEqual(["m1"]);
+    expect(ids(await rows.page({ kind: "folder", mailboxId: "a" }, undefined, 9))).toEqual(["m2"]);
+    expect((await rows.mailboxes()).map(({ name }) => name)).toEqual(["Work", "Home"]);
+  });
+
+  it("finds whole conversations that left their window, and none that has something in it", async () => {
+    await rows.setMailboxes([]);
+    const old = { mailboxIds: { archive: true } };
+    await rows.write({
+      emails: [
+        mail("a1", 0, { ...old, threadId: "a" }), mail("a2", 9, { ...old, threadId: "a" }),
+        mail("b1", 0, { ...old, threadId: "b" }), mail("b2", 1, { ...old, threadId: "b" }),
+        mail("c1", 0, { ...old, threadId: "c" }), mail("c2", 1, { threadId: "c" }),
+      ],
+    });
+    expect(await rows.outside("inbox", START + 5, 9)).toEqual([["b1", "b2"]]);
+    expect(await rows.outside(undefined, START + 5, 9)).toHaveLength(2);
+  });
+});
