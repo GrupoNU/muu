@@ -138,7 +138,7 @@ func TestQuerySystemFlagsBecomeBitmaskPredicates(t *testing.T) {
 func TestQueryUserKeywordStillUsesTheArray(t *testing.T) {
 	f := newFakeReaders()
 	got := runQuery(t, f, `{"text":"x","hasKeyword":"$MuuL7"}`)
-	if got.keyword != "$MuuL7" {
+	if got.keyword != "$muul7" {
 		t.Errorf("keyword = %q, want the label", got.keyword)
 	}
 	if got.flagsAll != 0 {

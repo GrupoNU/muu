@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Email/query — RFC 8620 §5.5 as extended by RFC 8621 §4.4.
@@ -1489,7 +1490,7 @@ func (f *searchFilter) applyHasKeyword(kw string) *jmap.MethodError {
 		// time, named rather than dropped.
 		return unsupportedNode("hasKeyword", "a second, different keyword condition")
 	}
-	f.keyword = kw
+	f.keyword = store.FoldKeyword(kw)
 	return nil
 }
 

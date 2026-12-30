@@ -293,8 +293,35 @@ func TestIncrementalDetectsKeywordChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMessageStateByUID: %v", err)
 	}
-	if len(st.Keywords) != 1 || st.Keywords[0] != "$MuuL1" {
-		t.Errorf("keywords = %v, want [$MuuL1]", st.Keywords)
+	if len(st.Keywords) != 1 || st.Keywords[0] != "$muul1" {
+		t.Errorf("keywords = %v, want [$muul1]", st.Keywords)
+	}
+}
+
+// A mail filter writes "$label:Clients", and Dovecot says it back like that. It is
+// the label "$label:clients" for whoever looks for it, and seeing it again is no
+// change.
+func TestIncrementalKeepsOneSpellingOfAKeyword(t *testing.T) {
+	env := newSyncedEnv(t, 4)
+	env.srv.setFlags("INBOX", 3, []string{"seen"}, []string{"$label:Clients", "$label:CLIENTS"})
+	env.pass(t, "INBOX")
+
+	ctx := context.Background()
+	row, err := env.store.GetMailboxByName(ctx, env.account.ID, "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := env.store.GetMessageStateByUID(ctx, row.ID, row.UIDValidityOrZero(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Keywords) != 1 || st.Keywords[0] != "$label:clients" {
+		t.Errorf("keywords = %v, want [$label:clients]", st.Keywords)
+	}
+
+	env.srv.setFlags("INBOX", 3, []string{"seen"}, []string{"$LABEL:clients"})
+	if res := env.pass(t, "INBOX"); res.FlagsUpdated != 0 {
+		t.Errorf("the same label in other capitals was %d changes, want none", res.FlagsUpdated)
 	}
 }
 

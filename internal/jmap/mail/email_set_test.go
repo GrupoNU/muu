@@ -69,8 +69,8 @@ func TestEmailSetKeywordsFullSetTranslatesAndReplaces(t *testing.T) {
 		t.Error("a whole-property keywords write must be Replace (RFC 8621 §4.6 full-set semantics)")
 	}
 	// $seen/$flagged become bare system flag names; the custom keyword
-	// passes through with its case preserved.
-	want := map[string]bool{"seen": true, "flagged": true, "ProjectX": true}
+	// goes in the one spelling it has everywhere (store.FoldKeyword).
+	want := map[string]bool{"seen": true, "flagged": true, "projectx": true}
 	if len(call.change.Flags) != len(want) {
 		t.Fatalf("flags = %v, want %v", call.change.Flags, want)
 	}

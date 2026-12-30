@@ -60,7 +60,7 @@ func TestKeywordCeilingRefusesTheTwentySeventh(t *testing.T) {
 	// The message has to be actionable: it names the ceiling, the format that
 	// causes it, and what to do. A user cannot possibly guess any of that.
 	desc := fmt.Sprint(serr["description"])
-	for _, want := range []string{"26", "dovecot-keywords", "Overflow"} {
+	for _, want := range []string{"26", "dovecot-keywords", "overflow"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("the error omits %q: %s", want, desc)
 		}

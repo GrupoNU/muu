@@ -71,7 +71,7 @@ func (s *Syncer) newMessage(accountID, mailboxID int64, uidValidity uint32, pm *
 		UID:         int64(pm.raw.uid),
 		UIDValidity: int64(uidValidity),
 		Flags:       pm.raw.flags,
-		Keywords:    sanitizeAll(pm.raw.keywords),
+		Keywords:    storedKeywords(pm.raw.keywords),
 		ModSeqSeen:  modSeqToDB(pm.raw.modSeq),
 	}
 
@@ -339,6 +339,9 @@ func sanitizeAll(in []string) []string {
 	}
 	return out
 }
+
+// storedKeywords is how the store keeps what Dovecot says of a message.
+func storedKeywords(in []string) []string { return store.FoldKeywords(sanitizeAll(in)) }
 
 func firstOrEmpty(in []string) string {
 	if len(in) == 0 {

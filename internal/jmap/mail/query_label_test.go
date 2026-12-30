@@ -159,3 +159,12 @@ func TestQueryLabelBranchOfAnORKeepsItsScope(t *testing.T) {
 		}
 	}
 }
+
+// Every client that made a label with a capital letter asked for it like that, and
+// got an empty list: it is stored in lower case.
+func TestQueryLabelIsFoundWhateverItsCapitals(t *testing.T) {
+	f := newFakeReaders()
+	if got := runQuery(t, f, `{"hasKeyword":"$label:Clientes"}`); got.keyword != "$label:clientes" {
+		t.Errorf("keyword = %q, want %q", got.keyword, "$label:clientes")
+	}
+}
