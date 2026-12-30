@@ -11,7 +11,7 @@ vi.mock("@muu/core/mail/unsent", () => ({ fetchUnsent: vi.fn() }));
 
 const client = new JmapClient({ username: "u", password: "p" });
 
-function message(id: string, kind: "failed" | "retrying", more: Partial<UnsentMessage> = {}): UnsentMessage {
+function message(id: string, kind: UnsentMessage["kind"], more: Partial<UnsentMessage> = {}): UnsentMessage {
   return { id, emailId: `e${id}`, kind, subject: `Asunto ${id}`, recipients: ["ana@example.test"], ...more };
 }
 
@@ -60,6 +60,14 @@ describe("UnsentBanner", () => {
     render(banner(0));
     expect(await screen.findByText(/Asunto 2/)).toBeInTheDocument();
     expect(screen.queryByText(/Asunto 1/)).not.toBeInTheDocument();
+  });
+
+  it("says of one that may have left where it is, until it is seen", async () => {
+    found.mockResolvedValue([message("1", "undecided")]);
+    render(banner(0));
+    expect(await screen.findByText(/Asunto 1.*puede no haber salido.*Está en Programados/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("does not take for seen what was not on the screen", async () => {

@@ -122,7 +122,8 @@ it. Your Mailcow is never modified.
   reading pane, density, theme, undo-send window, remote images, signature,
   language (English and Spanish), and more.
 - A message that did not leave is said across the top of the webmail: while the
-  server goes on trying, and when it gave up. In Sent it looks like any other.
+  server goes on trying, when it gave up, and when a restored server cannot tell
+  whether it left. In Sent it looks like any other.
 
 #### Per-domain branding
 

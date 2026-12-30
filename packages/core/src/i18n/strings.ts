@@ -1786,6 +1786,8 @@ export const en = {
     `“${subject}” was not sent${people === "" ? "" : ` to ${people}`}. The mail server did not take it.`,
   "unsent.retrying": (subject: string, people: string): string =>
     `“${subject}”${people === "" ? "" : `, to ${people},`} has not left yet. The server goes on trying by itself.`,
+  "unsent.undecided": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, to ${people},`} may not have left: the server was restored from a backup and cannot tell. It will not leave by itself. It is in Scheduled.`,
   "unsent.more": (count: number): string => `And ${count} more.`,
   "unsent.dismiss": "Got it",
   "schedule.overQuota": (limit: number): string =>
@@ -3304,6 +3306,8 @@ export const es: Strings = {
     `“${subject}” no se envió${people === "" ? "" : ` a ${people}`}. El servidor de correo no lo aceptó.`,
   "unsent.retrying": (subject: string, people: string): string =>
     `“${subject}”${people === "" ? "" : `, para ${people},`} todavía no salió. El servidor sigue intentando solo.`,
+  "unsent.undecided": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, para ${people},`} puede no haber salido: el servidor se restauró desde una copia y no lo puede saber. No va a salir solo. Está en Programados.`,
   "unsent.more": (count: number): string => `Y ${count} más.`,
   "unsent.dismiss": "Entendido",
   "schedule.overQuota": (limit: number): string =>

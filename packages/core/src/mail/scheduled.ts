@@ -72,7 +72,7 @@ export interface ScheduledSend {
 }
 
 /** Pending and with something to say of its delivery: see {@link ScheduledSend.mayHaveLeft}. */
-function mayHaveLeft(submission: Record<string, unknown>): boolean {
+export function mayHaveLeft(submission: Record<string, unknown>): boolean {
   const status = submission.deliveryStatus;
   if (submission.undoStatus !== "pending" || typeof status !== "object" || status === null) return false;
   return Object.values(status as Record<string, { delivered?: unknown } | null>).some((of) => of?.delivered === "unknown");
