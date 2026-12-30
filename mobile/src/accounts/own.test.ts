@@ -425,6 +425,40 @@ describe("entering again", () => {
     expect(only().asDrafts).toEqual([]);
   });
 
+  it("that fails halfway leaves the session there was as it was, with its store", async () => {
+    await enter();
+    const id = await write("Presupuesto");
+    const { id: old, store } = only();
+    const answer = silenceOld();
+    const { set } = phone.vault;
+    Object.assign(phone.vault, { set: (name: string, value: string) => (name === "former" ? Promise.reject(new Error("no room")) : set(name, value)) });
+    const found = await app.signIns.discover(ANA, new AbortController().signal);
+    if (found.status !== "found" && found.status !== "confirm") throw new Error(found.status);
+    expect(await app.signIns.signIn(found.server, ANA)).toMatchObject({ kind: "failed" });
+    Object.assign(phone.vault, { set });
+    answer();
+    await calm();
+    expect(only()).toMatchObject({ id: old, store });
+    expect(app.writing.find(id)?.subject).toBe("Presupuesto");
+    const next = await write("Otra carta");
+    expect(app.writing.getState().unstored.has(next)).toBe(false);
+    await restart();
+    expect([...subjects()].sort()).toEqual(["Otra carta", "Presupuesto"]);
+    expect(phone.stores.aside.size).toBe(0);
+  });
+
+  it("cut before the new sign-in was there, does not take the store from the one that goes on", async () => {
+    await enter();
+    await write("Presupuesto");
+    // What is written down first, in case the old session does not answer.
+    phone.stored.set("former", JSON.stringify([{ record: JSON.parse(phone.stored.get(`signin.${only().id}`) ?? "") as object }]));
+    await restart();
+    await calm(200);
+    expect(subjects()).toEqual(["Presupuesto"]);
+    expect(phone.stores.aside.size).toBe(0);
+    expect(phone.stored.has("former")).toBe(false);
+  });
+
   describe("without an answer of the old session", () => {
     const enterInSilence = async (): Promise<{ readonly id: string; readonly old: string; readonly answer: () => void }> => {
       const id = await waiting();

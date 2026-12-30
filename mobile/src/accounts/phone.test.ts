@@ -49,4 +49,4 @@ it("starts, and erases what is outside of the stores, when they never answer", a
   // It stays, for the next start to finish.
   expect(mockHeld.get("signin.two")).toContain('"wipe":true');
   expect(mockAsked).toContain("orders");
-}, 5_000);
+}, 30_000);

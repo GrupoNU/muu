@@ -232,7 +232,11 @@ export class SignIns {
       signIns = [];
     }
     // Without them something set aside could come back without its server having been asked.
-    this.former = await this.records.former();
+    // One that is still a sign-in of the phone was being replaced when the app was closed.
+    const here = new Set(signIns.map(({ id }) => id));
+    const former = await this.records.former();
+    this.former = former.filter(({ record }) => !here.has(record.id));
+    if (this.former.length < former.length) await this.records.saveFormer(this.former);
     this.publish(signIns);
     // A phone whose Keystore hangs opens the app all the same, and asks its servers.
     const orders = await this.limited(this.keeper?.orders().catch(() => []) ?? Promise.resolve([]), undefined);
@@ -440,7 +444,7 @@ export class SignIns {
     );
     // What they were writing when the session ended is still theirs, unless the
     // server said to erase it. Before the old sign-in leaves the list.
-    const inherited = same === undefined ? undefined : await this.inherit(same, id);
+    const inherited = same === undefined ? undefined : await this.inherit(same, id).catch((error: unknown) => this.giveBack(same, error));
     const item: SignInRecord = {
       id,
       server,
@@ -452,7 +456,7 @@ export class SignIns {
     try {
       await this.records.add(item, granted, same?.id);
     } catch (error) {
-      if (same !== undefined) this.keeper?.reclaim(same.id);
+      if (same !== undefined) await this.giveBack(same, error);
       throw error;
     }
     this.publish(
@@ -507,6 +511,14 @@ export class SignIns {
       },
       isOver: true,
     };
+  }
+
+  /** Entering again failed: the sign-in there was goes on, with its store, and nobody asks it for anything. */
+  private async giveBack({ id }: SignInRecord, error: unknown): Promise<never> {
+    this.keeper?.reclaim(id);
+    if (this.former.some(({ record }) => record.id === id)) await this.setFormer(this.former.filter(({ record }) => record.id !== id)).catch(() => undefined);
+    void this.own?.settled(id);
+    throw error;
   }
 
   private async addFormer(item: FormerRecord): Promise<void> {
