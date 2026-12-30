@@ -1977,16 +1977,21 @@ the message was for can then get it twice:
 - **muud dies, or PostgreSQL does not answer, right after the `250`.** It is a matter
   of milliseconds with a healthy database. With the database down muud keeps trying
   for a while, then logs `CRITICAL: acceptance could not be persisted; intent left
-  in_flight for recovery` with the `message_rfc_id`. That message **has left**, and
-  the next start of muud sends it again. To prevent it, bring PostgreSQL back and
-  record it before restarting muud:
+  in_flight for recovery` with an `intent_id`, which is a number. That message
+  **has left**, and the next start of muud sends it again. To prevent it, bring
+  PostgreSQL back and record it while muud is stopped:
 
   ```bash
-  docker compose exec postgres psql -U muu -d muu -c "
-    UPDATE intents SET accepted_at = now(), accepted_reply = 'recorded by hand'
-     WHERE kind = 'send' AND state = 'in_flight' AND accepted_at IS NULL
-       AND message_rfc_id = '<the message_rfc_id of the log line>'"
+  docker compose logs muud | grep '"msg":"CRITICAL'   # the intent_id
+  docker compose stop muud
+  docker compose run --rm --no-deps --entrypoint /usr/local/bin/muuctl muud submission mark-sent 1234
+  docker compose up -d
   ```
+
+  It shows the message and asks before it writes anything. **Only for the number of
+  a `CRITICAL` line.** Any other message that was being sent when muud stopped has
+  not left, as far as anybody knows: recorded as sent, nobody ever gets it, and its
+  sender is not told. muud sends those by itself when it starts.
 
 - **The connection to Postfix is cut after it took the message and before its `250`
   arrives.** muud cannot tell that from a message that was not taken, and tries
@@ -2277,6 +2282,7 @@ file reads, with defaults. The compose file sets muud's internal variables
 | `service-account create\|list\|revoke` | Accounts-API keys (section 4.5) |
 | `session list [-account <email>] [-all]` | The phones and portals signed in (section 4.8) |
 | `session revoke (-id <dv_…>\|-account <email>) [-wipe [-yes]]` | End the session of a phone, or of every phone of a mailbox |
+| `submission mark-sent <intent_id>` | Record that a message left, when muud logged that it could not (section 5.10) |
 | `signin forget <email>` | Forget the app passwords recognized at a mailbox's sign-ins (section 4.4) |
 
 Run them as `docker compose exec muud muuctl …`, or as `docker compose run

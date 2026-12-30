@@ -413,10 +413,13 @@ func (o *Outbox) transmit(ctx context.Context, in *store.SendIntent, recovered b
 		if perr := o.persistAcceptance(ctx, in.ID, reply, log); perr != nil {
 			// The store stayed down. The row remains in_flight — it is NOT
 			// re-queued, because re-queueing an unrecorded acceptance is
-			// scheduling a double send. The next startup's recovery pass
-			// re-probes \Sent first; doc.go documents the residue.
+			// scheduling a double send. The next start does send it again: only
+			// where the submission server files the copy (Options.ServerFilesSent)
+			// does the recovery pass look in \Sent first. The operator can
+			// prevent it, and doc.go documents the residue.
 			log.Error("CRITICAL: acceptance could not be persisted; intent left in_flight for recovery",
-				"error", perr, "message_rfc_id", in.MessageRFCID)
+				"error", perr, "message_rfc_id", in.MessageRFCID,
+				"before_restarting", fmt.Sprintf("muuctl submission mark-sent %d", in.ID))
 			return false
 		}
 		o.markAccepted(in, reply)
