@@ -625,6 +625,30 @@ describe("what is kept apart", () => {
     expect(own?.getKept().apart).toEqual([]);
   });
 
+  it("keeps its files when the account it goes to has no room", async () => {
+    await enter();
+    phone.online = false;
+    const id = await write("Presupuesto");
+    await app.writing.attach(id, { name: "plano.pdf", type: "application/pdf", size: 4 }, (path) => {
+      phone.writing.held.set(path, "%PDF");
+      return Promise.resolve(4);
+    });
+    await app.writing.flush();
+    phone.online = true;
+    await say(only().accounts.map((one) => ({ ...one, address: "help@aurora.example.com" })));
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    const files = (): string[] => [...phone.writing.held.keys()];
+    const before = files();
+    expect(before).toEqual([expect.stringContaining("/.aside/")]);
+    phone.databases.before = () => Promise.reject(new Error("disk is full"));
+    await expect(own?.takeApart(name, id, account())).rejects.toThrow();
+    expect(files()).toEqual(before);
+    phone.databases.before = () => Promise.resolve();
+    expect(await own?.takeApart(name, id, account())).toBe(true);
+    expect(phone.writing.held.get(app.writing.find(id)?.files[0]?.copy ?? "")).toBe("%PDF");
+  });
+
   it("can be erased one by one", async () => {
     const name = await apart();
     const { own } = app.signIns;

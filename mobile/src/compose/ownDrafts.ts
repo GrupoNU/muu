@@ -461,14 +461,24 @@ export class OwnDrafts implements DraftFolder {
     const stored = parse(data);
     const read = this.fromRow(data, to);
     if (stored === undefined || read === undefined) return undefined;
-    for (const file of stored.files) {
-      if (file.copy?.startsWith(HERE) !== true) continue;
-      const rest = file.copy.slice(HERE.length);
-      if ((await files.size(`${from.outgoing}/${rest}`)) >= 0) await files.move(`${from.outgoing}/${rest}`, `${to.outgoing}/${rest}`);
-    }
     const quote = await from.rows.quote(id);
     const draft = change(read);
-    const isHere = await to.rows.takeIn({ id, data: toRow(draft, to.outgoing), quote });
+    const moved: string[] = [];
+    let isHere: boolean;
+    try {
+      for (const file of stored.files) {
+        if (file.copy?.startsWith(HERE) !== true) continue;
+        const rest = file.copy.slice(HERE.length);
+        if ((await files.size(`${from.outgoing}/${rest}`)) < 0) continue;
+        await files.move(`${from.outgoing}/${rest}`, `${to.outgoing}/${rest}`);
+        moved.push(rest);
+      }
+      isHere = await to.rows.takeIn({ id, data: toRow(draft, to.outgoing), quote });
+    } catch (error) {
+      // There was no room for the row. Its files go back to it: the person may choose another account.
+      for (const rest of moved) await files.move(`${to.outgoing}/${rest}`, `${from.outgoing}/${rest}`).catch(() => undefined);
+      throw error;
+    }
     await from.rows.remove(id);
     // Taken in before, and sent or thrown away since.
     return isHere ? draft : undefined;
