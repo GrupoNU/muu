@@ -86,6 +86,7 @@ func TestNothingOfABackupIsSentTwice(t *testing.T) {
 		draft   bool          // and its draft
 		flight  bool          // the backup was made while it was being sent
 		retried bool
+		filed   bool // whoever submitted it had put it in Sent, and not in Drafts
 		want    store.HeldVerdict
 	}{
 		"its date passed, and it is in Sent":              {date: yesterday, inSent: true, want: store.HeldLeft},
@@ -94,6 +95,8 @@ func TestNothingOfABackupIsSentTwice(t *testing.T) {
 		"its date has not come":                           {date: tomorrow, draft: true, want: store.HeldReleased},
 		"its date has not come, and its draft is gone":    {date: tomorrow, want: store.HeldUndecided},
 		"it has a date perhaps, and it was tried already": {date: yesterday, inSent: true, retried: true, want: store.HeldUndecided},
+		"its date passed, and it was in Sent itself":      {date: yesterday, filed: true, want: store.HeldUndecided},
+		"its date has not come, and it was in Sent":       {date: tomorrow, filed: true, want: store.HeldUndecided},
 		"at once: the copy of the client proves nothing":  {inSent: true, want: store.HeldUndecided},
 		"at once, and it is not in Sent":                  {draft: true, want: store.HeldUndecided},
 		"at once, in the middle of being sent":            {inSent: true, flight: true, want: store.HeldUndecided},
@@ -103,7 +106,11 @@ func TestNothingOfABackupIsSentTwice(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newRestored(t)
 			id := fmt.Sprintf("held-%d@example.test", time.Now().UnixNano())
-			draft := r.message(r.drafts, id)
+			folder := r.drafts
+			if c.filed {
+				folder = r.sent
+			}
+			draft := r.message(folder, id)
 			at := time.Now()
 			if c.date != 0 {
 				at = at.Add(c.date)

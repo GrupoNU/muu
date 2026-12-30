@@ -41,7 +41,8 @@ const notHeld = `(held_since IS NULL OR accepted_at IS NOT NULL)`
 //
 // What tells is the message in Sent, and only for one with a date. Its draft stays
 // in Drafts until the server took it, and then the outbox files the copy in Sent
-// and takes the draft away. A message without a date is filed in Sent by whoever
+// and takes the draft away. The email that was submitted is not that copy, wherever
+// it is: another client may have made it in Sent. A message without a date is filed in Sent by whoever
 // writes it, before anything is transmitted, so its being there says nothing.
 //
 // One with a date that had not come when the store was renewed cannot have left,
@@ -63,6 +64,7 @@ func (s *Store) ResolveHeldSends(ctx context.Context) ([]HeldSend, error) {
 			       EXISTS (SELECT 1 FROM messages m
 			                 JOIN message_state ms ON ms.message_id = m.id JOIN mailboxes mb ON mb.id = ms.mailbox_id
 			                WHERE m.account_id = i.account_id AND m.message_id = i.message_rfc_id AND m.message_id <> ''
+			                  AND m.id IS DISTINCT FROM i.email_id
 			                  AND mb.role = 'sent' AND ms.deleted_at IS NULL) AS in_sent,
 			       EXISTS (SELECT 1 FROM message_state ms JOIN mailboxes mb ON mb.id = ms.mailbox_id
 			                WHERE ms.message_id = i.email_id AND ms.account_id = i.account_id
