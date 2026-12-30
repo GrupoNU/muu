@@ -483,6 +483,20 @@ describe("what was set aside", () => {
   });
 });
 
+it("a clock that was ahead does not stretch the ninety days once the server says the time", async () => {
+  now = START + 365 * DAY;
+  owners = [owner({ validAt: undefined })];
+  await restart();
+  expect(owners[0]?.validAt).toBe(now);
+  keeper.heardDate("s1", START);
+  await keeper.listed("s1", [{ id: "a1", address: ANA }]);
+  expect(owners[0]?.validAt).toBe(START);
+  // And with the clock put right, the silence counts from when it was.
+  now = START + 91 * DAY;
+  await restart();
+  expect(keeper.locked("s1")).toBe(true);
+});
+
 describe("opening a database", () => {
   /** Folders that were opened, and connections that are open. */
   let opened: string[];

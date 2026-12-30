@@ -404,7 +404,9 @@ export class Keeper {
       attempt(async () => {
         const owner = this.owner(signInId);
         if (owner === undefined || owner.ended) return;
-        if (this.now(signInId) - (owner.validAt ?? 0) >= DAY_MS) await this.options.remember(signInId, { validAt: this.now(signInId) });
+        const since = this.now(signInId) - (owner.validAt ?? 0);
+        // Written with a clock that was ahead, it would make the ninety days longer.
+        if (since >= DAY_MS || since < 0) await this.options.remember(signInId, { validAt: this.now(signInId) });
         const { opened, store } = (await this.ready(signInId)) ?? {};
         if (opened?.status !== "open" || store === undefined) return;
 
