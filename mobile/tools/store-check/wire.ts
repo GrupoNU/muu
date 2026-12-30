@@ -80,7 +80,7 @@ async function writingCheck(stores: Stores): Promise<void> {
       now: () => now,
       writer: (of) => {
         const found = owners.find((one) => one.id === of);
-        return found === undefined ? undefined : { server: SERVER, store: found.store, accounts: ["A1"], formerly: [], asDrafts: [] };
+        return found === undefined ? undefined : { server: SERVER, store: found.store, accounts: ["A1"], formerly: [], asDrafts: [], isAgain: false };
       },
       areDrafts: () => Promise.resolve(),
       former: () => undefined,
@@ -247,7 +247,7 @@ async function moveMany(stores: Stores): Promise<void> {
     keeper,
     old: new DraftFiles(native),
     now: Date.now,
-    writer: () => ({ server: SERVER, store: owners[0]?.store, accounts: ["A1"], formerly: [], asDrafts: [] }),
+    writer: () => ({ server: SERVER, store: owners[0]?.store, accounts: ["A1"], formerly: [], asDrafts: [], isAgain: false }),
     areDrafts: () => Promise.resolve(),
     former: () => undefined,
   });

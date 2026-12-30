@@ -17,6 +17,8 @@ export interface Writer {
   readonly formerly: readonly string[];
   /** Accounts whose writing was taken over without knowing if there was an order: nothing of it leaves by itself. */
   readonly asDrafts: readonly string[];
+  /** This is not its first store. */
+  readonly isAgain: boolean;
 }
 
 export interface OwnDraftsOptions {
@@ -370,7 +372,9 @@ export class OwnDrafts implements DraftFolder {
         try {
           // One that cannot be read now may be read later. One that is not there: sending says so.
           const quote = draft.quoted === true ? await old.quote(draft) : undefined;
-          const data = this.rowOf(draft, place);
+          // The file may be older than what became of it in another store: it was called back,
+          // or sent. An old text never leaves by itself.
+          const data = this.rowOf(writer(signInId)?.isAgain === true ? asDraft(draft) : draft, place);
           const isHere = await rows.takeIn({ id: draft.id, data, quote: quote === undefined ? undefined : JSON.stringify(quote) });
           if (isHere && !(await this.followFiles(place, data, [id]))) continue;
           await old.remove(draft);

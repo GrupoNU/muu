@@ -179,6 +179,7 @@ export class SignIns {
                     accounts: item.accounts.map(({ ref }) => ref.accountId),
                     formerly: item.formerly ?? [],
                     asDrafts: item.asDrafts ?? [],
+                    isAgain: item.again === true,
                   };
             },
             areDrafts: (id, accountId) => this.change(id, { asDrafts: this.find(id)?.asDrafts?.filter((one) => one !== accountId) ?? [] }, true),
@@ -510,6 +511,7 @@ export class SignIns {
       record: {
         ...(same.store === undefined ? {} : { store: same.store, validAt: this.now() }),
         formerly,
+        ...(same.again === true ? { again: true } : {}),
         ...(verdict === "unknown" || (same.asDrafts ?? []).length > 0 ? { asDrafts: verdict === "unknown" ? same.accounts.map(({ ref }) => ref.accountId) : (same.asDrafts ?? []) } : {}),
       },
       isOver: true,
@@ -566,7 +568,7 @@ export class SignIns {
       }
       const next = this.state.signIns.find(({ server, login, ended }) => ended === undefined && server.issuer === record.server.issuer && login.toLowerCase() === record.login.toLowerCase());
       if (next !== undefined && !(next.formerly ?? []).includes(record.id)) {
-        await this.change(next.id, { formerly: [...(next.formerly ?? []), ...(record.formerly ?? []), record.id] }, true);
+        await this.change(next.id, { formerly: [...(next.formerly ?? []), ...(record.formerly ?? []), record.id], again: true }, true);
       }
       await this.leaveBehind(record);
       if (!(await this.erase(record.id, true))) continue;

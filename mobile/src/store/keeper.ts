@@ -77,8 +77,8 @@ export interface KeeperOptions {
   readonly setTimer?: Timer | undefined;
   /** The sign-ins there are now. */
   readonly owners: () => readonly Owner[];
-  /** Resolves when the record of the sign-in says so. */
-  readonly remember: (signInId: string, change: { readonly store?: string; readonly validAt?: number }) => Promise<void>;
+  /** Resolves when the record of the sign-in says so. `again`: it had another store before. */
+  readonly remember: (signInId: string, change: { readonly store?: string; readonly validAt?: number; readonly again?: true }) => Promise<void>;
 }
 
 /**
@@ -219,7 +219,7 @@ export class Keeper {
     const store = this.options.random();
     await this.stores.create(store, owner.server, owner.address);
     // If the record cannot be written, the next start finds a store that is nobody's, and empty.
-    if (this.active(signInId) !== undefined) await this.options.remember(signInId, { store, validAt: this.now(signInId) });
+    if (this.active(signInId) !== undefined) await this.options.remember(signInId, { store, validAt: this.now(signInId), ...(owner.store === undefined ? {} : { again: true }) });
     if (!this.has(signInId, store)) {
       await this.stores.setAside(store, null, "noRecord");
       return undefined;

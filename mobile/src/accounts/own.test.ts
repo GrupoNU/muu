@@ -259,6 +259,25 @@ describe("what was sealed before there were databases", () => {
     expect(subjects()).toEqual(expect.arrayContaining(["Sola", "Sola, y mucho más larga"]));
   });
 
+  it("a letter called back, whose sealed file still says that it goes out, does not leave from another store", async () => {
+    await seal();
+    const [path = "", text = ""] = [...phone.writing.held].find(([one]) => one.endsWith("d4.draft")) ?? [];
+    const sealed = JSON.stringify({ ...(JSON.parse(text) as LocalDraft), sending: { stage: "queued", messageId: "old@example.com" } });
+    phone.writing.held.set(path, sealed);
+    await start();
+    // Its own store: it goes on from where it was.
+    expect(drafts().find(({ id }) => id === "d4")?.sending?.stage).toBeDefined();
+    // The person took it back, and the sealed file could not be erased. Then the key is lost.
+    app.close();
+    phone.writing.held.set(path, sealed);
+    phone.stores.keys.delete(only().store ?? "");
+    await start();
+    expect(app.writing.find("d4")).toMatchObject({ subject: "Sola" });
+    expect(app.writing.find("d4")?.sending).toBeUndefined();
+    await restart();
+    expect(app.writing.find("d4")?.sending).toBeUndefined();
+  });
+
   it("goes on being there when one of them cannot be read, and the others move", async () => {
     await seal();
     const path = [...phone.writing.held.keys()].find((one) => one.endsWith("d4.draft")) ?? "";

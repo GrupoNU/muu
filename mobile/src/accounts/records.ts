@@ -44,6 +44,8 @@ export interface SignInRecord {
   readonly store?: string;
   /** The last time its server answered that the session was valid. */
   readonly validAt?: number;
+  /** It had another store, that was lost. A sealed draft that goes into this one may be an old state of one that went on there. */
+  readonly again?: true;
   /** Earlier sign-ins of the same person whose sealed drafts may still be here (compose/ownDrafts.ts). */
   readonly formerly?: readonly string[];
   /** Accounts whose unsent writing came from a session that could not be asked: it comes back as drafts. */
