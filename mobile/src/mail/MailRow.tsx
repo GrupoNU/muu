@@ -7,7 +7,6 @@ import { Pressable, StyleSheet, View, type AccessibilityActionEvent } from "reac
 import type { Translator } from "../i18n/useStrings";
 import { fileName } from "../reader/files";
 import type { Account } from "../state/accounts";
-import type { RowAction } from "../state/mailStore";
 import { isRowStarred, isRowUnread, rowLabels, rowText, type Row } from "../state/rows";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN, TOUCH } from "../theme/tokens";
@@ -18,6 +17,7 @@ import type { IconName } from "../ui/iconPaths";
 import { Text } from "../ui/Text";
 import type { Colors } from "../theme/tokens";
 import { SwipeRow } from "./SwipeRow";
+import { swipeLabel, VERBS, type RowVerb } from "./verbs";
 
 export interface MailRowProps {
   readonly row: Row;
@@ -30,11 +30,20 @@ export interface MailRowProps {
   readonly selected: boolean;
   /** Other rows are selected: a tap selects instead of opening. */
   readonly selecting: boolean;
-  readonly canArchive: boolean;
+  /** What can be done to it here, joined by commas: a row draws again only when one of its properties changes. */
+  readonly verbs: string;
+  /** What each gesture does, and whether the row leaves with it. */
+  readonly right: RowVerb | undefined;
+  readonly left: RowVerb | undefined;
+  readonly rightLeaves: boolean;
+  readonly leftLeaves: boolean;
+  readonly muted: boolean;
+  /** In Snoozed, when it comes back. */
+  readonly wakes: string | undefined;
   readonly strings: Translator;
   readonly onOpen: (row: Row) => void;
   readonly onSelect: (row: Row) => void;
-  readonly onAction: (action: RowAction, row: Row) => void;
+  readonly onAction: (verb: RowVerb, row: Row) => void;
 }
 
 export const MailRow = memo(function MailRow({
@@ -45,7 +54,13 @@ export const MailRow = memo(function MailRow({
   role,
   selected,
   selecting,
-  canArchive,
+  verbs,
+  right,
+  left,
+  rightLeaves,
+  leftLeaves,
+  muted: silent,
+  wakes,
   strings,
   onOpen,
   onSelect,
@@ -69,7 +84,8 @@ export const MailRow = memo(function MailRow({
     text.count === undefined ? undefined : format("list.threadSize", text.count),
     text.subject,
     text.preview,
-    text.date,
+    wakes === undefined ? text.date : format("snooze.wakesAt", wakes),
+    silent ? t("mute.badge") : undefined,
     starred ? t("list.flagged") : undefined,
     withFile ? t("list.attachment") : undefined,
     worn.length > 0 ? format("phone.labelled", worn.map((label) => label.name).join(", ")) : undefined,
@@ -77,29 +93,22 @@ export const MailRow = memo(function MailRow({
   ].filter((part) => part !== undefined);
 
   const actions = [
-    ...(canArchive ? [{ name: "archive", label: t("action.archive") }] : []),
-    { name: "delete", label: t("phone.delete") },
-    unread
-      ? { name: "markRead", label: t("action.markRead") }
-      : { name: "markUnread", label: t("action.markUnread") },
-    starred
-      ? { name: "unstar", label: t("action.unflag") }
-      : { name: "star", label: t("action.flag") },
+    ...verbs.split(",").map((verb) => ({ name: verb, label: t(VERBS[verb as RowVerb].label) })),
     { name: "select", label: t("action.selectRow") },
   ];
   const onAccessibilityAction = ({ nativeEvent }: AccessibilityActionEvent): void => {
     if (nativeEvent.actionName === "select") onSelect(row);
-    else onAction(nativeEvent.actionName as RowAction, row);
+    else onAction(nativeEvent.actionName as RowVerb, row);
   };
 
   return (
     <SwipeRow
       rowKey={row.key}
-      enabled={canArchive && !selecting}
-      icon="archive"
-      label={t("action.archive")}
-      onSwipe={() => {
-        onAction("archive", row);
+      right={right === undefined || selecting ? undefined : { ...VERBS[right], label: t(swipeLabel(right)), leaves: rightLeaves }}
+      left={left === undefined || selecting ? undefined : { ...VERBS[left], label: t(swipeLabel(left)), leaves: leftLeaves }}
+      onSwipe={(side) => {
+        const verb = side === "right" ? right : left;
+        if (verb !== undefined) onAction(verb, row);
       }}
     >
       <Pressable
@@ -149,9 +158,10 @@ export const MailRow = memo(function MailRow({
                 </Text>
               )}
             </Text>
+            {silent && <Icon name="notifications_off" size={16} color={muted} />}
             {withFile && file === undefined && <Icon name="attach_file" size={16} color={muted} />}
             <Text {...strong} color={unread ? "strong" : muted} size="time">
-              {text.date}
+              {wakes ?? text.date}
             </Text>
           </View>
           <View style={styles.lower}>

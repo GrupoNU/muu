@@ -25,9 +25,12 @@ import { demoConnections } from "../demo/connections";
 import { LiveMail } from "../live/liveMail";
 import { newName } from "../device/random";
 import type { MailFiles } from "../reader/files";
+import type { PhoneSettings, PhoneSettingsStore } from "../settings/phoneSettings";
+import { thisPhonesSettings } from "../settings/thisPhone";
 import { accountKey, type Account, type Trouble } from "../state/accounts";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
+import { BarClock } from "./BarClock";
 
 export interface Demo {
   /** The invented mail is on the screen, and no real account is. */
@@ -50,6 +53,7 @@ interface MailContextValue {
   readonly writing: Writing;
   readonly drafts: DraftFiles;
   readonly book: AddressBook;
+  readonly settings: PhoneSettingsStore;
   readonly stage: Stage;
   readonly demo: Demo;
   /** How a sign-in that went on after the app was closed ended, if it failed. */
@@ -68,13 +72,15 @@ export interface MailProviderProps {
   readonly files?: MailFiles | undefined;
   /** Where what somebody writes is kept. */
   readonly drafts?: DraftFiles;
+  /** What is set on this phone, for every account. */
+  readonly settings?: PhoneSettingsStore;
 }
 
 const NO_SIGN_INS = { loaded: true, signIns: [] } as const;
 const never = (): (() => void) => () => undefined;
 
 /** Holds the mail of every account, real or invented. */
-export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = drafts }: MailProviderProps) {
+export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = drafts, settings = thisPhonesSettings }: MailProviderProps) {
   const [store] = useState(() => given ?? new MailStore());
   const [demoOn, setDemoOn] = useState(signIns === undefined);
   const [offline, setOffline] = useState(false);
@@ -159,15 +165,19 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
       writing,
       drafts: folder,
       book,
+      settings,
       stage,
       resumed,
       demo: { on: demoOn, enter, leave, offline: demoOn && offline, setOffline, reset },
     }),
-    [store, signIns, files, writing, folder, book, stage, resumed, demoOn, enter, leave, offline, reset],
+    [store, signIns, files, writing, folder, book, settings, stage, resumed, demoOn, enter, leave, offline, reset],
   );
   return (
     <MailContext value={value}>
-      <BrandedTheme>{children}</BrandedTheme>
+      <BrandedTheme>
+        {children}
+        <BarClock />
+      </BrandedTheme>
     </MailContext>
   );
 }
@@ -276,6 +286,11 @@ export const useAddressBook = (): AddressBook => useMailContext().book;
 export function useWritten<T>(select: (state: WritingState) => T): T {
   const writing = useWriting();
   return useSyncExternalStore(writing.subscribe, () => select(writing.getState()));
+}
+export const usePhoneSettingsStore = (): PhoneSettingsStore => useMailContext().settings;
+export function usePhoneSettings(): PhoneSettings {
+  const settings = usePhoneSettingsStore();
+  return useSyncExternalStore(settings.subscribe, settings.getState);
 }
 export const useDemo = (): Demo => useMailContext().demo;
 export const useStage = (): Stage => useMailContext().stage;

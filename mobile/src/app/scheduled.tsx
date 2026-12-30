@@ -84,6 +84,12 @@ export default function ScheduledScreen() {
               <Text size="note" color="muted">
                 {formatDay(new Date(item.sendAt), region)}
               </Text>
+              {/* The server went back to a backup, and this is what it does not know. */}
+              {(item.mayHaveLeft || item.restored) && (
+                <View accessible style={[styles.doubt, { backgroundColor: colors.caution, borderColor: colors.cautionLine }]}>
+                  <Text size="small">{t(item.mayHaveLeft ? "schedule.mayHaveLeft" : "schedule.restored")}</Text>
+                </View>
+              )}
               <View style={styles.actions}>
                 <Button outlined disabled={busy} label={t("schedule.cancel")} onPress={() => void cancel(item, false)} />
                 <Button outlined disabled={busy} label={t("phone.write.edit")} onPress={() => void cancel(item, true)} />
@@ -100,5 +106,6 @@ const styles = StyleSheet.create({
   centre: { flex: 1, justifyContent: "center" },
   explain: { paddingHorizontal: MARGIN, paddingBottom: 12 },
   item: { borderTopWidth: 1, paddingHorizontal: MARGIN, paddingVertical: 14, gap: 2 },
+  doubt: { borderWidth: 1, borderRadius: 14, padding: 12, marginTop: 8 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 10, paddingTop: 10 },
 });
