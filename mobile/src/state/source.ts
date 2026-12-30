@@ -2,12 +2,14 @@ import { apiErrorFromThrown } from "@muu/core/api/errors";
 import type { JmapClient } from "@muu/core/api/jmap";
 import { isTemporary, pause, type Pause } from "@muu/core/api/patience";
 import { fetchEmailsByIds, fetchMailboxes, queryEmails } from "@muu/core/mail/api";
+import { fetchSnippets, type SearchSnippet } from "@muu/core/mail/snippet";
 import { isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
 import { carryOut, inverseOf, isFolderGone, isRepeatable, type Wish } from "@muu/core/mail/wishes";
 import { refetchEmails } from "@muu/core/mail/write";
 
 import type { AccountKey } from "./accounts";
 import { makeRow, type Row } from "./rows";
+import { planOf, type SearchView } from "./search";
 import { filterFor, hiddenMailboxes, shownIn, type View } from "./view";
 
 /** Some conversations of a view, newest first. */
@@ -47,16 +49,26 @@ export interface Acted {
  * the disk with the pending actions already on it.
  */
 export interface MailSource {
-  /** After the last row there is; `position` is for who counts instead of looking for it. */
-  page(view: View, after: { readonly row: Row; readonly position: number } | undefined, count: number): Promise<Page>;
+  /**
+   * After the last row there is; `position` is for who counts instead of looking for it.
+   *
+   * A view of kind "search" always asks the server, and rejects without one. Slice S7 of
+   * docs/specs/L2-mobile-store.md goes here: it answers from what is on the phone, and has
+   * to say so in {@link Page}, for the screen to tell the person.
+   */
+  page(view: View, after: { readonly row: Row | undefined; readonly position: number } | undefined, count: number): Promise<Page>;
   /** In the order they were made. `before`: the messages as the person saw them. */
   act(wishes: readonly Wish[], before: readonly Email[]): Acted;
   /** Undefined: there is no way back, or it is too late to know it. */
   undo(id: ActionId): Promise<Outcome> | undefined;
   /** These conversations as they are now, each undefined if this view has nothing of it any more. Rejects when nobody answers. */
   again(view: View, rows: readonly Row[]): Promise<ReadonlyMap<string, Row | undefined>>;
+  /** Where the words of a search are in these. Never rejects: without them a result is still a result. */
+  marks(view: SearchView, rows: readonly Row[]): Promise<readonly SearchSnippet[]>;
 }
 
+/** Pages in a row where nothing can be shown, before giving what there is. */
+const EMPTY_PAGES = 4;
 /** How long to wait before asking again for what nobody answered. */
 const PAUSES_MS = [1_000, 4_000];
 /** Actions whose way back is remembered. The bar offers one, and reading mail is an action too. */
@@ -71,6 +83,8 @@ export interface Known {
   readonly snoozedName: string | undefined;
   /** When each snoozed message comes back, by its id. */
   readonly hours: Readonly<Record<string, string>>;
+  /** The conversations that are muted. */
+  readonly muted: readonly string[];
 }
 
 interface Done {
@@ -179,10 +193,24 @@ export class NetworkSource implements MailSource {
     );
   }
 
+  async marks(view: SearchView, rows: readonly Row[]): Promise<readonly SearchSnippet[]> {
+    const { filter, hasWords } = planOf(view, this.known().mailboxes);
+    if (filter == null || !hasWords) return [];
+    return fetchSnippets(this.client, this.accountId, filter, rows.map(({ latest }) => latest.id)).catch(() => []);
+  }
+
   async page(view: View, after: { readonly position: number } | undefined, count: number): Promise<Page> {
+    let page = await this.onePage(view, after?.position ?? 0, count);
+    // All of it was in Spam, for example. A list cannot be scrolled when it has nothing.
+    for (let tries = 1; page.rows.length === 0 && page.more && tries < EMPTY_PAGES; tries += 1) {
+      page = await this.onePage(view, page.position, count);
+    }
+    return page;
+  }
+
+  private async onePage(view: View, position: number, count: number): Promise<Page> {
     const { client, accountId } = this;
-    const { mailboxes } = this.known();
-    const position = after?.position ?? 0;
+    const { mailboxes, muted } = this.known();
     const filter = filterFor(view, mailboxes);
     if (filter === undefined) return { rows: [], position: 0, more: false };
     const page = await queryEmails(client, accountId, filter, { limit: count, position, collapseThreads: true });
@@ -216,9 +244,12 @@ export class NetworkSource implements MailSource {
     }
 
     const hidden = hiddenMailboxes(view, mailboxes);
+    // No server looks for this: it is known here (`QueryGroup.muted`).
+    const mutedOnly = view.kind === "search" ? planOf(view, mailboxes).mutedOnly : undefined;
     return {
       rows: newest
         .filter((email) => !Object.keys(email.mailboxIds ?? {}).some((id) => hidden.has(id)))
+        .filter(({ threadId }) => mutedOnly === undefined || muted.includes(threadId ?? "") === mutedOnly)
         .flatMap((email) => shownIn(view, mailboxes, makeRow(this.key, email, byThread.get(email.threadId ?? email.id) ?? [])) ?? []),
       position: position + page.ids.length,
       more: page.total === undefined ? page.ids.length === count : position + page.ids.length < page.total,

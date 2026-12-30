@@ -177,6 +177,8 @@ const KIND_LABELS = {
   operator: "search.suggestions.operators",
   /* E-04: a value for the operator the user has already finished typing. */
   value: "search.suggestions.values",
+  /* The phone asks for these. Here they are the values of from: and the others. */
+  person: "search.options.from",
 } as const;
 
 const NO_LABELS: readonly Label[] = [];

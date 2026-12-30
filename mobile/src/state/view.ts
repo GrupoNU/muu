@@ -2,6 +2,7 @@ import type { MailFilter } from "@muu/core/mail/api";
 import type { Email, Mailbox, MailboxRole } from "@muu/core/mail/types";
 
 import type { Row } from "./rows";
+import { planOf, type SearchView } from "./search";
 
 /** What the list is showing. */
 export type View =
@@ -12,7 +13,7 @@ export type View =
   | { readonly kind: "starred" }
   | { readonly kind: "allMail" }
   | { readonly kind: "label"; readonly keyword: string }
-  | { readonly kind: "search"; readonly text: string };
+  | SearchView;
 
 export const INBOX: View = { kind: "inbox" };
 
@@ -35,8 +36,10 @@ export function filterFor(view: View, mailboxes: readonly Mailbox[]): MailFilter
       return { kind: "all" };
     case "label":
       return { kind: "label", keyword: view.keyword };
-    case "search":
-      return { kind: "search", text: view.text };
+    case "search": {
+      const { filter } = planOf(view, mailboxes);
+      return filter === undefined ? undefined : { kind: "query", filter };
+    }
   }
 }
 
@@ -49,6 +52,10 @@ export function mailboxOf(view: View, mailboxes: readonly Mailbox[]): Mailbox | 
       return byRole(mailboxes, "inbox");
     case "mailbox":
       return mailboxes.find((mailbox) => mailbox.id === view.mailboxId);
+    case "search": {
+      const { scopedMailboxId } = planOf(view, mailboxes);
+      return scopedMailboxId === undefined ? undefined : mailboxes.find(({ id }) => id === scopedMailboxId);
+    }
     default:
       return undefined;
   }
@@ -73,7 +80,7 @@ export function canArchive(view: View, mailboxes: readonly Mailbox[]): boolean {
  */
 export function shownIn(view: View, mailboxes: readonly Mailbox[], row: Row): Row | undefined {
   const folder = mailboxOf(view, mailboxes)?.id;
-  const apart = [byRole(mailboxes, "trash")?.id, byRole(mailboxes, "junk")?.id];
+  const apart = view.kind === "search" && planOf(view, mailboxes).includesEverything ? [] : [byRole(mailboxes, "trash")?.id, byRole(mailboxes, "junk")?.id];
   const isIn = (email: Email, id: string | undefined): boolean => id !== undefined && email.mailboxIds?.[id] === true;
   const isApart = (email: Email): boolean => apart.some((id) => isIn(email, id));
   const isHere = (email: Email): boolean => {
@@ -88,9 +95,13 @@ export function shownIn(view: View, mailboxes: readonly Mailbox[], row: Row): Ro
   return latest === row.latest && messages.length === row.messages.length ? row : { ...row, latest, messages };
 }
 
-/** "All mail" and search leave out what was thrown away, as Gmail does. */
+/** "All mail" and search leave out what was thrown away, as Gmail does, unless it is asked for. */
 export function hiddenMailboxes(view: View, mailboxes: readonly Mailbox[]): ReadonlySet<string> {
   if (view.kind !== "allMail" && view.kind !== "search" && view.kind !== "label") return new Set();
+  if (view.kind === "search") {
+    const { includesEverything, scopedMailboxId } = planOf(view, mailboxes);
+    if (includesEverything || scopedMailboxId !== undefined) return new Set();
+  }
   return new Set(
     mailboxes
       .filter((mailbox) => mailbox.role === "trash" || mailbox.role === "junk")

@@ -31,7 +31,7 @@ import { mailboxSegment } from "./mailboxes";
 import type { Mailbox } from "./types";
 
 /** Where a suggestion came from — the UI groups by this. */
-export type SuggestionKind = "recent" | "label" | "operator" | "value";
+export type SuggestionKind = "recent" | "label" | "operator" | "value" | "person";
 
 export interface Suggestion {
   readonly kind: SuggestionKind;
@@ -41,6 +41,8 @@ export interface Suggestion {
   readonly label: string;
   /** A stable key for React, unique across kinds. */
   readonly id: string;
+  /** Of a `person`, and of the value of from:, to:, cc: and bcc:. */
+  readonly person?: IndexedAddress;
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +181,11 @@ export interface SuggestionInput {
    * address rows rather than an empty section.
    */
   readonly addresses?: readonly IndexedAddress[];
+  /**
+   * How many people to offer, first, for a word that is no operator: the phone
+   * does, as Gmail's app. Default: none.
+   */
+  readonly people?: number;
 }
 
 /**
@@ -272,6 +279,7 @@ export function buildSuggestions({
   labels,
   mailboxes = [],
   addresses = [],
+  people = 0,
 }: SuggestionInput): readonly Suggestion[] {
   const trimmed = input.trim();
   const lower = trimmed.toLowerCase();
@@ -294,6 +302,21 @@ export function buildSuggestions({
       suggestions.push(suggestion);
     }
     return suggestions.slice(0, MAX_SUGGESTIONS);
+  }
+
+  if (people > 0 && token !== "") {
+    // "ana gó" is one person, and "report ana" is a word and a person.
+    const whole = suggestAddresses(addresses, trimmed, [], people);
+    for (const person of whole.length > 0 ? whole : suggestAddresses(addresses, token, [], people)) {
+      const term = `from:${quoteValue(person.email)}`;
+      suggestions.push({
+        kind: "person",
+        value: whole.length > 0 ? term : replaceActiveToken(input, term),
+        label: person.displayName === undefined || person.displayName === "" ? person.email : person.displayName,
+        id: `person:${person.email}`,
+        person,
+      });
+    }
   }
 
   for (const query of recent) {
@@ -404,7 +427,7 @@ function valueSuggestions(
           : `${address.displayName} — ${address.email}`,
         `value:${operator}:${address.email}`,
       ),
-    );
+    ).map((suggestion, index): Suggestion => ({ ...suggestion, ...(matched[index] === undefined ? {} : { person: matched[index] }) }));
   }
 
   if (operator === "in") {

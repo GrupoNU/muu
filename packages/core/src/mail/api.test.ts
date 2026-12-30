@@ -221,6 +221,10 @@ describe("the label filter (E8)", () => {
     });
   });
 
+  it("is spelled as the server keeps it, in lower case", () => {
+    expect(toJmapFilter({ kind: "label", keyword: "$label:Clientes" })).toEqual({ hasKeyword: "$label:clientes" });
+  });
+
   it("never produces a hasKeyword the server refuses", () => {
     /*
      * Every keyword this filter kind can carry comes from `encodeLabelKeyword`,

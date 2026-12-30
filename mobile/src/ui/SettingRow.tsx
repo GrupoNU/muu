@@ -62,7 +62,11 @@ export function SettingRow({
   );
   if (onPress === undefined) {
     return (
-      <View accessible={end === undefined} style={styles.row}>
+      <View
+        accessible={end === undefined}
+        {...(end === undefined ? { accessibilityLabel: [title, value, body].filter((part) => part !== undefined).join(", ") } : {})}
+        style={styles.row}
+      >
         {content}
       </View>
     );

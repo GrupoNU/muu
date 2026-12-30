@@ -812,6 +812,8 @@ export function withGroupPatch(
   if (larger !== undefined) draft.larger = larger;
   const smaller = pick("smaller");
   if (smaller !== undefined) draft.smaller = smaller;
+  const muted = pick("muted");
+  if (muted !== undefined) draft.muted = muted;
 
   groups[0] = sealDraft(draft);
   return formatQuery({ groups, unsupported: [] });

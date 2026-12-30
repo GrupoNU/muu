@@ -274,13 +274,13 @@ describe("scope", () => {
 
 describe("labels", () => {
   it("a bare label: is the whole-account hasKeyword E8 already ships", () => {
-    expect(plan("label:Clientes").filter).toEqual({ hasKeyword: "$label:Clientes" });
+    expect(plan("label:Clientes").filter).toEqual({ hasKeyword: "$label:clientes" });
   });
 
   it("a label with text is the AND the server serves on the text path", () => {
     expect(plan("label:Clientes informe").filter).toEqual({
       operator: "AND",
-      conditions: [{ text: "informe" }, { hasKeyword: "$label:Clientes" }],
+      conditions: [{ text: "informe" }, { hasKeyword: "$label:clientes" }],
     });
   });
 
@@ -396,7 +396,7 @@ describe("the system flags are not answerable on their own", () => {
   });
 
   it("but a bare USER label IS answerable — that is E8's label view", () => {
-    expect(plan("label:Clientes").filter).toEqual({ hasKeyword: "$label:Clientes" });
+    expect(plan("label:Clientes").filter).toEqual({ hasKeyword: "$label:clientes" });
   });
 
   it("an OR branch carrying only a system flag is refused too", () => {
