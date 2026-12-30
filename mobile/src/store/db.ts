@@ -29,6 +29,10 @@ export type Trouble =
   | "busy"
   /** The build has no encryption, or a setting that has to be there is not. */
   | "unsafe"
+  /** A newer version of the app wrote it. This one neither reads nor touches it. */
+  | "newer"
+  /** It is not to be opened now: its session ended, or nobody confirmed it for too long. */
+  | "closed"
   /** Anything else. Nobody knows, so nothing is erased nor moved. */
   | "unknown";
 
