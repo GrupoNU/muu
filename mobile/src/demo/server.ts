@@ -685,8 +685,9 @@ function snippets(state: AccountState, args: Args): Args {
   const list = (args.emailIds as readonly string[]).flatMap((emailId) => {
     const email = state.emails.get(emailId);
     if (email === undefined) return [];
-    const text = email.textBody?.[0]?.partId ?? "";
-    const body = (email.bodyValues?.[text]?.value ?? "").replace(/\s+/g, " ");
+    const part = email.textBody?.[0];
+    // A message that is only HTML has no text of its own here. Its preview does.
+    const body = ((part?.type === "text/plain" ? email.bodyValues?.[part.partId ?? ""]?.value : undefined) ?? email.preview ?? "").replace(/\s+/g, " ");
     const at = Math.max(0, ...[...words].map((word) => body.toLowerCase().indexOf(word)));
     const from = at < 60 ? 0 : body.lastIndexOf(" ", at - 30) + 1;
     return [{ emailId, subject: marked(email.subject ?? ""), preview: marked(body.slice(from, from + 160)) }];
