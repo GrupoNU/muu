@@ -714,6 +714,29 @@ func TestSubmissionDestroyTombstonesAndGetForgets(t *testing.T) {
 // /get and /changes shapes
 // ---------------------------------------------------------------------------
 
+// One that waits has nothing to say of its delivery, except when nobody can tell
+// whether it left. That is what a client tells them apart by.
+func TestASubmissionThatMayHaveLeftSaysSo(t *testing.T) {
+	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for name, c := range map[string]struct {
+		in   store.SendIntent
+		want bool
+	}{
+		"held, and its date passed":                  {store.SendIntent{HeldSince: &past, NotBefore: past, State: store.IntentQueued}, true},
+		"held, and its date has not come":            {store.SendIntent{HeldSince: &past, NotBefore: future, State: store.IntentQueued}, false},
+		"nobody can tell, and its date has not come": {store.SendIntent{HeldSince: &past, HeldUndecided: true, NotBefore: future, State: store.IntentQueued}, true},
+		"late, not held":                             {store.SendIntent{NotBefore: past, State: store.IntentQueued}, false},
+		"held, and canceled":                         {store.SendIntent{HeldSince: &past, NotBefore: past, State: store.IntentCanceled}, false},
+	} {
+		c.in.Payload = []byte(`{"rcptTo":["a@example.test"]}`)
+		status, _ := deliveryStatus(submissionRow(c.in)).(map[string]any)
+		of, _ := status["a@example.test"].(map[string]any)
+		if got := of["delivered"] == "unknown"; got != c.want {
+			t.Errorf("%s: %v", name, status)
+		}
+	}
+}
+
 func TestSubmissionGetShape(t *testing.T) {
 	_, subs, deps := submissionDeps(t)
 	wire := enqueueOne(t, deps)

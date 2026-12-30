@@ -86,6 +86,8 @@ func (q *fakeQueue) cancel(id int64) bool {
 	return true
 }
 
+func (q *fakeQueue) ResolveHeldSends(context.Context) ([]store.HeldSend, error) { return nil, nil }
+
 func (q *fakeQueue) DueSendAccounts(context.Context) ([]int64, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

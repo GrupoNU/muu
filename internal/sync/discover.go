@@ -35,14 +35,27 @@ func (m syncMailbox) isInbox() bool {
 // run must be picked up, and UpsertMailbox deliberately leaves the sync state
 // alone (see its doc), so re-listing costs nothing and loses nothing.
 func (s *Syncer) discover(ctx context.Context, account store.Account, log *slog.Logger) ([]syncMailbox, error) {
+	// Before the LIST: a folder that Muu makes after it must not look missing.
+	stored, err := s.store.ListMailboxes(ctx, account.ID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the stored mailboxes: %w", err)
+	}
 	var infos []imap.MailboxInfo
-	err := s.conns.withConn(ctx, func(c imap.Client) error {
+	err = s.conns.withConn(ctx, func(c imap.Client) error {
 		var err error
 		infos, err = c.ListMailboxes(ctx)
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("listing mailboxes: %w", err)
+	}
+
+	oneOfEachRole(stored, infos)
+	inbox := theInbox(stored, infos)
+	if inbox != 0 {
+		if err := s.followRenames(ctx, stored, infos, log); err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]syncMailbox, 0, len(infos))
@@ -65,6 +78,12 @@ func (s *Syncer) discover(ctx context.Context, account store.Account, log *slog.
 		out = append(out, syncMailbox{row: row, info: info})
 	}
 
+	if inbox != 0 {
+		if err := s.removeMissing(ctx, account, stored, infos, inbox, log); err != nil {
+			return nil, err
+		}
+	}
+
 	// INBOX first, then the rest by name. The order is not cosmetic: phase B
 	// processes mailboxes in sequence, and the inbox holds the mail a user
 	// looks for, so its history should be complete before an archive folder's.
@@ -79,6 +98,31 @@ func (s *Syncer) discover(ctx context.Context, account store.Account, log *slog.
 
 	log.Info("mailboxes discovered", "count", len(out), "listed", len(infos))
 	return out, nil
+}
+
+// oneOfEachRole leaves each role to one folder. A server can name two folders
+// \Trash, because other programs made one each, and Muu writes to one of each: the
+// one that already has the role, or else the first.
+func oneOfEachRole(stored []store.Mailbox, infos []imap.MailboxInfo) {
+	holder := map[imap.MailboxRole]string{}
+	for _, info := range infos {
+		if _, taken := holder[info.Role]; taken || info.Role == imap.RoleNone {
+			continue
+		}
+		holder[info.Role] = info.Name
+	}
+	for _, row := range stored {
+		for _, info := range infos {
+			if info.Name == row.Name && info.Role != imap.RoleNone && storeRole(info.Role) == row.Role {
+				holder[info.Role] = info.Name
+			}
+		}
+	}
+	for i, info := range infos {
+		if info.Role != imap.RoleNone && holder[info.Role] != info.Name {
+			infos[i].Role = imap.RoleNone
+		}
+	}
 }
 
 // mailboxRow converts what LIST reported into the store's row shape.

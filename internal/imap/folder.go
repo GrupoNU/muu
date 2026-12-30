@@ -238,6 +238,9 @@ func (cl *client) StatusMailbox(ctx context.Context, name string) (MailboxInfo, 
 	}
 
 	data, err := gc.Status(name, statusOptions()).Wait()
+	if saysNonexistent(err) {
+		return out, fmt.Errorf("imap: STATUS %q: %w", name, ErrMailboxMissing)
+	}
 	if err != nil {
 		return out, fmt.Errorf("imap: STATUS %q: %w", name, err)
 	}
@@ -347,17 +350,21 @@ func mailboxExistsError(err error) bool {
 		strings.Contains(msg, "mailbox exists")
 }
 
+// saysNonexistent is mailboxMissingError without the words, which are a guess: for
+// who removes a folder because of the answer.
+func saysNonexistent(err error) bool {
+	var imapErr *goimap.Error
+	return errors.As(err, &imapErr) && imapErr != nil && strings.EqualFold(string(imapErr.Code), "NONEXISTENT")
+}
+
 // mailboxMissingError reports whether a command failed because the named
 // mailbox does not exist ([NONEXISTENT], RFC 9051 §6.3.5).
 func mailboxMissingError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var imapErr *goimap.Error
-	if errors.As(err, &imapErr) && imapErr != nil {
-		if strings.EqualFold(string(imapErr.Code), "NONEXISTENT") {
-			return true
-		}
+	if saysNonexistent(err) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "nonexistent") ||

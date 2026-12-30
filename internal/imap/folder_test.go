@@ -1,11 +1,16 @@
 package imap
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	goimap "github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 // The folder primitives split cleanly into two halves: the part that talks to
@@ -159,6 +164,42 @@ func TestMailboxMissingErrorRecognizesBothShapes(t *testing.T) {
 	}
 	if mailboxMissingError(errors.New("imap: DELETE: NO Internal error")) {
 		t.Error("an unrelated failure was misread as missing")
+	}
+}
+
+// Its answer removes a folder with all its mail, so the words of an error, that
+// can be about anything else, are not enough.
+func TestStatusSaysThatAMailboxIsMissingOnlyByItsCode(t *testing.T) {
+	for answer, missing := range map[string]bool{
+		"NO [NONEXISTENT] Mailbox doesn't exist: Work":          true,
+		"NO Mailbox doesn't exist: Work":                        false,
+		"NO [SERVERBUG] The index file does not exist":          false,
+		"NO [UNAVAILABLE] storage: no such mailbox nonexistent": false,
+	} {
+		ours, theirs := net.Pipe()
+		go func() {
+			defer func() { _ = theirs.Close() }()
+			_ = theirs.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = fmt.Fprint(theirs, "* OK [CAPABILITY IMAP4rev1] fake\r\n")
+			lines := bufio.NewScanner(theirs)
+			for lines.Scan() {
+				tag, rest, _ := strings.Cut(lines.Text(), " ")
+				said := answer
+				if !strings.HasPrefix(rest, "STATUS") {
+					said = "OK done"
+				}
+				_, _ = fmt.Fprintf(theirs, "%s %s\r\n", tag, said)
+			}
+		}()
+		gc := imapclient.New(ours, nil)
+		if err := gc.WaitGreeting(); err != nil {
+			t.Fatal(err)
+		}
+		_, err := (&client{c: gc}).StatusMailbox(t.Context(), "Work")
+		if err == nil || errors.Is(err, ErrMailboxMissing) != missing {
+			t.Errorf("%s: %v", answer, err)
+		}
+		_ = gc.Close()
 	}
 }
 

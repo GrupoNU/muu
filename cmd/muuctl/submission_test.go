@@ -92,6 +92,7 @@ func TestMarkSent(t *testing.T) {
 	stranded, waiting := in(`state = 'in_flight', attempts = 1`), in(`state = 'queued'`)
 	others := map[string]store.SendIntent{
 		"waiting to be sent":     waiting,
+		"it waited in a backup":  in(`state = 'queued', held_since = now()`),
 		"it was given up":        in(`state = 'failed'`),
 		"it was canceled":        in(`state = 'canceled'`),
 		"it is recorded already": in(`state = 'in_flight', accepted_at = now(), accepted_reply = '250'`),

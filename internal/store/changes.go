@@ -203,14 +203,16 @@ type Epoch struct {
 	Moved bool
 	// AccountsCreated only grows, whatever is deleted.
 	AccountsCreated int64
+	// LastID is the highest number any id has reached.
+	LastID int64
 }
 
 // Epoch reads the store's epoch.
 func (s *Store) Epoch(ctx context.Context) (Epoch, error) {
 	var e Epoch
 	err := s.pool.QueryRow(ctx, `
-		SELECT epoch, renewals, renewed_at, identity <> muu_store_identity(), accounts_created FROM store_epoch`).
-		Scan(&e.Epoch, &e.Renewals, &e.RenewedAt, &e.Moved, &e.AccountsCreated)
+		SELECT epoch, renewals, renewed_at, identity <> muu_store_identity(), accounts_created, muu_last_id() FROM store_epoch`).
+		Scan(&e.Epoch, &e.Renewals, &e.RenewedAt, &e.Moved, &e.AccountsCreated, &e.LastID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Epoch{}, errors.New("the store has no epoch: SELECT muu_renew_epoch() gives it one")
 	}
@@ -229,13 +231,22 @@ func (s *Store) EpochID(ctx context.Context) (string, error) {
 	return epoch, nil
 }
 
+// Renewal is what whoever renews an epoch knows of the store.
+type Renewal struct {
+	// Was is the epoch that was seen. If another has taken its place already, that
+	// one stays, and is the answer.
+	Was string
+	// Renewals is how many times the store is known to have been renewed.
+	Renewals int64
+	// LastID is the last id that is known to have been given.
+	LastID int64
+}
+
 // RenewEpoch gives the store another epoch, and moves the counters of ids to
-// where none was ever given. was is the epoch the caller saw: if another has
-// taken its place already, that is the answer. above is how many renewals are
-// known of the store.
-func (s *Store) RenewEpoch(ctx context.Context, was string, above int64) (string, error) {
+// where none was ever given.
+func (s *Store) RenewEpoch(ctx context.Context, r Renewal) (string, error) {
 	var epoch string
-	if err := s.pool.QueryRow(ctx, `SELECT muu_renew_epoch($1, $2)`, above, was).Scan(&epoch); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT muu_renew_epoch($1, $2, $3)`, r.Renewals, r.Was, r.LastID).Scan(&epoch); err != nil {
 		return "", fmt.Errorf("renewing the epoch of the store: %w", err)
 	}
 	return epoch, nil

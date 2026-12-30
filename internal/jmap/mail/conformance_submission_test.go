@@ -113,12 +113,14 @@ func TestConformanceAnEmailIsSubmittedOnce(t *testing.T) {
 	}
 }
 
-// A PROPERTY OF OUR OWN: "scheduled", under the triage capability.
+// TWO PROPERTIES OF OUR OWN: "scheduled" and "restored", under the triage capability.
 //
 // sendAt (RFC 8621 §7.1) is when the submission was or will be released. A retry
 // releases it again, so it cannot tell a message that somebody gave a date from one
 // whose first try found the server busy. RFC 8620 §1.8 is why it needs the
 // capability: whoever did not opt in is served the object of the RFC, and nothing else.
+//
+// "restored" is of one that waits again after the store went back to a backup.
 //
 // Requires MUU_TEST_DATABASE_URL; skips cleanly without it.
 func TestConformanceASubmissionSaysThatItHasADate(t *testing.T) {
@@ -178,10 +180,15 @@ func TestConformanceASubmissionSaysThatItHasADate(t *testing.T) {
 		if err := f.store.FailIntent(f.callerCtx(), row, "451 try later", &later); err != nil {
 			t.Fatal(err)
 		}
+		if name == "dated" {
+			if _, err := f.store.Pool().Exec(t.Context(), `UPDATE intents SET restored_at = now() WHERE id = $1`, row); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 
 	all := fmt.Sprintf(`{"accountId":%q,"ids":null}`, f.accountID())
-	named := fmt.Sprintf(`{"accountId":%q,"ids":null,"properties":["id","scheduled"]}`, f.accountID())
+	named := fmt.Sprintf(`{"accountId":%q,"ids":null,"properties":["id","scheduled","restored"]}`, f.accountID())
 	for _, args := range []string{all, named} {
 		_, out := call(true, "EmailSubmission/get", args)
 		list, _ := out["list"].([]any)
@@ -194,6 +201,9 @@ func TestConformanceASubmissionSaysThatItHasADate(t *testing.T) {
 			if want := ids[id] == "dated"; obj["scheduled"] != want {
 				t.Errorf("%s: scheduled = %v, want %t", ids[id], obj["scheduled"], want)
 			}
+			if want := ids[id] == "dated"; obj["restored"] != want {
+				t.Errorf("%s: restored = %v, want %t", ids[id], obj["restored"], want)
+			}
 		}
 	}
 
@@ -205,8 +215,10 @@ func TestConformanceASubmissionSaysThatItHasADate(t *testing.T) {
 	}
 	for _, one := range list {
 		obj, _ := one.(map[string]any)
-		if v, there := obj["scheduled"]; there {
-			t.Errorf("served to a client that did not opt in: %v", v)
+		for _, ours := range []string{"scheduled", "restored"} {
+			if v, there := obj[ours]; there {
+				t.Errorf("%s is served to a client that did not opt in: %v", ours, v)
+			}
 		}
 	}
 	if name, out := call(false, "EmailSubmission/get", named); name != "error" || out["type"] != "invalidArguments" {

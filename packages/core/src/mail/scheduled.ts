@@ -59,6 +59,23 @@ export interface ScheduledSend {
   readonly sendAt: string;
   readonly subject: string;
   readonly recipients: readonly string[];
+  /**
+   * The server went back to a backup, this one's time has passed, and it cannot
+   * tell whether it was sent. It never sends it by itself: its owner decides.
+   */
+  readonly mayHaveLeft: boolean;
+  /**
+   * It came back with a backup and leaves on its date. If its owner had canceled
+   * it since the backup was made, the server does not know.
+   */
+  readonly restored: boolean;
+}
+
+/** Pending and with something to say of its delivery: see {@link ScheduledSend.mayHaveLeft}. */
+export function mayHaveLeft(submission: Record<string, unknown>): boolean {
+  const status = submission.deliveryStatus;
+  if (submission.undoStatus !== "pending" || typeof status !== "object" || status === null) return false;
+  return Object.values(status as Record<string, { delivered?: unknown } | null>).some((of) => of?.delivered === "unknown");
 }
 
 /**
@@ -212,7 +229,9 @@ export async function fetchScheduled(
     const sendAt = submission.sendAt;
     if (typeof id !== "string" || typeof sendAt !== "string") continue;
     const { scheduled } = submission;
-    if (!(typeof scheduled === "boolean" ? scheduled : isScheduled(sendAt, now, undoWindowSeconds))) continue;
+    const unknown = mayHaveLeft(submission);
+    // One that nobody can tell about waits for its owner, with a date or without.
+    if (!unknown && !(typeof scheduled === "boolean" ? scheduled : isScheduled(sendAt, now, undoWindowSeconds))) continue;
     const email = typeof emailId === "string" ? emailById.get(emailId) : undefined;
     out.push({
       id,
@@ -220,6 +239,8 @@ export async function fetchScheduled(
       sendAt,
       subject: typeof email?.subject === "string" ? email.subject : "",
       recipients: recipientsOf(email),
+      mayHaveLeft: unknown,
+      restored: submission.restored === true,
     });
   }
   // The server sorts by sentAt, but the join above cannot re-order and a

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -194,20 +195,28 @@ func (w *PushWatcher) Reconcile(
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
+		row, known := byName[info.Name]
 		if info.NoSelect {
+			if known && row.UIDValidity != nil {
+				// It was a folder with mail, and is only a name for those inside.
+				res.Checked++
+				res.Diverged++
+				res.Divergences = append(res.Divergences, Divergence{
+					Mailbox: info.Name,
+					Reason:  "mailbox no longer exists on the server, which keeps its name",
+				})
+			}
 			continue
 		}
-
-		row, known := byName[info.Name]
-		if !known {
-			// A folder created since the last discovery. It is a divergence by
+		if !known || !row.Selectable {
+			// A folder created since the last discovery, or that was a name only. It is a divergence by
 			// definition — the tree itself is stale — and the sweep below fixes
 			// it by re-discovering and backfilling.
 			res.Checked++
 			res.Diverged++
 			res.Divergences = append(res.Divergences, Divergence{
 				Mailbox: info.Name,
-				Reason:  "mailbox is not stored locally",
+				Reason:  reasonNew,
 			})
 			continue
 		}
@@ -261,6 +270,14 @@ func (w *PushWatcher) Reconcile(
 			if err := w.clearEscalation(ctx, account.ID, row.ID); err != nil {
 				return res, err
 			}
+			// What waits to be sent after a renewal of the epoch waits for these
+			// two to be read (store.ResolveHeldSends), and if nothing happens in
+			// them nobody else does. The daemon does not have to be restarted.
+			if row.Role == store.RoleSent || row.Role == store.RoleDrafts {
+				if err := w.store.ConfirmMailbox(ctx, row.ID); err != nil {
+					return res, err
+				}
+			}
 			continue
 		}
 		res.Diverged++
@@ -306,10 +323,9 @@ func (w *PushWatcher) Reconcile(
 		})
 	}
 
-	// A mailbox that vanished from the server: it was deleted by another
-	// client. The tree is stale in the other direction, and the discovery in
-	// the sweep below does not remove rows, so it is reported rather than
-	// silently ignored.
+	// A mailbox that vanished from the server: it was deleted or renamed by
+	// another client. The discovery in the sweep below follows a rename, and
+	// removes the folder if it was missing for long enough (missing.go).
 	serverNames := make(map[string]struct{}, len(infos))
 	for _, info := range infos {
 		serverNames[info.Name] = struct{}{}
@@ -334,13 +350,28 @@ func (w *PushWatcher) Reconcile(
 			return res, err
 		}
 		// The structural divergences — a folder on one side only — are what
-		// the sweep above exists to fix, and discovery genuinely fixes them:
-		// it creates the missing rows and backfills them. So they, and only
-		// they, count as repaired here. Per-mailbox divergences keep whatever
+		// the sweep above exists to fix. A folder that is new was stored; one
+		// that is missing may have to wait for the next sweep, and is not
+		// repaired until it is gone. Per-mailbox divergences keep whatever
 		// verdict their own verification gave them, because sweepAll runs the
 		// SAME incremental pass that already failed to help them — crediting
 		// it with their repair is the exact mistake this commit removes.
-		res.Repaired += res.structuralCount()
+		if stored, err = w.store.ListMailboxes(ctx, account.ID); err != nil {
+			return res, fmt.Errorf("reconciler: reading stored mailboxes: %w", err)
+		}
+		for _, d := range res.Divergences {
+			if !isStructuralReason(d.Reason) {
+				continue
+			}
+			i := slices.IndexFunc(stored, func(m store.Mailbox) bool { return m.Name == d.Mailbox })
+			is := i >= 0 && (stored[i].UIDValidity != nil || !stored[i].Selectable)
+			gone := i < 0 || stored[i].UIDValidity == nil
+			if isNew := strings.HasPrefix(d.Reason, reasonNew); isNew && is || !isNew && gone {
+				res.Repaired++
+			} else {
+				res.Unrepaired++
+			}
+		}
 	}
 
 	res.Elapsed = time.Since(started)
@@ -862,21 +893,13 @@ func (w *PushWatcher) saveEscalation(ctx context.Context, accountID, mailboxID i
 	return nil
 }
 
-// structuralCount is how many divergences the discovery sweep is the fix for.
-func (r ReconcileResult) structuralCount() int {
-	var n int
-	for _, d := range r.Divergences {
-		if isStructuralReason(d.Reason) {
-			n++
-		}
-	}
-	return n
-}
+// reasonNew is a folder that the server has and Muu does not.
+const reasonNew = "mailbox is not stored locally"
 
 // isStructuralReason reports whether a divergence is a mailbox that exists on
 // one side only.
 func isStructuralReason(reason string) bool {
-	return strings.HasPrefix(reason, "mailbox is not stored") ||
+	return strings.HasPrefix(reason, reasonNew) ||
 		strings.HasPrefix(reason, "mailbox no longer exists")
 }
 

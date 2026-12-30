@@ -158,6 +158,10 @@ func (s *Store) SetAccountState(ctx context.Context, accountID int64, state Acco
 // revoked them before: what stays of them is a tombstone, so that a phone that
 // was offline learns its session is over (L2-device-sessions §5.10).
 func (s *Store) DeleteAccount(ctx context.Context, accountID int64, now time.Time) error {
+	return again(func() error { return s.deleteAccount(ctx, accountID, now) })
+}
+
+func (s *Store) deleteAccount(ctx context.Context, accountID int64, now time.Time) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("deleting account %d: %w", accountID, err)

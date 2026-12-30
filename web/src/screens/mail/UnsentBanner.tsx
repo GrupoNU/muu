@@ -10,12 +10,13 @@ import styles from "./UnsentBanner.module.css";
  * and for the same reason: nothing else in the app says it. The message is in
  * Sent, where it looks like one that did.
  *
- * One being tried again goes away by itself. One that failed stays until the
- * person says they saw it, which this browser remembers.
+ * One being tried again goes away by itself. The others stay until the person says
+ * they saw it, which this browser remembers.
  */
 
 const MOST_LINES = 3;
 const MOST_PEOPLE = 3;
+const MESSAGE = { failed: "unsent.failed", undecided: "unsent.undecided", retrying: "unsent.retrying" } as const;
 
 export function UnsentBanner({
   client,
@@ -57,7 +58,7 @@ export function UnsentBanner({
         {shown.slice(0, MOST_LINES).map(({ id, kind, subject, recipients }) => (
           <li key={id}>
             {format(
-              kind === "failed" ? "unsent.failed" : "unsent.retrying",
+              MESSAGE[kind],
               subject === "" ? t("notification.noSubject") : subject,
               people(recipients),
             )}
@@ -65,13 +66,13 @@ export function UnsentBanner({
         ))}
         {more > 0 && <li>{format("unsent.more", more)}</li>}
       </ul>
-      {shown.some(({ kind }) => kind === "failed") && (
+      {shown.some(({ kind }) => kind !== "retrying") && (
         <button
           type="button"
           className={styles.dismiss}
           onClick={() => {
             // Those on the screen: one behind "and 2 more" was not read.
-            const read = shown.slice(0, MOST_LINES).filter(({ kind }) => kind === "failed").map(({ id }) => id);
+            const read = shown.slice(0, MOST_LINES).filter(({ kind }) => kind !== "retrying").map(({ id }) => id);
             // And of the earlier ones only what the server still tells.
             const next = [...seen.filter((id) => messages.some((message) => message.id === id)), ...read];
             setSeen(next);

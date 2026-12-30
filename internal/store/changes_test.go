@@ -226,10 +226,58 @@ func TestNoIDIsGivenTwice(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.RenewEpoch(ctx, was, 0); err != nil {
+		if _, err := s.RenewEpoch(ctx, store.Renewal{Was: was}); err != nil {
 			t.Fatal(err)
 		}
 		arrive(5)
+	}
+}
+
+// The clock of the machine that restores may be behind the one that gave the ids
+// (a day, here). What was written down outside of the database is what tells.
+func TestNoIDIsGivenTwiceWithTheClockBehind(t *testing.T) {
+	s := freshStore(t)
+	ctx := t.Context()
+	acct := newAccount(t, s)
+	give := func(tag string) int64 {
+		t.Helper()
+		return insertN(t, s, acct.ID, seedMailbox(t, s, acct.ID, tag, store.RoleNone).ID, 1, tag)[0]
+	}
+	if _, err := s.Pool().Exec(ctx, `SELECT setval(c, (extract(epoch FROM now())::bigint + 86400) << 20) FROM muu_id_counters() c`); err != nil {
+		t.Fatal(err)
+	}
+	copied := give("in the copy")
+	// More than the margin of a renewal, which would have been enough otherwise.
+	if _, err := s.Pool().Exec(ctx, `SELECT setval('messages_id_seq', $1::bigint + (5 << 20))`, copied); err != nil {
+		t.Fatal(err)
+	}
+	lost := give("lost")
+	was, err := s.Epoch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if was.LastID < lost {
+		t.Fatalf("the last id is %d, and %d was given", was.LastID, lost)
+	}
+	if _, err := s.Pool().Exec(ctx, `SELECT setval(c, $1) FROM muu_id_counters() c`, copied); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RenewEpoch(ctx, store.Renewal{Was: was.Epoch, LastID: was.LastID}); err != nil {
+		t.Fatal(err)
+	}
+	if next := give("after"); next <= lost || next >= 1<<53 {
+		t.Errorf("after the renewal comes id %d, and %d had been given", next, lost)
+	}
+
+	// A number that cannot be one of ours does not take the ids out of JavaScript.
+	if was, err = s.Epoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RenewEpoch(ctx, store.Renewal{Was: was.Epoch, LastID: 1 << 62}); err != nil {
+		t.Fatal(err)
+	}
+	if next := give("damaged file"); next >= 1<<53 {
+		t.Errorf("a damaged file moved the ids to %d", next)
 	}
 }
 
@@ -244,11 +292,11 @@ func TestRenewingIsDoneOnce(t *testing.T) {
 	if was.Moved || len(was.Epoch) != 12 {
 		t.Fatalf("a new store says %+v", was)
 	}
-	first, err := s.RenewEpoch(ctx, was.Epoch, 7)
+	first, err := s.RenewEpoch(ctx, store.Renewal{Was: was.Epoch, Renewals: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.RenewEpoch(ctx, was.Epoch, 7)
+	second, err := s.RenewEpoch(ctx, store.Renewal{Was: was.Epoch, Renewals: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +340,7 @@ func TestACopyOfTheDatabaseKnows(t *testing.T) {
 	if !now.Moved || now.Epoch != was.Epoch {
 		t.Errorf("the copy says %+v of an epoch that was %s", now, was.Epoch)
 	}
-	if _, err := restored.RenewEpoch(t.Context(), now.Epoch, 0); err != nil {
+	if _, err := restored.RenewEpoch(t.Context(), store.Renewal{Was: now.Epoch}); err != nil {
 		t.Fatal(err)
 	}
 	if now, err = restored.Epoch(t.Context()); err != nil || now.Moved || now.Epoch == was.Epoch {

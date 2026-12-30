@@ -138,6 +138,8 @@ func whyNot(in store.SendIntent) string {
 		return "it was canceled, and did not leave"
 	case in.State == store.IntentFailed:
 		return "it was given up: the mail server did not take it"
+	case in.State == store.IntentQueued && in.HeldSince != nil:
+		return "it waited in a backup that was restored. muud does not send it unless it can tell that it had not left; otherwise its owner cancels it"
 	case in.State == store.IntentQueued:
 		return "it is waiting to be sent, so it has not left. If muud started after the CRITICAL line, it may have sent it again already"
 	}

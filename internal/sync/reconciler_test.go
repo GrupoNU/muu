@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +194,43 @@ func TestReconcilerIsQuietWhenNothingDiverged(t *testing.T) {
 	// to protect. A healthy mailbox is now dismissed from an in-memory set.
 	if f.watcher.hasEscalation(f.mailboxID(t, "INBOX")) {
 		t.Error("a healthy mailbox carries an escalation bound")
+	}
+}
+
+// A sweep that finds Sent and Drafts as they are lets go of what was held when the
+// epoch was renewed, while the daemon runs and nothing happens in them.
+func TestASweepReadsSentAndDrafts(t *testing.T) {
+	f := newReconcilerFixture(t, 1)
+	f.srv.addMailbox("Sent", imap.RoleSent, 500)
+	f.srv.addMailbox("Drafts", imap.RoleDrafts, 501)
+	f.reconcile(t)
+	in, err := f.store.EnqueueSendIntent(t.Context(), f.account.ID, 1, "held@example.test", []byte("{}"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, err := f.store.EpochID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RenewEpoch(t.Context(), store.Renewal{Was: was}); err != nil {
+		t.Fatal(err)
+	}
+	decided := func() bool {
+		t.Helper()
+		held, err := f.store.ResolveHeldSends(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(held, func(h store.HeldSend) bool { return h.ID == in.ID })
+	}
+	if decided() {
+		t.Fatal("it was decided before anything was read")
+	}
+	if res := f.reconcile(t); res.Diverged != 0 {
+		t.Fatalf("the sweep found %+v", res.Divergences)
+	}
+	if !decided() {
+		t.Error("a sweep that finds nothing does not count as reading them")
 	}
 }
 

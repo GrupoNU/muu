@@ -19,6 +19,7 @@ type fakeStore struct {
 	e       store.Epoch
 	marks   map[string]int64
 	renewed int
+	from    int64 // the LastID of the last renewal
 	err     error
 }
 
@@ -32,9 +33,10 @@ func (f *fakeStore) ChangeMarks(context.Context) (map[string]int64, error) {
 	return out, f.err
 }
 
-func (f *fakeStore) RenewEpoch(_ context.Context, _ string, above int64) (string, error) {
+func (f *fakeStore) RenewEpoch(_ context.Context, r store.Renewal) (string, error) {
 	f.renewed++
-	f.e = store.Epoch{Epoch: f.e.Epoch + "'", Renewals: max(f.e.Renewals, above) + 1, AccountsCreated: f.e.AccountsCreated}
+	f.from = r.LastID
+	f.e = store.Epoch{Epoch: f.e.Epoch + "'", Renewals: max(f.e.Renewals, r.Renewals) + 1, AccountsCreated: f.e.AccountsCreated}
 	return f.e.Epoch, nil
 }
 
@@ -89,7 +91,7 @@ func TestWhoNotices(t *testing.T) {
 		}, false},
 		{"the file is of another store", func(_ *fakeStore, put func(string)) {
 			put(`{"epoch":"other","accountsCreated":50,"marks":{"1/mail":1000}}`)
-		}, false},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, g, _, path := bench(t)
@@ -135,6 +137,20 @@ func TestTheSameCopyTwice(t *testing.T) {
 		if st.e.Renewals <= renewals {
 			t.Errorf("renewed %d times, and it had been %d: the next copy would not be told from this one", st.e.Renewals, renewals)
 		}
+	}
+}
+
+// The ids given after the copy was made are known only here.
+func TestARenewalKnowsTheLastID(t *testing.T) {
+	st, g, _, _ := bench(t)
+	backup := st.copy()
+	st.marks["1/mail"], st.e.LastID = 11, 5000
+	check(t, g)
+	*st = backup.copy()
+	st.e.LastID = 40
+	check(t, g)
+	if st.renewed != 1 || st.from != 5000 {
+		t.Errorf("renewed %d times, from id %d, want once and from 5000", st.renewed, st.from)
 	}
 }
 

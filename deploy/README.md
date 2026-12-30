@@ -1784,8 +1784,17 @@ together it cannot, and you have to say it, right after starting:
 docker compose exec muud muuctl epoch renew
 ```
 
-Without it, a phone could act on the wrong message. Doing it without need only
-costs that comparison.
+Without it, a phone could act on the wrong message, and a scheduled message that
+left after the copy was made is sent again. Doing it without need costs that
+comparison, and whoever pressed Send in those seconds has to send again.
+
+A new epoch also **holds the messages that were waiting to be sent**, because they
+may have left since. muud reads Sent and Drafts again and lets go of those it can
+tell about. The others never leave by themselves: they stay in *Scheduled*, with a
+warning, until their owner cancels them. One whose date had not come does leave on
+that date, **also if its owner had canceled it after the backup was made**: the
+cancellation was lost with the rest. *Scheduled* says of it that it came back. Tell
+the people of a restored server to look there.
 
 muud must **not** run before step 3: it would apply the migrations to the
 empty database, and the restore would then collide with them. Mail that
@@ -1839,6 +1848,11 @@ docker compose logs -f muud                  # "database migrations applied", th
   and by their Message-ID. For each one there is, ask its owner which is the good
   one, and have them cancel the rest that are `queued` in *Scheduled*. The
   migration never cancels anything by itself.
+- **After migration 0026, old folders go away.** A folder that another mail program
+  deleted or renamed, months ago perhaps, was still in Muu. In the first half hour
+  they are removed, with `a folder was deleted by another program` in the log for
+  each one. Nothing changes on the mail server, which is asked about each folder
+  first.
 - **Downtime**: compose recreates muud and web. muud drains in-flight
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes
@@ -1879,8 +1893,10 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. The
-  query below says which ones go before it: 0023 notes which messages have a date,
-  0022 and 0021 are what tells a client
+  query below says which ones go before it: 0026 is what a folder that another
+  program deleted waits by, 0025 holds the messages that waited to be sent when a
+  backup was made (undoing it cancels those that are held; their drafts stay), 0024
+  is for a restore with the clock behind, 0023 notes which messages have a date, 0022 and 0021 are what tells a client
   with a copy of the mail of every change (without them it compares its copy once,
   and again after upgrading), 0020 is what lets an email be sent
   only once, and 0019 only adds the tables of phone notifications, which nothing
@@ -1891,7 +1907,13 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0023_send_scheduled.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0026_missing_mailboxes.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 26;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0025_held_sends.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 25;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0024_ids_beyond_the_clock.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 24;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0023_send_scheduled.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 23;'
     sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0022_received_at.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 22;'

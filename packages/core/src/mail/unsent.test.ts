@@ -64,6 +64,21 @@ describe("fetchUnsent", () => {
     ]);
   });
 
+  it("tells one that may have left before a restore, whatever its date, and does not say that it is tried", async () => {
+    const held = (id: string, sendAt: string, scheduled: boolean): Row => ({
+      id,
+      emailId: `e${id}`,
+      undoStatus: "pending",
+      sendAt,
+      scheduled,
+      deliveryStatus: { "ana@example.test": { delivered: "unknown", smtpReply: "restored" } },
+    });
+    const { client } = server([], [held("1", at(-30 * DAY), false), held("2", at(300), false), held("3", at(DAY), true)], []);
+    expect(await ask(client)).toEqual(
+      ["1", "2", "3"].map((id) => ({ id, emailId: `e${id}`, kind: "undecided", subject: "", recipients: ["ana@example.test"] })),
+    );
+  });
+
   it("does not bring up an old failure", async () => {
     const { client } = server([refused("1", at(-15 * DAY)), refused("2", at(-13 * DAY))], [], []);
     expect((await ask(client)).map(({ id }) => id)).toEqual(["2"]);

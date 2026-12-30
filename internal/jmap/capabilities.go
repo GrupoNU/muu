@@ -81,12 +81,14 @@ const (
 	// them would make "I understand snooze" and "I understand density" the
 	// same statement.
 	//
-	// It also adds one property to EmailSubmission: "scheduled", a boolean, true
-	// for a submission made with a date that the person chose. sendAt cannot say
-	// it: a retry moves it, for an ordinary message as well.
+	// It also adds two properties to EmailSubmission, booleans both. "scheduled" is
+	// true for a submission made with a date that the person chose. sendAt cannot
+	// say it: a retry moves it, for an ordinary message as well. "restored" is true
+	// for one that waits for its date after the server went back to a backup: if it
+	// was canceled since, that was lost, and it leaves unless it is canceled again.
 	//
 	// A client that never names this URI never sees Snooze/set or Mute/set
-	// exist, nor that property, and — the property that matters for the Bulwark oracle — is
+	// exist, nor those properties, and — the property that matters for the Bulwark oracle — is
 	// completely unaffected by their presence.
 	CapTriage = vendorNS + "triage"
 

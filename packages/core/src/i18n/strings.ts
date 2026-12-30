@@ -1773,6 +1773,10 @@ export const en = {
   "starred.empty": "No starred messages in your inbox.",
   "schedule.explain":
     "These messages are still drafts. They go out at the time you chose, and cancelling one leaves the draft where it is.",
+  "schedule.mayHaveLeft":
+    "The server was restored from a backup, and nobody can tell whether this message was already sent. It will not leave by itself. Look for it in Sent, or ask whoever it is for, before you send it again.",
+  "schedule.restored":
+    "The server was restored from a backup, and this message came back with it. If you had cancelled it, cancel it again.",
   "schedule.cancel": "Cancel send",
   "schedule.canceled": "Send cancelled — the message is still in Drafts",
   "schedule.sendNow": "Send now",
@@ -1782,6 +1786,8 @@ export const en = {
     `“${subject}” was not sent${people === "" ? "" : ` to ${people}`}. The mail server did not take it.`,
   "unsent.retrying": (subject: string, people: string): string =>
     `“${subject}”${people === "" ? "" : `, to ${people},`} has not left yet. The server goes on trying by itself.`,
+  "unsent.undecided": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, to ${people},`} may not have left: the server was restored from a backup and cannot tell. It will not leave by itself. It is in Scheduled.`,
   "unsent.more": (count: number): string => `And ${count} more.`,
   "unsent.dismiss": "Got it",
   "schedule.overQuota": (limit: number): string =>
@@ -3287,6 +3293,10 @@ export const es: Strings = {
   "starred.empty": "No hay mensajes destacados en Recibidos.",
   "schedule.explain":
     "Estos mensajes siguen siendo borradores. Salen a la hora que elegiste, y si cancelás uno el borrador se queda donde está.",
+  "schedule.mayHaveLeft":
+    "El servidor se restauró desde una copia y no se puede saber si este mensaje ya salió. No va a salir solo. Buscalo en Enviados, o preguntale a quien lo tenía que recibir, antes de enviarlo de nuevo.",
+  "schedule.restored":
+    "El servidor se restauró desde una copia y este mensaje volvió con ella. Si lo habías cancelado, cancelalo de nuevo.",
   "schedule.cancel": "Cancelar envío",
   "schedule.canceled": "Envío cancelado — el mensaje sigue en Borradores",
   "schedule.sendNow": "Enviar ahora",
@@ -3296,6 +3306,8 @@ export const es: Strings = {
     `“${subject}” no se envió${people === "" ? "" : ` a ${people}`}. El servidor de correo no lo aceptó.`,
   "unsent.retrying": (subject: string, people: string): string =>
     `“${subject}”${people === "" ? "" : `, para ${people},`} todavía no salió. El servidor sigue intentando solo.`,
+  "unsent.undecided": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, para ${people},`} puede no haber salido: el servidor se restauró desde una copia y no lo puede saber. No va a salir solo. Está en Programados.`,
   "unsent.more": (count: number): string => `Y ${count} más.`,
   "unsent.dismiss": "Entendido",
   "schedule.overQuota": (limit: number): string =>
