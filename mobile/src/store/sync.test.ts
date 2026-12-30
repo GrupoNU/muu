@@ -283,6 +283,42 @@ describe("when", () => {
     expect(bench.sync.covered({ kind: "folder", mailboxId: server.inbox })).toBeNull();
   });
 
+  it.each([
+    ["the page of a Wi-Fi", () => new SyntaxError("Unexpected token <"), "network"],
+    ["a request that the system cuts", () => new ApiError("aborted", "cut"), "network"],
+    ["anything else", () => new TypeError("x is undefined"), "answers"],
+  ] as const)("%s in place of an answer is not asked again at once", async (_name, error, trouble) => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    let asked = 0;
+    const call = server.call.bind(server);
+    server.call = () => {
+      asked += 1;
+      return Promise.reject(error());
+    };
+    expect(await bench.sync.hear()).toBe(false);
+    expect([asked, bench.sync.status.trouble, bench.alarms.length]).toEqual([1, trouble, 1]);
+    server.call = call;
+    await bench.quiet();
+    expect(bench.sync.status.trouble).toBeUndefined();
+  });
+
+  it("a server with another epoch each time is not asked for ever", async () => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    server.requests = [];
+    const call = server.call.bind(server);
+    server.call = (calls, signal) => {
+      server.renew();
+      return call(calls, signal);
+    };
+    expect(await bench.sync.hear()).toBe(false);
+    expect(server.requests.length).toBeLessThan(6);
+    server.call = call;
+    await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
+  });
+
   it("a session that ended is not asked again by itself", async () => {
     const server = filled(3);
     const bench = await phoneOf(server);
@@ -416,7 +452,8 @@ describe("another epoch", () => {
 });
 
 describe("a walk", () => {
-  it.each(["muu", "old"] as const)("three pages of messages in one second, with one arriving and one leaving at each step (%s)", async (kind) => {
+  // One is fewer than what a page has again of the last one, and fifteen are more.
+  it.each([["muu", 1], ["old", 1], ["muu", 15], ["old", 15]] as const)("three pages of messages in one second, with some arriving and leaving at each step (%s, %d)", async (kind, count) => {
     const server = new MailServer(kind);
     server.limits.query = 40;
     server.now = () => START;
@@ -426,14 +463,15 @@ describe("a walk", () => {
     const bench = new PhoneBench(server);
     let turns = 0;
     server.between = (name) => {
-      if (name !== "Email/query" || (turns += 1) > 8) return;
+      if (name !== "Email/query" || (turns += 1) * count > 60) return;
       bench.now += 1000;
       server.change((touch) => {
         const all = server.live().filter(({ second }) => second === START / 1000 - 500);
-        const leaving = all.at(-3)!;
-        leaving.isDead = true;
-        touch(leaving);
-        server.add(inbox, START / 1000);
+        for (const leaving of all.slice(-3 - count, -3)) {
+          leaving.isDead = true;
+          touch(leaving);
+          server.add(inbox, START / 1000);
+        }
       });
     };
     await bench.open();

@@ -78,6 +78,7 @@ const MOST_IN_GET = 500;
 /** Of the last page, asked for again to see that the positions did not move. */
 const OVERLAP = 20;
 const MOST_SLIPS = 5;
+const MOST_RENEWALS = 3;
 const MOST_METERED = 5_000;
 /** Messages in one transaction. With 100, the smallest phone stopped for up to 143 ms. */
 const BATCH = 50;
@@ -179,6 +180,7 @@ export class MailSync {
   private until: Record<Kind, number> = { round: 0, fill: 0 };
   private tries: Record<Kind, number> = { round: 0, fill: 0 };
   private failing: Kind | undefined;
+  private renewals = 0;
   private alarm = 0;
   private trouble: SyncTrouble | undefined;
   private evenIfMetered = false;
@@ -259,7 +261,7 @@ export class MailSync {
    */
   covered(walk: Walk): number | null | undefined {
     const { state } = this;
-    if (state === undefined || state.checking) return undefined;
+    if (state === undefined || state.checking || this.closed) return undefined;
     // Without a network this is the best there is. With anything else, it may not be what the server has.
     if (this.trouble !== undefined && this.trouble !== "network" && this.failing === "round") return undefined;
     const fromOf = (id: string): number | null | undefined => {
@@ -294,9 +296,11 @@ export class MailSync {
         this.again = false;
         const kind = this.next();
         if (kind === undefined) break;
+        const { signal } = this.abort;
         try {
           const did = await this.step(kind);
           this.tries[kind] = 0;
+          this.renewals = 0;
           if (this.failing === kind) {
             this.failing = undefined;
             this.trouble = undefined;
@@ -305,6 +309,8 @@ export class MailSync {
           this.options.onChange?.();
           if (!did && !this.hasMore()) break;
         } catch (thrown) {
+          // Cut because the app was not on the screen, and it is again.
+          if (this.goesOn() && signal.aborted) continue;
           if (!this.goesOn() || !this.failed(kind, thrown)) break;
         }
       }
@@ -351,8 +357,8 @@ export class MailSync {
 
   /** True: go on with something else. False: nothing more until somebody asks, or a pause ends. */
   private failed(kind: Kind, thrown: unknown): boolean {
-    // Cut because the app was not on the screen, and it is again.
-    if (thrown instanceof Renewed || (thrown instanceof ApiError && thrown.kind === "aborted")) return true;
+    // Not for ever: behind one name there may be two servers, each with its own.
+    if (thrown instanceof Renewed && (this.renewals += 1) <= MOST_RENEWALS) return true;
     if (thrown instanceof Stopped) return false;
     if (kind === "round") this.wanted = true;
     const fail = (trouble: SyncTrouble, ms: number, kinds: readonly Kind[] = [kind]): void => {
@@ -375,8 +381,10 @@ export class MailSync {
       fail("store", HOUR, ["round", "fill"]);
       return false;
     }
-    if (thrown instanceof ApiError && isTemporary(thrown)) {
-      fail("network", pauseBeforeReopening(thrown, this.tries[kind]));
+    // Text that is no JSON is the page of a Wi-Fi that wants somebody to sign in, and not the server.
+    const error = thrown instanceof SyntaxError || (thrown instanceof ApiError && thrown.kind === "aborted") ? new ApiError("network", "no answer") : thrown;
+    if (error instanceof ApiError && isTemporary(error)) {
+      fail("network", pauseBeforeReopening(error, this.tries[kind]));
       return false;
     }
     if (thrown instanceof ApiError && thrown.kind !== "jmap" && thrown.kind !== "unknown") {
