@@ -818,7 +818,7 @@ What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`,
 |---|---|
 | **Who writes in `mail.db`** | The rounds, and now the text of messages too. It is safe because a body is of its bytes, that never change: written late, it brings back nothing. What could, is in the SQL: nothing goes in for a message that is not here or is Spam, nor under another policy than the last one heard |
 | `htmlPolicy` | Next to each body, and compared in the query that gives it. The new one is written before anything else is asked, and that is enough: the old bodies leave later, a few at a time |
-| **When it is heard** | With the session, that a server changes when its policy does. Whoever opens a message as the app starts waits up to 3 s for it. Without an answer, what is shown is of the last policy the phone was told. Then the app's own sanitizer and the WebView are what there is |
+| **When it is heard** | With the session, that a server changes when its policy does. Whoever opens a message as the app starts, or comes back, waits up to 3 s for it, once. Who has one open is told, and it is read again. Without an answer, what is shown is of the last policy the phone was told. Then the app's own sanitizer and the WebView are what there is |
 | A server that says no policy | Has one that never changes. The day it says one, everything kept before goes |
 | In which order it downloads | The list of the last 90 days, the text of the last 30, and then what is old of the Inbox |
 | No room | What was received or opened last stays. With the 150 MB full, only what is newer than the least wanted is asked for. Without that rule, one would leave for the other for ever |
@@ -827,9 +827,20 @@ What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`,
 | The names of files in the list | Come from the body. A row that has none, as with mobile data after seven days, shows the clip and no name |
 | A conversation from the phone | Only when nothing is left to hear, or nobody answers. While a round is due, the server is asked as before |
 | Reading without its text | Does not mark the message as read |
-| Files | Kept when somebody opens them, and with them the pictures inside a message, as it is read. Only one that came with the size that it said. At most 125 MB each, with 500 MB left on the phone. They go when their message does |
-| **Pictures inside a message are in clear while it is read** (§5.4) | The WebView takes them from the folder of `MailFiles`, as before this epic. Drawing them from the sealed file is native work, and has no slice yet |
+| Files | Kept when somebody opens them, and with them the pictures inside a message, as it is read. Only one that came with the size that it said: any other is not opened either, and one that goes on past it is cut. At most 125 MB each, with 500 MB left on the phone. They go when their message does |
+| **Pictures inside a message are in clear while it is read** (§5.4) | The WebView takes them from the folder of `MailFiles`, as before this epic. They go when the conversation is left, and when the process starts. Drawing them from the sealed file is native work, and has no slice yet |
 | `size` | Is that of the whole message, with its files, and the only thing known before asking. So few of the large ones go in each request |
+
+| A session that ended | Nothing of the phone is given from the moment the server says no, also when the network fails afterwards, and the open conversation leaves the screen |
+| What left, or went to Spam | Is not given either, although it is still on the disk until things are put in order |
+
+**For who connects it** (`keepMail`, `MailStore.keep`):
+
+- `sealed.random` gives the names of the files: from the phone's cryptographic generator (`device/random.ts`), in letters, digits, `-` and `_`.
+- One `KeptMail` for each account, and only one: two would take for rubbish what the other is downloading.
+- `MailStore.close` forgets the readings, so each one is given again after `start`. Its `sync` is closed before the store of the account is erased or set aside.
+- `openBlock` brings 64 KB as text, and derives the key of the file for each block. To be measured on the A01 with a file of 100 MB before switching on.
+- With several accounts the limits are of each one: 650 MB, or 550 on a small phone. The 500 MB that are left free are of all.
 
 **Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; the plain text in `words` (S7); letting go of things when the disk fills (S8); and telling the store that a list moves (`MailSync.setScrolling`) and that it is here (`MailStore.keep`), that belong to switching it on.
 
