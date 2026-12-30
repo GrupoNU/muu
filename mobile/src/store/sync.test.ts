@@ -515,6 +515,15 @@ describe("a walk", () => {
     expect(await bench.differences()).toEqual([]);
   });
 
+  it("where a folder is said to be here to its end, an old message comes in too", async () => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    expect(bench.sync.covered({ kind: "folder", mailboxId: server.archive })).toBeNull();
+    server.change(() => server.add(server.archive, START / 1000 - 300 * 86_400));
+    await bench.sync.hear();
+    expect(await bench.differences()).toEqual([]);
+  });
+
   it("finds that the Inbox has fewer than the server says, and looks once", async () => {
     const server = filled(20);
     const bench = await phoneOf(server);
@@ -528,6 +537,19 @@ describe("a walk", () => {
     for (let n = 0; n < 5; n += 1) await bench.sync.hear();
     expect(server.requests).toHaveLength(5);
   });
+});
+
+it("an old server is asked from some minutes back: a transaction that ended late is heard of, without waiting for the weekly look", async () => {
+  const server = filled(3, new MailServer("old"));
+  const bench = await phoneOf(server);
+  bench.now += 300_000;
+  server.change(() => server.add(server.inbox, START / 1000 + 300));
+  await bench.sync.hear();
+  bench.now += 10_000;
+  server.lag = () => 60_000;
+  server.change(() => server.add(server.inbox, START / 1000 + 301));
+  await bench.sync.hear();
+  expect(await bench.differences()).toEqual([]);
 });
 
 it("says that an older Muu should be updated, and of another server nothing", async () => {
