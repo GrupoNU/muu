@@ -42,7 +42,11 @@ class SealedFiles(private val root: File, private val random: (Int) -> ByteArray
     // It is not made again if it was erased meanwhile.
     if (!file.isFile) throw IOException("The file is gone")
     RandomAccessFile(file, "rw").use {
-      if (it.length() != placeOf(number)) throw IOException("Not the next block")
+      if (it.length() != placeOf(number)) {
+        // Opening makes one that was erased a moment ago. Every file of ours has a salt from its first moment.
+        if (it.length() == 0L) file.delete()
+        throw IOException("Not the next block")
+      }
       val sealed = cipher(Cipher.ENCRYPT_MODE, it, key, about, number, last).doFinal(bytes)
       it.seek(placeOf(number))
       it.write(sealed)
@@ -79,7 +83,7 @@ class SealedFiles(private val root: File, private val random: (Int) -> ByteArray
   fun erase(account: String, name: String): Boolean = at(account, name).let { it.delete() || !it.exists() }
 
   fun names(account: String): List<String> {
-    val folder = File(inside(account), FOLDER)
+    val folder = folderOf(account)
     if (!folder.exists()) return emptyList()
     return folder.list()?.toList() ?: throw IOException("The folder cannot be read")
   }
@@ -103,7 +107,14 @@ class SealedFiles(private val root: File, private val random: (Int) -> ByteArray
 
   private fun at(account: String, name: String): File {
     if (!NAME.matches(name)) throw IOException("Not a name")
-    return File(File(inside(account), FOLDER), name)
+    return File(folderOf(account), name)
+  }
+
+  /** Not a link to somewhere else: what erases takes the link, and not what it points to. */
+  private fun folderOf(account: String): File {
+    val folder = File(inside(account), FOLDER)
+    if (folder.canonicalFile != folder) throw IOException("Not our folder")
+    return folder
   }
 
   /** The folder of an account in a store, and nothing else: root/store/account. */

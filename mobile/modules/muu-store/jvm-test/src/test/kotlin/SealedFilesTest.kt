@@ -117,6 +117,24 @@ class SealedFilesTest {
   }
 
   @Test
+  fun `one erased between looking and opening does not stay behind, empty`() {
+    keep("f1", ByteArray(5))
+    // What opening it for writing makes.
+    onDisk("f1").writeBytes(ByteArray(0))
+    refused { files.add(account, "f1", key, "b1", 1, ByteArray(5), true) }
+    assertEquals(emptyList<String>(), files.names(account))
+  }
+
+  @Test
+  fun `the folder of the files is a folder, and not a link to another place`() {
+    val outside = disk.newFolder("outside")
+    java.nio.file.Files.createSymbolicLink(File(account, "files").toPath(), outside.toPath())
+    refused { keep("f1", ByteArray(5)) }
+    refused { files.names(account) }
+    assertEquals(0, outside.list()!!.size)
+  }
+
+  @Test
   fun `reaches the files of an account, and no other thing`() {
     keep("f1", ByteArray(5))
     File(account, "own.db").writeText("Dear Luis")
