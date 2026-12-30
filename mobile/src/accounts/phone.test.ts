@@ -1,6 +1,4 @@
-import { Keeper } from "../store/keeper";
-
-/** Everything the module of the stores could be asked, and that nobody asks yet. */
+/** What the module of the stores is asked. It never answers. */
 const mockAsked: string[] = [];
 jest.mock("../../modules/muu-store", () => ({
   nativeStores: new Proxy({}, {
@@ -10,6 +8,7 @@ jest.mock("../../modules/muu-store", () => ({
     },
   }),
 }));
+jest.mock("../store/opSqlite", () => ({ opSqlite: () => new Promise(() => undefined) }));
 jest.mock("../../modules/muu-device", () => ({
   __esModule: true,
   default: { sha256: () => "", random: () => "name", listKeys: () => Promise.resolve([]), deleteKey: () => Promise.resolve() },
@@ -23,14 +22,15 @@ jest.mock("expo-secure-store", () => ({
 }));
 
 /**
- * The stores are not switched on (docs/specs/L2-mobile-store.md §14, S2 does it). Until
- * then this phone makes no folder and no key for them, and nothing waits for them: here
- * the module never answers, and starting and erasing end all the same.
+ * The condition for the stores to be on (docs/specs/L2-mobile-store.md §6.2): with a module
+ * that never answers, the app of this phone opens, and what is outside of the stores is
+ * erased in time. That it is all gone is not said.
  */
-it("starts, and erases what there is, without asking anything of the stores", async () => {
+it("starts, and erases what is outside of the stores, when they never answer", async () => {
   const { thisPhone } = jest.requireActual<typeof import("./phone")>("./phone");
   const { SignIns } = jest.requireActual<typeof import("./signIns")>("./signIns");
-  expect(thisPhone.stores).toBeUndefined();
+  expect(thisPhone.stores).toBeDefined();
+  expect(thisPhone.driver).toBeDefined();
 
   const server = { host: "mail.example.com", issuer: "https://mail.example.com" };
   mockHeld.set("signins", JSON.stringify(["one", "two"]));
@@ -38,13 +38,15 @@ it("starts, and erases what there is, without asking anything of the stores", as
     mockHeld.set(`signin.${id}`, JSON.stringify({ id, server, login: `${id}@example.com`, client: { clientId: "c" }, accounts: [] }));
     mockHeld.set(`tokens.${id}`, JSON.stringify({ accessToken: "a", refreshToken: "r", expiresAt: 1 }));
   }
-  const signIns = new SignIns({ ...thisPhone, files: undefined, isNewInstall: () => false, fetchImpl: () => Promise.reject(new TypeError("offline")) });
+  const signIns = new SignIns({ ...thisPhone, files: undefined, isNewInstall: () => false, setTimer: (work, ms) => setTimeout(work, ms / 50), fetchImpl: () => Promise.reject(new TypeError("offline")) });
   await signIns.load();
-  expect(signIns.keeper).not.toBeInstanceOf(Keeper);
+  expect(signIns.getState().signIns).toHaveLength(2);
   await signIns.end("one", { reason: "user_revoked", wipe: true });
   expect(mockHeld.has("tokens.one")).toBe(false);
-  expect(signIns.getState().signIns[0]?.ended).toMatchObject({ erased: true });
-  expect(await signIns.remove("two")).toBe(true);
-  expect(mockAsked).toEqual([]);
-  expect([...mockHeld.values()].join()).not.toContain('"store"');
+  expect(signIns.getState().signIns[0]?.ended).toMatchObject({ wipe: true, erased: false });
+  expect(await signIns.remove("two")).toBe(false);
+  expect(mockHeld.has("tokens.two")).toBe(false);
+  // It stays, for the next start to finish.
+  expect(mockHeld.get("signin.two")).toContain('"wipe":true');
+  expect(mockAsked).toContain("orders");
 }, 5_000);

@@ -1,9 +1,15 @@
 import { open } from "@op-engineering/op-sqlite";
 
 import { nativeStores } from "../../modules/muu-store";
+import { nativeWrite } from "../../modules/muu-write";
+import type { LocalDraft } from "../../src/compose/draft";
+import { DraftFiles } from "../../src/compose/draftFiles";
+import { OwnDrafts } from "../../src/compose/ownDrafts";
+import { newMessage } from "../../src/compose/quote";
 import { openDatabase, StoreError, type Connection, type Kind } from "../../src/store/db";
 import { opSqlite } from "../../src/store/opSqlite";
-import type { AccountStore } from "../../src/store/stores";
+import { Keeper, type Owner } from "../../src/store/keeper";
+import type { AccountStore, Stores } from "../../src/store/stores";
 
 export * from "../../src/net/wire";
 
@@ -42,18 +48,121 @@ const refused = async (work: () => Promise<unknown>): Promise<string> => {
   throw new Error("it was let through");
 };
 
+/** What somebody writes, over the real folders, keys, databases and files. */
+async function writingCheck(stores: Stores): Promise<void> {
+  const native = nativeWrite;
+  if (native === undefined) throw new Error("There is no muu-write in this build");
+  const id = `writer${Date.now().toString(36)}`;
+  const address = "writer@example.com";
+  let owners: Owner[] = [{ id, server: SERVER, address, ended: false, canHear: true, accounts: [{ id: "A1", address }] }];
+  let now = Date.now();
+  let own: OwnDrafts;
+  let keeper: Keeper;
+  let shown = new Map<string, LocalDraft>();
+  const start = async (): Promise<void> => {
+    shown = new Map();
+    keeper = new Keeper({
+      stores,
+      driver: opSqlite,
+      random: () => `w${Math.random().toString(36).slice(2)}`,
+      now: () => now,
+      owners: () => owners,
+      remember: (of, change) => {
+        owners = owners.map((one) => (one.id === of ? { ...one, ...change } : one));
+        return Promise.resolve();
+      },
+    });
+    own = new OwnDrafts({
+      keeper,
+      old: new DraftFiles(native),
+      now: () => now,
+      writer: (of) => {
+        const found = owners.find((one) => one.id === of);
+        return found === undefined ? undefined : { server: SERVER, store: found.store, accounts: ["A1"], formerly: [], asDrafts: [] };
+      },
+      areDrafts: () => Promise.resolve(),
+      former: () => undefined,
+    });
+    own.subscribe((event) => {
+      if (event.kind === "opened") for (const draft of event.drafts) shown.set(draft.id, draft);
+      else shown.clear();
+    });
+    await keeper.entered(id);
+    await own.load([id]);
+  };
+  const account = { server: SERVER, signInId: id, accountId: "A1" };
+  const old = new DraftFiles(native);
+  const { draft } = newMessage({ account, id: "d1", now, newId: () => "x", identities: [], ownAddresses: [], signature: undefined });
+  const copy = old.copyPath({ account, id: "d1" }, "f1");
+  await check("sealed drafts move to the database, with their file, and leave nothing", async () => {
+    await native.seal(copy, `${SUBJECT} file`);
+    const size = await native.size(copy);
+    await old.saveQuote({ account, id: "d1" }, { html: SUBJECT, text: SUBJECT });
+    await old.save({ ...draft, subject: SUBJECT, quoted: true, edits: 1, files: [{ id: "f1", name: "a.txt", type: "text/plain", size, copy }] });
+    await old.setSignature(id, "A1", ADDRESS);
+    await start();
+    const moved = shown.get("d1");
+    const path = moved?.files[0]?.copy ?? "";
+    const signature = (await own.settings(id)).signatures.A1;
+    if (moved?.subject !== SUBJECT || signature !== ADDRESS || (await own.quote(moved))?.text !== SUBJECT) return false;
+    return path.startsWith("mail/") && (await native.size(path)) === size && !(await native.list("")).includes(id);
+  });
+  await check("a save is there for the next process", async () => {
+    await own.save({ ...draft, id: "d2", subject: `${SUBJECT} 2`, edits: 1 });
+    await keeper.ended(id);
+    await start();
+    return [...shown.keys()].sort().join() === "d1,d2";
+  });
+  await check("no path leaves the folder of the files", async () => {
+    const folder = (shown.get("d1")?.files[0]?.copy ?? "").replace(/outgoing.*/, "outgoing");
+    const answers = await Promise.all(
+      [`${folder}/../own.db`, `${folder}/../../keys`, `${folder.replace("/outgoing", "")}/own.db`].map((path) => native.size(path).catch(() => -1)),
+    );
+    return answers.every((size) => size === -1);
+  });
+  await check("set aside and listed again, the writing comes back with its file", async () => {
+    await keeper.listed(id, []);
+    now += 61_000;
+    await keeper.listed(id, []);
+    if (shown.size > 0 || (await stores.asides()).length !== 1) return false;
+    await keeper.listed(id, [{ id: "A1", address }]);
+    for (let waited = 0; waited < 20_000 && shown.size < 2; waited += 200) await new Promise((resolve) => setTimeout(resolve, 200));
+    const path = shown.get("d1")?.files[0]?.copy ?? "";
+    for (let waited = 0; waited < 10_000 && (await stores.asides()).length > 0; waited += 200) await new Promise((resolve) => setTimeout(resolve, 200));
+    return shown.size === 2 && (await native.size(path)) > 0 && (await stores.asides()).length === 0;
+  });
+  await check("an order leaves nothing, and neither a save nor a file that come late bring it back", async () => {
+    const [owner] = owners;
+    const path = shown.get("d1")?.files[0]?.copy ?? "";
+    if (owner === undefined) return false;
+    await native.seal("late/a", "x");
+    const erasure = await keeper.order(owner, "removed");
+    if (!(await keeper.carryOut(erasure))) return false;
+    await keeper.finish(erasure);
+    owners = [];
+    const save = await refused(() => own.save({ ...draft, id: "d3", edits: 1 }));
+    const file = await refused(() => native.move("late/a", path));
+    await native.erase("late");
+    const names = await stores.stores();
+    return names.includes(owner.store ?? "?") ? false : `${save} / ${file.slice(0, 60)}`;
+  });
+}
+
 async function run(): Promise<void> {
   const stores = nativeStores;
   if (stores === undefined) throw new Error("There are no stores in this build");
-  // They are not switched on. When they are, the app's own keeper sets aside what is made
-  // here, that has no record: this has to wait until it did, with an empty store.
-  await check("the app makes no store, and leaves alone one without a record", async () => {
-    if ((await stores.stores()).length > 0) return false;
+  // The app's own keeper puts away whatever has no record, and what is made here has none:
+  // this waits until it did, with an empty store.
+  await check("the app opens its stores on starting, and takes away an empty one of nobody", async () => {
     const probe = `probe${Date.now().toString(36)}`;
     await stores.create(probe, SERVER, ADDRESS);
-    await new Promise((resolve) => setTimeout(resolve, 20_000));
-    return (await stores.stores()).join() === probe;
+    for (let waited = 0; waited < 90_000; waited += 500) {
+      if (!(await stores.stores()).includes(probe)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return false;
   });
+  await writingCheck(stores);
   const store = `check${Date.now().toString(36)}`;
   let account: AccountStore | undefined;
   await check("a store is made, and opens with its keys", async () => {
