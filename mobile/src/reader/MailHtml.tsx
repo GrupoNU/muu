@@ -5,7 +5,6 @@ import { ActivityIndicator, Linking, StyleSheet, View } from "react-native";
 
 import { MailWebView } from "../../modules/muu-mail";
 import { useStrings } from "../i18n/useStrings";
-import { useOffline } from "../mail/MailProvider";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
 import { Text } from "../ui/Text";
@@ -46,7 +45,6 @@ export function MailHtml(props: MailHtmlProps) {
   const { html, attachments, source, server, images, links, onNotice, onDrawn, fallback } = props;
   const { colors, scheme } = useTheme();
   const { t } = useStrings();
-  const offline = useOffline();
   const [asked, setAsked] = useState(false);
   const [quoted, setQuoted] = useState(false);
   const [height, setHeight] = useState<number>();
@@ -137,9 +135,9 @@ export function MailHtml(props: MailHtmlProps) {
           }
         />
       )}
-      {ready?.imagesFailed === true && (
+      {ready?.imagesFailed !== undefined && (
         <Text size="note" color="muted" accessibilityLiveRegion="polite" style={styles.note}>
-          {t(offline ? "phone.imagesOffline" : "phone.imagesFailed")}
+          {t(ready.imagesFailed === "offline" ? "phone.imagesOffline" : "phone.imagesFailed")}
         </Text>
       )}
       <View ref={place} collapsable={false} onLayout={changed} style={{ height: height ?? WAITING }}>

@@ -1,6 +1,6 @@
 import { JmapClient } from "@muu/core/api/jmap";
 import { NEVER_OPENED, OPENED_FAMILIES, OPENED_TYPES } from "@muu/core/mail/openingFiles";
-import type { Email, EmailBodyPart } from "@muu/core/mail/types";
+import type { EmailBodyPart } from "@muu/core/mail/types";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,7 +102,7 @@ describe("a part that the phone keeps", () => {
     mail = await openDatabase(nodeDriver(), { folder: FOLDER, key: "cd".repeat(32), kind: "mail" });
     await prepareMail(mail);
     const rows = new MailRows(mail);
-    await rows.write({ emails: [{ id: "m1", blobId: "message", mailboxIds: { inbox: true }, receivedAt: "2026-12-29T12:00:00Z" } as Email] });
+    await rows.write({ emails: [{ id: "m1", blobId: "message", mailboxIds: { inbox: true }, receivedAt: "2026-12-29T12:00:00Z" }] });
     return new KeptFiles({ sealed: new DiskSealed(), open: () => Promise.resolve({ rows, account: { folder: FOLDER, files: "11".repeat(32) } }), random: () => `f${Math.random().toString(36).slice(2)}`, now: Date.now });
   };
 

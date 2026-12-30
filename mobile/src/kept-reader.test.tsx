@@ -29,6 +29,8 @@ jest.mock("expo-router", () => ({
 }));
 const mockNetwork = { isConnected: true };
 jest.mock("expo-network", () => ({ useNetworkState: () => ({ ...mockNetwork }) }));
+// The real one says that the demonstration, which is what a test without sign-ins is, has a connection.
+jest.mock("./mail/MailProvider", () => ({ ...jest.requireActual<object>("./mail/MailProvider"), useOffline: () => !mockNetwork.isConnected }));
 jest.mock("expo-localization", () => ({
   useLocales: () => [{ languageTag: "es-AR" }],
   useCalendars: () => [{ uses24hourClock: true }],
@@ -125,7 +127,7 @@ it("without a connection, a message of the phone is read whole, and it is cleane
   expect(document).toContain("<h1>Casas</h1>");
   expect(document).not.toMatch(/onclick|<script|sender\.example/);
   expect(signed).toEqual([]);
-  await act(() => { fireEvent.press(screen.getByRole("button", { name: "Mostrar im�genes" })); });
+  await act(async () => { await fireEvent.press(screen.getByRole("button", { name: "Mostrar imágenes" })); });
   await waitFor(() => { expect(screen.getByText("Las imágenes de este correo necesitan conexión.")).toBeTruthy(); });
 });
 
@@ -154,9 +156,21 @@ it("one that is not on the phone says so, is not marked as read, and comes when 
   expect(screen.getByText("El texto de este correo no está en este teléfono")).toBeTruthy();
   expect(screen.queryByText(/no tiene contenido/)).toBeNull();
   isDown = false;
-  await act(() => { fireEvent.press(screen.getByRole("button", { name: "Probar de nuevo" })); });
+  await act(async () => { await fireEvent.press(screen.getByRole("button", { name: "Probar de nuevo" })); });
   expect((await web()).document).toContain("De hace mucho");
   expect(screen.queryByText("El texto de este correo no está en este teléfono")).toBeNull();
+});
+
+it("what is missing comes by itself when the connection is back", async () => {
+  const old = saying("<p>De hace mucho</p>", now() - 300 * DAY);
+  await sync();
+  await goDown();
+  await open(old);
+  isDown = false;
+  mockNetwork.isConnected = true;
+  // Anything that draws the screen again, as the real answer of the phone does.
+  await act(async () => { await fireEvent.press(screen.getAllByRole("button", { name: "Más acciones" })[0]!); });
+  expect((await web()).document).toContain("De hace mucho");
 });
 
 it("a conversation that is not here says why", async () => {
@@ -176,7 +190,7 @@ it("a file that was opened opens again without a connection, and is sealed on th
   // The server answered, and there is somebody to ask.
   jest.spyOn(store, "client").mockReturnValue((kept.reading as unknown as { options: { client: JmapClient } }).options.client);
   await open(message);
-  await act(() => { fireEvent.press(screen.getByRole("button", { name: /^uno\.pdf, / })); });
+  await act(async () => { await fireEvent.press(screen.getByRole("button", { name: /^uno\.pdf, / })); });
   await waitFor(() => { expect(files.opened).toHaveLength(1); });
   const sealed = readdirSync(join(folder, "files"));
   expect(sealed).toHaveLength(1);
@@ -184,11 +198,11 @@ it("a file that was opened opens again without a connection, and is sealed on th
   // An hour later, and what was in clear is gone.
   await files.clean(0);
   isDown = true;
-  await act(() => { fireEvent.press(screen.getByRole("button", { name: /^uno\.pdf, / })); });
+  await act(async () => { await fireEvent.press(screen.getByRole("button", { name: /^uno\.pdf, / })); });
   await waitFor(() => { expect(files.opened).toHaveLength(2); });
   expect(files.text(files.opened[1]!)).toBe("nine byte");
   expect(downloads).toBe(1);
-  await act(() => { fireEvent.press(screen.getByRole("button", { name: /^dos\.pdf, / })); });
+  await act(async () => { await fireEvent.press(screen.getByRole("button", { name: /^dos\.pdf, / })); });
   await waitFor(() => { expect(screen.getByText("«dos.pdf» no está en este teléfono, y no hay conexión para descargarlo")).toBeTruthy(); });
 });
 
