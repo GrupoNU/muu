@@ -1,0 +1,998 @@
+import { ApiError } from "@muu/core/api/errors";
+import { backRef, VENDOR_NS, type JmapInvocation, type JmapResponse, type JmapSession } from "@muu/core/api/jmap";
+import { isTemporary, pauseBeforeReopening } from "@muu/core/api/patience";
+import { LIST_PROPERTIES, type Email, type Mailbox } from "@muu/core/mail/types";
+
+import { StoreError } from "./db";
+import type { Timer } from "./limit";
+import { isSame, secondOf, threadOf, type Light, type MailRows, type Walk } from "./mail";
+
+/**
+ * Keeps the copy of one account equal to its server (docs/specs/L2-mobile-store.md §7).
+ *
+ * What everything here rests on: **one thing at a time**. What was asked is written before
+ * anything else is asked, so whatever is on the phone is as new as the state it follows from,
+ * and what changed in between is heard with the next round. That is why nothing else may
+ * write in `mail.db`: a page that somebody asked for before a round and wrote after it would
+ * bring back what the round took away, and nobody would be told again.
+ *
+ * And: **a conversation is whole or it is not here.** No transaction cuts one in two.
+ */
+
+/** What this needs of the client of @muu/core. */
+export interface Server {
+  call(calls: readonly JmapInvocation[], signal: AbortSignal): Promise<JmapResponse>;
+  session(signal: AbortSignal): Promise<JmapSession>;
+}
+
+export interface SyncOptions {
+  readonly accountId: string;
+  readonly server: Server;
+  /** The copy, open. Rejects while it cannot be used. */
+  readonly copy: () => Promise<MailRows>;
+  /** Data that costs money, or that nobody knows whether it does (§7.8). */
+  readonly isMetered?: () => boolean;
+  /** A phone with little memory: less in each transaction (§10.1). */
+  readonly small?: boolean;
+  /** Something may have changed on the phone, or in {@link MailSync.status}. */
+  readonly onChange?: () => void;
+  /** Sign-ins and accounts share it: how many requests go at once (§7.8). */
+  readonly gate?: Gate;
+  readonly now?: () => number;
+  readonly timer?: Timer;
+}
+
+export interface SyncStatus {
+  /** `empty`: nothing yet. `filling`: it downloads what is missing. `checking`: it lost the thread, and looks at everything again. */
+  readonly phase: "empty" | "filling" | "checking" | "equal";
+  /** When it last heard everything there was to hear. */
+  readonly lastSync: number | undefined;
+  /** The rest waits for a connection that is not metered, or for {@link MailSync.downloadNow}. */
+  readonly waitsForWifi: boolean;
+  /** The server is a Muu that cannot tell exactly what changed: it should be updated (§7.1). */
+  readonly oldServer: boolean;
+  readonly trouble: SyncTrouble | undefined;
+}
+/** `answers`: what the server says makes no sense. `resting`: it made the phone look at everything too many times. */
+export type SyncTrouble = "network" | "session" | "answers" | "resting" | "store";
+
+/** The capability with which a server promises docs/specs/L2-exact-changes.md. */
+export const CAP_SYNC = `${VENDOR_NS}sync`;
+
+const LIGHT_PROPERTIES = ["id", "blobId", "mailboxIds", "keywords", "threadId", "receivedAt"];
+const HEADERS = [...LIST_PROPERTIES, "blobId"];
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const WEEK = 7 * DAY;
+
+export const WINDOW_DAYS = 90;
+/** The most of the Inbox that is kept, and the farthest a server lets anybody walk. */
+const MOST = 100_000;
+const FIRST_PAGE = 50;
+/** What a query of this server gives at most, whatever it is asked for. */
+const PAGE = 200;
+const MOST_IN_GET = 500;
+/** Of the last page, asked for again to see that the positions did not move. */
+const OVERLAP = 20;
+const MOST_SLIPS = 5;
+const MOST_METERED = 5_000;
+/** Messages in one transaction. With 100, the smallest phone stopped for up to 143 ms. */
+const BATCH = 50;
+const SMALL_BATCH = 25;
+/** An old server forgets to tell what a transaction of up to this long changed. */
+const OVERLAP_MS = 2 * MINUTE;
+const CURSOR_EVERY_MS = 10 * SECOND;
+
+// ---------------------------------------------------------------------------
+// what is remembered, next to the mail and in the same transactions
+// ---------------------------------------------------------------------------
+
+/** How far the walk of a folder got. */
+interface Progress {
+  /** Everything received at this second or later is here; null: everything. */
+  readonly from?: number | null;
+  /** Where the next page begins. Without it, at the top. */
+  readonly at?: { readonly before?: number; readonly position: number; readonly tail: readonly string[] };
+  readonly slips?: number;
+  /** There is more on the server than what anybody can walk, or than what is kept. */
+  readonly cut?: true;
+}
+
+interface State {
+  /** Null: a server that does not say it. */
+  readonly epoch: string | null;
+  /** Newest last. An exact server needs one. */
+  readonly cursors: readonly { readonly state: string; readonly at: number }[];
+  /** The number of the last reconciliation, and whether it is under way. */
+  readonly pass: number;
+  readonly checking: boolean;
+  /** Ids mean nothing until they are seen again. */
+  readonly renewed: boolean;
+  readonly walks: Readonly<Record<string, Progress>>;
+  /** When the last reconciliations began. */
+  readonly passes: readonly number[];
+  readonly checkedAt: number;
+  readonly trimmedAt: number;
+  readonly lastSync?: number;
+  /** Messages brought by walks with data that costs money, in this pass. */
+  readonly metered: number;
+}
+const KEY = "sync";
+
+/** A server that does not keep its word: nothing of the answer is used. */
+class Unsound extends Error {}
+/** The session says another epoch. */
+class Renewed extends Error {}
+/** Too many reconciliations already. */
+class Resting extends Error {
+  constructor(readonly until: number) {
+    super("resting");
+  }
+}
+class Stopped extends Error {}
+
+/** Lets so many through at once. */
+export class Gate {
+  private readonly waiting: (() => void)[] = [];
+  constructor(private free = 2) {}
+  async pass<T>(work: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free -= 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await work();
+    } finally {
+      const next = this.waiting.shift();
+      if (next === undefined) this.free += 1;
+      else next();
+    }
+  }
+}
+
+type Kind = "round" | "fill";
+interface Heard {
+  /** With every property of the list. */
+  readonly full: readonly Email[];
+  readonly light: readonly Light[];
+  readonly gone: readonly string[];
+  /** The conversations of all of them, as they are now. */
+  readonly threads: ReadonlyMap<string, readonly string[]>;
+}
+
+export class MailSync {
+  private front = false;
+  private closed = false;
+  private running = false;
+  private wanted = false;
+  private again = false;
+  private waiters: ((equal: boolean) => void)[] = [];
+  private abort = new AbortController();
+  private rows: MailRows | undefined;
+  private state: State | undefined;
+  private mailboxes: readonly Mailbox[] = [];
+  /** What the session said last. Undefined: it was not asked since the app started. */
+  private session: { readonly heard: string; readonly epoch: string | null; readonly isMuu: boolean; readonly inGet: number } | undefined;
+  /** Not before this, after so many failures in a row. */
+  private until: Record<Kind, number> = { round: 0, fill: 0 };
+  private tries: Record<Kind, number> = { round: 0, fill: 0 };
+  private failing: Kind | undefined;
+  private alarm = 0;
+  private trouble: SyncTrouble | undefined;
+  private evenIfMetered = false;
+  private isWaiting = false;
+  /** The Inbox did not have as many as the server says, once. */
+  private isOdd = false;
+
+  constructor(private readonly options: SyncOptions) {}
+
+  // -------------------------------------------------------------------------
+  // when (§7.3)
+  // -------------------------------------------------------------------------
+
+  /** The app is on the screen, or not any more. Behind it there is nothing: neither requests nor timers. */
+  setFront(front: boolean): void {
+    if (front === this.front || this.closed) return;
+    this.front = front;
+    if (front) {
+      this.abort = new AbortController();
+      void this.hear();
+    } else {
+      this.alarm += 1;
+      this.abort.abort();
+    }
+  }
+
+  /** The server has news, or the person asks. True when the phone heard everything after this was called. */
+  hear(): Promise<boolean> {
+    this.wanted = true;
+    if (!this.front || this.closed) return Promise.resolve(false);
+    // A pause for a network that did not answer ends when somebody has a reason to try.
+    if (this.trouble === "network" || this.trouble === "session" || this.trouble === "store") this.until = { round: 0, fill: 0 };
+    const heard = new Promise<boolean>((resolve) => this.waiters.push(resolve));
+    void this.run();
+    return heard;
+  }
+
+  /** What was waiting for a connection without a limit. */
+  downloadNow(): void {
+    this.evenIfMetered = true;
+    void this.run();
+  }
+
+  /** The kind of network changed. */
+  networkChanged(): void {
+    void this.run();
+  }
+
+  close(): void {
+    this.setFront(false);
+    this.closed = true;
+  }
+
+  get status(): SyncStatus {
+    const { state } = this;
+    return {
+      phase: state === undefined ? "empty" : state.checking ? "checking" : this.nextWalk(state) === undefined ? "equal" : "filling",
+      lastSync: state?.lastSync,
+      waitsForWifi: this.isWaiting,
+      oldServer: this.session?.isMuu === true && this.session.epoch === null,
+      trouble: this.trouble,
+    };
+  }
+
+  /**
+   * Everything of a walk received at this second or later is on the phone; null: everything.
+   * Undefined: nobody knows, and the server is asked. It is so while it looks at everything again.
+   */
+  covered(walk: Walk): number | null | undefined {
+    const { state } = this;
+    if (state === undefined || state.checking) return undefined;
+    // Without a network this is the best there is. With anything else, it may not be what the server has.
+    if (this.trouble !== undefined && this.trouble !== "network" && this.failing === "round") return undefined;
+    const fromOf = (id: string): number | null | undefined => {
+      const { from } = state.walks[id] ?? {};
+      // An old server may sort by another date than the one it answers (SV-7): only a folder seen to its end is all here.
+      return from !== null && state.epoch === null ? undefined : from;
+    };
+    if (walk.kind === "folder") return fromOf(walk.mailboxId);
+    if (walk.kind === "keyword" && walk.mailboxId !== undefined) return fromOf(walk.mailboxId);
+    let worst: number | null = null;
+    for (const { id } of this.mailboxes) {
+      if (walk.hidden.includes(id)) continue;
+      const from = fromOf(id);
+      if (from === undefined) return undefined;
+      if (from !== null) worst = Math.max(worst ?? 0, from);
+    }
+    return worst;
+  }
+
+  // -------------------------------------------------------------------------
+  // one thing after another
+  // -------------------------------------------------------------------------
+
+  private async run(): Promise<void> {
+    // Somebody has a reason to go on, and the last step may already have found that there is nothing to do.
+    this.again = true;
+    if (this.running || !this.goesOn()) return;
+    this.running = true;
+    this.alarm += 1;
+    try {
+      while (this.goesOn()) {
+        this.again = false;
+        const kind = this.next();
+        if (kind === undefined) break;
+        try {
+          const did = await this.step(kind);
+          this.tries[kind] = 0;
+          if (this.failing === kind) {
+            this.failing = undefined;
+            this.trouble = undefined;
+          }
+          if (kind === "round" && !this.wanted) this.settle(true);
+          this.options.onChange?.();
+          if (!did && !this.hasMore()) break;
+        } catch (thrown) {
+          if (!this.goesOn() || !this.failed(kind, thrown)) break;
+        }
+      }
+    } finally {
+      this.running = false;
+      this.settle(false);
+      this.wakeLater();
+      this.options.onChange?.();
+    }
+    // It came back to the front while the last request was being cut.
+    if (this.wanted && this.goesOn() && this.next() !== undefined) void this.run();
+  }
+
+  // Apart from the fields, that may change while something is awaited.
+  private hasMore(): boolean {
+    return this.wanted || this.again;
+  }
+
+  private goesOn(): boolean {
+    return this.front && !this.closed;
+  }
+
+  private settle(equal: boolean): void {
+    for (const resolve of this.waiters.splice(0)) resolve(equal);
+  }
+
+  /** What there is to hear goes before what is missing. */
+  private next(): Kind | undefined {
+    const now = this.now();
+    if (this.until.round <= now && (this.wanted || this.state === undefined || this.needsPass(this.state) !== undefined)) return "round";
+    // Without knowing what changed, nothing is added.
+    if (this.wanted || this.state === undefined || this.until.fill > now) return undefined;
+    return "fill";
+  }
+
+  private wakeLater(): void {
+    const until = this.wanted ? this.until.round : this.until.fill;
+    if (!this.goesOn() || this.failing === undefined || until === 0) return;
+    const alarm = (this.alarm += 1);
+    (this.options.timer ?? setTimeout)(() => {
+      if (alarm === this.alarm) void this.run();
+    }, Math.max(until - this.now(), SECOND));
+  }
+
+  /** True: go on with something else. False: nothing more until somebody asks, or a pause ends. */
+  private failed(kind: Kind, thrown: unknown): boolean {
+    // Cut because the app was not on the screen, and it is again.
+    if (thrown instanceof Renewed || (thrown instanceof ApiError && thrown.kind === "aborted")) return true;
+    if (thrown instanceof Stopped) return false;
+    if (kind === "round") this.wanted = true;
+    const fail = (trouble: SyncTrouble, ms: number, kinds: readonly Kind[] = [kind]): void => {
+      this.trouble = trouble;
+      this.failing = kind;
+      this.tries[kind] += 1;
+      for (const one of kinds) this.until[one] = this.now() + ms;
+    };
+    if (thrown instanceof Resting) {
+      fail("resting", thrown.until - this.now(), ["round"]);
+      this.failing = "round";
+      this.wanted = true;
+      return true;
+    }
+    if (thrown instanceof StoreError) {
+      // Whoever opens it decides what to do with one that is damaged (copy.ts).
+      this.rows = undefined;
+      this.state = undefined;
+      fail("store", HOUR, ["round", "fill"]);
+      return false;
+    }
+    if (thrown instanceof ApiError && isTemporary(thrown)) {
+      fail("network", pauseBeforeReopening(thrown, this.tries[kind]));
+      return false;
+    }
+    if (thrown instanceof ApiError && thrown.kind !== "jmap" && thrown.kind !== "unknown") {
+      fail("session", HOUR, ["round", "fill"]);
+      return false;
+    }
+    // It will most likely say the same: each time it is asked less.
+    fail("answers", Math.min(MINUTE * 2 ** this.tries[kind], HOUR));
+    return true;
+  }
+
+  private async step(kind: Kind): Promise<boolean> {
+    if (this.rows === undefined || this.state === undefined) {
+      this.rows = await this.options.copy();
+      const stored = await this.rows.meta(KEY);
+      this.state = stored === undefined ? undefined : (JSON.parse(stored) as State);
+      this.mailboxes = await this.rows.mailboxes();
+      this.stillHere();
+    }
+    // Nothing is done with what is here until the server says that it is still the same one.
+    if (this.session === undefined) await this.askSession();
+    if (kind === "round") {
+      const pass = this.state === undefined ? "first" : this.needsPass(this.state);
+      if (pass !== undefined) await this.begin(pass);
+      this.wanted = false;
+      try {
+        await this.round();
+      } catch (thrown) {
+        this.wanted = true;
+        throw thrown;
+      }
+      return true;
+    }
+    return await this.fill();
+  }
+
+  private stillHere(): void {
+    if (!this.goesOn()) throw new Stopped();
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  // -------------------------------------------------------------------------
+  // asking
+  // -------------------------------------------------------------------------
+
+  private async askSession(): Promise<void> {
+    const { signal } = this.abort;
+    const session = await this.gated(() => this.options.server.session(signal));
+    this.stillHere();
+    if (session.accounts[this.options.accountId] === undefined) throw new ApiError("not-provisioned", "the session does not list the account");
+    const { epoch } = (session.capabilities[CAP_SYNC] ?? {}) as { readonly epoch?: unknown };
+    const { maxObjectsInGet } = (session.capabilities["urn:ietf:params:jmap:core"] ?? {}) as { readonly maxObjectsInGet?: unknown };
+    this.session = {
+      heard: session.state,
+      epoch: typeof epoch === "string" && epoch !== "" ? epoch : null,
+      isMuu: Object.keys(session.capabilities).some((name) => name.startsWith(VENDOR_NS)),
+      inGet: typeof maxObjectsInGet === "number" && maxObjectsInGet > 0 ? Math.min(maxObjectsInGet, MOST_IN_GET) : MOST_IN_GET,
+    };
+  }
+
+  private gated<T>(work: () => Promise<T>): Promise<T> {
+    return this.options.gate === undefined ? work() : this.options.gate.pass(work);
+  }
+
+  private get exact(): boolean {
+    return typeof this.session?.epoch === "string";
+  }
+
+  /** Asks, and does not give an answer that is of another epoch. */
+  private async ask(calls: readonly JmapInvocation[]): Promise<Answers> {
+    const { signal } = this.abort;
+    this.stillHere();
+    const response = await this.gated(() => this.options.server.call(calls, signal));
+    this.stillHere();
+    if (!Array.isArray(response.methodResponses)) throw new Unsound("no answers");
+    const { session } = this;
+    if (session !== undefined && response.sessionState !== session.heard) {
+      await this.askSession();
+      if (this.session !== undefined) {
+        if (this.session.epoch !== session.epoch) throw new Renewed();
+        // An epoch does not come back: with the same one after the answer, the answer is of it.
+        this.session = { ...this.session, heard: response.sessionState };
+      }
+    }
+    return new Answers(response.methodResponses, this.options.accountId);
+  }
+
+  private call(name: string, args: Readonly<Record<string, unknown>>, id: string): JmapInvocation {
+    return [name, { accountId: this.options.accountId, ...args }, id];
+  }
+
+  private getCall(id: string, ids: Readonly<Record<string, unknown>>, isLight = false): JmapInvocation {
+    return this.call("Email/get", { ...ids, properties: isLight ? LIGHT_PROPERTIES : HEADERS }, id);
+  }
+
+  /** The conversations of what that call brings. */
+  private threadsCall(id: string, of: string): JmapInvocation {
+    return this.call("Thread/get", backRef("ids", { resultOf: of, name: "Email/get", path: "/list/*/threadId" }), id);
+  }
+
+  /** These messages, in as many requests as the server wants. */
+  private async get(ids: readonly string[], { light = false, threads = false } = {}): Promise<Heard> {
+    const found: Email[] = [];
+    const gone: string[] = [];
+    const members = new Map<string, readonly string[]>();
+    for (const some of chunks(ids, this.session?.inGet ?? MOST_IN_GET)) {
+      const answers = await this.ask([this.getCall("g", { ids: some }, light), ...(threads ? [this.threadsCall("t", "g")] : [])]);
+      const got = answers.emails("g", some);
+      found.push(...got.list);
+      gone.push(...got.notFound);
+      if (threads) for (const [id, emailIds] of answers.threads("t")) members.set(id, emailIds);
+    }
+    return { full: light ? [] : found, light: light ? found : [], gone, threads: members };
+  }
+
+  // -------------------------------------------------------------------------
+  // looking at everything again (§7.4, §7.5)
+  // -------------------------------------------------------------------------
+
+  private needsPass(state: State): "epoch" | "check" | undefined {
+    if (this.session === undefined) return undefined;
+    if (state.epoch !== this.session.epoch) return "epoch";
+    // An old server does not tell of everything. Nothing is left out for more than a week.
+    if (!this.exact && !state.checking && Math.abs(this.now() - state.checkedAt) >= WEEK && this.nextPass(state) <= this.now()) return "check";
+    return undefined;
+  }
+
+  /** Each one is some megabytes. A server that asks for them all the time does not get them. */
+  private nextPass({ passes }: State): number {
+    const now = this.now();
+    const today = passes.filter((at) => at <= now && now - at < DAY);
+    return (today.at(-1) ?? 0) + ([0, 10 * MINUTE, HOUR][today.length] ?? DAY);
+  }
+
+  /**
+   * From here on nothing is trusted until it is seen again, and nothing leaves the screen.
+   * `check` goes on from the same state: it lost nothing, and looks anyway.
+   */
+  private async begin(why: "first" | "gap" | "epoch" | "check"): Promise<void> {
+    const now = this.now();
+    const before = this.state;
+    if (before !== undefined && this.nextPass(before) > now) throw new Resting(this.nextPass(before));
+    // In this order: what changes after the state is heard.
+    const answers = await this.ask([this.getCall("s", { ids: [] }, true), this.call("Mailbox/get", { ids: null }, "m")]);
+    const mailboxes = answers.mailboxes("m");
+    const cursor = { state: answers.text("s", "state"), at: now };
+    const state: State = {
+      epoch: this.session?.epoch ?? null,
+      cursors: why === "check" && before !== undefined ? before.cursors : [cursor],
+      pass: (before?.pass ?? 0) + 1,
+      checking: before !== undefined,
+      renewed: why === "epoch" || (before?.checking === true && before.renewed),
+      walks: {},
+      passes: before === undefined ? [] : [...before.passes.filter((at) => at <= now && now - at < DAY), now],
+      checkedAt: now,
+      trimmedAt: before?.trimmedAt ?? now,
+      metered: 0,
+      ...(before?.lastSync === undefined ? {} : { lastSync: before.lastSync }),
+    };
+    await this.save(state, { mailboxes, ...(why === "epoch" ? { renamed: renamedIn(this.mailboxes, mailboxes) } : {}) });
+  }
+
+  private async save(state: State, change: Parameters<MailRows["write"]>[0] = {}): Promise<void> {
+    this.stillHere();
+    if (this.rows === undefined) throw new Stopped();
+    const { mailboxes } = change;
+    const folders = new Set((mailboxes ?? this.mailboxes).map(({ id }) => id));
+    // A folder that is not there any more is not walked, nor remembered.
+    const next = { ...state, walks: Object.fromEntries(Object.entries(state.walks).filter(([id]) => folders.has(id))) };
+    await this.rows.write({ ...change, pass: next.pass, meta: { [KEY]: JSON.stringify(next) } });
+    this.state = next;
+    if (mailboxes !== undefined) this.mailboxes = mailboxes;
+  }
+
+  private get known(): State {
+    if (this.state === undefined) throw new Stopped();
+    return this.state;
+  }
+
+  // -------------------------------------------------------------------------
+  // one round (§7.2)
+  // -------------------------------------------------------------------------
+
+  private async round(): Promise<void> {
+    const more = this.exact ? await this.exactRound(true) : await this.plainRound();
+    if (more) while (await this.exactRound(false));
+  }
+
+  /** What changed and what it is now, in one request. True when there is more. */
+  private async exactRound(isFirst: boolean): Promise<boolean> {
+    const since = this.known.cursors.at(-1)?.state ?? "";
+    // The first ones are most likely new mail, and are wanted whole. With many, it is a folder that is being filled.
+    const count = isFirst ? 100 : (this.session?.inGet ?? MOST_IN_GET);
+    const from = (path: string): Readonly<Record<string, unknown>> => backRef("ids", { resultOf: "c", name: "Email/changes", path });
+    const answers = await this.ask([
+      this.call("Email/changes", { sinceState: since, maxChanges: Math.min(count, this.session?.inGet ?? count) }, "c"),
+      this.getCall("n", from("/created"), !isFirst),
+      this.threadsCall("nt", "n"),
+      this.getCall("u", from("/updated"), true),
+      this.threadsCall("ut", "u"),
+      this.call("Mailbox/get", { ids: null }, "m"),
+    ]);
+    if (answers.error("c") === "cannotCalculateChanges") {
+      await this.begin("gap");
+      return true;
+    }
+    const { created, updated, destroyed, newState, more } = answers.changes("c");
+    // It would go on for ever.
+    if (more && newState === since) throw new Unsound("more, and from the same place");
+    const news = answers.emails("n", created);
+    const changed = answers.emails("u", updated);
+    const mailboxes = answers.mailboxes("m");
+    const now = this.now();
+    await this.take(
+      {
+        full: isFirst ? news.list : [],
+        light: isFirst ? changed.list : [...news.list, ...changed.list],
+        gone: [...destroyed, ...news.notFound, ...changed.notFound],
+        threads: new Map([...answers.threads("nt"), ...answers.threads("ut")]),
+      },
+      (state) => ({ ...state, cursors: [{ state: newState, at: now }], ...(more ? {} : { lastSync: now }) }),
+      mailboxes,
+    );
+    if (!more && created.length + updated.length + destroyed.length === 0) await this.count(mailboxes);
+    return more;
+  }
+
+  /**
+   * With a server that does not promise to tell of everything: from a state that is some
+   * minutes old, and a page that is not the last one is a gap. What it still does not hear,
+   * the weekly look finds.
+   */
+  private async plainRound(): Promise<boolean> {
+    const now = this.now();
+    const { cursors } = this.known;
+    const old = cursors.findLastIndex(({ at }) => at <= now - OVERLAP_MS);
+    const kept = cursors.slice(Math.max(old, 0));
+    const answers = await this.ask([
+      this.getCall("s", { ids: [] }, true),
+      this.call("Email/changes", { sinceState: kept[0]?.state ?? "", maxChanges: 4096 }, "c"),
+    ]);
+    if (answers.error("c") === "cannotCalculateChanges" || (answers.error("c") === undefined && answers.changes("c").more)) {
+      await this.begin("gap");
+      return false;
+    }
+    const { created, updated, destroyed } = answers.changes("c");
+    const cursor = { state: answers.text("s", "state"), at: now };
+    const heard = await this.get([...new Set([...created, ...updated])], { light: true, threads: true });
+    const mailboxes = (await this.ask([this.call("Mailbox/get", { ids: null }, "m")])).mailboxes("m");
+    const last = kept.at(-1)?.at ?? 0;
+    // With a clock that was put back, the ones there are count as made now.
+    const next = last > now ? kept.map((one) => ({ ...one, at: Math.min(one.at, now) })) : now - last >= CURSOR_EVERY_MS ? [...kept, cursor] : kept;
+    await this.take({ ...heard, gone: [...destroyed, ...heard.gone] }, (state) => ({ ...state, cursors: next, lastSync: now }), mailboxes);
+    if (created.length + updated.length + destroyed.length === 0) await this.count(mailboxes);
+    return false;
+  }
+
+  /** The net under the walk of the Inbox: when nothing changes, there are as many here as there. */
+  private async count(mailboxes: readonly Mailbox[]): Promise<void> {
+    const { state, rows } = this;
+    const inbox = mailboxes.find(({ role }) => role === "inbox");
+    if (state === undefined || rows === undefined || inbox === undefined || state.checking || state.walks[inbox.id]?.from !== null) return;
+    const wasOdd = this.isOdd;
+    this.isOdd = (await rows.countIn(inbox.id)) !== inbox.totalEmails;
+    // If looking did not help, it is not tried again for a week.
+    const canLook = state.pass === 1 || (Math.abs(this.now() - state.checkedAt) >= WEEK && this.nextPass(state) <= this.now());
+    if (!this.isOdd || !canLook) return;
+    // Once may be a message that arrived between both answers. Twice, with nothing new, is not.
+    if (wasOdd) await this.begin("check");
+    else this.wanted = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // writing what was heard
+  // -------------------------------------------------------------------------
+
+  /**
+   * Writes what belongs here: messages of a conversation that is here already or that has one
+   * in a window, with the rest of it. The new state goes with the last of them. If it is cut
+   * before, the old state tells of all of them again.
+   */
+  private async take(heard: Heard, next: (state: State) => State, mailboxes?: readonly Mailbox[], isInWindow = this.window(mailboxes)): Promise<void> {
+    const { rows } = this;
+    if (rows === undefined) throw new Stopped();
+    const state = this.known;
+    const full = new Map(heard.full.map((email) => [email.id, email]));
+    const light = new Map(heard.light.filter(({ id }) => !full.has(id)).map((email) => [email.id, email]));
+    const all: readonly Light[] = [...full.values(), ...light.values()];
+    const gone = new Set(heard.gone.filter((id) => !full.has(id) && !light.has(id)));
+    // Without Map.groupBy: the engine of the phone does not have it.
+    const byThread = new Map<string, Light[]>();
+    for (const email of all) byThread.set(threadOf(email), [...(byThread.get(threadOf(email)) ?? []), email]);
+    const membersOf = (thread: string): readonly string[] => (heard.threads.get(thread) ?? []).filter((id) => !gone.has(id));
+    const ids = [...byThread.keys()].flatMap(membersOf);
+    const [known, threadsHere] = [await rows.known([...new Set([...ids, ...all.map(({ id }) => id)])]), await rows.knownThreads([...byThread.keys()])];
+    const isOther = (email: Light): boolean => {
+      const row = known.get(email.id);
+      return row !== undefined && !isSame(row, email);
+    };
+    if (!state.renewed && !state.checking && all.some((email) => isOther(email) && known.get(email.id)?.blob !== email.blobId)) {
+      // An id with other bytes: it is another store, and nobody said so (§7.2).
+      await this.begin("epoch");
+      throw new Renewed();
+    }
+    const kept = [...byThread].filter(([thread, some]) => threadsHere.has(thread) || some.some((email) => known.has(email.id) || isInWindow(email)));
+
+    // The headers of what is not here: from a message with the same bytes, or from the server.
+    const wanted = new Set(kept.flatMap(([thread, some]) => [...some.map(({ id }) => id), ...membersOf(thread)]).filter((id) => !full.has(id)));
+    const missing = [...wanted].filter((id) => {
+      const email = light.get(id);
+      return email === undefined ? !known.has(id) : !known.has(id) || isOther(email);
+    });
+    const borrowed = state.checking ? await this.borrow(rows, missing.flatMap((id) => light.get(id) ?? []), new Set([...wanted, ...full.keys()]), state) : { emails: [], gone: [] };
+    for (const email of borrowed.emails) full.set(email.id, email);
+    for (const id of borrowed.gone) gone.add(id);
+    const rest = await this.get(missing.filter((id) => !full.has(id)));
+    for (const email of rest.full) full.set(email.id, email);
+    for (const id of rest.gone) gone.add(id);
+
+    const groups = kept.map(([thread, some]) => {
+      const members = [...new Set([...some.map(({ id }) => id), ...membersOf(thread)])].filter((id) => !gone.has(id));
+      return {
+        emails: members.flatMap((id) => full.get(id) ?? []),
+        light: members.flatMap((id) => (full.has(id) ? [] : (light.get(id) ?? []))),
+      };
+    });
+    const size = this.options.small === true ? SMALL_BATCH : BATCH;
+    // What leaves goes first: a conversation without one of its messages is still one.
+    const batches: { emails: readonly Email[]; light: readonly Light[]; gone: readonly string[] }[] = chunks([...gone], size).map((some) => ({ emails: [], light: [], gone: some }));
+    for (const group of groups) {
+      const last = batches.at(-1);
+      const count = last === undefined ? Infinity : last.emails.length + last.light.length + last.gone.length;
+      if (last === undefined || count + group.emails.length + group.light.length > size) batches.push({ ...group, gone: [] });
+      else batches[batches.length - 1] = { emails: [...last.emails, ...group.emails], light: [...last.light, ...group.light], gone: last.gone };
+    }
+    for (const batch of batches.slice(0, -1)) {
+      this.stillHere();
+      await rows.write({ ...batch, pass: state.pass });
+    }
+    await this.save(next(state), { ...batches.at(-1), ...(mailboxes === undefined ? {} : { mailboxes }) });
+  }
+
+  /** The headers of messages with the same bytes. After another epoch, the row that had them goes: it is the same message with its new id. */
+  private async borrow(rows: MailRows, emails: readonly Light[], heard: ReadonlySet<string>, { pass, renewed }: State): Promise<{ readonly emails: readonly Email[]; readonly gone: readonly string[] }> {
+    const here = await rows.byBlob(emails.flatMap(({ blobId }) => blobId ?? []));
+    const gone = new Set<string>();
+    const found = emails.flatMap((email): Email[] => {
+      const same = here.get(email.blobId ?? "") ?? [];
+      const [first] = same;
+      if (first === undefined) return [];
+      const old = same.find(
+        ({ email: { id, mailboxIds, receivedAt }, seen }) =>
+          seen < pass && !heard.has(id) && !gone.has(id) && secondOf(receivedAt) === secondOf(email.receivedAt) && Object.keys(mailboxIds ?? {}).some((folder) => email.mailboxIds?.[folder] === true),
+      );
+      if (renewed && old !== undefined) gone.add(old.email.id);
+      const { threadId: _thread, ...headers } = first.email;
+      return [{ ...headers, ...email }];
+    });
+    return { emails: found, gone: [...gone] };
+  }
+
+  // -------------------------------------------------------------------------
+  // the walks (§7.6)
+  // -------------------------------------------------------------------------
+
+  /** The second from which every folder is kept. */
+  private floor(): number {
+    return Math.floor((this.now() - WINDOW_DAYS * DAY) / SECOND);
+  }
+
+  /**
+   * What is kept because of its date and its folder: what {@link covered} says that is here
+   * has to come in when it is heard of, also when it is older than the window by now.
+   */
+  private window(mailboxes = this.mailboxes, floor = this.floor()): (email: Light) => boolean {
+    const inbox = mailboxes.find(({ role }) => role === "inbox")?.id;
+    const { walks } = this.known;
+    return (email) =>
+      Object.entries(email.mailboxIds ?? {}).some(([id, isIn]) => {
+        const { from } = walks[id] ?? {};
+        return isIn && (id === inbox || from === null || secondOf(email.receivedAt) >= Math.min(from ?? floor, floor));
+      });
+  }
+
+  private nextWalk(state: State): { readonly id: string; readonly floor: number | null } | undefined {
+    const floor = this.floor();
+    const isMissing = (id: string, to: number | null): boolean => {
+      const { from, cut } = state.walks[id] ?? {};
+      return cut !== true && from !== null && (from === undefined || to === null || from > to);
+    };
+    const inbox = this.mailboxes.find(({ role }) => role === "inbox")?.id;
+    if (inbox !== undefined && isMissing(inbox, floor)) return { id: inbox, floor };
+    const other = this.mailboxes.find(({ id }) => id !== inbox && isMissing(id, floor));
+    if (other !== undefined) return { id: other.id, floor };
+    return inbox !== undefined && isMissing(inbox, null) ? { id: inbox, floor: null } : undefined;
+  }
+
+  /** One page, or one look at what no walk saw. False when nothing is missing. */
+  private async fill(): Promise<boolean> {
+    const state = this.known;
+    const walk = this.nextWalk(state);
+    this.isWaiting = (walk !== undefined || state.checking) && state.metered >= MOST_METERED && !this.evenIfMetered && this.options.isMetered?.() === true;
+    if (this.isWaiting) return false;
+    if (walk !== undefined) await this.page(walk.id, walk.floor);
+    else if (state.checking) await this.lookAtTheRest();
+    else {
+      this.evenIfMetered = false;
+      return await this.trim();
+    }
+    return true;
+  }
+
+  private async page(mailbox: string, floor: number | null): Promise<void> {
+    const { exact } = this;
+    const { checking, walks } = this.known;
+    const walk = walks[mailbox] ?? {};
+    const at = walk.at ?? { position: 0, tail: [] };
+    const start = Math.max(at.position - at.tail.length, 0);
+    const limit = Math.min(Object.keys(walks).length === 0 ? FIRST_PAGE : PAGE, this.session?.inGet ?? PAGE);
+    const answers = await this.ask([
+      this.call(
+        "Email/query",
+        {
+          filter: { inMailbox: mailbox, ...(at.before === undefined ? {} : { before: dateOf(at.before) }) },
+          sort: [{ property: "receivedAt", isAscending: false }],
+          position: start,
+          limit,
+        },
+        "q",
+      ),
+      this.getCall("g", backRef("ids", { resultOf: "q", name: "Email/query", path: "/ids" }), checking),
+      this.threadsCall("t", "g"),
+    ]);
+    const { ids, most } = answers.query("q", limit);
+    const { list, notFound } = answers.emails("g", ids);
+    const again = Math.min(at.tail.length, at.position);
+    const slips = walk.slips ?? 0;
+    const put = (progress: Progress) => (state: State): State => ({
+      ...state,
+      walks: { ...state.walks, [mailbox]: progress },
+      metered: state.metered + (this.options.isMetered?.() === true ? ids.length - again : 0),
+    });
+
+    if (again > 0 && slips < MOST_SLIPS && at.tail.some((id, n) => ids[n] !== id)) {
+      // Something moved while it walked, and one may have been passed over.
+      const position = exact ? 0 : Math.max(start - limit, 0);
+      await this.save(put({ ...walk, at: { ...at, position, tail: [] }, slips: slips + 1 })(this.known));
+      return;
+    }
+
+    const seconds = list.map(({ receivedAt }) => Math.floor(Date.parse(receivedAt ?? "") / SECOND)).filter((second) => !Number.isNaN(second));
+    const [oldest, newest] = [seconds.reduce((a, b) => Math.min(a, b), Infinity), seconds.reduce((a, b) => Math.max(a, b), -Infinity)];
+    // A server without the contract may give fewer than it was asked for, and not say it.
+    const isEnd = exact ? ids.length < most : ids.length <= again;
+    const position = start + ids.length;
+    const from = Math.min(walk.from ?? Infinity, exact && oldest !== Infinity ? oldest + 1 : Infinity);
+    // Whether nothing is missing down to the floor. An old server may sort by another date than the one it answers.
+    const isBelow = floor !== null && (exact ? oldest < floor : newest < floor);
+    let next: Progress;
+    if (exact && oldest !== Infinity && (at.before === undefined || oldest + 1 < at.before)) {
+      // The oldest second may be cut, so the next page has it again, whole.
+      next = { at: { before: oldest + 1, position: 0, tail: [] } };
+    } else if (position + PAGE >= MOST) {
+      // Nobody can walk farther. What is left of this second stays on the server.
+      next = exact && oldest !== Infinity ? { at: { before: oldest, position: 0, tail: [] } } : { cut: true };
+    } else {
+      // Never a whole page: a server that gives few at a time would give the same ones for ever.
+      const again = Math.min(OVERLAP, Math.floor(ids.length / 4));
+      next = { at: { ...at, position, tail: again === 0 ? [] : ids.slice(-again) }, slips };
+    }
+    const isInWindow = this.window(undefined, floor ?? undefined);
+    const isWhole = list.every(isInWindow);
+    let progress: Progress;
+    if (isEnd && isWhole) progress = { from: null };
+    else if (floor !== null && (isEnd || isBelow)) {
+      // What was left out of this page has to come again, if it is wanted some day.
+      progress = { ...(isWhole ? next : exact ? { at: { before: floor, position: 0, tail: [] } } : {}), from: floor };
+    } else progress = { ...next, ...(from === Infinity ? {} : { from }) };
+    const isInbox = this.mailboxes.find(({ id }) => id === mailbox)?.role === "inbox";
+    if (isInbox && progress.from !== null && ((await this.rows?.countIn(mailbox)) ?? 0) >= MOST) progress = { ...progress, cut: true };
+    await this.take({ full: checking ? [] : list, light: checking ? list : [], gone: notFound, threads: answers.threads("t") }, put(progress), undefined, isInWindow);
+  }
+
+  /** Not having been seen is not a proof. Each one is asked for by its id, and only that erases. */
+  private async lookAtTheRest(): Promise<void> {
+    const { rows } = this;
+    const { pass } = this.known;
+    const ids = (await rows?.unseen(pass, this.session?.inGet ?? MOST_IN_GET)) ?? [];
+    if (ids.length === 0) {
+      await this.save({ ...this.known, checking: false, renewed: false, checkedAt: this.now() });
+      return;
+    }
+    await this.take(await this.get(ids, { light: true, threads: true }), (state) => state);
+  }
+
+  /** What left its window goes, once a day and never while anything else is missing (§7.7). */
+  private async trim(): Promise<boolean> {
+    const { rows } = this;
+    const state = this.known;
+    const now = this.now();
+    if (rows === undefined || Math.abs(now - state.trimmedAt) < DAY) return false;
+    const floor = this.floor();
+    const inbox = this.mailboxes.find(({ role }) => role === "inbox")?.id;
+    // First, that it is not all there any more. If the clock was wrong, it is walked again from there.
+    const walks = Object.fromEntries(
+      Object.entries(state.walks).map(([id, walk]): [string, Progress] =>
+        id === inbox || (walk.from !== null && (walk.from ?? Infinity) >= floor) ? [id, walk] : [id, { from: floor, ...(this.exact ? { at: { before: floor, position: 0, tail: [] } } : {}) }],
+      ),
+    );
+    const old = await rows.outside(inbox, floor, PAGE);
+    await this.save({ ...state, walks, ...(old.length === 0 ? { trimmedAt: now } : {}) });
+    for (const some of chunks(old, SMALL_BATCH)) {
+      this.stillHere();
+      await rows.write({ gone: some.flat() });
+    }
+    if (old.length === 0) await rows.shrink();
+    return true;
+  }
+}
+
+/** Seconds as the server reads them. */
+const dateOf = (second: number): string => new Date(second * SECOND).toISOString().replace(".000Z", "Z");
+
+function chunks<T>(all: readonly T[], size: number): readonly (readonly T[])[] {
+  return Array.from({ length: Math.ceil(all.length / size) }, (_none, n) => all.slice(n * size, (n + 1) * size));
+}
+
+/** Folders by their role, and those without one by their whole name (§7.5). */
+export function renamedIn(before: readonly Mailbox[], after: readonly Mailbox[]): ReadonlyMap<string, string> {
+  const nameOf = (all: readonly Mailbox[], { name, parentId, role }: Mailbox, depth = 0): string => {
+    if (role !== null) return JSON.stringify([role]);
+    const parent = depth > 20 ? undefined : all.find(({ id }) => id === parentId);
+    return JSON.stringify([name, parent === undefined ? null : nameOf(all, parent, depth + 1)]);
+  };
+  const now = new Map(after.map((mailbox) => [nameOf(after, mailbox), mailbox.id]));
+  const taken = new Set<string>();
+  const renamed = new Map<string, string>();
+  for (const mailbox of before) {
+    const id = now.get(nameOf(before, mailbox));
+    if (id === undefined || taken.has(id)) continue;
+    taken.add(id);
+    renamed.set(mailbox.id, id);
+  }
+  return renamed;
+}
+
+/** What a request was answered. Whatever is not as the RFC says is {@link Unsound}, and nothing of it is written. */
+class Answers {
+  constructor(
+    private readonly responses: readonly JmapInvocation[],
+    private readonly accountId: string,
+  ) {}
+
+  private of(id: string): JmapInvocation {
+    const found = this.responses.find(([, , of]) => of === id);
+    if (found === undefined) throw new Unsound("a call without an answer");
+    return found;
+  }
+
+  error(id: string): string | undefined {
+    const [name, { type }] = this.of(id);
+    return name === "error" ? String(type) : undefined;
+  }
+
+  private args(id: string): Readonly<Record<string, unknown>> {
+    const error = this.error(id);
+    if (error?.startsWith("server") === true) throw new ApiError("server-error", error);
+    if (error !== undefined) throw new Unsound(error);
+    const [, args] = this.of(id);
+    // The mail of one account never goes into the copy of another.
+    if (args.accountId !== this.accountId) throw new Unsound("another account");
+    return args;
+  }
+
+  text(id: string, name: string): string {
+    const { [name]: value } = this.args(id);
+    if (typeof value !== "string" || value === "") throw new Unsound(name);
+    return value;
+  }
+
+  private ids(id: string, name: string): readonly string[] {
+    const { [name]: value } = this.args(id);
+    if (!Array.isArray(value) || value.some((one) => typeof one !== "string")) throw new Unsound(name);
+    return value as readonly string[];
+  }
+
+  private list(id: string): readonly { readonly id: string }[] {
+    const { list } = this.args(id);
+    if (!Array.isArray(list) || list.some((one: unknown) => typeof (one as { readonly id?: unknown } | null)?.id !== "string")) throw new Unsound("list");
+    return list as readonly { readonly id: string }[];
+  }
+
+  /** Each of the ones asked for is there, or is said not to be. */
+  emails(id: string, asked: readonly string[]): { readonly list: readonly Email[]; readonly notFound: readonly string[] } {
+    const wanted = new Set(asked);
+    const list = (this.list(id) as readonly Email[]).filter((email) => wanted.has(email.id));
+    const notFound = (this.args(id).notFound === null ? [] : this.ids(id, "notFound")).filter((one) => wanted.has(one));
+    const answered = new Set([...list.map((email) => email.id), ...notFound]);
+    if (asked.some((one) => !answered.has(one))) throw new Unsound("a message that nobody says anything of");
+    return { list, notFound };
+  }
+
+  threads(id: string): ReadonlyMap<string, readonly string[]> {
+    return new Map((this.list(id) as readonly { readonly id: string; readonly emailIds?: readonly string[] }[]).map((thread) => [thread.id, thread.emailIds ?? []]));
+  }
+
+  mailboxes(id: string): readonly Mailbox[] {
+    return this.list(id) as readonly Mailbox[];
+  }
+
+  changes(id: string): { readonly created: readonly string[]; readonly updated: readonly string[]; readonly destroyed: readonly string[]; readonly newState: string; readonly more: boolean } {
+    return {
+      created: this.ids(id, "created"),
+      updated: this.ids(id, "updated"),
+      destroyed: this.ids(id, "destroyed"),
+      newState: this.text(id, "newState"),
+      more: this.args(id).hasMoreChanges === true,
+    };
+  }
+
+  /** `most`: how many it gives at most, when it is fewer than asked for. */
+  query(id: string, asked: number): { readonly ids: readonly string[]; readonly most: number } {
+    const { limit } = this.args(id);
+    const most = typeof limit === "number" ? Math.min(limit, asked) : asked;
+    if (most <= 0) throw new Unsound("limit");
+    return { ids: this.ids(id, "ids"), most };
+  }
+}
