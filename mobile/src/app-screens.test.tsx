@@ -4,7 +4,9 @@ import { AccessibilityInfo, Alert, Dimensions } from "react-native";
 import AccountsScreen from "./app/accounts/index";
 import ConversationScreen from "./app/conversation";
 import ListScreen from "./app/index";
-import type { MailStore } from "./state/mailStore";
+import ScheduledScreen from "./app/scheduled";
+import { demoConnections } from "./demo/connections";
+import { MailStore } from "./state/mailStore";
 import { openStore, renderWith } from "./test/render";
 
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), dismissAll: jest.fn() };
@@ -271,6 +273,61 @@ describe("the reader", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Silenciar" }));
     expect(store.getState().undo).toMatchObject({ verb: { kind: "mute" } });
     expect(mockRouter.back).toHaveBeenCalled();
+  });
+});
+
+describe("what a server did not send", () => {
+  /** With these submissions, that a real server would tell. */
+  async function withSubmissions(...submissions: readonly Record<string, unknown>[]): Promise<void> {
+    const [link] = demoConnections(Date.now(), 0);
+    const { fetchImpl } = link!;
+    const telling: typeof fetch = async (input, init) => {
+      const answer = await fetchImpl(input, init);
+      if (typeof init?.body !== "string" || !init.body.includes("EmailSubmission/get")) return answer;
+      const { methodCalls } = JSON.parse(init.body) as { methodCalls: [string, { filter?: { undoStatus?: string } }, string][] };
+      const body = (await answer.json()) as { methodResponses: [string, Record<string, unknown>, string][] };
+      // Each list is the answer to the query just before it.
+      const of = (id: string): string | undefined => methodCalls[methodCalls.findIndex(([, , one]) => one === id) - 1]?.[1].filter?.undoStatus;
+      const methodResponses = body.methodResponses.map(([name, args, id]) =>
+        name === "EmailSubmission/get" ? [name, { ...args, list: submissions.filter(({ undoStatus }) => undoStatus === (of(id) ?? "pending")) }, id] : [name, args, id],
+      );
+      return new Response(JSON.stringify({ ...body, methodResponses }), { status: 200 });
+    };
+    store = new MailStore();
+    await store.start([{ ...link!, fetchImpl: telling }]);
+  }
+  const at = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
+  const to = (delivered: string): Record<string, unknown> => ({ "lucia@example.com": { delivered, smtpReply: "550 no" } });
+  const EMAIL = "aurora-1";
+
+  it("is said above the list until the person saw it", async () => {
+    await withSubmissions(
+      { id: "s1", emailId: EMAIL, undoStatus: "final", sendAt: at(-5), deliveryStatus: to("no") },
+      { id: "s2", emailId: EMAIL, undoStatus: "pending", sendAt: at(30), scheduled: false, deliveryStatus: null },
+    );
+    await renderWith(store, <ListScreen />);
+    expect(screen.getByText(/no se envió a lucia@example.com/)).toBeTruthy();
+    // That one goes away by itself, and has no button.
+    expect(screen.getByText(/todavía no salió/)).toBeTruthy();
+    const seen = screen.getAllByRole("button", { name: /^Entendido/ });
+    expect(seen).toHaveLength(1);
+    await fireEvent.press(seen[0]!);
+    expect(screen.queryByText(/no se envió a lucia@example.com/)).toBeNull();
+    expect(screen.getByText(/todavía no salió/)).toBeTruthy();
+  });
+
+  it("is in Scheduled when nobody can tell, with what to do", async () => {
+    await withSubmissions(
+      { id: "s1", emailId: EMAIL, undoStatus: "pending", sendAt: at(60 * 24), scheduled: true, deliveryStatus: to("unknown") },
+      { id: "s2", emailId: EMAIL, undoStatus: "pending", sendAt: at(60 * 48), scheduled: true, restored: true, deliveryStatus: null },
+    );
+    const list = await renderWith(store, <ListScreen />);
+    await fireEvent.press(screen.getByRole("button", { name: "Programados" }));
+    expect(mockRouter.push).toHaveBeenCalledWith("/scheduled");
+    await act(async () => { await list.unmount(); });
+    await renderWith(store, <ScheduledScreen />);
+    expect(await screen.findByText(/no se puede saber si este mensaje ya salió/)).toBeTruthy();
+    expect(screen.getByText(/este mensaje volvió con ella/)).toBeTruthy();
   });
 });
 

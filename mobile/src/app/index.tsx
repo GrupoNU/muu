@@ -8,6 +8,7 @@ import { AddAccount } from "../accounts/AddAccount";
 import { wordsFor } from "../accounts/problems";
 import { TroubleView } from "../accounts/TroubleView";
 import { OutgoingBanners } from "../compose/OutgoingBanners";
+import { UnsentBanners } from "../compose/UnsentBanners";
 import { useSendBar } from "../compose/SendBar";
 import { useStrings } from "../i18n/useStrings";
 import { AccountSwitcher } from "../mail/AccountSwitcher";
@@ -190,6 +191,7 @@ function ListScreen() {
                   />
                 ))}
                 <OutgoingBanners />
+                <UnsentBanners />
                 <SectionTitle>{viewTitle(view, mail, strings)}</SectionTitle>
               </>
             }
