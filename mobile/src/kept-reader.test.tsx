@@ -52,6 +52,8 @@ let store: MailStore;
 let files: MemoryFiles;
 let downloads: number;
 let signed: string[];
+/** The methods that were asked for, answered or not. */
+let called: string[];
 
 beforeEach(async () => {
   Dimensions.set({ window: { width: 412, height: 892, scale: 2, fontScale: 1 } });
@@ -63,10 +65,11 @@ beforeEach(async () => {
   isDown = false;
   downloads = 0;
   signed = [];
+  called = [];
   files = new MemoryFiles();
   const reach = <T,>(work: () => Promise<T>): Promise<T> => (isDown ? Promise.reject(new ApiError("network", "offline")) : work());
   const client = {
-    call: (calls: never, _using: never, signal = new AbortController().signal) => reach(() => server.call(calls, signal)),
+    call: (calls: never, _using: never, signal = new AbortController().signal) => called.push(...(calls as [string][]).map(([name]) => name)) && reach(() => server.call(calls, signal)),
     fetchSession: () => reach(() => server.session()),
     download: () => reach(() => { downloads += 1; return Promise.resolve(new Response("nine byte")); }),
     signImageProxyUrls: (urls: string[]) => reach(() => { signed.push(...urls); return Promise.resolve({}); }),
@@ -152,13 +155,16 @@ it("one that is not on the phone says so, is not marked as read, and comes when 
   const old = saying("<p>De hace mucho</p>", now() - 300 * DAY);
   await sync();
   await goDown();
+  jest.spyOn(store, "client").mockReturnValue((kept.reading as unknown as { options: { client: JmapClient } }).options.client);
   await open(old);
+  expect(called).not.toContain("Email/set");
   expect(screen.getByText("El texto de este correo no está en este teléfono")).toBeTruthy();
   expect(screen.queryByText(/no tiene contenido/)).toBeNull();
   isDown = false;
   await act(async () => { await fireEvent.press(screen.getByRole("button", { name: "Probar de nuevo" })); });
   expect((await web()).document).toContain("De hace mucho");
   expect(screen.queryByText("El texto de este correo no está en este teléfono")).toBeNull();
+  await waitFor(() => { expect(called).toContain("Email/set"); });
 });
 
 it("what is missing comes by itself when the connection is back", async () => {
