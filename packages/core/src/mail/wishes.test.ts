@@ -20,6 +20,8 @@ class Server {
   readonly muted = new Set<string>();
   /** Folders another device has erased. */
   readonly erased = new Set<string>();
+  /** What it snoozes without keeping the hour. */
+  readonly forgetful = new Set<string>();
   /** As a server up to 1.0, that refuses to snooze what is snoozed. */
   strict = false;
   readonly calls: JmapInvocation[] = [];
@@ -87,7 +89,7 @@ class Server {
           else if (email.folder === "snoozed" && this.strict) notCreated[key] = { type: "forbidden", description: "the message is already snoozed" };
           else {
             email.folder = "snoozed";
-            this.snoozes.set(emailId, until);
+            if (!this.forgetful.has(emailId)) this.snoozes.set(emailId, until);
           }
         }
         const notDestroyed: Args = {};
@@ -218,6 +220,18 @@ describe("what a verb means", () => {
     ]);
   });
 
+  it("teaches the filter nothing about one's own mail, nor by snoozing", () => {
+    // Out of Spam means "this is not spam", for every mailbox of the server.
+    const spam = serverWith({ a: "junk" }).conversation("a");
+    expect(wishesFor({ kind: "snooze", until: LATER }, spam, folders("junk"))).toEqual([]);
+    expect(wishesFor({ kind: "snooze", until: LATER }, serverWith({ a: "trash" }).conversation("a"), folders("trash"))).toEqual([]);
+    for (const from of ["sent", "drafts"]) {
+      const own = serverWith({ a: from }).conversation("a");
+      expect(wishesFor({ kind: "spam" }, own, folders(from))).toEqual([]);
+      expect(wishesFor({ kind: "spam" }, own, folders())).toEqual([]);
+    }
+  });
+
   it("needs a folder to go to", () => {
     const bare = { mailboxes: MAILBOXES.filter(({ role }) => role === "inbox"), shown: "inbox" };
     for (const kind of ["archive", "delete", "spam"] as const) expect(wishesFor({ kind }, conversation, bare)).toEqual([]);
@@ -284,6 +298,21 @@ describe("asking for it", () => {
     server.lose = ["before"];
     await expect(insist(server, [{ kind: "erase", ids: ["a"] }])).rejects.toThrow();
     expect(server.now).toEqual({ a: "trash" });
+  });
+
+  it("wakes once: cut in half and asked for again, it would come back twice", async () => {
+    const server = serverWith({ a: "snoozed" });
+    server.lose = ["before"];
+    await expect(insist(server, [{ kind: "wake", ids: ["a"] }])).rejects.toThrow();
+    expect(server.now).toEqual({ a: "snoozed" });
+  });
+
+  it("says when what was snoozed does not have the hour that was asked for", async () => {
+    // Woken in that same moment, or with the Message-ID of another one.
+    const server = serverWith({ a: "inbox", b: "inbox" });
+    server.forgetful.add("b");
+    const [outcome] = await insist(server, [{ kind: "snooze", ids: ["a", "b"], from: "inbox", until: LATER }]);
+    expect(outcome).toEqual({ refused: { b: { type: "notSnoozed" } }, elsewhere: [], gone: [] });
   });
 
   it("does not put a crowd in one request", async () => {

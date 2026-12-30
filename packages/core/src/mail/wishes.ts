@@ -356,7 +356,11 @@ async function move(client: JmapClient, accountId: string, ids: readonly string[
   return { refused: still, elsewhere, gone: unsure.filter((id) => !there.has(id)) };
 }
 
-/** Told twice, a server may answer that it is snoozed already as if it were an error. */
+/**
+ * Told twice, a server may answer that it is snoozed already as if it were an error.
+ * And it may take one without keeping its hour: it woke in that same moment, or it has
+ * the Message-ID of another one. So what counts is the list of what is snoozed.
+ */
 async function snooze(client: JmapClient, accountId: string, ids: readonly string[], until: string, again: boolean): Promise<Outcome> {
   const done = async (): Promise<ReadonlySet<string>> => {
     const moment = Date.parse(until);
@@ -367,8 +371,9 @@ async function snooze(client: JmapClient, accountId: string, ids: readonly strin
     const there = await done();
     left = ids.filter((id) => !there.has(id));
   }
-  const outcome = outcomeOf(left.length === 0 ? {} : byName((await snoozeMessages(client, accountId, left, until)).failed, left, "s"));
-  if (Object.keys(outcome.refused).length === 0) return outcome;
+  if (left.length === 0) return outcomeOf({});
+  const { gone, refused } = outcomeOf(byName((await snoozeMessages(client, accountId, left, until)).failed, left, "s"));
   const there = await done();
-  return { ...outcome, refused: Object.fromEntries(Object.entries(outcome.refused).filter(([id]) => !there.has(id))) };
+  const missing = left.filter((id) => !there.has(id) && !gone.includes(id));
+  return { refused: Object.fromEntries(missing.map((id) => [id, refused[id] ?? { type: "notSnoozed" }])), elsewhere: [], gone };
 }
