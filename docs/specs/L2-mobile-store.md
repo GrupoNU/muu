@@ -200,8 +200,12 @@ CREATE TABLE convo (                  -- one for each conversation in each folde
 CREATE INDEX convo_thread ON convo (thread);
 CREATE TABLE base (                   -- only for messages with actions not sent yet: what the server last said
   id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE body (blob TEXT PRIMARY KEY, data TEXT NOT NULL, stored INTEGER NOT NULL, used INTEGER NOT NULL);
-CREATE TABLE file (blob TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL);
+CREATE TABLE body (                   -- by the bytes of its message; used: 0 until somebody opens it
+  blob TEXT PRIMARY KEY, policy TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL, used INTEGER NOT NULL,
+  files TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX body_rank ON body (used, received, size, policy, blob);
+CREATE TABLE file (                   -- owner: the message that brought it
+  blob TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, used INTEGER NOT NULL);
 CREATE VIRTUAL TABLE words USING fts5 (
   subject, people, content, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2");
 ```
@@ -805,6 +809,29 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | What was set aside | — | Who may see it, an order reaches it by server and address, ninety days at most, back as a draft after one (§6.2, §6.5) |
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
+
+### What building S6 changed
+
+What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`, the files in `files.ts` and `folder/SealedFiles.kt`, and where the reader has it from in `mobile/src/state/reading.ts`.
+
+| | |
+|---|---|
+| **Who writes in `mail.db`** | The rounds, and now the text of messages too. It is safe because a body is of its bytes, that never change: written late, it brings back nothing. What could, is in the SQL: nothing goes in for a message that is not here or is Spam, nor under another policy than the last one heard |
+| `htmlPolicy` | Next to each body, and compared in the query that gives it. The new one is written before anything else is asked, and that is enough: the old bodies leave later, a few at a time |
+| **When it is heard** | With the session, that a server changes when its policy does. Whoever opens a message as the app starts waits up to 3 s for it. Without an answer, what is shown is of the last policy the phone was told. Then the app's own sanitizer and the WebView are what there is |
+| A server that says no policy | Has one that never changes. The day it says one, everything kept before goes |
+| In which order it downloads | The list of the last 90 days, the text of the last 30, and then what is old of the Inbox |
+| No room | What was received or opened last stays. With the 150 MB full, only what is newer than the least wanted is asked for. Without that rule, one would leave for the other for ever |
+| Not in advance | Without knowing how much room there is; while a list moves, on any phone; in battery saver. A message that makes the server fail is asked for alone, and then not again until the app starts. Three failures in a row are an hour without asking, and the rounds go on |
+| Larger than 1.5 MB | Is not kept, and it is remembered that it is so. Only the server has it |
+| The names of files in the list | Come from the body. A row that has none, as with mobile data after seven days, shows the clip and no name |
+| A conversation from the phone | Only when nothing is left to hear, or nobody answers. While a round is due, the server is asked as before |
+| Reading without its text | Does not mark the message as read |
+| Files | Kept when somebody opens them, and with them the pictures inside a message, as it is read. Only one that came with the size that it said. At most 125 MB each, with 500 MB left on the phone. They go when their message does |
+| **Pictures inside a message are in clear while it is read** (§5.4) | The WebView takes them from the folder of `MailFiles`, as before this epic. Drawing them from the sealed file is native work, and has no slice yet |
+| `size` | Is that of the whole message, with its files, and the only thing known before asking. So few of the large ones go in each request |
+
+**Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; the plain text in `words` (S7); letting go of things when the disk fills (S8); and telling the store that a list moves (`MailSync.setScrolling`) and that it is here (`MailStore.keep`), that belong to switching it on.
 
 ### What building S4 changed
 

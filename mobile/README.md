@@ -117,6 +117,11 @@ the app keeps what somebody is writing, and no mail. On iOS nothing is kept yet.
   until all of it is, and the next start finishes.
 - **A call that fails decides nothing.** `Stores` never answers "none" for "I cannot say".
 
+- **The text of a message is kept as the server gave it, and never cleaned.** Whatever gives one says
+  so, and there is one way to the screen: `useMailDocument.ts`, that cleans it each time.
+- **What a message brought is sealed** (`SealedFiles.kt`), and in clear only where another app or the
+  WebView takes it from (`MailFiles`), for a while.
+
 The rules of the folders have tests with a disk that stops at each step, as when the app is
 closed and as when the power goes, and a script that breaks them one by one. Then, on a phone:
 
