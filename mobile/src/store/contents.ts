@@ -12,7 +12,8 @@ import { secondOf } from "./dates";
  * never change, so it can be written at any moment without getting ahead of a round (sync.ts).
  *
  * Two things are in the SQL, and not in whoever calls: nothing is given that came under another
- * policy of the server, and nothing is kept for a message that is not here, or is in Spam.
+ * policy of the server, and nothing is kept nor given for a message that is not here, or is in
+ * Spam. What is left of those goes when things are put in order.
  */
 export const BODY_TABLES: readonly Command[] = [
   // `received` and `used` in seconds; `used` is 0 until somebody opens it. Without `data`, it was too large to keep.
@@ -117,7 +118,7 @@ export class MailContents {
 
   /** What there is of these messages, by their bytes, for whoever cleans it before showing it. */
   async bodies(blobs: readonly string[]): Promise<ReadonlyMap<string, Fixed>> {
-    const rows = await this.reader.all(`SELECT blob, files, data FROM body WHERE blob IN ${LISTED} AND data <> '' AND policy = ${CURRENT}`, [JSON.stringify(blobs)]);
+    const rows = await this.reader.all(`SELECT blob, files, data FROM body WHERE blob IN ${LISTED} AND data <> '' AND policy = ${CURRENT} AND ${IS_WANTED("body.blob")}`, [JSON.stringify(blobs)]);
     const found = new Map<string, Fixed>();
     for (const { blob, files, data } of rows) {
       try {
@@ -137,7 +138,7 @@ export class MailContents {
   /** The files that these messages bring. Only of those whose body is here. */
   async attachments(blobs: readonly string[]): Promise<ReadonlyMap<string, readonly EmailBodyPart[]>> {
     if (blobs.length === 0) return new Map();
-    const rows = await this.reader.all(`SELECT blob, files FROM body WHERE blob IN ${LISTED} AND files <> '[]' AND policy = ${CURRENT}`, [JSON.stringify(blobs)]);
+    const rows = await this.reader.all(`SELECT blob, files FROM body WHERE blob IN ${LISTED} AND files <> '[]' AND policy = ${CURRENT} AND ${IS_WANTED("body.blob")}`, [JSON.stringify(blobs)]);
     return new Map(rows.map(({ blob, files }) => [String(blob), JSON.parse(String(files)) as readonly EmailBodyPart[]]));
   }
 
@@ -168,7 +169,7 @@ export class MailContents {
   // -------------------------------------------------------------------------
 
   async file(blob: string): Promise<{ readonly name: string; readonly size: number } | undefined> {
-    const [row] = await this.writer.all("SELECT name, size FROM file WHERE blob = ?", [blob]);
+    const [row] = await this.writer.all(`SELECT name, size FROM file WHERE blob = ? AND ${IS_WANTED("file.owner")}`, [blob]);
     return row === undefined ? undefined : { name: String(row.name), size: Number(row.size) };
   }
 

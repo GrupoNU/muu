@@ -75,8 +75,9 @@ it("keeps nothing of Spam, nor of a message that is not here", async () => {
   await contents.keep([whole(row("m1")), whole(row("m2")), whole(row("m3")), whole(row("m9"))], "1", PLENTY);
   expect(await held("b-m1", "b-m2", "b-m3", "b-m9")).toEqual(["b-m2", "b-m3"]);
   expect((await contents.missing(0, new Set(), 9)).map(({ id }) => id)).toEqual([]);
-  // One goes to Spam and the other leaves.
+  // One goes to Spam and the other leaves. They are not given from that moment, although they are still there.
   await rows.write({ emails: [row("m2", { mailboxIds: { spam: true } })], gone: ["m3"] });
+  expect(await held("b-m2", "b-m3")).toEqual([]);
   expect([...(await contents.stale(0, 9))].sort()).toEqual(["b-m2", "b-m3"]);
   // Another message has the same bytes, and is not Spam.
   await rows.write({ emails: [row("m4", { blobId: "b-m2" })] });
@@ -132,6 +133,10 @@ it("a list from the phone names the file of an unread message, as the server's d
   const emails = [row("m1", { hasAttachment: true }), row("m2", { hasAttachment: true, keywords: { $seen: true } }), row("m3", { hasAttachment: true })];
   await rows.write({ emails });
   await contents.keep([whole(emails[0]!, "", { attachments: [FILE] }), whole(emails[1]!, "", { attachments: [FILE] })], "1", PLENTY);
+  expect([...(await contents.attachments(["b-m1", "b-m2"])).keys()].sort()).toEqual(["b-m1", "b-m2"]);
+  await rows.write({ emails: [{ ...emails[1]!, mailboxIds: { spam: true } }] });
+  expect([...(await contents.attachments(["b-m1", "b-m2"])).keys()]).toEqual(["b-m1"]);
+  await rows.write({ emails: [emails[1]!] });
   const page = await rows.page({ kind: "folder", mailboxId: "inbox" }, undefined, 9);
   const named = Object.fromEntries(page.map(({ latest, messages }) => [latest.id, [latest.attachments?.[0]?.name, messages[0]?.attachments?.[0]?.name]]));
   expect(named).toEqual({ m1: ["plan.pdf", "plan.pdf"], m2: [undefined, undefined], m3: [undefined, undefined] });
@@ -148,6 +153,7 @@ it("files: the least used leave, and those whose message is not here", async () 
   await contents.openedFile("p1", NOW + 3);
   expect([...(await contents.tidyFiles(200))].sort()).toEqual(["f1", "f3"]);
   await rows.write({ gone: ["m1"] });
+  expect(await contents.file("p1")).toBeUndefined();
   expect([...(await contents.tidyFiles(200))]).toEqual(["f3"]);
   await contents.dropFile("f3");
   expect(await contents.file("p3")).toBeUndefined();
