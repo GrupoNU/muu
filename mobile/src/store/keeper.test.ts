@@ -69,7 +69,7 @@ it("nothing outside of the keeper opens a database", () => {
   expect(withWords(/\bopSqlite\b/).filter((name) => !["store/opSqlite.ts", "store/db.ts", "accounts/phone.ts"].includes(name))).toEqual([]);
   // Inside of it, only what runs in its line does.
   const source = readFileSync(join(root, "store", "keeper.ts"), "utf8");
-  expect(source.match(/await openDatabase\(/g)).toHaveLength(2);
+  expect(source.match(/openDatabase\(/g)).toHaveLength(2);
 });
 
 describe("each sign-in has a store", () => {
@@ -504,7 +504,6 @@ describe("opening a database", () => {
         opened.push(folder);
         open += 1;
         meanwhile();
-        expect(file).toBe("own.db");
         return nodeDriver()(root, `${opened.length}.${file}`, key).then((connection) => ({
           ...connection,
           close: () => {
@@ -528,11 +527,29 @@ describe("opening a database", () => {
     await writing();
     await withDriver();
     const first = await keeper.open("s1", "a1");
-    expect(await keeper.open("s1", "a1")).toBe(first);
+    expect((await keeper.open("s1", "a1")).own).toBe(first.own);
     expect(open).toBe(1);
     await expect(keeper.open("s1", "a9")).rejects.toMatchObject({ trouble: "closed" });
     await expect(keeper.open("s9", "a1")).rejects.toMatchObject({ trouble: "closed" });
     expect(opened).toHaveLength(1);
+  });
+
+  it("the copy opens twice, and goes and begins again without touching what was written", async () => {
+    await writing();
+    await withDriver();
+    const { own } = await keeper.open("s1", "a1");
+    const mail = await keeper.openMail("s1", "a1");
+    expect(mail.reader).not.toBe(mail.writer);
+    expect(open).toBe(3);
+    expect(stores.copies()).toHaveLength(1);
+    await keeper.eraseMail("s1", "a1");
+    expect(stores.copies()).toEqual([]);
+    expect(open).toBe(1);
+    expect(keeper.openNow("s1", "a1")).toBe(own);
+    await keeper.openMail("s1", "a1");
+    await keeper.ended("s1");
+    expect(open).toBe(0);
+    await expect(keeper.openMail("s9", "a1")).rejects.toMatchObject({ trouble: "closed" });
   });
 
   it("does not happen when the id is of another address by now", async () => {

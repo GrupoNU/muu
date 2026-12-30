@@ -1,4 +1,4 @@
-import { openDatabase, StoreError, type Connection, type Driver } from "./db";
+import { openDatabase, StoreError, type Connection, type Driver, type Kind } from "./db";
 import { within, type Timer } from "./limit";
 import type { AccountStore, Aside, AsideReason, OpenedStore, Order, OrderReason, Stores, Targets } from "./stores";
 
@@ -41,6 +41,13 @@ export interface ListedAccount {
 export interface OpenAccount {
   readonly account: AccountStore;
   readonly own: Connection;
+}
+
+/** `mail.db` of an account, open: one connection that writes, and one that reads. */
+export interface OpenMail {
+  readonly account: AccountStore;
+  readonly writer: Connection;
+  readonly reader: Connection;
 }
 
 /** Whoever writes in the stores. */
@@ -88,8 +95,10 @@ export interface OpenAside {
   readonly whole: boolean;
 }
 
-interface Held extends OpenAccount {
+interface Held {
   readonly signInId: string;
+  readonly account: AccountStore;
+  readonly connections: readonly [Connection, ...Connection[]];
 }
 
 /** It is not to be opened now, and nothing is wrong with it. */
@@ -235,18 +244,44 @@ export class Keeper {
    * Rejects for a session that ended, or that nobody confirmed for ninety days.
    */
   async open(signInId: string, accountId: string): Promise<OpenAccount> {
-    const key = `${signInId} ${accountId}`;
+    const { account, connections } = await this.heldOf(signInId, accountId, "own");
+    return { account, own: connections[0] };
+  }
+
+  /**
+   * `mail.db`, twice: a list never waits for what is being written. The same rules. It is a
+   * copy: when it cannot be used, {@link eraseMail} and it begins from nothing.
+   */
+  async openMail(signInId: string, accountId: string): Promise<OpenMail> {
+    const { account, connections } = await this.heldOf(signInId, accountId, "mail");
+    return { account, writer: connections[0], reader: connections[1] ?? connections[0] };
+  }
+
+  /** The copy of one account goes, to be downloaded again. What somebody was writing stays, and stays open. */
+  eraseMail(signInId: string, accountId: string): Promise<void> {
+    return this.inLine(async () => {
+      const key = `${signInId} ${accountId} mail`;
+      const held = this.held.get(key);
+      this.held.delete(key);
+      if (held !== undefined && !(await this.shut(held.connections))) throw new Closed();
+      const { store } = this.active(signInId) ?? {};
+      if (store !== undefined) await this.stores.eraseCopy(store, accountId);
+    });
+  }
+
+  private async heldOf(signInId: string, accountId: string, kind: Kind): Promise<Held> {
+    const key = `${signInId} ${accountId} ${kind}`;
     return (
       this.held.get(key) ??
       this.inLine(async () => {
-        const held = this.held.get(key) ?? (await this.openOne(signInId, accountId));
+        const held = this.held.get(key) ?? (await this.openOne(signInId, accountId, kind));
         this.held.set(key, held);
         return held;
       })
     );
   }
 
-  private async openOne(signInId: string, accountId: string): Promise<Held> {
+  private async openOne(signInId: string, accountId: string, kind: Kind): Promise<Held> {
     const owner = this.active(signInId);
     const { driver } = this.options;
     if (owner?.store === undefined || driver === undefined || this.isLocked(owner)) throw new Closed();
@@ -261,17 +296,22 @@ export class Keeper {
     if (known === undefined && listed === undefined) throw new Closed();
     const account = known ?? (await this.stores.account(store, accountId, listed?.address ?? ""));
     if (!this.has(signInId, store)) throw new Closed();
-    const own = await openDatabase(driver, { folder: account.folder, key: account.own, kind: "own" });
-    if (!this.has(signInId, store)) {
-      await this.shut([own]);
+    const one = (): Promise<Connection> => openDatabase(driver, { folder: account.folder, key: account[kind], kind });
+    const first = await one();
+    try {
+      const connections: Held["connections"] = kind === "own" ? [first] : [first, await one()];
+      if (this.has(signInId, store)) return { signInId, account, connections };
+      await this.shut(connections.slice(1));
       throw new Closed();
+    } catch (error) {
+      await this.shut([first]);
+      throw error;
     }
-    return { signInId, account, own };
   }
 
   /** Undefined when it is closed. It does not open it. */
   openNow(signInId: string, accountId: string): Connection | undefined {
-    return this.held.get(`${signInId} ${accountId}`)?.own;
+    return this.held.get(`${signInId} ${accountId} own`)?.connections[0];
   }
 
   /** Nobody confirmed the session for too long: the phone may be a lost one. An answer opens it. */
@@ -292,14 +332,14 @@ export class Keeper {
   private async close(signInId: string, accountId?: string, erasing = false): Promise<boolean> {
     const these = [...this.held].filter(([, one]) => one.signInId === signInId && (accountId === undefined || one.account.id === accountId));
     if (!erasing) {
-      await this.limited(Promise.all(these.map(([, { account }]) => (this.listener.closing?.(signInId, account.id) ?? Promise.resolve()).catch(() => undefined))));
+      await this.limited(Promise.all([...new Set(these.map(([, { account }]) => account.id))].map((id) => (this.listener.closing?.(signInId, id) ?? Promise.resolve()).catch(() => undefined))));
     }
-    for (const [key, { own }] of these) {
+    for (const [key, { connections }] of these) {
       this.held.delete(key);
-      if (erasing) own.interrupt();
+      if (erasing) for (const one of connections) one.interrupt();
     }
     this.listener.closed?.(signInId, accountId, erasing);
-    return this.shut(these.map(([, { own }]) => own));
+    return this.shut(these.flatMap(([, { connections }]) => connections));
   }
 
   private async shut(connections: readonly Connection[]): Promise<boolean> {
