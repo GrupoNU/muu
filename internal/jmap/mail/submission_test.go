@@ -824,6 +824,13 @@ func TestUndoWindowClamp(t *testing.T) {
 // values, so 3 and 3600 are unreachable through the API — but a row written by
 // an older build, a future one, or an operator's UPDATE can hold them, and the
 // outbox must still get a window it can honor.
+// Where a date begins is one thing, said in two packages.
+func TestTheStoreKnowsTheLongestUndoWindow(t *testing.T) {
+	if store.LongestUndoWindow != MaxUndoWindow {
+		t.Errorf("store.LongestUndoWindow = %v, MaxUndoWindow = %v", store.LongestUndoWindow, MaxUndoWindow)
+	}
+}
+
 func TestPrefsUndoWindowClampsTheStoredPreference(t *testing.T) {
 	for in, want := range map[int]time.Duration{
 		// Unset (an account that has never chosen) falls to the default.

@@ -73,13 +73,15 @@
 // exactly the persist call itself:
 //
 //   - A crash after the 250 is read but before MarkSendIntentAccepted commits
-//     leaves a row that looks unsent. Recovery re-probes \Sent by Message-ID
-//     first (the second net of ADR §4 — it catches a copy that the server
-//     filed), and only then re-sends. If neither net holds — crash inside that
-//     single UPDATE, no Sent copy — the message CAN go out twice. The
-//     submitted email itself, which a client files in \Sent before anything is
-//     transmitted, is not such a copy: taking it for one would report as sent
-//     every message that needed a second attempt.
+//     leaves a row that looks unsent, and recovery re-sends it: the message CAN
+//     go out twice. Where the submission server files a copy of what it takes
+//     in \Sent (Options.ServerFilesSent; MUU_SMTP_FILES_SENT), recovery looks
+//     for that copy first, by Message-ID — the second net of ADR §4. Mailcow
+//     files none, and there the net is off: what it can find with that
+//     Message-ID is the submitted email, which a client files in \Sent before
+//     anything is transmitted, and which may have come back under another id.
+//     Taking it for proof loses the message and reports it as sent, which is
+//     worse than the milliseconds it would cover.
 //   - The same window reopens if PostgreSQL is unreachable at the moment of
 //     acceptance: Send has succeeded, the persist fails. The executor retries
 //     the persist in place with backoff (persistAcceptance) and, if the store

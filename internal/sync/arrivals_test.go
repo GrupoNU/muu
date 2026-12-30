@@ -87,7 +87,7 @@ func (e *arrivalsEnv) candidates(t *testing.T) []string {
 	t.Helper()
 	rows, err := e.store.Pool().Query(context.Background(), `
 		WITH c AS (DELETE FROM push_candidates WHERE account_id = $1 RETURNING message_id, state)
-		SELECT m.subject || ' ' || c.state FROM c JOIN messages m ON m.id = c.message_id ORDER BY 1`, e.account.ID)
+		SELECT m.subject || ' ' || c.state FROM c JOIN messages m ON m.id = c.message_id`, e.account.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +95,8 @@ func (e *arrivalsEnv) candidates(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Here, and not by the database: how it orders text depends on its locale.
+	slices.Sort(out)
 	return out
 }
 

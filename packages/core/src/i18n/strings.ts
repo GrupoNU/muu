@@ -436,6 +436,8 @@ export const en = {
   "outbox.discard": "Discard",
   "outbox.queuedToast":
     "No connection — the message is in your Outbox and will go out when you reconnect.",
+  "outbox.unsure":
+    "There is no way to tell whether it was sent. Look in Sent before trying again.",
   "outbox.queueFailed":
     "The message could not be stored on this device. Copy your text before closing this window.",
   "outbox.sentToast": (count: number): string =>
@@ -1457,6 +1459,7 @@ export const en = {
   "send.undoWindow": (seconds: number): string => `Sending in ${seconds}s`,
   "send.undo": "Undo",
   "send.sent": "Message sent",
+  "send.alreadySent": "It had already been sent, as it was when you first pressed the button",
   "send.canceled": "Send canceled — the message was not transmitted",
   "send.failedTitle": "The message was not sent",
   "send.cannotUnsend": "Too late to undo — the message has already gone out.",
@@ -2178,6 +2181,8 @@ export const es: Strings = {
   "outbox.discard": "Descartar",
   "outbox.queuedToast":
     "Sin conexión — el mensaje quedó en la bandeja de salida y va a salir cuando te reconectes.",
+  "outbox.unsure":
+    "No hay forma de saber si se envió. Fijate en Enviados antes de reintentar.",
   "outbox.queueFailed":
     "No se pudo guardar el mensaje en este dispositivo. Copiá el texto antes de cerrar esta ventana.",
   "outbox.sentToast": (count: number): string =>
@@ -3028,6 +3033,7 @@ export const es: Strings = {
   "send.undoWindow": (seconds: number): string => `Enviando en ${seconds}s`,
   "send.undo": "Deshacer",
   "send.sent": "Mensaje enviado",
+  "send.alreadySent": "Ya se había enviado, tal como estaba la primera vez que apretaste el botón",
   "send.canceled": "Envío cancelado — el mensaje no se transmitió",
   "send.failedTitle": "El mensaje no se envió",
   "send.cannotUnsend": "Ya es tarde para deshacer: el mensaje ya salió.",

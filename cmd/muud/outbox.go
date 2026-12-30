@@ -149,6 +149,8 @@ func startOutbox(
 		Logger:   logger,
 		Notifier: notifier,
 		Observer: observer,
+		// Mailcow files no copies: off unless the operator says otherwise.
+		ServerFilesSent: cfg.Submit.SMTPFilesSent,
 		// The scheduled-send draft retirer (L3 epic E4). It is the SAME write
 		// executor that files the \Sent copy — `sent` above is that object —
 		// so the two post-send IMAP operations share one connection instead of

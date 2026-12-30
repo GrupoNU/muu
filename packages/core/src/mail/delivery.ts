@@ -33,7 +33,7 @@
 
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, backRef, type JmapClient, type JmapInvocation } from "../api/jmap";
 import { MailApiError, isMethodError } from "./api";
-import { cancelSubmission, draftObject, readSetResponse, type DraftSpec, type SetError } from "./write";
+import { cancelSubmission, destroyMessages, draftObject, readSetResponse, sendDraft, type DraftSpec, type SendResult, type SetError } from "./write";
 
 const CAPS = [CAP_CORE, CAP_MAIL, CAP_SUBMISSION];
 
@@ -142,6 +142,12 @@ export async function fetchSubmissions(
 export interface FoundMessage {
   readonly id: string;
   readonly isDraft: boolean;
+}
+
+/** A Message-ID for a message about to be sent, to be written down before anything is asked. */
+export function newMessageId(random: string, address: string): string {
+  const domain = address.slice(address.lastIndexOf("@") + 1);
+  return `${random}@${domain === "" ? "muu.invalid" : domain}`;
 }
 
 const bare = (id: string): string => id.replace(/^<|>$/g, "");
@@ -395,6 +401,48 @@ async function earlierOne(
       ? []
       : await findByMessageId(client, accountId, sentMailboxId, messageId, { far: true, ...(signal === undefined ? {} : { signal }) });
   return copies.length > 0 ? earlier : undefined;
+}
+
+/**
+ * Sends a message in one request, for somebody who is waiting with the window open
+ * and presses the button again when no answer comes. Under the same Message-ID the
+ * server takes one of the two. `already` says that it was the earlier one, with
+ * what was written then.
+ */
+export async function sendNow(
+  client: JmapClient,
+  accountId: string,
+  spec: DraftSpec & { readonly messageId: string },
+  options: Parameters<typeof sendDraft>[3],
+): Promise<SendResult & { readonly already: boolean }> {
+  const sent = await sendDraft(client, accountId, spec, options);
+  const error = Object.values(sent.outcome.failed).find(({ type }) => type === "alreadyExists");
+  if (sent.submission !== undefined || sent.emailId === undefined || error === undefined) return { ...sent, already: false };
+  const request = { emailId: sent.emailId, messageId: spec.messageId, identityId: options.identityId, sentMailboxId: options.sentMailboxId };
+  const earlier = await earlierOne(client, accountId, error.existingId, request, options.signal);
+  if (earlier === undefined) return { ...sent, already: false };
+  // The draft that this request made is one too many.
+  await dropTwins(client, accountId, spec.mailboxId, spec.messageId, earlier.emailId).catch(() => undefined);
+  const undoStatus = earlier.undoStatus === "unknown" ? "final" : earlier.undoStatus;
+  return { ...sent, submission: { id: earlier.id, undoStatus, sendAt: earlier.sendAt }, emailId: earlier.emailId, already: true };
+}
+
+/**
+ * Takes away the drafts with this Message-ID but one: what a request left that was
+ * taken for lost. Into Trash and out of it, for they are copies nobody wrote.
+ */
+export async function dropTwins(
+  client: JmapClient,
+  accountId: string,
+  draftsMailboxId: string,
+  messageId: string,
+  keep?: string,
+): Promise<void> {
+  const twins = (await findByMessageId(client, accountId, draftsMailboxId, messageId)).filter(({ id, isDraft: draft }) => draft && id !== keep);
+  if (twins.length === 0) return;
+  const ids = twins.map(({ id }) => id);
+  await destroyMessages(client, accountId, ids);
+  await destroyMessages(client, accountId, ids);
 }
 
 /** Other mail being sent from the same mailbox changes the state too. */

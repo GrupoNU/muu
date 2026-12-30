@@ -242,6 +242,51 @@ describe("when it cannot be sure", () => {
   });
 });
 
+/** Tables one after the other, each naming the next, and the position in the last. */
+function chain(length: number): string {
+  let out = `II${number(42, 2, true)}${number(8, 4, true)}`;
+  for (let index = 0; index < length; index += 1) {
+    const last = index === length - 1;
+    const after = out.length + 18;
+    const place = last ? number(0x8825, 2, true) + number(4, 2, true) + number(1, 4, true) + number(after, 4, true) : number(0x0112, 2, true) + number(3, 2, true) + number(1, 4, true) + number(1, 4, true);
+    out += number(1, 2, true) + place + number(last ? 0 : after, 4, true);
+  }
+  return out + tiff(true).slice(tiff(true).indexOf(`${number(6, 2, true)}\0\0`));
+}
+
+describe("a file made to pass unseen", () => {
+  it("is not said to be clean when there were more tables than are looked at", async () => {
+    const { sure } = await clean(jpeg(exif(chain(12))));
+    expect(sure).toBe(false);
+  });
+
+  it("is not said to be clean when its text is written with two bytes for each letter", async () => {
+    const wide = `<x exif:GPSLatitude="41,24.2N"/>`.split("");
+    for (const text of [wide.join("\0"), `\0${wide.join("\0")}`]) expect((await clean(jpeg(segment(0xe1, text)))).sure).toBe(false);
+  });
+
+  it("is not said to be clean when there was more than could be looked at", async () => {
+    const many = "loci".repeat(5000);
+    const file = new Held(box("ftyp", "mp42\0\0\0\0isom") + many);
+    file.search = () => Promise.resolve([]).then(() => Array.from({ length: 4096 }, (_, at) => [0, at] as const));
+    expect(await forgetPlace(file, "video/mp4")).toBe(false);
+  });
+
+  it("does not keep the phone busy, nor is it changed by halves", async () => {
+    // A piece of text far longer than any that says where a photo was taken.
+    const huge = png(chunk("iTXt", `<x exif:GPSLatitude="41,24.2N"/>${" ".repeat(2_000_000)}`));
+    // And thousands of places.
+    const crowded = jpeg(xmp(`exif:GPSLatitude="41,24.2N" `.repeat(1000)));
+    for (const bytes of [huge, crowded]) {
+      const file = new Held(bytes);
+      const longest = jest.spyOn(file, "read");
+      expect(await forgetPlace(file, "image/png")).toBe(false);
+      expect(file.writes).toBe(0);
+      expect(Math.max(...longest.mock.calls.map(([, length]) => length))).toBeLessThan(1_100_000);
+    }
+  });
+});
+
 it("is not fooled by a picture whose bytes look like the start of a table", async () => {
   const noise = "II*\0\u0008\0\0\0\u00ff\u00ff____MM\0*\0\0\0\u0008\0\0\u0011\u0022\u0033\u0044:GPS\u0001 loci";
   const file = new Held(jpeg().replace("picture", noise));

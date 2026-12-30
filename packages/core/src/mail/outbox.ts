@@ -35,9 +35,9 @@ import type { DraftSpec } from "./write";
  * Where a queued message is in its life.
  *
  *   - **queued** — waiting for a connection. The resting state.
- *   - **sending** — a drain is in flight for it. Exists so a second drain
- *     (the `online` event and the SSE recovery can both fire) cannot pick up
- *     the same item and send it twice.
+ *   - **sending** — a drain is in flight for it, so that a second one (the
+ *     `online` event and the SSE recovery can both fire) does not pick it up.
+ *     That is not what keeps it from being sent twice: queuedSend.ts is.
  *   - **failed** — the server refused it, or it ran out of attempts. Terminal
  *     until the user retries; NEVER dropped.
  *
@@ -56,8 +56,18 @@ export interface OutboxItem {
   readonly id: string;
   readonly accountId: string;
   readonly state: OutboxState;
-  /** Everything the send path needs, exactly as the composer built it. */
+  /**
+   * Everything the send path needs, exactly as the composer built it, with the
+   * Message-ID it was given when it was queued. An item that an older version
+   * queued has none: {@link adoptOld}.
+   */
   readonly spec: DraftSpec;
+  /** It was asked for under that Message-ID, and may be there. */
+  readonly asked?: boolean;
+  /** Its email on the server, once it is known. */
+  readonly emailId?: string;
+  /** Nobody can tell whether it left. Trying again sends it anew, and the person was told. */
+  readonly unsure?: boolean;
   /** The identity to send as, resolved when the user pressed Send. */
   readonly identityId: string;
   readonly sentMailboxId: string | undefined;
@@ -117,15 +127,34 @@ export function markFailure(
 }
 
 /**
+ * An item that an older version of the app queued, without a Message-ID. One that
+ * was never tried gets one now. One that was may have left under a Message-ID of
+ * the server's, and there is no way to know: it waits for the person, and is not
+ * sent again by itself. Undefined when there is nothing to change.
+ */
+export function adoptOld(item: OutboxItem, messageId: string, unsure: string): OutboxItem | undefined {
+  if (item.spec.messageId !== undefined || item.state === "failed") return undefined;
+  if (item.attempts === 0 && item.state === "queued") return { ...item, spec: { ...item.spec, messageId } };
+  return { ...item, state: "failed", unsure: true, lastError: unsure };
+}
+
+/**
  * The user's explicit retry of a failed item.
  *
  * Resets the attempt counter, because the human pressing the button is new
  * information: they may have fixed the address, or simply know the server is
  * back. Leaving the count at the cap would make the retry button send once and
  * fail permanently again, which reads as the button not working.
+ *
+ * It goes on with the same message, so trying again never sends a second one. Only
+ * when nobody could tell what became of it, and the person was asked to look, is it
+ * a new one, under `messageId`.
  */
-export function retryItem(item: OutboxItem): OutboxItem {
-  return { ...item, state: "queued", attempts: 0, lastError: undefined };
+export function retryItem(item: OutboxItem, messageId: string): OutboxItem {
+  const again: OutboxItem = { ...item, state: "queued", attempts: 0, lastError: undefined };
+  if (item.unsure !== true && item.spec.messageId !== undefined) return again;
+  const { asked: _asked, emailId: _emailId, unsure: _unsure, ...fresh } = again;
+  return { ...fresh, spec: { ...item.spec, messageId } };
 }
 
 /**
@@ -165,10 +194,13 @@ export function hasFailures(items: readonly OutboxItem[]): boolean {
 /** What one send attempt reported back. */
 export type SendAttempt =
   | { readonly kind: "sent" }
-  | { readonly kind: "failed"; readonly error: string; readonly permanent: boolean };
+  | { readonly kind: "failed"; readonly error: string; readonly permanent: boolean; readonly unsure?: boolean };
+
+/** Writes the item down as it is now. Rejects when it could not: nothing is asked of the server then. */
+export type SaveItem = (item: OutboxItem) => Promise<void>;
 
 /** The transport a drain uses, injected so the logic is testable without JMAP. */
-export type OutboxTransport = (item: OutboxItem) => Promise<SendAttempt>;
+export type OutboxTransport = (item: OutboxItem, save: SaveItem) => Promise<SendAttempt>;
 
 /** What a drain did. */
 export interface DrainResult {
@@ -212,12 +244,16 @@ export async function drainOutbox(
     const item = queue[index];
     if (item === undefined) continue;
 
-    const attempting = markSending(item);
-    await onChange(attempting);
+    let current = markSending(item);
+    const save: SaveItem = async (next) => {
+      await onChange(next);
+      current = next;
+    };
 
     let outcome: SendAttempt;
     try {
-      outcome = await transport(attempting);
+      await save(current);
+      outcome = await transport(current, save);
     } catch (error) {
       outcome = {
         kind: "failed",
@@ -231,8 +267,15 @@ export async function drainOutbox(
       continue;
     }
 
-    const afterFailure = markFailure(attempting, outcome.error, outcome.permanent);
-    await onChange(afterFailure);
+    const afterFailure: OutboxItem = {
+      ...markFailure(current, outcome.error, outcome.permanent),
+      ...(outcome.unsure === true ? { unsure: true } : {}),
+    };
+    try {
+      await onChange(afterFailure);
+    } catch {
+      // It stays as it was written last, and the next drain finds out.
+    }
     if (afterFailure.state === "failed") {
       failed.push(item.id);
       continue;

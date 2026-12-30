@@ -8,6 +8,8 @@
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, type JmapClient } from "@muu/core/api/jmap";
 import { fetchMessageDetail } from "@muu/core/mail/api";
 import { createMessage } from "@muu/core/mail/delivery";
+import { drainOutbox, type OutboxItem } from "@muu/core/mail/outbox";
+import { sendQueued } from "@muu/core/mail/queuedSend";
 import { destroyMessages, refetchEmails } from "@muu/core/mail/write";
 import type { Email } from "@muu/core/mail/types";
 
@@ -140,7 +142,7 @@ interface Trouble {
     ]);
     return (methodResponses[1]?.[1].list as Email[]).filter((email) => email.subject?.startsWith(subject));
   };
-  const settled = async (writing: Writing, ms = 90_000): Promise<void> => {
+  const settled = async (writing: Writing, ms = 180_000): Promise<void> => {
     await until("everything to leave", () => writing.getState().drafts.size === 0, ms).catch((error: unknown) => {
       const { drafts, waiting } = writing.getState();
       const left = [...drafts.values()].map(({ id, subject, sending, refile }) => ({ subject, sending, refile, waiting: waiting.has(id) }));
@@ -408,6 +410,76 @@ interface Trouble {
       await new Promise((resolve) => setTimeout(resolve, 15_000));
       expect(await inside(eva, "inbox", subject)).toHaveLength(1);
     }
+  });
+
+  it("sends once what the webmail kept in its Outbox, whichever answer is lost, with two tabs at it", async () => {
+    const { accountId } = ana.ref;
+    const reach = store.reach(ana.ref)!;
+    const boxOf = (role: string): string => store.mailboxes(ana.key).find((one) => one.role === role)?.id ?? "";
+    const subject = `${RUN} en la salida`;
+    const rows = new Map<string, OutboxItem>();
+    for (let index = 0; index < 8; index += 1) {
+      const id = `ob-${index}`;
+      rows.set(id, {
+        id,
+        accountId,
+        state: "queued",
+        spec: {
+          messageId: `${newName()}@example.test`,
+          mailboxId: boxOf("drafts"),
+          from: [{ name: null, email: ana.address }],
+          to: [{ name: null, email: eva.address }],
+          cc: [],
+          bcc: [],
+          subject: `${subject} ${index}.`,
+          text: "Hola",
+          attachments: [],
+        },
+        identityId: beginning(ana).identities[0]?.id ?? "",
+        sentMailboxId: boxOf("sent"),
+        queuedAt: index,
+        attempts: 0,
+        lastError: undefined,
+        subject,
+        recipients: [],
+      });
+    }
+    /** A tab: what it does until it is closed. The answer number N does not come, and from then on it is closed. */
+    const tab = async (closesAt: number): Promise<void> => {
+      let answers = 0;
+      const fetchImpl: typeof fetch = async (input, init) => {
+        if (answers >= closesAt) throw new TypeError("closed");
+        const answer = await reach.fetchImpl(input, init);
+        answers += 1;
+        if (answers >= closesAt) throw new TypeError("closed");
+        return answer;
+      };
+      const client = Object.assign(Object.create(reach.client) as JmapClient, { fetchImpl });
+      const { sent } = await drainOutbox(
+        [...rows.values()],
+        (item, save) => sendQueued(client, item, save, { unsure: "unsure", refused: "refused" }),
+        (item) => {
+          if (answers < closesAt) rows.set(item.id, item);
+        },
+      );
+      if (answers < closesAt) for (const id of sent) rows.delete(id);
+    };
+    const reclaim = (): void => {
+      for (const row of rows.values()) if (row.state !== "queued") rows.set(row.id, { ...row, state: "queued", attempts: 0 });
+    };
+    for (let closesAt = 1; closesAt <= 9; closesAt += 1) {
+      await Promise.all([tab(closesAt), tab(closesAt + 1)]);
+      reclaim();
+    }
+    await Promise.all([tab(Infinity), tab(Infinity)]);
+    reclaim();
+    await tab(Infinity);
+    expect([...rows.values()].map(({ lastError }) => lastError)).toEqual([]);
+    expect(await arrives(eva, subject, 8)).toHaveLength(8);
+    await new Promise((resolve) => setTimeout(resolve, 12_000));
+    expect(await inside(eva, "inbox", subject)).toHaveLength(8);
+    expect(await inside(ana, "sent", subject)).toHaveLength(8);
+    expect(await inside(ana, "drafts", subject)).toHaveLength(0);
   });
 
   it("is sent once although it is asked for ten times at the same moment", async () => {

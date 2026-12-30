@@ -259,13 +259,14 @@ No permission is asked for. Photos and files come through the system's pickers,
 which give what the person chose and nothing else, and a picture through the
 camera app, that leaves it in a file of ours, in a folder with nothing else.
 
-**A photo does not say where it was taken.** The position is overwritten with zeros
-in our copy, before it goes up, and nothing else of the file changes
-(`photoPlace.ts` says how, for JPEG, HEIC, PNG and WebP). The person's file is never
-touched. When it may still be there, because the photo is of another kind or is
-written in a way that is not understood, it goes as it is and its card says so. The
-same is said of a video, which is not changed. The files of a message that is passed
-on go as they came.
+**The position is taken out of a photo.** It is overwritten in our copy, before it
+goes up, and nothing else of the file changes (`photoPlace.ts` says how, for JPEG,
+HEIC, PNG and WebP). The person's file is never touched. When it may still be there,
+because the photo is of another kind, is written in a way that is not understood, or
+could not be looked at whole, its card says so. The same is said of a video, which
+is not changed. What this does not look for is the name of a place that somebody
+wrote in the photo, a city or a country, as photo editors let them do. The files of
+a message that is passed on go as they came.
 
 **On iOS** there is no native half yet: the text has no styles, nothing can be
 attached, a date can only be one of the suggested ones, and what is being written

@@ -71,6 +71,20 @@ func TestLoadSubmitServerNameFallsBackToIMAP(t *testing.T) {
 	}
 }
 
+func TestLoadSubmitFilesSent(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "0": false, "1": true, "true": true} {
+		t.Setenv("MUU_SMTP_FILES_SENT", in)
+		s, err := loadSubmit()
+		if err != nil || s.SMTPFilesSent != want {
+			t.Errorf("MUU_SMTP_FILES_SENT=%q: %t, %v; want %t", in, s.SMTPFilesSent, err, want)
+		}
+	}
+	t.Setenv("MUU_SMTP_FILES_SENT", "sometimes")
+	if _, err := loadSubmit(); err == nil {
+		t.Error("an unparseable value loaded silently")
+	}
+}
+
 func TestLoadSubmitPortValidation(t *testing.T) {
 	for _, bad := range []string{"0", "65536", "-1", "puerto"} {
 		t.Setenv("MUU_SMTP_PORT", bad)

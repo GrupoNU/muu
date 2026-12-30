@@ -49,7 +49,7 @@ function harness(responses: Record<string, unknown>[]) {
   }) as unknown as typeof fetch;
 
   const client = new JmapClient({ username: "u", password: "p" }, { fetchImpl });
-  return { client, requests, callCount: () => index };
+  return { client, requests, fetchImpl, callCount: () => index };
 }
 
 /** Every method call of a given name across all captured requests. */
@@ -68,7 +68,7 @@ function renderComposer(
   const onNotify = vi.fn();
   const onChanged = vi.fn();
 
-  render(
+  const ui = (change: Partial<React.ComponentProps<typeof Composer>> = {}) => (
     <I18nProvider locale="en">
       <BrandingProvider>
         <Composer
@@ -89,11 +89,13 @@ function renderComposer(
           onNotify={onNotify}
           onChanged={onChanged}
           {...overrides}
+          {...change}
         />
       </BrandingProvider>
-    </I18nProvider>,
+    </I18nProvider>
   );
-  return { onClose, onNotify, onChanged };
+  const { rerender } = render(ui());
+  return { onClose, onNotify, onChanged, change: (props: Partial<React.ComponentProps<typeof Composer>>) => { rerender(ui(props)); } };
 }
 
 /** A response in which the draft is created and the submission is pending. */
@@ -132,6 +134,56 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe("Send pressed again because no answer came", () => {
+  /** The first request with a submission in it gets no answer. */
+  const deaf = () => {
+    const scripted = harness([sendResponse(10)]);
+    let once = true;
+    const client = new JmapClient({ username: "u", password: "p" }, {
+      fetchImpl: (url, init) => {
+        const answer = scripted.fetchImpl(url, init);
+        if (!once || typeof init?.body !== "string" || !init.body.includes("EmailSubmission/set")) return answer;
+        once = false;
+        return Promise.reject(new TypeError("offline"));
+      },
+    });
+    return { client, requests: scripted.requests };
+  };
+  const messageIds = (requests: Parameters<typeof callsNamed>[0]) =>
+    requests
+      .filter(({ methodCalls }) => methodCalls.some(([name]) => name === "EmailSubmission/set"))
+      .map(({ methodCalls }) => (methodCalls[0]?.[1].create as Record<string, { messageId: string[] }>).draft?.messageId ?? []);
+
+  it("goes under the same Message-ID, which is how the server knows that it is one message", async () => {
+    const user = userEvent.setup();
+    const { client, requests } = deaf();
+    renderComposer(client);
+    await user.type(screen.getByLabelText("To"), "someone@example.com{Enter}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(/reached|offline/i);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => { expect(messageIds(requests)).toHaveLength(2); });
+    const [first, second] = messageIds(requests);
+    expect(first).toEqual([expect.stringMatching(/@example\.test$/)]);
+    expect(second).toEqual(first);
+  });
+
+  it("is queued as one that may have left, when the connection went meanwhile", async () => {
+    const user = userEvent.setup();
+    const { client, requests } = deaf();
+    const onQueueOffline = vi.fn(() => Promise.resolve(true));
+    const { change } = renderComposer(client, { onQueueOffline });
+    await user.type(screen.getByLabelText("To"), "someone@example.com{Enter}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(/reached|offline/i);
+    change({ isOnline: false });
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => { expect(onQueueOffline).toHaveBeenCalled(); });
+    const [messageId] = messageIds(requests)[0] ?? [];
+    expect(onQueueOffline).toHaveBeenCalledWith(expect.objectContaining({ messageId }), true);
+  });
 });
 
 describe("recipients and the send gate", () => {
