@@ -269,6 +269,47 @@ describe("an order, with stores that never answer", () => {
   });
 });
 
+describe("an order, with a phone whose Keystore hangs outside of the stores", () => {
+  const never = (): Promise<never> => new Promise(() => undefined);
+
+  it.each(["wipe", "removed"] as const)("%s: a vault that does not take the record holds nothing back", async (reason) => {
+    await enter();
+    const { id } = only();
+    await write("Un secreto");
+    phone.writing.held.set(`${safe(id)}/old.draft`, "sealed before");
+    const { set } = phone.vault;
+    Object.assign(phone.vault, { set: never });
+    const before = Date.now();
+    if (reason === "wipe") await app.signIns.end(id, { reason: "user_revoked", wipe: true });
+    else await app.signIns.remove(id);
+    expect(Date.now() - before).toBeLessThan(1_500);
+    expect([...phone.stored.keys()].filter((name) => name.startsWith("tokens."))).toEqual([]);
+    expect(phone.held.size + phone.writing.held.size + phone.stores.held.size + phone.stores.keys.size).toBe(0);
+    expect(subjects()).toEqual([]);
+    Object.assign(phone.vault, { set });
+    await restart();
+    expect(app.signIns.getState().signIns.filter(({ ended }) => ended?.erased !== true)).toEqual([]);
+  });
+
+  it("the key of the session that does not go holds back nothing else, and it is not said to be done", async () => {
+    await enter();
+    const { id } = only();
+    await write("Un secreto");
+    const { erase } = phone.keys;
+    Object.assign(phone.keys, { erase: never });
+    const before = Date.now();
+    await app.signIns.end(id, { reason: "user_revoked", wipe: true });
+    expect(Date.now() - before).toBeLessThan(1_500);
+    expect([...phone.stored.keys()].filter((name) => name.startsWith("tokens."))).toEqual([]);
+    expect(phone.stores.held.size).toBe(0);
+    expect(only().ended).toMatchObject({ erased: false });
+    Object.assign(phone.keys, { erase });
+    await restart();
+    expect(only().ended).toMatchObject({ erased: true });
+    expect(phone.held.size).toBe(0);
+  });
+});
+
 it("closes the databases before an order erases them, and a save that comes late brings nothing back", async () => {
   await enter();
   const draft = message("Tarde");

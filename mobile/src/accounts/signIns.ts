@@ -100,6 +100,8 @@ const EARLY_MS = 5 * 60_000;
  * they answer (docs/specs/L2-mobile-store.md §6.2). Nor does the app wait longer to open.
  */
 const LIMIT_MS = 5_000;
+/** Of them, for the record to say it too. */
+const TELL_MS = 1_000;
 /** For an old session to say if there was an order, before the same person enters again. */
 const ASK_OLD_MS = 30_000;
 
@@ -856,8 +858,9 @@ export class SignIns {
     }
     const isDone = await this.carryOut(id, "wipe", () => publish({ reason: over.reason, wipe: true, erased: false }));
     if (isDone) {
-      await publish({ reason: over.reason, wipe: true, erased: true });
-      await isDone();
+      const told = this.change(id, { ended: { reason: over.reason, wipe: true, erased: true } }, true);
+      // Without the record saying so, the order stays: it is what the next start would know it by.
+      if (await this.limited(told.then(() => true, () => false), false)) await isDone();
     }
   }
 
@@ -877,8 +880,9 @@ export class SignIns {
       erasure = one;
     });
     // On the disk before anything else says it: a power cut must not leave a key gone and a record as it was.
-    await this.limited(written.catch(() => undefined), undefined);
-    await tell();
+    await this.limited(written.catch(() => undefined), undefined, LIMIT_MS - TELL_MS);
+    // What is in memory says it at once. The vault is the Keystore too, and may never answer.
+    await this.limited(tell().catch(() => undefined), undefined, TELL_MS);
     const mail = written.then(() => (erasure === undefined || keeper === undefined ? true : keeper.carryOut(erasure))).catch(() => false);
     const isMailGone = await this.limited(mail, false, Math.max(0, until - this.now()));
     const areSecretsGone = await this.eraseSecrets(id);
@@ -905,8 +909,11 @@ export class SignIns {
         [false],
       );
       if (erased.includes(false)) return false;
-      if (former.length > 0) await this.setFormer(this.former.filter((one) => !former.includes(one)));
-      return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
+      const look = async (): Promise<boolean> => {
+        if (former.length > 0) await this.setFormer(this.former.filter((one) => !former.includes(one)));
+        return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
+      };
+      return await this.limited(look(), false);
     } catch {
       return false;
     }
@@ -917,8 +924,11 @@ export class SignIns {
     try {
       const gone = await this.eraseSecrets(id, isWritingKept);
       // Last: until here it is what brings the next start back to this.
-      if (gone) await this.records.remove(id);
-      return gone && !(await this.records.remains(id)).record;
+      const look = async (): Promise<boolean> => {
+        await this.records.remove(id);
+        return !(await this.records.remains(id)).record;
+      };
+      return gone && (await this.limited(look(), false));
     } catch {
       return false;
     }
@@ -932,8 +942,9 @@ export class SignIns {
     const item = this.find(id);
     if (item === undefined) return true;
     const isDone = await this.carryOut(id, "removed", async () => {
+      const told = this.change(id, { ended: { reason: REMOVED, wipe: true, erased: false } });
       await this.leaveBehind(item);
-      await this.change(id, { ended: { reason: REMOVED, wipe: true, erased: false } });
+      await told;
     });
     const gone = isDone !== undefined && (await this.erase(id));
     if (gone) {
