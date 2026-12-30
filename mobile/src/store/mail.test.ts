@@ -1,0 +1,190 @@
+import type { Email } from "@muu/core/mail/types";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { nodeDriver } from "../test/database";
+import { openDatabase, type Connection } from "./db";
+import { MailRows, numbered, prepareMail, secondOf, WALKS, type Conversation, type Walk } from "./mail";
+
+const KEY = "cd".repeat(32);
+let folder: string;
+let connection: Connection;
+let rows: MailRows;
+
+beforeEach(async () => {
+  folder = mkdtempSync(join(tmpdir(), "muu-mail-"));
+  connection = await openDatabase(nodeDriver(), { folder, key: KEY, kind: "mail" });
+  await prepareMail(connection);
+  rows = new MailRows(connection);
+});
+afterEach(async () => {
+  await connection.close();
+  rmSync(folder, { recursive: true, force: true });
+});
+
+const START = Date.parse("2026-12-24T12:00:00Z") / 1000;
+const at = (second: number): string => new Date((START + second) * 1000).toISOString().replace(".000Z", "Z");
+const mail = (id: string, second: number, change: Partial<Email> = {}): Email => ({
+  id,
+  blobId: `b${id}`,
+  threadId: `t${id}`,
+  mailboxIds: { inbox: true },
+  keywords: {},
+  receivedAt: at(second),
+  from: [{ name: "Bea", email: "bea@example.org" }],
+  to: [{ name: null, email: "ana@example.com" }],
+  subject: `Subject ${id}`,
+  preview: "Hola",
+  hasAttachment: false,
+  ...change,
+});
+const INBOX: Walk = { kind: "folder", mailboxId: "inbox" };
+const ids = (page: readonly Conversation[]): readonly string[] => page.map(({ latest }) => latest.id);
+
+it("gives a message back as the server said it", async () => {
+  const odd: Email = {
+    ...mail("m1", 0),
+    keywords: { $seen: true, $flagged: true, $label1: true, "with/slash": true },
+    mailboxIds: { inbox: true, other: true },
+    from: [{ name: "Bea", email: "bea@example.org" }, { name: null, email: "leo@example.org" }],
+    cc: [{ name: "Ñandú", email: "n@example.org" }],
+    subject: null,
+    sentAt: "2026-12-24T09:00:00-03:00",
+    receivedAt: "9999-01-01T00:00:00Z",
+    hasAttachment: true,
+    size: 1234,
+  };
+  const { from: _from, blobId: _blob, threadId: _thread, ...bare } = mail("m2", 5);
+  await rows.write({ emails: [odd, bare] });
+  expect(await rows.conversation("tm1")).toEqual([odd]);
+  expect(await rows.conversation("m2")).toEqual([{ ...bare, from: null }]);
+});
+
+it("puts in order messages of the same second, thousands of them, and pages leave none out", async () => {
+  const many = Array.from({ length: 2_500 }, (_, n) => mail(`m${n}`, 0));
+  await rows.write({ emails: many.slice(0, 1_000) });
+  await rows.write({ emails: many.slice(1_000) });
+  await rows.write({ emails: many.slice(500, 600) });
+  const seen: string[] = [];
+  for (let page = await rows.page(INBOX, undefined, 200); page.length > 0; page = await rows.page(INBOX, page.at(-1)?.latest, 200)) seen.push(...ids(page));
+  expect(seen).toHaveLength(2_500);
+  expect(new Set(seen).size).toBe(2_500);
+});
+
+it("goes on under a message that moved, or that is not there any more", async () => {
+  await rows.write({ emails: [1, 2, 3, 4].map((n) => mail(`m${n}`, n)) });
+  const below = mail("m3", 3);
+  await rows.write({ emails: [{ ...below, mailboxIds: { archive: true } }] });
+  expect(ids(await rows.page(INBOX, below, 9))).toEqual(["m2", "m1"]);
+  await rows.write({ gone: ["m3"] });
+  expect(ids(await rows.page(INBOX, below, 9))).toEqual(["m2", "m1"]);
+});
+
+it("does not take one message for another that has its id", async () => {
+  await rows.write({ emails: [mail("m1", 1, { keywords: { $label1: true } })] });
+  await rows.write({ emails: [mail("m1", 1, { blobId: "others", threadId: "t9", subject: "Another" })] });
+  expect(await rows.conversation("tm1")).toEqual([]);
+  expect(await rows.conversation("t9")).toMatchObject([{ subject: "Another", keywords: {} }]);
+  expect(await rows.page({ kind: "keyword", keyword: "$label1", hidden: [] }, undefined, 9)).toEqual([]);
+});
+
+it("takes a folder away with its places, and keeps the messages that are somewhere else", async () => {
+  const mailbox = (id: string) => ({ id, name: id, role: id === "inbox" ? ("inbox" as const) : null }) as never;
+  await rows.setMailboxes([mailbox("inbox"), mailbox("old")]);
+  await rows.write({ emails: [mail("m1", 1, { mailboxIds: { old: true } }), mail("m2", 2)] });
+  await rows.setMailboxes([mailbox("inbox")]);
+  expect(await rows.page({ kind: "folder", mailboxId: "old" }, undefined, 9)).toEqual([]);
+  expect(ids(await rows.page(INBOX, undefined, 9))).toEqual(["m2"]);
+  expect((await rows.mailboxes()).map(({ id }) => id)).toEqual(["inbox"]);
+});
+
+it("leaves nothing of a change that was cut", async () => {
+  await rows.write({ emails: [mail("m1", 1)] });
+  const cut = new MailRows({ ...connection, batch: (commands) => connection.batch([...commands, ["INSERT INTO nowhere VALUES (1)"]]) });
+  await expect(cut.write({ emails: [mail("m2", 2)], gone: ["m1"] })).rejects.toThrow();
+  expect(ids(await rows.page(INBOX, undefined, 9))).toEqual(["m1"]);
+  // And the next one goes on.
+  await rows.write({ emails: [mail("m2", 2)] });
+  expect(ids(await rows.page(INBOX, undefined, 9))).toEqual(["m2", "m1"]);
+});
+
+it("another version of the copy is not read: it is made again", async () => {
+  await connection.all("PRAGMA user_version = 7");
+  await expect(prepareMail(connection)).rejects.toMatchObject({ trouble: "newer" });
+});
+
+it("no page sorts nor goes through a whole table", async () => {
+  await rows.write({ emails: [mail("m1", 1)] });
+  for (const sql of Object.values(WALKS)) {
+    const plan = (await connection.all(...numbered(`EXPLAIN QUERY PLAN ${sql}`, [1, "[]", 1, "x"]))).map(({ detail }) => String(detail));
+    expect(plan.filter((step) => /TEMP B-TREE|SCAN (?!json_each)/.test(step))).toEqual([]);
+  }
+});
+
+/** What the list should say, worked out from all of the messages each time. */
+function expected(all: ReadonlyMap<string, Email>, walk: Walk): readonly string[] {
+  const visible = (email: Email, hidden: readonly string[]): boolean => {
+    const places = Object.keys(email.mailboxIds ?? {});
+    return places.length > 0 && !places.some((id) => hidden.includes(id));
+  };
+  const inWalk = (email: Email): boolean => {
+    if (walk.kind === "folder") return email.mailboxIds?.[walk.mailboxId] === true;
+    if (walk.kind === "all") return visible(email, walk.hidden);
+    return email.keywords?.[walk.keyword] === true && (walk.mailboxId === undefined ? visible(email, walk.hidden) : email.mailboxIds?.[walk.mailboxId] === true);
+  };
+  const newest = new Map<string, Email>();
+  for (const email of all.values()) {
+    const other = newest.get(email.threadId ?? "");
+    if (inWalk(email) && (other === undefined || secondOf(email.receivedAt) > secondOf(other.receivedAt))) newest.set(email.threadId ?? "", email);
+  }
+  return [...newest.values()].sort((a, b) => secondOf(b.receivedAt) - secondOf(a.receivedAt)).map(({ id }) => id);
+}
+
+it("after any changes the lists say the same as counting everything again", async () => {
+  for (let seed = 1; seed <= 40; seed += 1) {
+    let state = seed * 7919;
+    const random = (most: number): number => (state = (state * 48271) % 2147483647) % most;
+    const all = new Map<string, Email>();
+    await rows.write({ gone: Array.from({ length: 60 }, (_, n) => `m${n}`) });
+    for (let turn = 0; turn < 12; turn += 1) {
+      const emails: Email[] = [];
+      const gone: string[] = [];
+      for (let n = random(8); n >= 0; n -= 1) {
+        const number = random(60);
+        const id = `m${number}`;
+        if (random(6) === 0) gone.push(id);
+        else {
+          emails.push(
+            mail(id, number, {
+              threadId: `t${random(5) === 0 ? random(12) : number % 12}`,
+              mailboxIds: Object.fromEntries(["inbox", "archive", "trash"].filter(() => random(3) === 0).map((place) => [place, true])),
+              keywords: Object.fromEntries(["$seen", "$flagged", "$label1"].filter(() => random(2) === 0).map((keyword) => [keyword, true])),
+            }),
+          );
+        }
+      }
+      await rows.write({ emails, gone });
+      for (const id of gone) all.delete(id);
+      for (const email of emails) all.set(email.id, email);
+      const walks: Walk[] = [
+        INBOX,
+        { kind: "all", hidden: ["trash"] },
+        { kind: "keyword", keyword: "$label1", hidden: ["trash"] },
+        { kind: "keyword", keyword: "$flagged", mailboxId: "inbox", hidden: [] },
+      ];
+      for (const walk of walks) {
+        const said: Conversation[] = [];
+        for (let page = await rows.page(walk, undefined, 3); page.length > 0; page = await rows.page(walk, page.at(-1)?.latest, 3)) said.push(...page);
+        expect([seed, turn, walk.kind, ids(said)]).toEqual([seed, turn, walk.kind, expected(all, walk)]);
+        for (const { latest, messages } of said) expect(messages).toHaveLength([...all.values()].filter(({ threadId }) => threadId === latest.threadId).length);
+      }
+      const counts = await connection.all("SELECT thread, count, unread, starred FROM convo");
+      for (const { thread, count, unread, starred } of counts) {
+        const members = [...all.values()].filter(({ threadId }) => threadId === thread);
+        const having = (keyword: string): number => members.filter(({ keywords }) => keywords?.[keyword] === true).length;
+        expect([count, unread, starred]).toEqual([members.length, members.length - having("$seen"), having("$flagged")]);
+      }
+    }
+  }
+}, 60_000);

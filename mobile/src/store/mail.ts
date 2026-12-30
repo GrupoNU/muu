@@ -1,0 +1,374 @@
+import type { Email, Mailbox } from "@muu/core/mail/types";
+
+import { StoreError, type Command, type Connection, type Row } from "./db";
+import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
+
+/**
+ * What is in `mail.db`: a copy of the mail of one account, that can be downloaded again
+ * (docs/specs/L2-mobile-store.md §4.2, §4.3).
+ *
+ * The number of a message is its date, so the order of the table is the order of the list and
+ * no page sorts anything. Conversations are counted when mail arrives and not when it is
+ * shown: {@link MailRows.write} does it in the transaction that touched them.
+ */
+const VERSION = 1;
+const TABLES: readonly Command[] = [
+  ["CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"],
+  ["CREATE TABLE mailbox (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, role TEXT, data TEXT NOT NULL)"],
+  [
+    `CREATE TABLE message (
+      pk INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, blob TEXT NOT NULL, thread TEXT NOT NULL, flags INTEGER NOT NULL,
+      from_name TEXT, from_email TEXT, subject TEXT, preview TEXT, rest TEXT NOT NULL, seen INTEGER NOT NULL)`,
+  ],
+  ["CREATE INDEX message_thread ON message (thread, pk)"],
+  ["CREATE INDEX message_blob ON message (blob)"],
+  ["CREATE TABLE place (mailbox INTEGER NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (mailbox, pk)) WITHOUT ROWID"],
+  ["CREATE INDEX place_pk ON place (pk)"],
+  ["CREATE TABLE label (keyword TEXT NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (keyword, pk)) WITHOUT ROWID"],
+  ["CREATE INDEX label_pk ON label (pk)"],
+  [
+    `CREATE TABLE convo (
+      mailbox INTEGER NOT NULL, latest INTEGER NOT NULL, thread TEXT NOT NULL,
+      count INTEGER NOT NULL, unread INTEGER NOT NULL, starred INTEGER NOT NULL, PRIMARY KEY (mailbox, latest)) WITHOUT ROWID`,
+  ],
+  ["CREATE INDEX convo_thread ON convo (thread)"],
+  ["CREATE TABLE base (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID"],
+  ["CREATE TABLE body (blob TEXT PRIMARY KEY, data TEXT NOT NULL, stored INTEGER NOT NULL, used INTEGER NOT NULL)"],
+  ["CREATE TABLE file (blob TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL)"],
+  [
+    `CREATE VIRTUAL TABLE words USING fts5 (
+      subject, people, content, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2")`, // secret-guard:allow (an FTS5 option)
+  ],
+];
+
+/**
+ * Makes the tables of a new one. Rejects with "newer" for any other version than this one,
+ * newer or older: it is a copy, and whoever opens it begins again from nothing.
+ */
+export async function prepareMail(connection: Connection): Promise<void> {
+  const [row] = await connection.all("PRAGMA user_version");
+  if (row?.user_version === VERSION) return;
+  if (row?.user_version !== 0) throw new StoreError("newer");
+  await connection.batch([...TABLES, [`PRAGMA user_version = ${VERSION}`]]);
+}
+
+/** Room for a million messages in one second. The date times this is still exact in JavaScript. */
+const PER_SECOND = 2 ** 20;
+const LAST_SECOND = 2 ** 33 - 1;
+
+/** The second of a message, for its number. A date that is absurd or missing goes to the edge. */
+export function secondOf(receivedAt: string | undefined): number {
+  const time = Date.parse(receivedAt ?? "");
+  return Number.isNaN(time) ? 0 : Math.min(Math.max(Math.floor(time / 1000), 0), LAST_SECOND);
+}
+
+const dateOf = (pk: number): string => new Date(Math.floor(pk / PER_SECOND) * 1000).toISOString().replace(".000Z", "Z");
+
+/** What the list shows, as the store can walk it. */
+export type Walk =
+  | { readonly kind: "folder"; readonly mailboxId: string }
+  /** The messages with a keyword: in one folder, or in any that is not one of `hidden`. */
+  | { readonly kind: "keyword"; readonly keyword: string; readonly mailboxId?: string | undefined; readonly hidden: readonly string[] }
+  | { readonly kind: "all"; readonly hidden: readonly string[] };
+
+/** Where a page begins: under this message, wherever it is by now. */
+export type Below = Pick<Email, "id" | "receivedAt">;
+
+/** One conversation: the message that stands for it in that walk, and all of its messages. */
+export interface Conversation {
+  readonly latest: Email;
+  readonly messages: readonly Email[];
+}
+
+export interface Change {
+  /** As the server has them now, with every property of the list. */
+  readonly emails?: readonly Email[];
+  /** Ids that name nothing any more. */
+  readonly gone?: readonly string[];
+}
+
+const COLUMNS = `m.pk, m.id, m.blob, m.thread, m.flags, m.from_name, m.from_email, m.subject, m.preview, m.rest,
+  (SELECT json_group_array(b.id) FROM place p JOIN mailbox b ON b.n = p.mailbox WHERE p.pk = m.pk) AS places,
+  (SELECT json_group_array(l.keyword) FROM label l WHERE l.pk = m.pk) AS labels`;
+
+/** In a folder that counts: not in one of the hidden, and in some. */
+const VISIBLE = (pk: string): string =>
+  `EXISTS (SELECT 1 FROM place v WHERE v.pk = ${pk})
+   AND NOT EXISTS (SELECT 1 FROM place h JOIN mailbox b ON b.n = h.mailbox WHERE h.pk = ${pk} AND b.id IN (SELECT value FROM json_each(?2)))`;
+
+/**
+ * The walks. Each one goes down a key that is already in order, and stops at the page. In the
+ * second and the third, the newest message of the conversation that is in the walk stands for
+ * it, and the others are passed over when their turn comes.
+ *
+ * ?1: below which number. ?2: the folder, or the hidden ones. ?3: how many. ?4: the keyword.
+ */
+export const WALKS = {
+  folder: `SELECT c.latest AS pk, c.thread FROM convo c
+    WHERE c.mailbox = (SELECT n FROM mailbox WHERE id = ?2) AND c.latest < ?1 ORDER BY c.latest DESC LIMIT ?3`,
+  keywordIn: `SELECT l.pk, m.thread FROM label l CROSS JOIN message m ON m.pk = l.pk
+    WHERE l.keyword = ?4 AND l.pk < ?1 AND EXISTS (SELECT 1 FROM place p WHERE p.pk = l.pk AND p.mailbox = (SELECT n FROM mailbox WHERE id = ?2))
+      AND NOT EXISTS (SELECT 1 FROM message n JOIN label o ON o.pk = n.pk AND o.keyword = l.keyword JOIN place q ON q.pk = n.pk AND q.mailbox = (SELECT n FROM mailbox WHERE id = ?2)
+        WHERE n.thread = m.thread AND n.pk > l.pk)
+    ORDER BY l.pk DESC LIMIT ?3`,
+  keyword: `SELECT l.pk, m.thread FROM label l CROSS JOIN message m ON m.pk = l.pk
+    WHERE l.keyword = ?4 AND l.pk < ?1 AND ${VISIBLE("l.pk")}
+      AND NOT EXISTS (SELECT 1 FROM message n JOIN label o ON o.pk = n.pk AND o.keyword = l.keyword WHERE n.thread = m.thread AND n.pk > l.pk AND ${VISIBLE("n.pk")})
+    ORDER BY l.pk DESC LIMIT ?3`,
+  all: `SELECT m.pk, m.thread FROM message m
+    WHERE m.pk < ?1 AND ${VISIBLE("m.pk")}
+      AND NOT EXISTS (SELECT 1 FROM message n WHERE n.thread = m.thread AND n.pk > m.pk AND ${VISIBLE("n.pk")})
+    ORDER BY m.pk DESC LIMIT ?3`,
+} as const;
+
+/** The copy of one account, open twice: a list never waits for what is being written. */
+export class MailRows {
+  /** One change at a time: the numbers of new messages are looked for before they are written. */
+  private line: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly writer: Connection,
+    private readonly reader: Connection = writer,
+  ) {}
+
+  // -------------------------------------------------------------------------
+  // writing
+  // -------------------------------------------------------------------------
+
+  /** All of it or nothing, and doing it twice gives the same. */
+  write(change: Change): Promise<void> {
+    const mine = this.line.then(() => this.writeNow(change));
+    this.line = mine.catch(() => undefined);
+    return mine;
+  }
+
+  private async writeNow({ emails = [], gone = [] }: Change): Promise<void> {
+    // The last word about a message is the one that counts.
+    const now = [...new Map(emails.map((email) => [email.id, email])).values()];
+    const known = new Map(
+      (await this.writer.all("SELECT id, pk, blob, thread FROM message WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify([...now.map(({ id }) => id), ...gone])])).map(
+        (row) => [String(row.id), { pk: Number(row.pk), blob: String(row.blob), thread: String(row.thread) }],
+      ),
+    );
+    const leaving = gone.flatMap((id) => (now.some((email) => email.id === id) ? [] : (known.get(id) ?? [])));
+    const stay = new Map<string, number>();
+    for (const email of now) {
+      const before = known.get(email.id);
+      if (before === undefined) continue;
+      // Its id names other bytes: another message, that takes nothing of the one there was.
+      if (before.blob !== (email.blobId ?? "") || secondOf(email.receivedAt) !== Math.floor(before.pk / PER_SECOND)) leaving.push(before);
+      else stay.set(email.id, before.pk);
+    }
+    const numbers = await this.numbers(now.filter(({ id }) => !stay.has(id)), new Set(leaving.map(({ pk }) => pk)));
+    const pkOf = (email: Email): number => stay.get(email.id) ?? numbers.get(email.id) ?? 0;
+
+    const touched = JSON.stringify([...stay.values(), ...leaving.map(({ pk }) => pk)]);
+    const threads = JSON.stringify([...new Set([...known.values()].map(({ thread }) => thread).concat(now.map(threadOf)))]);
+    const places = now.flatMap((email) => Object.entries(email.mailboxIds ?? {}).flatMap(([id, isIn]) => (isIn ? [[pkOf(email), id] as const] : [])));
+    const labels = now.flatMap((email) => filterKeywords(email.keywords).map((keyword) => [pkOf(email), keyword] as const));
+    if (now.length === 0 && leaving.length === 0) return;
+    await this.writer.batch([
+      ["DELETE FROM place WHERE pk IN (SELECT value FROM json_each(?))", [touched]],
+      ["DELETE FROM label WHERE pk IN (SELECT value FROM json_each(?))", [touched]],
+      ["DELETE FROM words WHERE rowid IN (SELECT value FROM json_each(?))", [touched]],
+      ["DELETE FROM message WHERE pk IN (SELECT value FROM json_each(?))", [JSON.stringify(leaving.map(({ pk }) => pk))]],
+      [
+        `INSERT INTO message (pk, id, blob, thread, flags, from_name, from_email, subject, preview, rest, seen)
+         SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8, value->>9, 0 FROM json_each(?) WHERE true
+         ON CONFLICT (pk) DO UPDATE SET thread = excluded.thread, flags = excluded.flags, from_name = excluded.from_name, from_email = excluded.from_email,
+           subject = excluded.subject, preview = excluded.preview, rest = excluded.rest`,
+        [JSON.stringify(now.map((email) => columnsOf(email, pkOf(email))))],
+      ],
+      ["INSERT OR IGNORE INTO mailbox (id, data) SELECT DISTINCT value->>1, '{}' FROM json_each(?)", [JSON.stringify(places)]],
+      ["INSERT OR IGNORE INTO place (mailbox, pk) SELECT b.n, e.value->>0 FROM json_each(?) e JOIN mailbox b ON b.id = e.value->>1", [JSON.stringify(places)]],
+      ["INSERT OR IGNORE INTO label (keyword, pk) SELECT value->>1, value->>0 FROM json_each(?)", [JSON.stringify(labels)]],
+      ["INSERT INTO words (rowid, subject, people, content) SELECT value->>0, value->>1, value->>2, value->>3 FROM json_each(?)", [JSON.stringify(now.map((email) => wordsOf(email, pkOf(email))))]],
+      ["DELETE FROM convo WHERE thread IN (SELECT value FROM json_each(?))", [threads]],
+      [
+        // Counted whole, wherever its messages are: the row says how many there are.
+        `INSERT INTO convo (mailbox, latest, thread, count, unread, starred)
+         SELECT p.mailbox, max(m.pk), m.thread, w.count, w.unread, w.starred
+         FROM json_each(?) t
+         JOIN (SELECT thread, count(*) AS count, sum(flags & ${KEYWORD_FLAGS.$seen} = 0) AS unread, sum(flags & ${KEYWORD_FLAGS.$flagged} <> 0) AS starred
+               FROM message WHERE thread IN (SELECT value FROM json_each(?)) GROUP BY thread) w ON w.thread = t.value
+         JOIN message m ON m.thread = t.value JOIN place p ON p.pk = m.pk
+         GROUP BY p.mailbox, m.thread`,
+        [threads, threads],
+      ],
+    ]);
+  }
+
+  /** The next free number in the second of each new message. */
+  private async numbers(emails: readonly Email[], freed: ReadonlySet<number>): Promise<ReadonlyMap<string, number>> {
+    const seconds = [...new Set(emails.map(({ receivedAt }) => secondOf(receivedAt)))];
+    if (seconds.length === 0) return new Map();
+    const rows = await this.writer.all(
+      `SELECT value AS second, (SELECT max(pk) FROM message WHERE pk >= value * ${PER_SECOND} AND pk < (value + 1) * ${PER_SECOND}) AS top FROM json_each(?)`,
+      [JSON.stringify(seconds)],
+    );
+    const next = new Map(rows.map(({ second, top }) => [Number(second), top === null ? Number(second) * PER_SECOND : Number(top) + 1]));
+    const numbers = new Map<string, number>();
+    for (const { id, receivedAt } of emails) {
+      const second = secondOf(receivedAt);
+      const pk = next.get(second) ?? 0;
+      if (freed.has(pk) || pk >= (second + 1) * PER_SECOND) throw new StoreError("unknown");
+      numbers.set(id, pk);
+      next.set(second, pk + 1);
+    }
+    return numbers;
+  }
+
+  /** The folders of the account, all of them. One that is not there any more takes its places with it. */
+  setMailboxes(mailboxes: readonly Mailbox[]): Promise<void> {
+    const ids = JSON.stringify(mailboxes.map(({ id }) => id));
+    const left = "(SELECT n FROM mailbox WHERE id NOT IN (SELECT value FROM json_each(?)))";
+    const mine = this.line.then(() =>
+      this.writer.batch([
+        [`DELETE FROM place WHERE mailbox IN ${left}`, [ids]],
+        [`DELETE FROM convo WHERE mailbox IN ${left}`, [ids]],
+        ["DELETE FROM mailbox WHERE id NOT IN (SELECT value FROM json_each(?))", [ids]],
+        [
+          `INSERT INTO mailbox (id, role, data) SELECT value->>'id', value->>'role', value FROM json_each(?) WHERE true
+           ON CONFLICT (id) DO UPDATE SET role = excluded.role, data = excluded.data`,
+          [JSON.stringify(mailboxes)],
+        ],
+      ]),
+    );
+    this.line = mine.catch(() => undefined);
+    return mine;
+  }
+
+  // -------------------------------------------------------------------------
+  // reading
+  // -------------------------------------------------------------------------
+
+  async mailboxes(): Promise<readonly Mailbox[]> {
+    const rows = await this.reader.all("SELECT data FROM mailbox WHERE data <> '{}' ORDER BY n");
+    return rows.map(({ data }) => JSON.parse(String(data)) as Mailbox);
+  }
+
+  /** The next conversations of a walk, newest first. */
+  async page(walk: Walk, below: Below | undefined, count: number): Promise<readonly Conversation[]> {
+    const from = await this.numberOf(below);
+    const [sql, params] = questionOf(walk, from, count);
+    const found = (await this.reader.all(sql, params)).map(({ pk, thread }) => ({ pk: Number(pk), thread: String(thread) }));
+    if (found.length === 0) return [];
+    const messages = await this.members(found.map(({ thread }) => thread));
+    return found.flatMap(({ pk, thread }) => {
+      const all = messages.get(thread) ?? [];
+      // Between both questions a change may have come in. The next page has it.
+      const latest = all.find((one) => one.pk === pk)?.email;
+      return latest === undefined ? [] : [{ latest, messages: all.map(({ email }) => email) }];
+    });
+  }
+
+  /** Without that message any more, from the end of its second: something may be said twice, and nothing is left out. */
+  private async numberOf(below: Below | undefined): Promise<number> {
+    if (below === undefined) return Number.MAX_SAFE_INTEGER;
+    const [row] = await this.reader.all("SELECT pk FROM message WHERE id = ?", [below.id]);
+    return row === undefined ? (secondOf(below.receivedAt) + 1) * PER_SECOND : Number(row.pk);
+  }
+
+  /** The messages of these conversations, oldest first. */
+  private async members(threads: readonly string[]): Promise<ReadonlyMap<string, readonly { readonly pk: number; readonly email: Email }[]>> {
+    const rows = await this.reader.all(
+      `SELECT ${COLUMNS} FROM message m WHERE m.thread IN (SELECT value FROM json_each(?)) ORDER BY m.thread, m.pk`,
+      [JSON.stringify(threads)],
+    );
+    const all = new Map<string, { readonly pk: number; readonly email: Email }[]>();
+    for (const row of rows) {
+      const email = emailOf(row);
+      // One that does not parse is passed over, and holds up none of the others.
+      if (email === undefined) continue;
+      const thread = String(row.thread);
+      const list = all.get(thread);
+      if (list === undefined) all.set(thread, [{ pk: Number(row.pk), email }]);
+      else list.push({ pk: Number(row.pk), email });
+    }
+    return all;
+  }
+
+  async conversation(thread: string): Promise<readonly Email[]> {
+    return ((await this.members([thread])).get(thread) ?? []).map(({ email }) => email);
+  }
+
+  /** The messages in a folder from the date of one of them on: what a page of the server should have brought. */
+  async idsFrom(mailboxId: string, oldest: Below | undefined): Promise<readonly string[]> {
+    const from = oldest === undefined ? 0 : secondOf(oldest.receivedAt) * PER_SECOND;
+    const rows = await this.reader.all(
+      "SELECT m.id FROM place p JOIN message m ON m.pk = p.pk WHERE p.mailbox = (SELECT n FROM mailbox WHERE id = ?) AND p.pk >= ?",
+      [mailboxId, from],
+    );
+    return rows.map(({ id }) => String(id));
+  }
+}
+
+function questionOf(walk: Walk, from: number, count: number): [string, (string | number)[]] {
+  switch (walk.kind) {
+    case "folder":
+      return numbered(WALKS.folder, [from, walk.mailboxId, count]);
+    case "keyword":
+      return walk.mailboxId === undefined
+        ? numbered(WALKS.keyword, [from, JSON.stringify(walk.hidden), count, walk.keyword])
+        : numbered(WALKS.keywordIn, [from, walk.mailboxId, count, walk.keyword]);
+    case "all":
+      return numbered(WALKS.all, [from, JSON.stringify(walk.hidden), count]);
+  }
+}
+
+/** Not every library binds by number: each mark gets its value, as many times as it is there. */
+export function numbered(sql: string, params: readonly (string | number)[]): [string, (string | number)[]] {
+  const values: (string | number)[] = [];
+  const text = sql.replace(/\?(\d)/g, (_mark, which: string) => {
+    values.push(params[Number(which) - 1] ?? "");
+    return "?";
+  });
+  return [text, values];
+}
+
+const threadOf = (email: Email): string => email.threadId ?? email.id;
+
+function columnsOf(email: Email, pk: number): readonly unknown[] {
+  const { id, blobId, threadId, mailboxIds: _places, keywords = {}, from, subject, preview, hasAttachment, receivedAt, ...others } = email;
+  let flags = hasAttachment === true ? HAS_ATTACHMENT : 0;
+  for (const [keyword, bit] of Object.entries(KEYWORD_FLAGS)) if (keywords[keyword] === true) flags |= bit;
+  const [first] = from ?? [];
+  const rest = {
+    ...others,
+    ...(threadId === undefined ? { ownThread: true } : {}),
+    // What the columns cannot say.
+    ...(receivedAt === dateOf(pk) ? {} : { receivedAt }),
+    ...((from ?? []).length === 1 ? {} : { from: from ?? null }),
+  };
+  return [pk, id, blobId ?? "", threadOf(email), flags, first?.name ?? null, first?.email ?? null, subject ?? null, preview ?? null, JSON.stringify(rest)];
+}
+
+function wordsOf({ subject, from, to, cc, preview }: Email, pk: number): readonly unknown[] {
+  const people = [from, to, cc].flatMap((list) => list ?? []).flatMap(({ name, email }) => [name ?? "", email]);
+  return [pk, subject ?? "", people.join(" "), preview ?? ""];
+}
+
+function emailOf(row: Row): Email | undefined {
+  try {
+    const { ownThread, ...rest } = JSON.parse(String(row.rest)) as Partial<Email> & { readonly ownThread?: true };
+    const flags = Number(row.flags);
+    const keywords: Record<string, boolean> = {};
+    for (const [keyword, bit] of Object.entries(KEYWORD_FLAGS)) if ((flags & bit) !== 0) keywords[keyword] = true;
+    for (const keyword of JSON.parse(String(row.labels)) as string[]) keywords[keyword] = true;
+    return {
+      receivedAt: dateOf(Number(row.pk)),
+      from: [{ name: row.from_name as string | null, email: String(row.from_email) }],
+      ...rest,
+      id: String(row.id),
+      ...(row.blob === "" ? {} : { blobId: String(row.blob) }),
+      ...(ownThread === true ? {} : { threadId: String(row.thread) }),
+      mailboxIds: Object.fromEntries((JSON.parse(String(row.places)) as string[]).map((id) => [id, true])),
+      keywords,
+      subject: row.subject as string | null,
+      preview: String(row.preview ?? ""),
+      hasAttachment: (flags & HAS_ATTACHMENT) !== 0,
+    };
+  } catch {
+    return undefined;
+  }
+}
