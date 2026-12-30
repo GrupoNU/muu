@@ -114,6 +114,7 @@ class PhoneBench {
       if (from === undefined) continue;
       const rows = await this.connection.all("SELECT m.id FROM message m JOIN place p ON p.pk = m.pk JOIN mailbox b ON b.n = p.mailbox WHERE b.id = ?", [id]);
       const here = new Set(rows.map((row) => String(row.id)));
+      for (const one of here) if (!server.data.messages.has(one)) this.lies.push(`${name} from ${from}: with ${one}, that is of nobody`);
       for (const message of server.data.messages.values()) {
         if (message.changed > Number(seq) || (message.changed === Number(seq) && message.n > Number(n))) continue;
         const isThere = !message.isDead && placesOf(message).includes(id);
@@ -441,6 +442,25 @@ describe("a gap", () => {
     expect(await bench.differences()).toEqual([]);
     expect(headers).toBe(1);
     expect(Math.min(...sizes)).toBeGreaterThanOrEqual(399);
+  });
+
+  it("does not say that a folder is here until every row of it was seen again, or asked for", async () => {
+    const server = filled(60);
+    const bench = await phoneOf(server);
+    server.change((touch) => {
+      const [gone] = server.live();
+      gone!.isDead = true;
+      touch(gone!);
+    });
+    let isFirst = true;
+    server.spoil = (name, args) => {
+      if (name !== "Email/changes" || !isFirst) return [name, args];
+      isFirst = false;
+      return ["error", { type: "cannotCalculateChanges" }];
+    };
+    await bench.quiet();
+    expect(bench.lies).toEqual([]);
+    expect(await bench.differences()).toEqual([]);
   });
 
   it("a server that always answers with one does not make it look for ever", async () => {
