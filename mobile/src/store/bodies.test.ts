@@ -162,15 +162,23 @@ describe("before somebody opens them", () => {
   it("does not fill the phone: with no room, what is newer takes the place of what is older, and it ends", async () => {
     // Each one is a megabyte, and a small phone has room for fifty.
     const long = "x".repeat(1024 * 1024 - 2_000);
-    for (let n = 0; n < 56; n += 1) {
+    for (let n = 0; n < 75; n += 1) {
       const { blob } = server.add(inbox, NOW - DAY - n * 3_600);
       server.texts.set(blob, { bodyValues: { "1": { value: long, isEncodingProblem: false, isTruncated: false } } });
     }
+    let count = 0;
+    const inner = server.call.bind(server);
+    server.call = (calls, signal) => {
+      if (calls.length === 1) count += (calls[0]?.[1] as { ids?: string[] }).ids?.length ?? 0;
+      return inner(calls, signal);
+    };
     const sync = begin({ small: true });
     await quiet(sync);
     const { size } = await rows.contents.room();
     expect(size).toBeLessThanOrEqual(MOST_BYTES.small);
     expect(size).toBeGreaterThan(MOST_BYTES.small * 0.9);
+    // And it did not download the rest to throw it away.
+    expect(count).toBeLessThan(56);
     asked();
     await quiet(sync);
     expect(asked()).toBe(0);
@@ -190,8 +198,8 @@ describe("before somebody opens them", () => {
     server.fault = () => undefined;
     const inner = server.call.bind(server);
     server.call = (calls, signal) => {
-      const [[name = "", args = {}] = []] = calls;
-      if (isPoison && calls.length === 1 && name === "Email/get" && (args as { ids?: string[] }).ids?.includes(all[2]!.id) === true) return Promise.reject(new ApiError("server-error", "500"));
+      const [first] = calls;
+      if (isPoison && calls.length === 1 && first?.[0] === "Email/get" && (first[1] as { ids?: string[] }).ids?.includes(all[2]!.id) === true) return Promise.reject(new ApiError("server-error", "500"));
       return inner(calls, signal);
     };
     const sync = begin();
@@ -329,6 +337,26 @@ describe("when the server cleans in another way", () => {
     expect(await bodies()).toEqual([one.blob]);
     server.fault = () => "before";
     expect(textOf((await sync.read([await row(one)])).texts.get(one.id))).toBe(`<p>${one.blob} by 2</p>`);
+  });
+
+  it("an answer that comes with another word than the one the phone heard is shown, and not kept", async () => {
+    const old = server.add(inbox, NOW - 300 * DAY);
+    const sync = begin();
+    await quiet(sync);
+    server.policy = "2";
+    expect(textOf((await sync.read([await row(old)])).texts.get(old.id))).toBe(`<p>${old.blob} by 2</p>`);
+    expect(await bodies()).toEqual([]);
+  });
+
+  it("while it brings some, they are asked for again, and none is passed over", async () => {
+    server.add(inbox, NOW - DAY);
+    const inner = server.call.bind(server);
+    server.call = (calls, signal) => {
+      if (calls.length === 1 && calls[0]?.[0] === "Email/get") server.policy = "2";
+      return inner(calls, signal);
+    };
+    await quiet(begin());
+    expect(await connection.all("SELECT policy FROM body")).toEqual([{ policy: "2" }]);
   });
 
   it("whoever opens a message as the app starts waits to know it, and never sees the old one", async () => {

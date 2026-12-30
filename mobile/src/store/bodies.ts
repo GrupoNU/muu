@@ -123,18 +123,18 @@ export class Bodies {
       }
       return true;
     }
-    const blobs = new Set(some.map(({ blob }) => blob));
-    const same = emails.filter(({ blobId }) => blobId !== undefined && blobs.has(blobId));
+    // It cleans in another way since it was asked: they are asked for again, and none is passed over.
     if (before === undefined || before !== policy()) return true;
+    const blobs = some.map(({ blob }) => blob);
     try {
-      await rows.contents.keep(same, before, { now: second, used: 0, most: this.most });
+      await rows.contents.keep(emails, before, { now: second, used: 0, most: this.most });
     } catch (error) {
       // The rounds, that need little, go on.
       if (!(error instanceof StoreError) || error.trouble !== "full") throw error;
       this.until = now() + HOUR_MS;
       return false;
     }
-    const here = await rows.contents.here([...blobs]);
+    const here = await rows.contents.here(blobs);
     for (const blob of blobs) if (!here.has(blob)) this.passing.add(blob);
     return true;
   }
