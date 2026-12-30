@@ -32,8 +32,15 @@ async function enter(address = ANA, muu = aurora, at = signIns): Promise<SignInO
   return at.signIn(found.server, address);
 }
 
+/** One left open asks again for ever, and Jest would not end by itself. */
+const opened: MailStore[] = [];
+afterEach(() => {
+  for (const store of opened.splice(0)) store.close();
+});
+
 async function openMail(at = signIns): Promise<MailStore> {
   const store = new MailStore();
+  opened.push(store);
   await store.start(at.getState().signIns.map((item) => at.connection(item, quiet)));
   return store;
 }
