@@ -433,6 +433,21 @@ describe("another epoch", () => {
     for (const { id } of server.data.folders) expect(await bench.rows.page({ kind: "folder", mailboxId: id }, undefined, 9)).toHaveLength(3);
   });
 
+  it("the same bytes with another date are another message, and the one there was stays", async () => {
+    const server = filled(2);
+    const [newest] = server.live();
+    // The walk of Archive ends before it: it is here because of its conversation, that was seen already.
+    server.limits.query = 2;
+    for (const days of [150, 151, 152]) server.add(server.archive, START / 1000 - days * 86_400);
+    const old = server.add(server.archive, START / 1000 - 200 * 86_400, { thread: newest!.thread, blob: "same" });
+    const bench = await phoneOf(server);
+    server.renew();
+    server.add(server.archive, START / 1000, { blob: "same" });
+    await bench.quiet();
+    expect((await bench.rows.known([old.id])).size).toBe(1);
+    expect(await bench.differences()).toEqual([]);
+  });
+
   it("nothing is written of an answer that is already of the other one", async () => {
     const server = filled(400);
     const bench = await new PhoneBench(server).open();
