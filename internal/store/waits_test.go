@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
@@ -90,15 +91,32 @@ func TestDetachingAFolderIsDoneInParts(t *testing.T) {
 // it is done again: a conversation would stay in pieces, and nobody would try the
 // deletion of an account a second time.
 func TestAVictimOfADeadlockTriesAgain(t *testing.T) {
-	// The session that waits first looks for a cycle first, and is the victim.
-	cycle := func(t *testing.T, s *store.Store, first, second string, ids [2]int64, ours func() error) {
+	// Who looks for a cycle and finds one is the victim, and each session looks
+	// once, deadlock_timeout after it began to wait. Ours looks when the other one
+	// has surely come, and the other one much later.
+	patient := func(t *testing.T) *store.Store {
+		t.Helper()
+		dsn, err := url.Parse(freshDatabase(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := dsn.Query()
+		q.Set("deadlock_timeout", "3s")
+		dsn.RawQuery = q.Encode()
+		return storeOn(t, dsn.String())
+	}
+	cycle := func(t *testing.T, s *store.Store, message int64, ours func() error) {
 		t.Helper()
 		o := somebodyElse(t, s)
-		o.takes(first, ids[0])
+		o.takes(`SET LOCAL deadlock_timeout = '1min'`)
+		o.takes(`SELECT 1 FROM messages WHERE id = $1 FOR UPDATE`, message)
 		done := make(chan error, 1)
 		go func() { done <- ours() }()
 		waiting(t, s, 1)
-		o.takes(second, ids[1]) // returns when ours has lost
+		// It returns when ours has lost. The table and not the row that ours has:
+		// who waits for a row can find it taken again by ours, that comes back at
+		// once, and for a table they stand in line.
+		o.takes(`LOCK TABLE messages IN SHARE MODE`)
 		if err := o.tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -106,10 +124,8 @@ func TestAVictimOfADeadlockTriesAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const message = `SELECT 1 FROM messages WHERE id = $1 FOR UPDATE`
-
 	t.Run("threading", func(t *testing.T) {
-		s := freshStore(t)
+		s := patient(t)
 		acct := newAccount(t, s)
 		mbox := seedMailbox(t, s, acct.ID, "INBOX", store.RoleInbox)
 		ids := insertN(t, s, acct.ID, mbox.ID, 3, "talk")
@@ -117,7 +133,7 @@ func TestAVictimOfADeadlockTriesAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		reply := store.ThreadCandidate{References: []string{"root@example.test"}}
-		cycle(t, s, message, message, [2]int64{ids[2], ids[1]}, func() error {
+		cycle(t, s, ids[2], func() error {
 			_, err := s.AssignThreads(t.Context(), acct.ID, ids[1:], []store.ThreadCandidate{reply, reply})
 			return err
 		})
@@ -127,11 +143,11 @@ func TestAVictimOfADeadlockTriesAgain(t *testing.T) {
 		}
 	})
 	t.Run("deleting an account", func(t *testing.T) {
-		s := freshStore(t)
+		s := patient(t)
 		acct := newAccount(t, s)
 		mbox := seedMailbox(t, s, acct.ID, "INBOX", store.RoleInbox)
 		ids := insertN(t, s, acct.ID, mbox.ID, 1, "mail")
-		cycle(t, s, message, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, [2]int64{ids[0], acct.ID}, func() error {
+		cycle(t, s, ids[0], func() error {
 			return s.DeleteAccount(t.Context(), acct.ID, time.Now())
 		})
 		if _, err := s.GetAccount(t.Context(), acct.ID); !errors.Is(err, store.ErrNotFound) {
