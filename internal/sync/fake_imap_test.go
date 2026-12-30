@@ -144,6 +144,11 @@ type fakeServer struct {
 	// server without UIDPLUS so the degraded reflection path is testable.
 	noCopyUID bool
 
+	// arrived, when set, runs after a MOVE or an APPEND has put a message in a
+	// mailbox and before the caller hears of it: what the watcher does when it is
+	// faster than the write.
+	arrived func(mailbox string)
+
 	// ---- W3 ----------------------------------------------------------------
 
 	// appendErr, when set, fails Append — the Dovecot-first ordering injection
