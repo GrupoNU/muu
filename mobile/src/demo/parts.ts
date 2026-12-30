@@ -33,7 +33,12 @@ const PAGE =
   "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 300]/Contents 4 0 R/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>endobj\n" +
   "4 0 obj<</Length 58>>stream\nBT /F 20 Tf 60 150 Td (Un documento de demostracion) Tj ET\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF";
 
-export function demoPart(type: string): ArrayBuffer {
-  const text = type.startsWith("image/") ? atob(HOUSE) : PAGE;
-  return Uint8Array.from(text, (char) => char.charCodeAt(0)).buffer;
+/** As large as its message says, which the app looks at: a picture ends where it says, and a page has a comment. */
+export function demoPart(type: string, size: number): ArrayBuffer {
+  const picture = type.startsWith("image/");
+  const text = picture ? atob(HOUSE) : PAGE;
+  const left = Math.max(size - text.length, 0);
+  const [first = "", ...rest] = text.split("\n");
+  const whole = picture ? text.padEnd(size, "\0") : left < 2 ? text : [first, `%${" ".repeat(left - 2)}`, ...rest].join("\n");
+  return Uint8Array.from(whole, (char) => char.charCodeAt(0)).buffer;
 }

@@ -35,7 +35,8 @@ export const KEEP_MS = 60 * 60_000;
  * Downloads a part, unless it is already here, and says where it is.
  *
  * The bytes go to the file as they arrive. Until the last one has, the file has
- * another name: one that was cut short is never taken for the whole.
+ * another name: one that was cut short is never taken for the whole. Nor is one that is not
+ * as large as the message said: a server that goes on sending does not fill the phone.
  *
  * What was opened before may be on the phone, sealed. It comes from there, and what comes from
  * the server is sealed on its way. The file that this gives is in clear, as an app that opens
@@ -53,21 +54,23 @@ export async function download(
   if ((await files.use(path)) >= 0) return path;
   await files.clean(KEEP_MS);
 
-  const unfinished = `${folder}/.${Date.now().toString(36)}`;
+  // Two of the same part can begin in the same instant.
+  const unfinished = `${folder}/.${Date.now().toString(36)}-${(begun += 1)}`;
   const put = async (chunks: AsyncGenerator<Uint8Array>, keeping?: Keeping): Promise<string> => {
     try {
       let written = 0;
       await files.write(unfinished, new Uint8Array(0), false);
       for await (const chunk of chunks) {
         if (signal?.aborted === true) throw new Error("cancelled");
+        written += chunk.length;
+        if (written > part.size) throw new Error("It is larger than it said");
         await files.write(unfinished, chunk, true);
         await keeping?.add(chunk);
-        written += chunk.length;
         onProgress(written);
       }
+      if (written < part.size) throw new Error("It ended before its end");
       await files.move(unfinished, path);
-      // One that ended before its size is not what somebody would find here in a month.
-      await (written === part.size ? keeping?.end() : keeping?.cancel());
+      await keeping?.end();
       return path;
     } catch (error) {
       await keeping?.cancel();
@@ -88,6 +91,8 @@ export async function download(
   const response = await client.download(accountId, part.blobId, fileName(part), part.type, signal);
   return put(chunksOf(response), message === undefined ? undefined : await kept?.keep(part.blobId, message, part.size));
 }
+
+let begun = 0;
 
 async function* chunksOf(response: Response): AsyncGenerator<Uint8Array> {
   const reader = response.body?.getReader();

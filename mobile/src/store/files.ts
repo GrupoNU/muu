@@ -93,8 +93,8 @@ export class KeptFiles {
     const { sealed, open, random, now } = this.options;
     let opened: Awaited<ReturnType<KeptFilesOptions["open"]>>;
     try {
-      // What the message says that it has. What arrives is counted too.
-      if (size > MOST_ONE || (await sealed.conditions()).free - size < LEFT_FREE) return undefined;
+      // What the message says that it has. What arrives is counted too. It is written twice: here, and in clear for who opens it.
+      if (size > MOST_ONE || (await sealed.conditions()).free - 2 * size < LEFT_FREE) return undefined;
       opened = await open();
     } catch {
       return undefined;

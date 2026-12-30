@@ -68,6 +68,30 @@ describe("downloading a part", () => {
     expect(files.text(await download(part(), source))).toBe("abcdef");
   });
 
+  it("takes no file that is not as large as the message said, and stops one that does not end", async () => {
+    const files = new MemoryFiles();
+    let sent = 0;
+    const endless = (): Response =>
+      new Response(new ReadableStream<Uint8Array>({ pull: (controller) => { sent += 1; controller.enqueue(new Uint8Array(4)); } }));
+    for (const answer of [endless, () => chunked("abc"), () => chunked("abc", "defg"), () => chunked()]) {
+      await expect(download(part(), { client: server(answer).client, files, signInId: "s1", accountId: "a1" })).rejects.toThrow();
+    }
+    expect(files.paths()).toEqual([]);
+    expect(sent).toBeLessThan(6);
+    const empty = part({ blobId: "b0", size: 0 });
+    expect(files.text(await download(empty, { client: server(() => chunked()).client, files, signInId: "s1", accountId: "a1" }))).toBe("");
+  });
+
+  it("the same picture twice in a message, at the same instant, is not mixed", async () => {
+    jest.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const files = new MemoryFiles();
+    const { client } = server(() => chunked("abc", "def"));
+    const paths = await Promise.all([1, 2].map(() => download(part(), { client, files, signInId: "s1", accountId: "a1" })));
+    jest.restoreAllMocks();
+    expect(paths.map(files.text)).toEqual(["abcdef", "abcdef"]);
+    expect(files.paths()).toHaveLength(1);
+  });
+
   it("stops when the person says so", async () => {
     const files = new MemoryFiles();
     const { client } = server(() => chunked("abc", "def"));
@@ -79,7 +103,7 @@ describe("downloading a part", () => {
 
   it("never mixes two accounts, nor two parts with one name", async () => {
     const files = new MemoryFiles();
-    const { client } = server(() => chunked("x"));
+    const { client } = server(() => chunked("abcdef"));
     const paths = [
       await download(part(), { client, files, signInId: "s1", accountId: "a1" }),
       await download(part(), { client, files, signInId: "s2", accountId: "a1" }),
@@ -115,7 +139,7 @@ describe("a part that the phone keeps", () => {
     expect(files.text(await download(part(), { ...here, client: undefined, files }))).toBe("abcdef");
     // It says six bytes, and brought three: the connection ended as if nothing had happened.
     const short = part({ blobId: "b2" });
-    await download(short, { ...here, client: server(() => chunked("abc")).client, files: new MemoryFiles() });
+    await expect(download(short, { ...here, client: server(() => chunked("abc")).client, files })).rejects.toThrow();
     await expect(download(short, { ...here, client: undefined, files })).rejects.toMatchObject({ kind: "network" });
     // One that is of no message, as in Spam.
     const loose = part({ blobId: "b3" });
