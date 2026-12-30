@@ -140,10 +140,11 @@ async function findRemote(
 ): Promise<Readonly<Record<string, string>>> {
   const urls = images.flatMap((image) => ("remote" in image ? [image.remote] : []));
   if (urls.length === 0) return {};
-  if (source === undefined) throw new Error("There is no server to ask.");
+  const client = source?.client;
+  if (client === undefined) throw new Error("There is no server to ask.");
   const signed = new Map<string, string>();
   for (let at = 0; at < urls.length; at += SIGN_AT_ONCE) {
-    for (const [url, path] of await signImageProxyUrls(source.client, urls.slice(at, at + SIGN_AT_ONCE), signal)) {
+    for (const [url, path] of await signImageProxyUrls(client, urls.slice(at, at + SIGN_AT_ONCE), signal)) {
       signed.set(url, path);
     }
   }

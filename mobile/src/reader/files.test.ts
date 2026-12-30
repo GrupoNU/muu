@@ -1,10 +1,16 @@
 import { JmapClient } from "@muu/core/api/jmap";
 import { NEVER_OPENED, OPENED_FAMILIES, OPENED_TYPES } from "@muu/core/mail/openingFiles";
-import type { EmailBodyPart } from "@muu/core/mail/types";
-import { readFileSync } from "node:fs";
+import type { Email, EmailBodyPart } from "@muu/core/mail/types";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { openDatabase, type Connection } from "../store/db";
+import { KeptFiles } from "../store/files";
+import { MailRows, prepareMail } from "../store/mail";
+import { nodeDriver } from "../test/database";
 import { MemoryFiles } from "../test/files";
+import { DiskSealed } from "../test/sealed";
 import { download, fileName, isBlocked, isOnlyShared, safe } from "./files";
 
 const part = (change: Partial<EmailBodyPart> = {}): EmailBodyPart => ({
@@ -82,6 +88,44 @@ describe("downloading a part", () => {
     ];
     expect(new Set(paths).size).toBe(4);
     expect(safe("a/../b")).not.toMatch(/[/.]/);
+  });
+});
+
+describe("a part that the phone keeps", () => {
+  const FOLDER = mkdtempSync(join(tmpdir(), "muu-parts-"));
+  let mail: Connection;
+  afterAll(async () => {
+    await mail.close();
+    rmSync(FOLDER, { recursive: true, force: true });
+  });
+  const keeping = async (): Promise<KeptFiles> => {
+    mail = await openDatabase(nodeDriver(), { folder: FOLDER, key: "cd".repeat(32), kind: "mail" });
+    await prepareMail(mail);
+    const rows = new MailRows(mail);
+    await rows.write({ emails: [{ id: "m1", blobId: "message", mailboxIds: { inbox: true }, receivedAt: "2026-12-29T12:00:00Z" } as Email] });
+    return new KeptFiles({ sealed: new DiskSealed(), open: () => Promise.resolve({ rows, account: { folder: FOLDER, files: "11".repeat(32) } }), random: () => `f${Math.random().toString(36).slice(2)}`, now: Date.now });
+  };
+
+  it("is opened later without its server, and only what came whole is kept", async () => {
+    const kept = await keeping();
+    const whole = server(() => chunked("abc", "def"));
+    const here = { signInId: "s1", accountId: "a1", kept, message: "message" };
+    await download(part(), { ...here, client: whole.client, files: new MemoryFiles() });
+    const files = new MemoryFiles();
+    expect(files.text(await download(part(), { ...here, client: undefined, files }))).toBe("abcdef");
+    // It says six bytes, and brought three: the connection ended as if nothing had happened.
+    const short = part({ blobId: "b2" });
+    await download(short, { ...here, client: server(() => chunked("abc")).client, files: new MemoryFiles() });
+    await expect(download(short, { ...here, client: undefined, files })).rejects.toMatchObject({ kind: "network" });
+    // One that is of no message, as in Spam.
+    const loose = part({ blobId: "b3" });
+    await download(loose, { ...here, message: undefined, client: whole.client, files: new MemoryFiles() });
+    await expect(download(loose, { ...here, client: undefined, files })).rejects.toMatchObject({ kind: "network" });
+    // Damaged on the disk: the server has it, and nothing in clear is left of the first try.
+    for (const name of readdirSync(join(FOLDER, "files"))) writeFileSync(join(FOLDER, "files", name), Buffer.alloc(200));
+    const again = new MemoryFiles();
+    expect(again.text(await download(part(), { ...here, client: whole.client, files: again }))).toBe("abcdef");
+    expect(again.paths()).toHaveLength(1);
   });
 });
 

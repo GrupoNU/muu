@@ -1,9 +1,11 @@
+import { ApiError } from "@muu/core/api/errors";
 import type { JmapClient } from "@muu/core/api/jmap";
 import { finalExtension, isBlockedAttachment } from "@muu/core/mail/blockedExtensions";
 import { NEVER_OPENED } from "@muu/core/mail/openingFiles";
 import type { EmailBodyPart } from "@muu/core/mail/types";
 
 import type { MuuMailModule } from "../../modules/muu-mail";
+import type { KeptFiles, Keeping } from "../store/files";
 
 /**
  * What a message brings, on its way to a file of the phone: private to the app,
@@ -12,10 +14,15 @@ import type { MuuMailModule } from "../../modules/muu-mail";
 export type MailFiles = MuuMailModule;
 
 export interface PartSource {
-  readonly client: JmapClient;
+  /** Undefined while its server could not be reached: there is what the phone keeps. */
+  readonly client: JmapClient | undefined;
   readonly files: MailFiles;
   readonly signInId: string;
   readonly accountId: string;
+  /** Sealed, with the mail that the phone keeps. */
+  readonly kept?: KeptFiles | undefined;
+  /** The bytes of the message that brings it. Without them nothing of it is kept. */
+  readonly message?: string | undefined;
 }
 
 /** The person can come back to a file for this long. */
@@ -26,10 +33,14 @@ const KEEP_MS = 60 * 60_000;
  *
  * The bytes go to the file as they arrive. Until the last one has, the file has
  * another name: one that was cut short is never taken for the whole.
+ *
+ * What was opened before may be on the phone, sealed. It comes from there, and what comes from
+ * the server is sealed on its way. The file that this gives is in clear, as an app that opens
+ * it needs, and goes after a while.
  */
 export async function download(
   part: EmailBodyPart,
-  { client, files, signInId, accountId }: PartSource,
+  { client, files, signInId, accountId, kept, message }: PartSource,
   onProgress: (bytes: number) => void = () => undefined,
   signal?: AbortSignal,
 ): Promise<string> {
@@ -40,22 +51,39 @@ export async function download(
   await files.clean(KEEP_MS);
 
   const unfinished = `${folder}/.${Date.now().toString(36)}`;
-  try {
-    const response = await client.download(accountId, part.blobId, fileName(part), part.type, signal);
-    let written = 0;
-    await files.write(unfinished, new Uint8Array(0), false);
-    for await (const chunk of chunksOf(response)) {
-      if (signal?.aborted === true) throw new Error("cancelled");
-      await files.write(unfinished, chunk, true);
-      written += chunk.length;
-      onProgress(written);
+  const put = async (chunks: AsyncGenerator<Uint8Array>, keeping?: Keeping): Promise<string> => {
+    try {
+      let written = 0;
+      await files.write(unfinished, new Uint8Array(0), false);
+      for await (const chunk of chunks) {
+        if (signal?.aborted === true) throw new Error("cancelled");
+        await files.write(unfinished, chunk, true);
+        await keeping?.add(chunk);
+        written += chunk.length;
+        onProgress(written);
+      }
+      await files.move(unfinished, path);
+      // One that ended before its size is not what somebody would find here in a month.
+      await (written === part.size ? keeping?.end() : keeping?.cancel());
+      return path;
+    } catch (error) {
+      await keeping?.cancel();
+      await files.erase(unfinished).catch(() => false);
+      throw error;
     }
-    await files.move(unfinished, path);
-    return path;
-  } catch (error) {
-    await files.erase(unfinished).catch(() => false);
-    throw error;
+  };
+  const sealed = await kept?.read(part.blobId);
+  if (sealed !== undefined) {
+    try {
+      return await put(sealed);
+    } catch (error) {
+      if (signal?.aborted === true) throw error;
+      // It is damaged. The server has it.
+    }
   }
+  if (client === undefined) throw new ApiError("network", "The file is not on the phone");
+  const response = await client.download(accountId, part.blobId, fileName(part), part.type, signal);
+  return put(chunksOf(response), message === undefined ? undefined : await kept?.keep(part.blobId, message, part.size));
 }
 
 async function* chunksOf(response: Response): AsyncGenerator<Uint8Array> {
