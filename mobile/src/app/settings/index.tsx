@@ -21,7 +21,7 @@ import { Text } from "../../ui/Text";
 /** The two levels of the canon (§3.14): this account, and this phone. */
 export default function SettingsScreen() {
   const { colors } = useTheme();
-  const { t, format } = useStrings();
+  const { t } = useStrings();
   const router = useRouter();
   const store = useMailStore();
   const demo = useDemo();
@@ -32,6 +32,8 @@ export default function SettingsScreen() {
   const phone = usePhoneSettings();
   const [choosing, setChoosing] = useState<"images" | "advance" | "removal" | Side>();
   const [failed, setFailed] = useState(false);
+  /** Of each row that shows how the app will be, and does nothing today. */
+  const later = t("phone.set.later");
   const arrow = <Icon name="chevron_right" size={20} color="muted" />;
 
   const close = (): void => {
@@ -142,7 +144,7 @@ export default function SettingsScreen() {
 
       <GroupTitle>{t("phone.thisAccount")}</GroupTitle>
       <Card>
-        <SettingRow first icon="notifications" title={t("phone.set.notifications")} value={t("mailbox.inbox")} />
+        <SettingRow first icon="notifications" title={t("phone.set.notifications")} body={later} />
         <SettingRow
           icon="signature"
           title={t("phone.set.signature")}
@@ -151,7 +153,7 @@ export default function SettingsScreen() {
             router.push("/settings/signature");
           }}
         />
-        <SettingRow icon="cloud_download" title={t("phone.set.offline")} value={format("phone.set.offlineDays", 90)} />
+        <SettingRow icon="cloud_download" title={t("phone.set.offline")} body={later} />
         <SettingRow
           icon="image"
           title={t("phone.set.images")}
@@ -163,7 +165,7 @@ export default function SettingsScreen() {
           title={t("phone.set.advance")}
           {...(advance === undefined ? {} : { value: t(`settings.autoAdvance.${advance}`), onPress: () => { setChoosing("advance"); } })}
         />
-        <SettingRow icon="devices" title={t("phone.set.devices")} />
+        <SettingRow icon="devices" title={t("phone.set.devices")} body={later} />
       </Card>
       {failed && <GroupNote>{t("phone.set.failed")}</GroupNote>}
       <Dialog open={choosing !== undefined} onClose={close} from="bottom">
@@ -207,10 +209,9 @@ export default function SettingsScreen() {
         <SettingRow first icon="archive" title={t("phone.set.removal")} value={swipeOption(phone.removal).title} onPress={() => { setChoosing("removal"); }} />
         <SettingRow icon="swipe" title={t("phone.set.swipeRight")} value={swipeOption(swipeOf(phone, "right")).title} onPress={() => { setChoosing("right"); }} />
         <SettingRow icon="swipe" title={t("phone.set.swipeLeft")} value={swipeOption(swipeOf(phone, "left")).title} onPress={() => { setChoosing("left"); }} />
-        <SettingRow icon="dark_mode" title={t("phone.set.theme")} value={t("phone.set.themeSystem")} />
-        <SettingRow icon="forum" title={t("phone.set.threads")} />
+        <SettingRow icon="dark_mode" title={t("phone.set.theme")} value={t("phone.set.themeSystem")} body={later} />
+        <SettingRow icon="forum" title={t("phone.set.threads")} body={later} />
       </Card>
-      <GroupNote>{t("phone.set.later")}</GroupNote>
       <GroupNote>{t("phone.set.onComputer")}</GroupNote>
 
       <View style={styles.about}>

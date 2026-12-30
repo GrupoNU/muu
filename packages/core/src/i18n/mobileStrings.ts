@@ -420,7 +420,6 @@ const en = {
   "phone.set.signatureHint": "Your name, or whatever you sign with",
   "phone.set.signatureBody": "Without it, messages from this phone carry the signature you chose on the computer. This one is kept on this phone only.",
   "phone.set.offline": "Mail without a connection",
-  "phone.set.offlineDays": (days: number): string => `${days} days`,
   "phone.set.images": "Show images",
   "phone.set.imagesAlways": "Always",
   "phone.set.imagesAsk": "Ask first",
@@ -437,7 +436,7 @@ const en = {
   "phone.set.theme": "Theme",
   "phone.set.themeSystem": "Automatic",
   "phone.set.threads": "Group replies",
-  "phone.set.later": "Notifications, mail without a connection, your devices, the theme and “Group replies” show how the app will be. They cannot be changed yet.",
+  "phone.set.later": "Not available yet",
   "phone.set.onComputer": "Filters and the automatic reply are changed on the computer.",
 
   // --- the demonstration ---
@@ -853,7 +852,6 @@ const es: MobileStrings = {
   "phone.set.signatureHint": "Tu nombre, o lo que uses para firmar",
   "phone.set.signatureBody": "Sin ella, lo que mandás desde este teléfono lleva la firma que elegiste en la computadora. Esta se guarda solo en este teléfono.",
   "phone.set.offline": "Correo sin conexión",
-  "phone.set.offlineDays": (days: number): string => `${days} días`,
   "phone.set.images": "Mostrar imágenes",
   "phone.set.imagesAlways": "Siempre",
   "phone.set.imagesAsk": "Preguntar antes",
@@ -870,7 +868,7 @@ const es: MobileStrings = {
   "phone.set.theme": "Tema",
   "phone.set.themeSystem": "Automático",
   "phone.set.threads": "Agrupar respuestas",
-  "phone.set.later": "Los avisos, el correo sin conexión, tus dispositivos, el tema y agrupar respuestas muestran cómo va a ser la app. Todavía no se pueden cambiar.",
+  "phone.set.later": "Todavía no disponible",
   "phone.set.onComputer": "Los filtros y la respuesta automática se cambian desde la computadora.",
 
   "phone.demo": "Modo demostración",
