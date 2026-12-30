@@ -47,7 +47,7 @@ function Apart({ item }: { readonly item: KeptApart }) {
   const [failed, setFailed] = useState(false);
   // What may not be seen any more goes at once, and not when its reading is over.
   const drafts = access === "open" ? read : undefined;
-  const day = new Date(until).toLocaleDateString(region, { day: "numeric", month: "long" });
+  const day = until === undefined ? undefined : new Date(until).toLocaleDateString(region, { day: "numeric", month: "long" });
 
   useEffect(() => {
     let isHere = true;
@@ -111,15 +111,15 @@ function Apart({ item }: { readonly item: KeptApart }) {
         ))}
         <SettingRow first={(drafts ?? []).length === 0} icon="delete" title={t("phone.kept.eraseAll")} onPress={() => { setQuestion({ kind: "eraseAll" }); }} />
       </Card>
-      <GroupNote>
+      {(access !== "open" || day !== undefined) && <GroupNote>
         {access === "open"
-          ? format("phone.kept.until", day)
+          ? format("phone.kept.until", day ?? "")
           : access === "signIn"
             ? t("phone.kept.signIn")
             : access === "waiting"
               ? t("phone.kept.waiting")
-              : format("phone.kept.lostUntil", day)}
-      </GroupNote>
+              : day === undefined ? t("phone.kept.lost") : format("phone.kept.lostUntil", day)}
+      </GroupNote>}
       {failed && <GroupNote>{t("phone.kept.notDone")}</GroupNote>}
       {access === "lost" && <Button outlined icon="refresh" label={t("phone.tryAgain")} onPress={() => { doing(own?.tryAgain()); }} />}
       {access === "signIn" && <Button outlined icon="person_add" label={t("phone.signInAgain")} onPress={() => { router.push("/accounts/add"); }} />}

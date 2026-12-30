@@ -46,8 +46,8 @@ export interface KeptApart {
   readonly access: Access;
   /** Whose it was. Only for that person, with their session. */
   readonly address: string | undefined;
-  /** The day it ends, once somebody was told. */
-  readonly until: number;
+  /** The day it ends, once somebody was told. Undefined for what has none. */
+  readonly until: number | undefined;
 }
 
 export interface KeptState {
@@ -63,6 +63,8 @@ type DraftName = Pick<LocalDraft, "account" | "id">;
 const SIGNATURE = "signature";
 /** How a row names a file that is in the folder of its account. Any other is still in the old place. */
 const HERE = "outgoing/";
+/** What is still sealed, of an account that its sign-in does not list. No name of the keeper has a space. */
+const SEALED = "sealed ";
 /** What the app waits for a database when it opens. One that takes longer comes when it does. */
 const OPEN_MS = 5_000;
 const TOLD_MS = 30 * 24 * 60 * 60_000;
@@ -340,7 +342,7 @@ export class OwnDrafts implements DraftFolder {
    */
   private async moveIn(place: Place): Promise<void> {
     const { old, writer } = this.options;
-    const { signInId, account, rows, outgoing } = place;
+    const { signInId, account, rows } = place;
     const folders = [signInId, ...(writer(signInId)?.formerly ?? [])];
     // First, before anything tidies the old folder: files that did not get to follow their draft.
     for (const { data } of await rows.drafts()) await this.followFiles(place, data, folders);
@@ -352,7 +354,7 @@ export class OwnDrafts implements DraftFolder {
         try {
           // One that cannot be read now may be read later. One that is not there: sending says so.
           const quote = draft.quoted === true ? await old.quote(draft) : undefined;
-          const data = toRow({ ...draft, files: draft.files.map((file) => (file.copy === undefined ? file : { ...file, copy: `${outgoing}/${safe(draft.id)}/${safe(file.id)}` })) }, outgoing);
+          const data = this.rowOf(draft, place);
           const isHere = await rows.takeIn({ id: draft.id, data, quote: quote === undefined ? undefined : JSON.stringify(quote) });
           if (isHere && !(await this.followFiles(place, data, [id]))) continue;
           await old.remove(draft);
@@ -502,7 +504,49 @@ export class OwnDrafts implements DraftFolder {
         until: (shown === 0 ? this.options.now() : shown) + TOLD_MS,
       });
     }
+    for (const signInId of this.wanted ?? []) {
+      if ((await this.strays(signInId).catch(() => [])).length > 0) apart.push({ name: SEALED + signInId, address: undefined, access: "open", until: undefined });
+    }
     this.keep({ apart, isLost: keeper.lostForGood });
+  }
+
+  /**
+   * Sealed before there were databases, in an account that the sign-in does not list any more:
+   * there is no database for it to move to. It waits here, for whoever has the session.
+   */
+  private async strays(signInId: string): Promise<readonly { readonly from: string; readonly draft: LocalDraft }[]> {
+    const { keeper, old, writer } = this.options;
+    const { accounts, formerly } = writer(signInId) ?? {};
+    if (accounts === undefined || formerly === undefined || !keeper.isValid(signInId)) return [];
+    const there = new Set(await old.files.list(""));
+    const found: { from: string; draft: LocalDraft }[] = [];
+    for (const from of [signInId, ...formerly].filter((id) => there.has(safe(id)))) {
+      for (const draft of await old.loadOf(from)) if (!accounts.includes(draft.account.accountId)) found.push({ from, draft });
+    }
+    return found;
+  }
+
+  private async takeStray(signInId: string, id: string, to: AccountRef): Promise<boolean> {
+    const { old } = this.options;
+    const target = await this.placeOf(to);
+    const stray = (await this.strays(signInId)).find(({ draft }) => draft.id === id);
+    if (stray === undefined) return false;
+    const { from, draft } = stray;
+    const quote = draft.quoted === true ? await old.quote(draft) : undefined;
+    const data = this.rowOf(asNew(draft), target);
+    const isHere = await target.rows.takeIn({ id, data, quote: quote === undefined ? undefined : JSON.stringify(quote) });
+    if (isHere && !(await this.followFiles(target, data, [from]))) return false;
+    await old.remove(draft);
+    const taken = isHere ? this.fromRow(data, target) : undefined;
+    if (taken !== undefined) this.tell({ kind: "opened", drafts: [taken] });
+    await this.lookApart();
+    return taken !== undefined;
+  }
+
+  /** The row of a sealed draft, with its files named as they will be. */
+  private rowOf(draft: LocalDraft, { outgoing }: Pick<Place, "outgoing">): string {
+    const files = draft.files.map((file) => (file.copy === undefined ? file : { ...file, copy: `${outgoing}/${safe(draft.id)}/${safe(file.id)}` }));
+    return toRow({ ...draft, files }, outgoing);
   }
 
   /** The person asks for the key to be looked for again. */
@@ -513,11 +557,12 @@ export class OwnDrafts implements DraftFolder {
 
   /** The notice is on the screen. */
   async told(): Promise<void> {
-    for (const { name } of this.kept.apart) await this.options.keeper.told(name);
+    for (const { name } of this.kept.apart) if (!name.startsWith(SEALED)) await this.options.keeper.told(name);
   }
 
   /** The messages in something set aside, for whoever may see it. They name no account that can send. */
-  readApart(name: string): Promise<readonly LocalDraft[]> {
+  async readApart(name: string): Promise<readonly LocalDraft[]> {
+    if (name.startsWith(SEALED)) return (await this.strays(name.slice(SEALED.length))).map(({ draft }) => draft);
     return this.options.keeper.withAside(name, async ({ aside, accounts }) => {
       if (this.options.former(aside.store) === "waiting") throw new StoreError("closed");
       const drafts: LocalDraft[] = [];
@@ -535,6 +580,7 @@ export class OwnDrafts implements DraftFolder {
 
   /** The person takes one of them to an account of this phone, to go on with it as a draft. */
   async takeApart(name: string, id: string, to: AccountRef): Promise<boolean> {
+    if (name.startsWith(SEALED)) return this.takeStray(name.slice(SEALED.length), id, to);
     const target = await this.placeOf(to);
     const taken = await this.options.keeper.withAside(name, async ({ aside, accounts, whole }) => {
       if (this.options.former(aside.store) === "waiting") throw new StoreError("closed");
@@ -556,6 +602,11 @@ export class OwnDrafts implements DraftFolder {
 
   /** The person erases one of them, or all of it. For all of it no session is needed. */
   async eraseApart(name: string, id?: string): Promise<boolean> {
+    if (name.startsWith(SEALED)) {
+      for (const { draft } of await this.strays(name.slice(SEALED.length))) if (id === undefined || draft.id === id) await this.options.old.remove(draft);
+      await this.lookApart();
+      return this.kept.apart.every((one) => id !== undefined || one.name !== name);
+    }
     const isEmpty =
       id === undefined ||
       (await this.options.keeper.withAside(name, async ({ accounts, whole }) => {

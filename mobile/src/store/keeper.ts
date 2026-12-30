@@ -310,6 +310,11 @@ export class Keeper {
     }
   }
 
+  /** Its session was answered as valid since the app started, and goes on. */
+  isValid(signInId: string): boolean {
+    return this.valid.has(signInId) && this.active(signInId) !== undefined;
+  }
+
   /** Undefined when it is closed. It does not open it. */
   openNow(signInId: string, accountId: string): Connection | undefined {
     return this.held.get(`${signInId} ${accountId} own`)?.connections[0];

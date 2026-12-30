@@ -203,6 +203,29 @@ describe("what was sealed before there were databases", () => {
     expect(subjects()).toEqual(["Con adjunto"]);
   });
 
+  it("is told and can be taken, when its account is not listed any more", async () => {
+    await seal();
+    const [path = "", text = ""] = [...phone.writing.held].find(([one]) => one.endsWith("d11.draft")) ?? [];
+    const draft = JSON.parse(text) as LocalDraft;
+    phone.writing.held.set(path, JSON.stringify({ ...draft, identityId: "old", account: { ...draft.account, accountId: "gone" } }));
+    await start();
+    expect(subjects()).toEqual(["Sola"]);
+    // Without an answer of the session nothing is said of it.
+    expect(app.signIns.own?.getKept().apart).toEqual([]);
+    phone.online = true;
+    await app.store.reopen();
+    await calm();
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    expect(await own?.readApart(name)).toMatchObject([{ subject: "Con adjunto" }]);
+    phone.online = false;
+    expect(await own?.takeApart(name, "d11", account())).toBe(true);
+    await whole();
+    expect(app.writing.find("d11")?.identityId).toBeUndefined();
+    expect(own?.getKept().apart).toEqual([]);
+    expect([...phone.writing.held.keys()].filter((one) => !one.startsWith("mail/"))).toEqual([]);
+  });
+
   it("goes on being there when one of them cannot be read, and the others move", async () => {
     await seal();
     const path = [...phone.writing.held.keys()].find((one) => one.endsWith("d4.draft")) ?? "";
