@@ -7,10 +7,10 @@ import { KeptReading } from "./reading";
 
 const HERE = [{ id: "m1", subject: "On the phone" }] as unknown as readonly Email[];
 
-function reading({ isSound, answer, isOpen = true }: { readonly isSound: boolean; readonly answer: ApiErrorKind | "gone"; readonly isOpen?: boolean }): KeptReading {
+function reading({ isSound, answer, isOpen = true, isShut = false }: { readonly isShut?: boolean; readonly isSound: boolean; readonly answer: ApiErrorKind | "gone"; readonly isOpen?: boolean }): KeptReading {
   return new KeptReading({
     ref: { server: "https://mail.example.com", signInId: "s1", accountId: "a1" },
-    sync: { isSound, folders: [], read: () => Promise.reject(new Error("not asked")) },
+    sync: { isSound, isShut, folders: [], read: () => Promise.reject(new Error("not asked")) },
     copy: () => (isOpen ? Promise.resolve({ conversationOf: (id: string) => Promise.resolve(id === "m1" ? HERE : []) } as unknown as MailRows) : Promise.reject(new Error("closed"))),
     client: {
       call: () =>
@@ -30,6 +30,10 @@ it.each<ApiErrorKind>(["network", "server-error", "rate-limited"])("with somethi
   expect(await reading({ isSound: false, answer }).conversation("m1")).toBe(HERE);
   await expect(reading({ isSound: false, answer }).conversation("m2")).rejects.toMatchObject({ kind: answer });
   await expect(reading({ isSound: false, answer, isOpen: false }).conversation("m1")).rejects.toMatchObject({ kind: answer });
+});
+
+it("once the session ended, no answer is no reason to show it", async () => {
+  await expect(reading({ isSound: false, answer: "network", isShut: true }).conversation("m1")).rejects.toMatchObject({ kind: "network" });
 });
 
 it("an answer that says no is an answer: what is on the phone is not shown", async () => {

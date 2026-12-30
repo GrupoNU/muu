@@ -407,6 +407,32 @@ describe("when the server cleans in another way", () => {
   });
 });
 
+it("after the server says no to the session, nothing of the phone is given, also when the network fails later, until it says yes", async () => {
+  const one = server.add(inbox, NOW - DAY);
+  const sync = begin();
+  await quiet(sync);
+  const message = await row(one);
+  expect((await sync.read([message])).texts.size).toBe(1);
+  const [call, session] = [server.call.bind(server), server.session.bind(server)];
+  let answer: "invalid-credentials" | "network" | undefined = "invalid-credentials";
+  const refusing = <T,>(work: () => Promise<T>): Promise<T> => (answer === undefined ? work() : Promise.reject(new ApiError(answer, "no")));
+  server.call = (calls, signal) => refusing(() => call(calls, signal));
+  server.session = () => refusing(session);
+  await quiet(sync);
+  expect(sync.isShut).toBe(true);
+  expect(await sync.read([message])).toMatchObject({ texts: new Map(), error: "invalid-credentials" });
+  answer = "network";
+  await quiet(sync);
+  expect(sync.status.trouble).toBe("network");
+  expect([sync.isSound, (await sync.read([message])).texts.size]).toEqual([false, 0]);
+  answer = undefined;
+  await quiet(sync);
+  expect([sync.isShut, (await sync.read([message])).texts.size]).toEqual([false, 1]);
+  sync.close();
+  answer = "network";
+  expect((await sync.read([message])).texts.size).toBe(0);
+});
+
 it("a conversation of the phone is what there is only when nothing is left to hear", async () => {
   server.add(inbox, NOW - DAY);
   const sync = begin();

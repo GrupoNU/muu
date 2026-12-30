@@ -39,9 +39,10 @@ export function keepMail<S extends Pages>({ keeper, account: { key, ref }, clien
           sealed: sealed.files,
           random: sealed.random,
           now: options.now ?? Date.now,
+          isShut: () => sync.isShut,
           open: async () => ({ rows: await copy(), account: (await keeper.openMail(ref.signInId, ref.accountId)).account }),
         });
-  const sync = new MailSync({
+  const sync: MailSync = new MailSync({
     ...options,
     ...(sealed === undefined || files === undefined ? {} : { conditions: () => sealed.files.conditions(), tidyFiles: () => files.tidy().catch(() => undefined) }),
     accountId: ref.accountId,

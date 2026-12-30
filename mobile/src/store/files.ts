@@ -30,6 +30,8 @@ export interface KeptFilesOptions {
   readonly open: () => Promise<{ readonly rows: MailRows; readonly account: Pick<AccountStore, "folder" | "files"> }>;
   readonly random: () => string;
   readonly now: () => number;
+  /** Nothing of what is here is to be given: {@link MailSync.isShut}. */
+  readonly isShut?: () => boolean;
 }
 
 /** A file on its way here. Nothing of it rejects: keeping it is not what the person asked for. */
@@ -49,7 +51,8 @@ export class KeptFiles {
 
   /** Its bytes, whole and as they were sealed, or undefined. When reading it rejects, it is not here any more. */
   async read(blob: string): Promise<AsyncGenerator<Uint8Array> | undefined> {
-    const { sealed, open, now } = this.options;
+    const { sealed, open, now, isShut } = this.options;
+    if (isShut?.() === true) return undefined;
     try {
       const { rows, account } = await open();
       const file = await rows.contents.file(blob);

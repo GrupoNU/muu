@@ -54,7 +54,7 @@ export class NetworkReading implements Reading {
 
 export interface KeptReadingOptions {
   readonly ref: AccountRef;
-  readonly sync: Pick<MailSync, "folders" | "isSound" | "read">;
+  readonly sync: Pick<MailSync, "folders" | "isShut" | "isSound" | "read">;
   readonly copy: () => Promise<MailRows>;
   readonly client: JmapClient;
   readonly files: KeptFiles | undefined;
@@ -89,7 +89,7 @@ export class KeptReading implements Reading {
     try {
       return await this.network.conversation(emailId);
     } catch (thrown) {
-      if (here.length > 0 && NO_ANSWER.includes(apiErrorFromThrown(thrown).kind)) return here;
+      if (here.length > 0 && !sync.isShut && NO_ANSWER.includes(apiErrorFromThrown(thrown).kind)) return here;
       throw thrown;
     }
   }

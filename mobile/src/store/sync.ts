@@ -204,6 +204,8 @@ export class MailSync {
   private readonly bodies: Bodies;
   /** Who waits to know what the session says. */
   private hearers: (() => void)[] = [];
+  /** The server said no to the session, and has not said yes since. A network that fails later does not change it. */
+  private isRefused = false;
 
   constructor(private readonly options: SyncOptions) {
     this.bodies = new Bodies({
@@ -324,10 +326,15 @@ export class MailSync {
   // what is inside of a message (§9)
   // -------------------------------------------------------------------------
 
+  /** Nothing of what is on the phone is to be given: its session ended, or this did. */
+  get isShut(): boolean {
+    return this.closed || this.isRefused;
+  }
+
   /** Whether a conversation of the phone is what there is, as far as anybody can know now. */
   get isSound(): boolean {
     const { state } = this;
-    if (state === undefined || state.checking || state.renewed || this.closed) return false;
+    if (state === undefined || state.checking || state.renewed || this.isShut) return false;
     return this.trouble === "network" || (this.trouble === undefined && this.session !== undefined && !this.wanted);
   }
 
@@ -343,7 +350,8 @@ export class MailSync {
     // What is here may be of a policy that the server does not have any more.
     await this.heardSession();
     const texts = new Map<string, Email>();
-    const kept = await rows?.contents.bodies(messages.flatMap(({ blobId }) => blobId ?? [])).catch(() => undefined);
+    // Looked at after the wait: that may be when the server said no.
+    const kept = this.isShut ? undefined : await rows?.contents.bodies(messages.flatMap(({ blobId }) => blobId ?? [])).catch(() => undefined);
     for (const message of messages) {
       const body = kept?.get(message.blobId ?? "");
       if (body !== undefined) texts.set(message.id, { ...body, ...message });
@@ -452,12 +460,12 @@ export class MailSync {
 
   /** True: go on with something else. False: nothing more until somebody asks, or a pause ends. */
   private failed(kind: Kind, thrown: unknown): boolean {
-    this.tellHearers();
     // Not for ever: behind one name there may be two servers, each with its own.
     if (thrown instanceof Renewed && (this.renewals += 1) <= MOST_RENEWALS) return true;
     if (thrown instanceof Stopped) return false;
     if (kind === "round") this.wanted = true;
     const fail = (trouble: SyncTrouble, ms: number, kinds: readonly Kind[] = [kind]): void => {
+      this.tellHearers();
       this.trouble = trouble;
       this.failing = kind;
       this.tries[kind] += 1;
@@ -484,6 +492,7 @@ export class MailSync {
       return false;
     }
     if (thrown instanceof ApiError && thrown.kind !== "jmap" && thrown.kind !== "unknown") {
+      this.isRefused = true;
       fail("session", HOUR, ["round", "fill"]);
       return false;
     }
@@ -558,6 +567,7 @@ export class MailSync {
       inGet: typeof maxObjectsInGet === "number" && maxObjectsInGet > 0 ? Math.min(maxObjectsInGet, MOST_IN_GET) : MOST_IN_GET,
       policy,
     };
+    this.isRefused = false;
     this.tellHearers();
   }
 
@@ -585,6 +595,7 @@ export class MailSync {
         this.session = { ...this.session, heard: response.sessionState };
       }
     }
+    this.isRefused = false;
     return new Answers(response.methodResponses, this.options.accountId);
   }
 

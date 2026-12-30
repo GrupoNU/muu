@@ -91,6 +91,15 @@ it("two files whose names were changed for each other do not open", async () => 
   await expect(read("p2")).rejects.toThrow();
 });
 
+it("gives nothing once its session ended, and does not lose it", async () => {
+  await keep("p1", bytesOf(10));
+  let isShut = true;
+  const gated = new KeptFiles({ sealed, open: () => Promise.resolve({ rows, account: { folder, files: "11".repeat(32) } }), random: () => "x", now: () => now, isShut: () => isShut });
+  expect(await read("p1", gated)).toBeUndefined();
+  isShut = false;
+  expect(await read("p1", gated)).toEqual(bytesOf(10));
+});
+
 it("a download that is cut leaves nothing", async () => {
   const keeping = await kept.keep("p1", "b1", 3 * BLOCK);
   await keeping?.add(bytesOf(2 * BLOCK));
