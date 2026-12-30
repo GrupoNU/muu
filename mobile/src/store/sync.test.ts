@@ -438,6 +438,8 @@ describe("a walk", () => {
     };
     await bench.open();
     await bench.quiet();
+    // It saw by itself that the positions moved. The count of the Inbox, that would find it later, is another net.
+    expect(server.requests.filter((names) => names.join() === "Email/get,Mailbox/get")).toHaveLength(1);
     // An old server hears from two minutes back.
     bench.now += 200_000;
     await bench.quiet();
@@ -454,6 +456,24 @@ describe("a walk", () => {
     bench.now = START;
     await bench.quiet();
     expect((await bench.rows.known(server.live().map(({ id }) => id))).size).toBe(800);
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("a message of a date that is still said to be here comes in, although it is older than the window by now", async () => {
+    const server = filled(3);
+    const oldest = START / 1000 - WINDOW_DAYS * 86_400;
+    server.add(server.archive, oldest - 86_400);
+    const bench = await phoneOf(server);
+    expect(bench.sync.covered({ kind: "folder", mailboxId: server.archive })).toBe(oldest);
+    bench.now += DAY / 2;
+    const { id } = server.add(server.archive, oldest + 3600);
+    server.change((touch) => { touch(server.data.messages.get(id)!); });
+    await bench.sync.hear();
+    expect((await bench.rows.known([id])).size).toBe(1);
+    // And when it is said no more, it goes.
+    bench.now += DAY;
+    await bench.quiet();
+    expect((await bench.rows.known([id])).size).toBe(0);
     expect(await bench.differences()).toEqual([]);
   });
 

@@ -169,6 +169,7 @@ export class MailSync {
   private again = false;
   private waiters: ((equal: boolean) => void)[] = [];
   private abort = new AbortController();
+  private loading: Promise<void> | undefined;
   private rows: MailRows | undefined;
   private state: State | undefined;
   private mailboxes: readonly Mailbox[] = [];
@@ -213,6 +214,16 @@ export class MailSync {
     const heard = new Promise<boolean>((resolve) => this.waiters.push(resolve));
     void this.run();
     return heard;
+  }
+
+  /** What is on the disk is known, and {@link covered} can answer for it. No server is asked. */
+  ready(): Promise<void> {
+    return this.load().catch(() => undefined);
+  }
+
+  /** The folders as the phone has them. */
+  get folders(): readonly Mailbox[] {
+    return this.mailboxes;
   }
 
   /** What was waiting for a connection without a limit. */
@@ -358,6 +369,7 @@ export class MailSync {
     }
     if (thrown instanceof StoreError) {
       // Whoever opens it decides what to do with one that is damaged (copy.ts).
+      this.loading = undefined;
       this.rows = undefined;
       this.state = undefined;
       fail("store", HOUR, ["round", "fill"]);
@@ -377,13 +389,8 @@ export class MailSync {
   }
 
   private async step(kind: Kind): Promise<boolean> {
-    if (this.rows === undefined || this.state === undefined) {
-      this.rows = await this.options.copy();
-      const stored = await this.rows.meta(KEY);
-      this.state = stored === undefined ? undefined : (JSON.parse(stored) as State);
-      this.mailboxes = await this.rows.mailboxes();
-      this.stillHere();
-    }
+    await this.load();
+    this.stillHere();
     // Nothing is done with what is here until the server says that it is still the same one.
     if (this.session === undefined) await this.askSession();
     if (kind === "round") {
@@ -399,6 +406,19 @@ export class MailSync {
       return true;
     }
     return await this.fill();
+  }
+
+  private load(): Promise<void> {
+    return (this.loading ??= (async () => {
+      const rows = await this.options.copy();
+      const stored = await rows.meta(KEY);
+      this.mailboxes = await rows.mailboxes();
+      this.state = stored === undefined ? undefined : (JSON.parse(stored) as State);
+      this.rows = rows;
+    })().catch((error: unknown) => {
+      this.loading = undefined;
+      throw error;
+    }));
   }
 
   private stillHere(): void {

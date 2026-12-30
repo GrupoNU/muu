@@ -93,7 +93,7 @@ export interface Change {
   readonly renamed?: ReadonlyMap<string, string>;
   /** Kept next to the mail, in the same transaction. */
   readonly meta?: Readonly<Record<string, string>>;
-  /** The reconciliation that saw these messages (ง7.4). */
+  /** The reconciliation that saw these messages (ยง7.4). */
   readonly pass?: number;
 }
 
@@ -381,16 +381,6 @@ export class MailRows {
 
   async conversation(thread: string): Promise<readonly Email[]> {
     return ((await this.members([thread])).get(thread) ?? []).map(({ email }) => email);
-  }
-
-  /** The messages in a folder from the date of one of them on: what a page of the server should have brought. */
-  async idsFrom(mailboxId: string, oldest: Below | undefined): Promise<readonly string[]> {
-    const from = oldest === undefined ? 0 : secondOf(oldest.receivedAt) * PER_SECOND;
-    const rows = await this.reader.all(
-      "SELECT m.id FROM place p JOIN message m ON m.pk = p.pk WHERE p.mailbox = (SELECT n FROM mailbox WHERE id = ?) AND p.pk >= ?",
-      [mailboxId, from],
-    );
-    return rows.map(({ id }) => String(id));
   }
 }
 
