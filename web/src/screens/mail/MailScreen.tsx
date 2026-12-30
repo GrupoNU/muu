@@ -76,7 +76,7 @@ import {
   type MailFilter,
 } from "@muu/core/mail/api";
 import { deleteIsPermanent, deletion, resolveToggle, type MessageAction } from "@muu/core/mail/actions";
-import { encodeLabelKeyword } from "@muu/core/mail/labels";
+import { encodeLabelKeyword, foldKeyword, hasKeyword } from "@muu/core/mail/labels";
 import type { Label } from "@muu/core/mail/labelStore";
 import { visibleLabels } from "@muu/core/mail/labelStore";
 import { mailboxSegment, resolveMailbox } from "@muu/core/mail/mailboxes";
@@ -1735,7 +1735,7 @@ export function MailScreen(): React.JSX.Element {
         const keyword = encodeLabelKeyword(route.name);
         const headers = await cache.allHeaders();
         if (cancelled) return;
-        setCachedEmails(headers.filter((email) => email.keywords?.[keyword] === true));
+        setCachedEmails(headers.filter((email) => hasKeyword(email.keywords, keyword)));
       }
     })();
 
@@ -2755,10 +2755,10 @@ export function MailScreen(): React.JSX.Element {
     for (const email of projected) {
       if (email.keywords?.[KEYWORD_SEEN] === true) continue;
       for (const [keyword, value] of Object.entries(email.keywords ?? {})) {
-        if (value) unread.add(keyword);
+        if (value) unread.add(foldKeyword(keyword));
       }
     }
-    return visibleLabels(labelsApi.labels, (label) => unread.has(label.keyword));
+    return visibleLabels(labelsApi.labels, (label) => unread.has(foldKeyword(label.keyword)));
   }, [labelsApi.labels, projected]);
 
   // --- E1: the conversation reader ------------------------------------------

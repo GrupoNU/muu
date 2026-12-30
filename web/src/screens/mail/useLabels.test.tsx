@@ -323,3 +323,24 @@ describe("the local half follows the remote half honestly", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 });
+
+describe("a label with capital letters", () => {
+  // As a server says it (RFC 8621 §4.1.1).
+  const emails: Email[] = [{ id: "e1", keywords: { "$label:clientes": true } }];
+
+  it("is not a second one when the messages say it in lower case", () => {
+    const { result } = setup(undefined, emails);
+    act(() => { result.current.create("Clientes", "blue"); });
+    expect(result.current.labels).toMatchObject([{ name: "Clientes", colorId: "blue" }]);
+    act(() => { result.current.setColor(result.current.labels[0]!, "amber"); });
+    expect(result.current.labels).toMatchObject([{ name: "Clientes", colorId: "amber" }]);
+  });
+
+  it("gets other capitals without writing on the messages, which carry the same keyword", async () => {
+    const script = scriptedClient([["e1"]]);
+    const { result } = setup(script.client, emails);
+    await act(async () => { await result.current.rename(result.current.labels[0]!, "Clientes"); });
+    expect(script.sets).toEqual([]);
+    expect(result.current.labels.map(({ name }) => name)).toEqual(["Clientes"]);
+  });
+});

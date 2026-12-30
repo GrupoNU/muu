@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
 import { labelColor } from "@muu/core/mail/labelPalette";
+import { hasKeyword } from "@muu/core/mail/labels";
 import type { Mailbox } from "@muu/core/mail/types";
 
 import { useStrings } from "../i18n/useStrings";
@@ -178,7 +179,7 @@ function MenuContent({
               (row) =>
                 row.account === account.key &&
                 isRowUnread(row) &&
-                row.messages.some((email) => email.keywords?.[label.keyword] === true),
+                row.messages.some((email) => hasKeyword(email.keywords, label.keyword)),
             ).length;
             const color = labelColor(`${label.colorId.replace("-bold", "")}-bold`);
             return (

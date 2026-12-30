@@ -1,3 +1,4 @@
+import { sameKeyword } from "@muu/core/mail/labels";
 import { normalizeQuery } from "@muu/core/mail/search";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
@@ -52,7 +53,7 @@ export default function SearchScreen() {
   const everyAccount = useMail((state) => (state.behind ?? state).view.kind === "allInboxes");
   const mail = useMail((state) => state.mail);
   const mine = useMemo(() => accounts.filter(({ key }) => everyAccount || key === active), [accounts, active, everyAccount]);
-  const labels = useMemo(() => mine.flatMap(({ key }) => mail[key]?.labels ?? []).filter(({ keyword }, at, all) => all.findIndex((one) => one.keyword === keyword) === at), [mine, mail]);
+  const labels = useMemo(() => mine.flatMap(({ key }) => mail[key]?.labels ?? []).filter(({ keyword }, at, all) => all.findIndex((one) => sameKeyword(one.keyword, keyword)) === at), [mine, mail]);
   const [first] = mine;
   const mailboxes = (first === undefined ? undefined : mail[first.key]?.mailboxes) ?? NOTHING;
   const { recent, store: searches } = useRecentSearches(mine);

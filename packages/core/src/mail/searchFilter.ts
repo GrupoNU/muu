@@ -58,7 +58,7 @@ import {
   type QueryGroup,
   type UnsupportedTerm,
 } from "./searchQuery";
-import { SYSTEM_FLAG_KEYWORDS, encodeLabelKeyword, keywordInFilter } from "./labels";
+import { SYSTEM_FLAG_KEYWORDS, encodeLabelKeyword, foldKeyword } from "./labels";
 import { KEYWORD_FLAGGED, KEYWORD_SEEN, type Mailbox } from "./types";
 
 /**
@@ -287,7 +287,7 @@ function planGroup(group: QueryGroup, mailboxes: readonly Mailbox[]): GroupPlan 
    * before the request, naming what to remove.
    */
   if (group.label !== undefined) {
-    const keyword = keywordInFilter(encodeLabelKeyword(group.label));
+    const keyword = foldKeyword(encodeLabelKeyword(group.label));
     if (text === "" && (mailboxId !== undefined || includesEverything)) {
       problems.push({ code: "labelNeedsText", detail: group.label });
     } else {

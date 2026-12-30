@@ -1,3 +1,4 @@
+import { sameKeyword } from "@muu/core/mail/labels";
 import type { MailboxLabelKey } from "@muu/core/mail/mailboxLabels";
 import { mailboxLabel } from "@muu/core/mail/mailboxLabels";
 import type { Mailbox } from "@muu/core/mail/types";
@@ -22,7 +23,7 @@ export function viewTitle(view: View, mail: AccountMail | undefined, { t }: Tran
     case "search":
       return view.text;
     case "label":
-      return mail?.labels.find((label) => label.keyword === view.keyword)?.name ?? "";
+      return mail?.labels.find((label) => sameKeyword(label.keyword, view.keyword))?.name ?? "";
     case "mailbox": {
       const mailbox = mail?.mailboxes.find((candidate) => candidate.id === view.mailboxId);
       if (mailbox === undefined) return "";
