@@ -1,24 +1,44 @@
 import { StyleSheet, View } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
-import type { RowAction } from "../state/mailStore";
-import { isRowUnread, type Row } from "../state/rows";
 import { useTheme } from "../theme/ThemeProvider";
 import { IconButton } from "../ui/IconButton";
+import { MORE_ICON } from "../ui/ScreenHeader";
+import { SettingRow } from "../ui/SettingRow";
 import { Text } from "../ui/Text";
+import { useMail, useMailStore } from "./MailProvider";
+import type { Triage } from "./useTriage";
+import { VERBS, verbsFor, type RowVerb } from "./verbs";
 
-export interface SelectionBarProps {
-  readonly rows: readonly Row[];
-  readonly canArchive: boolean;
-  readonly onAction: (action: RowAction) => void;
-  readonly onClose: () => void;
-}
+/** The verbs with a button of their own. The others are behind the last one. */
+const BUTTONS: ReadonlySet<RowVerb> = new Set(["archive", "delete", "markRead", "markUnread"]);
+
+/** Whether some are chosen: then this bar goes where the other one was. */
+export const useSelecting = (): boolean => useMail(({ selection }) => selection.size > 0);
 
 /** Takes the search bar's place while conversations are selected. */
-export function SelectionBar({ rows, canArchive, onAction, onClose }: SelectionBarProps) {
+export function SelectionBar({ triage }: { readonly triage: Triage }) {
   const { colors } = useTheme();
   const { t, format } = useStrings();
-  const unread = rows.some(isRowUnread);
+  const store = useMailStore();
+  // They say which rows are selected, and what can be done to them.
+  useMail((state) => state);
+  const rows = store.selectedRows();
+  const onClose = (): void => {
+    store.clearSelection();
+  };
+  const all = (
+    <SettingRow
+      first
+      icon="check"
+      iconColor="text"
+      title={t("action.selectAll")}
+      onPress={() => {
+        triage.close();
+        store.selectAll();
+      }}
+    />
+  );
   return (
     <View style={[styles.bar, { backgroundColor: colors.pill }]}>
       <IconButton icon="close" label={t("action.clearSelection")} color="strong" onPress={onClose} />
@@ -33,16 +53,12 @@ export function SelectionBar({ rows, canArchive, onAction, onClose }: SelectionB
       >
         {rows.length}
       </Text>
-      {canArchive && (
-        <IconButton icon="archive" label={t("action.archive")} color="strong" onPress={() => { onAction("archive"); }} />
-      )}
-      <IconButton icon="delete" label={t("phone.delete")} color="strong" onPress={() => { onAction("delete"); }} />
-      <IconButton
-        icon={unread ? "mark_email_read" : "mark_email_unread"}
-        label={t(unread ? "action.markRead" : "action.markUnread")}
-        color="strong"
-        onPress={() => { onAction(unread ? "markRead" : "markUnread"); }}
-      />
+      {verbsFor(store, rows)
+        .filter((verb) => BUTTONS.has(verb))
+        .map((verb) => (
+          <IconButton key={verb} icon={VERBS[verb].icon} label={t(VERBS[verb].label)} color="strong" onPress={() => { triage.run(verb, rows); }} />
+        ))}
+      <IconButton icon={MORE_ICON} label={t("action.more")} color="strong" onPress={() => { triage.more(rows, { extra: all }); }} />
     </View>
   );
 }

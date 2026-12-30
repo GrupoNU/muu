@@ -1,6 +1,6 @@
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, SESSION_ENDPOINT } from "@muu/core/api/jmap";
 import { decodePointerToken } from "@muu/core/mail/labels";
-import { CAP_PREFS } from "@muu/core/mail/prefs";
+import { CAP_PREFS, DEFAULT_PREFS, parsePrefs, type Prefs } from "@muu/core/mail/prefs";
 import { CAP_TRIAGE } from "@muu/core/mail/triage";
 import type { Email, EmailBodyPart, Mailbox, MailboxRole } from "@muu/core/mail/types";
 
@@ -71,17 +71,21 @@ class MethodFailure extends Error {
 }
 
 interface AccountState {
-  readonly info: DemoAccount;
+  info: DemoAccount;
   readonly emails: Map<string, DemoEmail>;
   prefs: Readonly<Record<string, unknown>>;
   version: number;
   submissions: readonly DemoSubmission[];
   /** Loose files, by blob id. */
   readonly uploads: Set<string>;
+  /** When each snoozed message comes back, by its id. */
+  readonly snoozes: Map<string, string>;
+  readonly muted: Set<string>;
 }
 
 /** What the real server takes unless its operator says otherwise. */
 const LIMITS = { upload: 50_000_000, attachments: 25_000_000 };
+const SNOOZED = "Snoozed";
 const UNDO_MS = 10_000;
 /** Farther than this is a date, that keeps its draft until then. */
 const DATED_MS = 30_000;
@@ -102,6 +106,8 @@ export class DemoServer {
         version: 1,
         submissions: info.submissions,
         uploads: new Set(),
+        snoozes: new Map(),
+        muted: new Set(),
       });
     }
   }
@@ -161,7 +167,7 @@ export class DemoServer {
       [CAP_MAIL]: { maxSizeAttachmentsPerEmail: LIMITS.attachments },
       [CAP_SUBMISSION]: { maxDelayedSend: 30 * 24 * 60 * 60 },
       [CAP_PREFS]: {},
-      [CAP_TRIAGE]: { snoozeMailboxName: "Snoozed" },
+      [CAP_TRIAGE]: { snoozeMailboxName: SNOOZED },
     };
     const first = this.data.accounts[0]?.id;
     return {
@@ -219,6 +225,11 @@ export class DemoServer {
         return found(state, args, [{ id: "singleton", ...state.prefs }]);
       case "Prefs/set": {
         const { singleton } = args.update as { readonly singleton: Args };
+        // What the client would not read back as it wrote it is no value, or no preference.
+        const wrong = Object.keys(singleton).filter(
+          (key) => !(key in DEFAULT_PREFS) || JSON.stringify(parsePrefs(singleton)[key as keyof Prefs]) !== JSON.stringify(singleton[key]),
+        );
+        if (wrong.length > 0) return { accountId: state.info.id, notUpdated: { singleton: { type: "invalidProperties", properties: wrong } } };
         state.prefs = { ...state.prefs, ...singleton };
         return { accountId: state.info.id, updated: { singleton: null } };
       }
@@ -240,6 +251,34 @@ export class DemoServer {
         return { ...found(state, args, this.submissionsOf(state)), state: stateOf(state) };
       case "EmailSubmission/set":
         return this.setSubmissions(state, args);
+      case "Snooze/get": {
+        // The hour is kept until it comes. It counts while the message sleeps.
+        const asleep = (id: string): boolean => state.emails.get(id)?.mailboxIds?.[snoozedOf(state)] === true;
+        const records = [...state.snoozes].filter(([id]) => asleep(id)).map(([id, until]) => ({ id, until, originMailboxName: null }));
+        return found(state, args, records);
+      }
+      case "Snooze/set":
+        return this.setSnoozes(state, args);
+      case "Mute/get":
+        return found(state, args, [...state.muted].map((id) => ({ id, threadId: id })));
+      case "Mute/set": {
+        const threads = new Set([...state.emails.values()].map(({ threadId }) => threadId));
+        const notCreated: Args = {};
+        for (const [key, { threadId }] of Object.entries((args.create ?? {}) as Record<string, { readonly threadId: string }>)) {
+          if (threads.has(threadId)) state.muted.add(threadId);
+          else notCreated[key] = { type: "notFound" };
+        }
+        for (const id of (args.destroy ?? []) as readonly string[]) state.muted.delete(id);
+        return { accountId: state.info.id, notCreated };
+      }
+      case "Mailbox/set": {
+        const notDestroyed: Args = {};
+        for (const id of (args.destroy ?? []) as readonly string[]) {
+          if ([...state.emails.values()].some((email) => email.mailboxIds?.[id] === true)) notDestroyed[id] = { type: "mailboxHasEmail" };
+          else state.info = { ...state.info, mailboxes: state.info.mailboxes.filter((mailbox) => mailbox.id !== id) };
+        }
+        return { accountId: state.info.id, notDestroyed };
+      }
       default:
         throw new MethodFailure("unknownMethod", `the demonstration does not answer ${name}`);
     }
@@ -321,6 +360,40 @@ export class DemoServer {
     return { accountId: state.info.id, oldState, newState: stateOf(state), created, notCreated, updated, notUpdated };
   }
 
+  /** Nothing wakes by itself here: nobody stays that long. */
+  private setSnoozes(state: AccountState, args: Args): Args {
+    const folder = snoozedOf(state);
+    const notCreated: Args = {};
+    for (const [key, { emailId, until }] of Object.entries((args.create ?? {}) as Record<string, { readonly emailId: string; readonly until: string }>)) {
+      const email = state.emails.get(emailId);
+      const why =
+        email === undefined ? "notFound" : Date.parse(until) <= this.clock() ? "invalidProperties" : (email.messageId?.length ?? 0) === 0 ? "forbidden" : undefined;
+      if (email === undefined || why !== undefined) {
+        notCreated[key] = { type: why };
+        continue;
+      }
+      state.emails.set(emailId, { ...email, mailboxIds: { [folder]: true } });
+      state.snoozes.set(emailId, until);
+    }
+    const notDestroyed: Args = {};
+    for (const id of (args.destroy ?? []) as readonly string[]) {
+      const email = state.emails.get(id);
+      if (email?.mailboxIds?.[folder] !== true) {
+        notDestroyed[id] = { type: "notFound" };
+        continue;
+      }
+      // On top of the inbox, as if it had just arrived, and that makes it another message.
+      this.made += 1;
+      const woken = `woken${this.made}`;
+      state.emails.delete(id);
+      state.snoozes.delete(id);
+      const inbox = state.info.mailboxes.find(({ role }) => role === "inbox")?.id ?? "";
+      state.emails.set(woken, { ...email, id: woken, mailboxIds: { [inbox]: true }, receivedAt: new Date(this.clock()).toISOString() });
+    }
+    state.version += 1;
+    return { accountId: state.info.id, notCreated, notDestroyed };
+  }
+
   private createEmail(state: AccountState, raw: Args): DemoEmail | Args {
     const attachments = ((raw.attachments ?? []) as readonly Partial<EmailBodyPart>[]).map((part, index) => ({
       partId: `f${index}`,
@@ -366,6 +439,8 @@ export class DemoServer {
     return { ...setEmails(state, args), created, notCreated };
   }
 }
+
+const snoozedOf = ({ info }: AccountState): string => info.mailboxes.find(({ name, role }) => role === null && name === SNOOZED)?.id ?? "";
 
 /** The state of the submissions, apart from the one of the mail. */
 const stateOf = ({ submissions }: AccountState): string =>
@@ -424,7 +499,25 @@ function setEmails(state: AccountState, args: Args): Args {
       notUpdated[id] = { type: "notFound" };
       continue;
     }
-    state.emails.set(id, applyPatch(email, patch));
+    // A member is there, with `true`, or is taken away, with `null` (RFC 8621 §4.1.1).
+    const wrong = Object.keys(patch).filter((path) => path.includes("/") && patch[path] !== true && patch[path] !== null);
+    if (wrong.length > 0) {
+      notUpdated[id] = { type: "invalidProperties", properties: wrong };
+      continue;
+    }
+    const next = applyPatch(email, patch);
+    const unknown = Object.keys(next.mailboxIds ?? {}).some((one) => !state.info.mailboxes.some((mailbox) => mailbox.id === one));
+    if (unknown) {
+      // The folder. The real one says the same of a message that is not there.
+      notUpdated[id] = { type: "notFound" };
+      continue;
+    }
+    if (Object.keys(next.mailboxIds ?? {}).length !== 1) {
+      // As in the real one, a message is in one folder: another device moved this one meanwhile.
+      notUpdated[id] = { type: "invalidProperties", properties: ["mailboxIds"] };
+      continue;
+    }
+    state.emails.set(id, next);
     updated[id] = null;
   }
 

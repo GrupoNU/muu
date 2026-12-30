@@ -6,33 +6,21 @@ import { Dialog } from "../ui/Dialog";
 import { SettingRow } from "../ui/SettingRow";
 import { Text } from "../ui/Text";
 
-export interface MoreSheetProps {
+export interface MessageSheetProps {
   readonly open: boolean;
+  /** Whose message it is: the menu of the conversation looks the same. */
   readonly title: string;
-  /** Who would be blocked. */
-  readonly sender: string;
+  readonly inTrash: boolean;
   readonly onClose: () => void;
-  readonly onVerb: (verb: string) => void;
-  /** Opened from one message, that can be answered. Undefined: from the conversation, or a mailbox that is only for reading. */
-  readonly onReply?: ((intent: "reply" | "replyAll" | "forward") => void) | undefined;
+  readonly onDelete: () => void;
+  /** Undefined in a mailbox that is only for reading. */
+  readonly onReply: ((intent: "reply" | "replyAll" | "forward") => void) | undefined;
 }
 
-/** Answering the message, and the other verbs: their place is final, and what they do arrives with M7. */
-export function MoreSheet({ open, title, sender, onClose, onVerb, onReply }: MoreSheetProps) {
+/** What can be done with one message of a conversation, and not with the rest. */
+export function MessageSheet({ open, title, inTrash, onClose, onDelete, onReply }: MessageSheetProps) {
   const { colors } = useTheme();
-  const { t, format } = useStrings();
-  const groups = [
-    [
-      ["schedule", t("snooze.action")],
-      ["drive_file_move", t("action.move")],
-      ["label", t("label.plural")],
-      ["notifications_off", t("mute.action")],
-    ],
-    [
-      ["report", t("action.spam")],
-      ["block", format("phone.blockSender", sender)],
-    ],
-  ] as const;
+  const { t } = useStrings();
   return (
     <Dialog open={open} onClose={onClose} from="bottom">
       <View style={[styles.grab, { backgroundColor: colors.outline }]} />
@@ -46,22 +34,9 @@ export function MoreSheet({ open, title, sender, onClose, onVerb, onReply }: Mor
           <SettingRow icon="forward" iconColor="text" title={t("action.forward")} onPress={() => { onReply("forward"); }} />
         </View>
       )}
-      {groups.map((group) => (
-        <View key={group[0][1]} style={[styles.card, { backgroundColor: colors.raised }]}>
-          {group.map(([icon, label], index) => (
-            <SettingRow
-              key={icon}
-              icon={icon}
-              iconColor="text"
-              title={label}
-              first={index === 0}
-              onPress={() => {
-                onVerb(label);
-              }}
-            />
-          ))}
-        </View>
-      ))}
+      <View style={[styles.card, { backgroundColor: colors.raised }]}>
+        <SettingRow first icon="delete" iconColor="text" title={t(inTrash ? "phone.eraseMessage" : "phone.deleteMessage")} onPress={onDelete} />
+      </View>
     </Dialog>
   );
 }

@@ -9,6 +9,7 @@ import { MemoryWriting } from "../compose/memoryWriting";
 import { demoConnections } from "../demo/connections";
 import { MailProvider } from "../mail/MailProvider";
 import type { MailFiles } from "../reader/files";
+import { PhoneSettingsStore } from "../settings/phoneSettings";
 import { MailStore } from "../state/mailStore";
 import { MemoryFiles } from "./files";
 
@@ -35,7 +36,7 @@ export function renderWith(
       }}
     >
       <GestureHandlerRootView>
-        <MailProvider files={files} drafts={drafts} {...(store && { store })} {...(signIns && { signIns })}>
+        <MailProvider files={files} drafts={drafts} settings={new PhoneSettingsStore({ read: () => null, write: () => undefined })} {...(store && { store })} {...(signIns && { signIns })}>
             {element}</MailProvider>
       </GestureHandlerRootView>
     </SafeAreaProvider>,

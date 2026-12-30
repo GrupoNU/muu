@@ -14,6 +14,8 @@ async function start(olderCount = 60): Promise<{ store: MailStore; links: Connec
   return { store, links };
 }
 
+/** Asks again at once. */
+const patient = (): MailStore => new MailStore(() => Promise.resolve());
 const subjects = (store: MailStore, count = 4): (string | null | undefined)[] =>
   store.getState().list.rows.slice(0, count).map((row) => row.latest.subject);
 const unread = (store: MailStore): number | undefined => {
@@ -162,7 +164,7 @@ describe("archiving", () => {
     const [first] = store.getState().list.rows;
     const done = store.act("archive", [first!]);
     expect(subjects(store, 1)).toEqual(["Presupuesto de imprenta"]);
-    expect(store.getState().undo).toMatchObject({ kind: "archive", count: 1 });
+    expect(store.getState().undo).toMatchObject({ verb: { kind: "archive" }, conversations: 1, messages: 2, reversible: true });
     await done;
     expect(unread(store)).toBe(2);
 
@@ -187,12 +189,16 @@ describe("archiving", () => {
   it("puts the row back when the server refuses", async () => {
     const links = [...demoConnections(NOW, 5)];
     const broken = breakWrites(links);
-    const store = new MailStore();
+    const store = patient();
     await store.start(links);
     broken.active = true;
     await store.act("archive", [store.getState().list.rows[0]!]);
     expect(subjects(store, 1)).toEqual(["Re: Planos de la casa Rivas"]);
-    expect(store.getState()).toMatchObject({ failedAction: 1, undo: undefined });
+    expect(store.getState()).toMatchObject({ failedAction: 1, undo: undefined, failure: { kind: "unknown", undoing: false } });
+    // Saying so is all that is left of it.
+    await store.undo();
+    expect(store.getState()).toMatchObject({ undo: undefined, acts: [] });
+    expect(subjects(store, 1)).toEqual(["Re: Planos de la casa Rivas"]);
   });
 
   it("undoes into the folder even after looking elsewhere", async () => {
@@ -220,7 +226,7 @@ describe("archiving", () => {
           return answer;
         },
       };
-      const store = new MailStore();
+      const store = patient();
       await store.start(links);
       return { store, losing };
     };
@@ -241,18 +247,20 @@ describe("archiving", () => {
       expect(await inTrash(store)).toEqual([]);
     });
 
-    it("leaves it in Trash, however many times it takes", async () => {
+    it("leaves it in Trash, and believes the server when nobody answered", async () => {
       const { store, losing } = await deaf();
       const row = store.getState().list.rows[0]!;
       losing.active = true;
-      // The row came back, so the person does it again.
-      for (let times = 1; times <= 3; times += 1) {
-        await store.act("delete", [store.getState().list.rows[0]!]);
-        expect(store.getState().failedAction).toBe(times);
-        expect(subjects(store, 1)).toEqual([row.latest.subject]);
-      }
-      losing.active = false;
       await store.act("delete", [row]);
+      // It was asked for three times, and the list says what the server has.
+      expect(store.getState()).toMatchObject({ failedAction: 1, undo: undefined, failure: { kind: "unknown", readAgain: true } });
+      expect(subjects(store, 1)).not.toEqual([row.latest.subject]);
+      expect(await inTrash(store)).toEqual([row.latest.subject]);
+      losing.active = false;
+      await store.show({ kind: "inbox" });
+      // Somebody who has it in front does it again.
+      await store.act("delete", [row]);
+      expect(store.getState().failedAction).toBe(1);
       expect(await inTrash(store)).toEqual([row.latest.subject]);
       // And it can still be undone.
       await store.undo();
@@ -280,7 +288,358 @@ describe("archiving", () => {
     await store.show({ kind: "mailbox", mailboxId: "trash" });
     store.dismissUndo(store.getState().undo!.id);
     await store.act("delete", store.getState().list.rows);
+    expect(store.getState().undo).toMatchObject({ reversible: false, messages: 2 });
+    await store.undo();
+    expect(store.getState().list.rows).toEqual([]);
+  });
+});
+
+describe("one message of a conversation", () => {
+  const PLANS = "Re: Planos de la casa Rivas";
+  const plans = (store: MailStore): Row | undefined => store.getState().list.rows.find(({ latest }) => latest.subject === PLANS);
+
+  it("goes to Trash alone, and comes back alone", async () => {
+    const { store } = await start(0);
+    const before = plans(store)!;
+    await store.deleteMessage(before.account, before.latest);
+    expect(store.getState().undo).toMatchObject({ verb: { kind: "delete" }, messages: 1 });
+    const left = plans(store)!;
+    expect(left.messages.map(({ id }) => id)).toEqual(before.messages.slice(0, -1).map(({ id }) => id));
+    // The newest of the others stands for it, and the server says the same.
+    expect(left.latest.id).toBe(before.messages[1]!.id);
+    await store.refresh();
+    expect(plans(store)).toEqual(left);
+    await store.undo();
+    expect(plans(store)).toEqual(before);
+    await store.refresh();
+    expect(plans(store)).toEqual(before);
+  });
+
+  it("can be one's own answer, that is in Sent", async () => {
+    const { store } = await start(0);
+    const { account, messages } = plans(store)!;
+    await store.deleteMessage(account, messages[0]!);
+    expect(plans(store)?.messages).toHaveLength(2);
+    await store.show({ kind: "mailbox", mailboxId: "trash" });
+    expect(store.getState().list.rows.map(({ latest }) => latest.id)).toEqual([messages[0]!.id]);
+  });
+
+  it("does not take what arrived after the person looked", async () => {
+    const { store } = await start(0);
+    const seen = plans(store)!;
+    const early = { ...seen, messages: seen.messages.slice(0, 2), latest: seen.messages[1]! };
+    await store.act("delete", [early]);
+    await store.refresh();
+    expect(plans(store)?.messages.map(({ id }) => id)).toEqual([seen.messages[0]!.id, seen.latest.id]);
+  });
+});
+
+describe("every verb, and back", () => {
+  const LABEL = "$label:Obras";
+  it.each([
+    [{ kind: "move", to: "proveedores" } as const],
+    [{ kind: "label", set: { [LABEL]: true } } as const],
+    [{ kind: "snooze", until: "2100-01-01T11:00:00Z" } as const],
+    [{ kind: "mute" } as const],
+    [{ kind: "spam" } as const],
+    [{ kind: "archive" } as const],
+    [{ kind: "delete" } as const],
+    [{ kind: "star" } as const],
+    [{ kind: "markRead" } as const],
+  ])("%j", async (verb) => {
+    const { store } = await start(5);
+    const before = store.getState();
+    const [row, other] = before.list.rows;
+    await store.act(verb, [row!, other!]);
+    const painted = store.getState().list.rows;
+    expect(painted).not.toEqual(before.list.rows);
+    await store.refresh();
+    // What was painted is what the server has. Only an unread row brings the names of its files.
+    const plain = (rows: readonly Row[]): unknown => JSON.parse(JSON.stringify(rows, (key, value: unknown) => (key === "attachments" ? undefined : value)));
+    expect(plain(store.getState().list.rows)).toEqual(plain(painted));
+    expect(store.getState().failedAction).toBe(0);
+    await store.undo();
+    expect(store.getState().list.rows).toEqual(before.list.rows);
+    await store.refresh();
+    expect(store.getState().list.rows).toEqual(before.list.rows);
+    expect(store.getState().mail[row!.account]).toEqual(before.mail[row!.account]);
+  });
+
+  it("brings back what was snoozed, now or at another hour", async () => {
+    const { store } = await start(0);
+    const [row] = store.getState().list.rows;
+    const first = "2100-01-01T11:00:00Z";
+    await store.act({ kind: "snooze", until: first }, [row!]);
+    await store.show({ kind: "mailbox", mailboxId: "snoozed" });
+    const hours = (): string[] => [...new Set(Object.values(store.getState().mail[row!.account]!.snoozes))];
+    const asleep = store.getState().list.rows.find(({ key }) => key === row!.key);
+    const others = store.getState().list.rows.length - 1;
+    await store.act({ kind: "snooze", until: "2100-02-01T11:00:00Z" }, [asleep!]);
+    expect(hours()).toEqual(["2100-02-01T11:00:00Z"]);
+    await store.undo();
+    expect([hours(), store.getState().list.rows.length]).toEqual([[first], others + 1]);
+    await store.act("wake", [asleep!]);
+    expect(store.getState()).toMatchObject({ list: { rows: { length: others } }, undo: { reversible: false } });
+    await store.show({ kind: "inbox" });
+    expect(subjects(store, 1)).toEqual([row!.latest.subject]);
+  });
+
+  it("means nothing where there is nothing to do", async () => {
+    const { store } = await start(0);
+    const [row] = store.getState().list.rows;
+    expect([store.can("archive", row!), store.can("notSpam", row!), store.can("mute", row!)]).toEqual([true, false, true]);
+    await store.act("mute", [row!]);
+    await store.show({ kind: "allMail" });
+    const muted = store.getState().list.rows.find(({ threadId }) => threadId === row!.threadId)!;
+    expect([store.isMuted(muted), store.can("mute", muted), store.can("archive", muted), store.can("unmute", muted)]).toEqual([true, false, false, true]);
+  });
+});
+
+describe("while the server has not answered", () => {
+  /** Holds the writes until told. */
+  const slow = async () => {
+    const links = [...demoConnections(NOW, 60)];
+    let open: () => void = () => undefined;
+    const gate = { hold: false, let: () => { open(); } };
+    const original = links[0]!.fetchImpl;
+    links[0] = {
+      ...links[0]!,
+      fetchImpl: async (input, init) => {
+        if (gate.hold && typeof init?.body === "string" && init.body.includes("Email/set")) await new Promise<void>((resolve) => { open = resolve; });
+        return original(input, init);
+      },
+    };
+    const store = patient();
+    await store.start(links);
+    return { store, gate };
+  };
+
+  it("does not bring back in a refresh, nor in the next page, what is on its way", async () => {
+    const { store, gate } = await slow();
+    const [row] = store.getState().list.rows;
+    const has = (): boolean => store.getState().list.rows.some(({ key }) => key === row!.key);
+    const more = store.loadMore();
+    gate.hold = true;
+    const work = store.act("archive", [row!]);
+    await more;
+    expect(has()).toBe(false);
+    await store.refresh();
+    expect(has()).toBe(false);
+    gate.let();
+    await work;
+    expect(has()).toBe(false);
+    expect(store.getState().acts).toMatchObject([{ pending: false }]);
+  });
+
+  it("undoes after it, and the end is as before", async () => {
+    const { store, gate } = await slow();
+    const before = store.getState().list.rows;
+    gate.hold = true;
+    const work = store.act("archive", [before[0]!]);
+    const undone = store.undo();
+    expect(store.getState().list.rows).toEqual(before);
+    gate.hold = false;
+    gate.let();
+    await Promise.all([work, undone]);
+    await store.refresh();
+    expect(store.getState().list.rows).toEqual(before);
+  });
+});
+
+describe("what does not go well", () => {
+  /** The first account, with its writes in the hands of the test. */
+  const meddled = async (olderCount = 5) => {
+    const links = [...demoConnections(NOW, olderCount)];
+    const original = links[0]!.fetchImpl;
+    /** Called with each request that writes; what it returns is the answer. */
+    const hand: { write: ((ask: (instead?: string) => Promise<Response>, body: string) => Promise<Response>) | undefined; offline: boolean } = { write: undefined, offline: false };
+    links[0] = {
+      ...links[0]!,
+      fetchImpl: (input, init) => {
+        if (hand.offline) return Promise.reject(new TypeError("offline"));
+        const ask = (instead?: string): Promise<Response> => original(input, instead === undefined ? init : { ...init, body: instead });
+        const { body } = init ?? {};
+        return hand.write !== undefined && typeof body === "string" && /"(Email|Snooze)\/set"/.test(body) ? hand.write(ask, body) : ask();
+      },
+    };
+    const store = patient();
+    await store.start(links);
+    const { key, ref } = store.account(store.getState().active)!;
+    const call = (method: string, args: Record<string, unknown>): Promise<unknown> => store.client(key)!.call([[method, { accountId: ref.accountId, ...args }, "x"]]);
+    return { store, hand, call };
+  };
+  const lose = (): Promise<Response> => Promise.reject(new TypeError("offline"));
+  const loseAnswer = async (ask: () => Promise<Response>): Promise<Response> => {
+    await ask();
+    throw new TypeError("offline");
+  };
+
+  it("does not say that it moved something to a folder that is gone", async () => {
+    const { store, call } = await meddled();
+    const before = store.getState().list.rows;
+    await call("Mailbox/set", { destroy: ["proveedores"] });
+    await store.act({ kind: "move", to: "proveedores" }, [before[0]!]);
+    expect(store.getState()).toMatchObject({ undo: undefined, failure: { kind: "folderGone", undoing: false } });
+    expect(store.getState().list.rows).toEqual(before);
+  });
+
+  it("nor that it undid what has no folder to go back to", async () => {
+    const { store, call } = await meddled();
+    const [row] = store.getState().list.rows;
+    await store.act({ kind: "move", to: "proveedores" }, [row!]);
+    await store.show({ kind: "mailbox", mailboxId: "proveedores" });
+    await store.act("delete", store.getState().list.rows);
+    await call("Mailbox/set", { destroy: ["proveedores"] });
+    await store.undo();
+    expect(store.getState()).toMatchObject({ failure: { kind: "folderGone", undoing: true }, list: { rows: [] } });
+    await store.show({ kind: "mailbox", mailboxId: "trash" });
+    expect(subjects(store, 1)).toEqual([row!.latest.subject]);
+  });
+
+  it("is said also when something else was done after it", async () => {
+    const { store, hand } = await meddled();
+    const [first, second] = store.getState().list.rows;
+    hand.write = (ask, body) => (body.includes(first!.latest.id) ? lose() : ask());
+    const lost = store.act("archive", [first!]);
+    await Promise.all([lost, store.act("archive", [second!])]);
+    // Each has its line, and the way back is of the second.
+    expect(store.getState()).toMatchObject({ failure: { kind: "unknown" }, undo: { id: 2, messages: 1 } });
+    expect(subjects(store, 1)).toEqual([first!.latest.subject]);
+    store.dismissFailure(store.getState().failure!.id);
+    expect(store.getState()).toMatchObject({ failure: undefined, undo: { id: 2 } });
+    await store.undo();
+    expect(subjects(store, 2)).toEqual([first!.latest.subject, second!.latest.subject]);
+  });
+
+  it("reads again what it acted on, as far down the list as it is", async () => {
+    const { store, hand } = await meddled(120);
+    while (store.getState().list.more) await store.loadMore();
+    const { rows } = store.getState().list;
+    const far = rows[100]!;
+    hand.write = loseAnswer;
+    await store.act("delete", [far]);
+    // Nobody answered, and it was done.
+    expect(store.getState().failure).toMatchObject({ kind: "unknown", readAgain: true });
+    expect(store.getState().list.rows.map(({ key }) => key)).toEqual(rows.filter((row) => row !== far).map(({ key }) => key));
+  });
+
+  it("does not know whether it erased, and says so", async () => {
+    const { store, hand } = await meddled();
+    await store.act("delete", store.getState().list.rows.slice(0, 2));
+    await store.show({ kind: "mailbox", mailboxId: "trash" });
+    const [erased, other] = store.getState().list.rows;
+    let asked = 0;
+    hand.write = (ask) => {
+      asked += 1;
+      return loseAnswer(ask);
+    };
+    await store.act("delete", [erased!]);
+    expect(asked).toBe(1);
+    expect(store.getState()).toMatchObject({ undo: undefined, failure: { kind: "unknown", readAgain: true }, list: { rows: [other] } });
+  });
+
+  it("says that the list may be old when there is no connection to read it", async () => {
+    const { store, hand } = await meddled();
+    const before = store.getState().list.rows;
+    hand.offline = true;
+    await store.act("archive", [before[0]!]);
+    expect(store.getState().failure).toMatchObject({ kind: "unknown", readAgain: false });
+    expect(store.getState().list.rows).toEqual(before);
+  });
+
+  it("puts back only what was refused, and undoes the rest", async () => {
+    const { store, hand } = await meddled();
+    const before = store.getState().list.rows;
+    const [first, second] = before;
+    const { id } = second!.latest;
+    // The server does everything but one, and says why.
+    hand.write = async (ask, body) => {
+      hand.write = undefined;
+      const request = JSON.parse(body) as { methodCalls: [string, { update: Record<string, unknown> }, string][] };
+      const args = request.methodCalls[0]![1];
+      args.update = Object.fromEntries(Object.entries(args.update).filter(([one]) => one !== id));
+      const said = (await (await ask(JSON.stringify(request))).json()) as { methodResponses: [string, Record<string, unknown>, string][] };
+      said.methodResponses[0]![1].notUpdated = { [id]: { type: "forbidden" } };
+      return new Response(JSON.stringify(said));
+    };
+    await store.act("archive", [first!, second!]);
+    expect(store.getState()).toMatchObject({ failure: { kind: "partly", done: 2, refused: 1 }, undo: { conversations: 1, messages: 2, reversible: true } });
+    expect(subjects(store, 1)).toEqual([second!.latest.subject]);
+    await store.undo();
+    await store.refresh();
+    expect(store.getState().list.rows).toEqual(before);
+  });
+
+  it("counts what was done, and not what another device had taken", async () => {
+    const { store, call } = await meddled();
+    const [first, second] = store.getState().list.rows;
+    await call("Email/set", { update: { [first!.latest.id]: { "mailboxIds/inbox": null, "mailboxIds/junk": true } } });
+    await store.act("delete", [first!, second!]);
+    // Of the three that were asked for, one was in Spam already.
+    expect(store.getState()).toMatchObject({ failure: undefined, undo: { conversations: 2, messages: 2 } });
+    await call("Email/set", { update: { [second!.latest.id]: { "mailboxIds/trash": null, "mailboxIds/junk": true } } });
+    // And when nothing was left to do, there is nothing to say.
+    await store.act("delete", [second!]);
+    expect(store.getState()).toMatchObject({ failure: undefined, undo: undefined });
+  });
+});
+
+describe("the offer to undo", () => {
+  it("does not outlive the connection it was made with", async () => {
+    const links = [...demoConnections(NOW, 5)];
+    const store = patient();
+    await store.start(links);
+    const [row] = store.getState().list.rows;
+    await store.act("archive", [row!]);
+    const { signInId } = row === undefined ? { signInId: "" } : store.account(row.account)!.ref;
+    store.setTrouble(signInId, { kind: "unreachable", error: "network" });
+    await store.reopen(signInId);
+    // Another action has the number of that one now.
     expect(store.getState().undo).toBeUndefined();
+    const [, unread] = store.getState().list.rows;
+    await store.markRead(unread!.account, unread!.messages);
+    await store.undo();
+    await store.refresh();
+    expect(store.getState().list.rows.find(({ key }) => key === unread!.key)!.latest.keywords?.$seen).toBe(true);
+    expect(subjects(store, 1)).not.toEqual([row!.latest.subject]);
+  });
+
+  it("holds while the person reads other mail", async () => {
+    const { store } = await start(20);
+    const [row, ...others] = store.getState().list.rows;
+    await store.act("archive", [row!]);
+    for (const other of others.slice(0, 8)) await store.markRead(other.account, other.messages);
+    await store.undo();
+    await store.refresh();
+    expect(store.getState().failure).toBeUndefined();
+    expect(subjects(store, 1)).toEqual([row!.latest.subject]);
+  });
+
+  it("gives back the first thing that was ever snoozed as it was, and not as new mail", async () => {
+    const links = [...demoConnections(NOW, 5)];
+    // The server makes the folder when it is needed, and the phone has not heard of it.
+    const original = links[0]!.fetchImpl;
+    let hidden = true;
+    links[0] = {
+      ...links[0]!,
+      fetchImpl: async (input, init) => {
+        const answer = await original(input, init);
+        const { body } = init ?? {};
+        if (typeof body !== "string" || !body.includes("Mailbox/get") || !hidden) return answer;
+        const said = (await answer.json()) as { methodResponses: [string, { list?: { id: string }[] }, string][] };
+        for (const [name, args] of said.methodResponses) if (name === "Mailbox/get") args.list = args.list?.filter(({ id }) => id !== "snoozed") ?? [];
+        return new Response(JSON.stringify(said));
+      },
+    };
+    const store = patient();
+    await store.start(links);
+    const before = store.getState().list.rows;
+    const work = store.act({ kind: "snooze", until: "2100-01-01T11:00:00Z" }, [before[0]!]);
+    hidden = false;
+    await Promise.all([work, store.undo()]);
+    await store.refresh();
+    expect(store.getState().failure).toBeUndefined();
+    expect(store.getState().list.rows).toEqual(before);
   });
 });
 

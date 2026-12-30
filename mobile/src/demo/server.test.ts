@@ -76,6 +76,26 @@ describe("the demonstration server, through the real client", () => {
     ).rejects.toMatchObject({ methodError: { type: "unsupportedFilter" } });
   });
 
+  it("says no as the real one does", async () => {
+    const { client, id } = await start();
+    const set = async (method: string, args: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      (await client.call([[method, { accountId: id, ...args }, "s"]])).methodResponses[0]![1];
+    // The folder is not there, and it is said as if the message were not.
+    await set("Mailbox/set", { destroy: ["proveedores"] });
+    expect(await set("Email/set", { update: { "aurora-4": { "mailboxIds/inbox": null, "mailboxIds/proveedores": true } } })).toMatchObject({
+      notUpdated: { "aurora-4": { type: "notFound" } },
+    });
+    expect(await set("Mailbox/set", { destroy: ["inbox"] })).toMatchObject({ notDestroyed: { inbox: { type: "mailboxHasEmail" } } });
+    expect(await set("Mute/set", { create: { m: { threadId: "nowhere" } } })).toMatchObject({ notCreated: { m: { type: "notFound" } } });
+    for (const change of [{ autoAdvance: "sideways" }, { colour: "red" }]) {
+      expect(await set("Prefs/set", { update: { singleton: change } })).toMatchObject({ notUpdated: { singleton: { type: "invalidProperties" } } });
+    }
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    const made = await set("Email/set", { create: { bare: { mailboxIds: { inbox: true }, messageId: [] } } });
+    const { bare } = made.created as { bare: { id: string } };
+    expect(await set("Snooze/set", { create: { s: { emailId: bare.id, until } } })).toMatchObject({ notCreated: { s: { type: "forbidden" } } });
+  });
+
   it("answers only for its own address", async () => {
     const { client } = await start();
     const stranger = new JmapClient(

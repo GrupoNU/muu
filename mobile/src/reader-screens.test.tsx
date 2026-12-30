@@ -1,6 +1,6 @@
 import type { Email } from "@muu/core/mail/types";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react-native";
-import { Dimensions, Linking } from "react-native";
+import { AppState, Dimensions, Linking } from "react-native";
 
 import type { MailWebViewProps } from "../modules/muu-mail";
 import ConversationScreen from "./app/conversation";
@@ -13,6 +13,7 @@ import { renderWith } from "./test/render";
 
 let mockParams: Record<string, string> = {};
 jest.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), dismissAll: jest.fn() }),
   useLocalSearchParams: () => mockParams,
 }));
@@ -349,10 +350,58 @@ describe("the preference", () => {
     await screen.unmount();
     await renderWith(store, <SettingsScreen />, undefined, files);
     // The note under the settings does not say that this one cannot be changed.
-    expect(screen.getByText(/Por ahora solo se pueden cambiar «Firma del celular» y «Mostrar imágenes»/)).toBeTruthy();
-    expect(screen.queryByText(/Todavía no se pueden cambiar/)).toBeNull();
+    expect(screen.getByText(/Todavía no se pueden cambiar/)).toBeTruthy();
+    expect(screen.queryByText(/imágenes.*Todavía no se pueden cambiar/)).toBeNull();
     await press(/^Mostrar imágenes/);
     await fireEvent.press(screen.getByRole("radio", { name: "Preguntar antes" }));
     await waitFor(() => { expect(store.getState().mail[store.getState().active!]?.imagesPolicy).toBe("ask"); });
+  });
+
+  it("says what each gesture does, and lets it do another thing", async () => {
+    await read({ html: "<p>x</p>" });
+    await screen.unmount();
+    await renderWith(store, <SettingsScreen />, undefined, files);
+    await press(/^Al quitar correos/);
+    await fireEvent.press(screen.getByRole("radio", { name: "Borrar" }));
+    await press(/^Deslizar a la izquierda/);
+    // Nobody chose for this one, and it follows the other.
+    expect(screen.getByRole("radio", { name: "Borrar" }).props.accessibilityState).toEqual({ checked: true });
+    await fireEvent.press(screen.getByRole("radio", { name: "Leído o no leído" }));
+    expect(screen.getByRole("button", { name: /^Deslizar a la derecha.*Borrar/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Deslizar a la izquierda.*Leído o no leído/ })).toBeTruthy();
+    await press(/^Después de archivar o borrar/);
+    await fireEvent.press(screen.getByRole("radio", { name: "Mensaje más viejo" }));
+    await waitFor(() => { expect(store.getState().mail[store.getState().active!]?.autoAdvance).toBe("older"); });
+  });
+});
+
+describe("what is in clear on the disk", () => {
+  const picture = { partId: "2", blobId: "b2", size: 90, name: "casa.png", type: "image/png", charset: null, disposition: "inline", cid: "casa@x", language: null, location: null };
+  const plan = { ...picture, partId: "3", blobId: "b3", name: "planta.pdf", type: "application/pdf", disposition: "attachment", cid: null };
+  const DATA = "data:image/png;base64,iVBORw0KGgo=";
+
+  it("goes when the conversation is left, but what another app has", async () => {
+    await read({ html: `<img src="cid:casa@x"><img src="${DATA}">`, attachments: [picture, plan] });
+    await waitFor(async () => { expect((await web()).images).toMatchObject({ "0": expect.stringMatching(/casa/), "1": expect.stringMatching(/data/) }); });
+    await press(/^planta\.pdf, /);
+    await waitFor(() => { expect(files.opened).toHaveLength(1); });
+    expect(files.paths()).toHaveLength(3);
+    await screen.unmount();
+    await waitFor(() => { expect(files.paths()).toEqual(files.opened); });
+  });
+
+  it("is cleaned when the app goes behind, and when it comes back", async () => {
+    const heard: ((state: string) => void)[] = [];
+    const listen = jest.spyOn(AppState, "addEventListener").mockImplementation((_type, listener) => {
+      heard.push(listener as never);
+      return { remove: () => undefined };
+    });
+    await read({ html: "<p>x</p>" });
+    files.cleaned.length = 0;
+    await act(() => { for (const tell of heard) tell("inactive"); });
+    expect(files.cleaned).toEqual([]);
+    await act(() => { for (const tell of heard) tell("background"); });
+    expect(files.cleaned).toEqual([3_600_000]);
+    listen.mockRestore();
   });
 });

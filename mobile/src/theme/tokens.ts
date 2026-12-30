@@ -58,6 +58,10 @@ const FIXED = {
   snack: "#23262f",
   onSnack: "#f4f6fb",
   archive: "#12704a",
+  /** Behind the other things a gesture does; what is on them is `onArchive`. */
+  remove: "#b3261e",
+  later: "#855800",
+  other: "#1c5a92",
   onArchive: "#ffffff",
 } as const;
 

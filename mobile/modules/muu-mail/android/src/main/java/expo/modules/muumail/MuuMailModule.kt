@@ -12,12 +12,13 @@ class MuuMailModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("MuuMail")
 
-    AsyncFunction("write") { path: String, bytes: ByteArray, append: Boolean -> files.write(path, bytes, append) }
-    AsyncFunction("size") { path: String -> files.size(path).toDouble() }
-    AsyncFunction("move") { from: String, to: String -> files.move(from, to) }
-    AsyncFunction("erase") { path: String -> files.erase(path) }
-    AsyncFunction("names") { files.names() }
-    AsyncFunction("clean") { olderThanMs: Double -> files.clean(olderThanMs) }
+    AsyncFunction("write") { path: String, bytes: ByteArray, append: Boolean -> files.clear.write(path, bytes, append) }
+    AsyncFunction("use") { path: String -> files.clear.use(path).toDouble() }
+    AsyncFunction("move") { from: String, to: String -> files.clear.move(from, to) }
+    AsyncFunction("release") { path: String -> files.clear.release(path) }
+    AsyncFunction("erase") { path: String -> files.clear.erase(path) }
+    AsyncFunction("names") { files.clear.names() }
+    AsyncFunction("clean") { olderThanMs: Double -> files.clear.clean(olderThanMs.toLong()) }
     AsyncFunction("open") { path: String, type: String -> files.open(path, type) }
     AsyncFunction("share") { path: String, type: String -> files.share(path, type) }
 

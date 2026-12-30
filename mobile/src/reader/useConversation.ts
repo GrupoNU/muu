@@ -10,16 +10,16 @@ import {
   type ConversationState,
 } from "@muu/core/mail/conversation";
 import type { Email } from "@muu/core/mail/types";
-import { setKeyword } from "@muu/core/mail/write";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useMailStore, useOffline } from "../mail/MailProvider";
+import { useMail, useMailStore, useOffline } from "../mail/MailProvider";
 import type { AccountKey } from "../state/accounts";
+import { sinceThen, snoozedFolder } from "../state/mailStore";
 
 export interface Conversation {
   readonly status: "loading" | "ready" | "failed" | "gone";
   readonly error?: ApiErrorKind;
-  /** Oldest first. Those with `bodyValues` can be shown whole. */
+  /** Oldest first, with what was done to them here since they were read. Those with `bodyValues` can be shown whole. */
   readonly messages: readonly Email[];
   readonly expanded: ReadonlySet<string>;
   /** Why the open messages without `bodyValues` have none, when they were asked for and did not come. */
@@ -44,7 +44,11 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
     status: "loading",
     messages: [],
   });
+  const [since, setSince] = useState(0);
   const [state, setState] = useState<ConversationState>(EMPTY_CONVERSATION);
+
+  // Something did not go well, and it may have been done here: what there is now is asked for.
+  const failures = useMail((state) => state.failedAction);
 
   const complete = useCallback(
     async (next: ConversationState, messages: readonly Email[]): Promise<Pick<Loaded, "messages" | "textError">> => {
@@ -64,6 +68,7 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
   useEffect(() => {
     let current = true;
     const load = async (): Promise<void> => {
+      const asked = store.answeredActs();
       const found = await store.reading(account)?.conversation(emailId);
       if (found === undefined) {
         if (current) setLoaded({ status: "gone", messages: [] });
@@ -76,32 +81,25 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
       };
       const { messages, textError } = await complete(next, rows);
       if (!current) return;
+      setSince(asked);
       setState(next);
       setLoaded({ status: "ready", messages, textError });
       // One whose text could not be shown was not read.
       const shown = new Set(messages.filter(({ bodyValues }) => bodyValues !== undefined).map(({ id }) => id));
       const unread = messagesToMarkRead(next, messages).filter((id) => shown.has(id));
-      const client = store.client(account);
-      const accountId = store.account(account)?.ref.accountId;
-      if (unread.length > 0 && client !== undefined && accountId !== undefined) {
-        await setKeyword(client, accountId, unread, "$seen", true);
-        store.noteRead(account, unread);
-      }
+      void store.markRead(account, messages.filter(({ id }) => unread.includes(id)));
     };
     load().catch((error: unknown) => {
       if (!current) return;
-      // Marking as read may fail after the text is on screen: that is no
-      // reason to take the text away.
+      // What is on the screen stays on it.
       setLoaded((before) =>
-        before.status === "ready"
-          ? before
-          : { status: "failed", error: apiErrorFromThrown(error).kind, messages: [] },
+        before.status === "ready" ? before : { status: "failed", error: apiErrorFromThrown(error).kind, messages: [] },
       );
     });
     return () => {
       current = false;
     };
-  }, [store, account, emailId, complete, tries]);
+  }, [store, account, emailId, complete, tries, failures]);
 
   const retry = useCallback(() => {
     setTries((before) => before + 1);
@@ -116,6 +114,9 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
   }
 
   const { messages } = loaded;
+  const acts = useMail((state) => state.acts);
+  const snoozed = useMail((state) => (state.mail[account] === undefined ? undefined : snoozedFolder(state.mail[account])?.id));
+  const now = useMemo(() => sinceThen(messages, acts, since, account, snoozed), [messages, acts, since, account, snoozed]);
   const toggle = useCallback(
     (id: string) => {
       const next = toggleExpanded(state, id);
@@ -132,5 +133,5 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
     [state, messages, complete],
   );
 
-  return { ...loaded, expanded: state.expanded, toggle, retry };
+  return { ...loaded, messages: now, expanded: state.expanded, toggle, retry };
 }

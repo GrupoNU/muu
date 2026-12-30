@@ -169,6 +169,7 @@ async function keep(data: string, source: PartSource | undefined): Promise<strin
   const bytes = Uint8Array.from(atob(base64.replace(/\s+/g, "")), (char) => char.charCodeAt(0));
   const path = `${safe(source.signInId)}/data/${Date.now().toString(36)}-${(kept += 1)}`;
   await source.files.write(path, bytes, false);
+  source.drawn?.add(path);
   return path;
 }
 
@@ -193,6 +194,7 @@ async function findInline(
         part === undefined || source === undefined
           ? ""
           : await download(part, source, undefined, signal).catch(() => "");
+      if (path !== "") source?.drawn?.add(path);
       put({ [String(item.index)]: path });
     }
   };

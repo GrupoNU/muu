@@ -24,6 +24,9 @@ const PAIRS: readonly (readonly [text: keyof Colors, ground: keyof Colors])[] = 
   ["text", "field"],
   ["onSnack", "snack"],
   ["onArchive", "archive"],
+  ["onArchive", "remove"],
+  ["onArchive", "later"],
+  ["onArchive", "other"],
 ];
 
 const BRANDS = [INK, "#a63f0c", "#0b6b63", "#ffffff", "#000000", "#ffe100", "#9fe8ff", "#7f7f7f", "#ff0000"];

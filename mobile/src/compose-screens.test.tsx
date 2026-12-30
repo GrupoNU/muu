@@ -14,6 +14,7 @@ const mockRouter = { push: jest.fn(), back: jest.fn(), dismissAll: jest.fn(), re
 let mockParams: Record<string, string> = {};
 let mockNetwork = { isConnected: true };
 jest.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => mockRouter,
   useLocalSearchParams: () => mockParams,
   useFocusEffect: () => undefined,
