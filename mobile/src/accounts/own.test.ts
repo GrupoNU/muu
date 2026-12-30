@@ -2,6 +2,7 @@ import type { FakeMuu } from "@muu/core/testing/fakeMuu";
 
 import { deskFor } from "../compose/desk";
 import type { LocalDraft } from "../compose/draft";
+import { outgoingOf } from "../compose/outgoing";
 import { newMessage } from "../compose/quote";
 import { Writing } from "../compose/writing";
 import { safe } from "../reader/files";
@@ -244,19 +245,66 @@ describe("what was sealed before there were databases", () => {
     Object.assign(writing, { erase: (path: string) => (path.endsWith(".draft") ? Promise.resolve(false) : real(path)) });
     await start();
     const { store = "" } = only();
-    app.writing.edit("d4", (draft) => ({ ...draft, subject: "Sola, y mucho más larga" }));
+    app.writing.edit("d4", (draft) => ({ ...draft, subject: "Sola, y mucho más larga", saved: { emailId: "e4", messageId: "m4@example.com", ours: true, edits: 1 } }));
+    // The file that is still there says the same of the server.
+    const [path = "", text = ""] = [...writing.held].find(([one]) => one.endsWith("d4.draft")) ?? [];
+    writing.held.set(path, JSON.stringify({ ...(JSON.parse(text) as LocalDraft), saved: { emailId: "e4", messageId: "m4@example.com", ours: true, edits: 1 } }));
     await app.writing.flush();
     phone.stores.keys.delete(store);
     await restart();
     phone.online = true;
-    phone.stores.keys.add(store);
     await app.store.reopen();
+    await calm();
+    phone.online = false;
+    phone.stores.keys.add(store);
     await app.signIns.own?.settled(only().id);
     await calm(200);
     expect(subjects()).toEqual(expect.arrayContaining(["Sola", "Sola, y mucho más larga"]));
     expect(phone.stores.aside.size).toBe(0);
+    // Each with a copy of its own on the server: throwing one away leaves the other's.
+    const copies = drafts().filter(({ id }) => id.startsWith("d4")).flatMap(({ saved, creating, old }) => [saved?.emailId, creating, ...(old ?? []).map(({ emailId }) => emailId)]).filter((one) => one !== undefined);
+    expect(new Set(copies).size).toBe(copies.length);
     await restart();
     expect(subjects()).toEqual(expect.arrayContaining(["Sola", "Sola, y mucho más larga"]));
+  });
+
+  it("a letter called back, whose sealed file still says that it goes out, does not leave from another store", async () => {
+    await seal();
+    const [path = "", text = ""] = [...phone.writing.held].find(([one]) => one.endsWith("d4.draft")) ?? [];
+    const sealed = JSON.stringify({ ...(JSON.parse(text) as LocalDraft), sending: { stage: "queued", messageId: "old@example.com" } });
+    phone.writing.held.set(path, sealed);
+    await start();
+    // Its own store: it goes on from where it was.
+    expect(drafts().find(({ id }) => id === "d4")?.sending?.stage).toBeDefined();
+    // The person took it back, and the sealed file could not be erased. Then the key is lost.
+    app.close();
+    phone.writing.held.set(path, sealed);
+    phone.stores.keys.delete(only().store ?? "");
+    await start();
+    expect(app.writing.find("d4")).toMatchObject({ subject: "Sola" });
+    expect(app.writing.find("d4")?.sending).toBeUndefined();
+    await restart();
+    expect(app.writing.find("d4")?.sending).toBeUndefined();
+  });
+
+  it("one that was sent is not offered as something to write, in an account that is not listed", async () => {
+    await seal();
+    for (const [path, text] of [...phone.writing.held].filter(([one]) => one.endsWith(".draft"))) {
+      const draft = JSON.parse(text) as LocalDraft;
+      const sent = { stage: "gone", messageId: "m@example.com", emailId: "e1" } as const;
+      phone.writing.held.set(path, JSON.stringify({ ...draft, ...(draft.id === "d4" ? { sending: sent } : {}), account: { ...draft.account, accountId: "gone" } }));
+    }
+    await start();
+    phone.online = true;
+    await app.store.reopen();
+    await calm();
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    expect((await own?.readApart(name))?.map(({ subject }) => subject)).toEqual(["Con adjunto"]);
+    expect(await own?.takeApart(name, "d4", account())).toBe(false);
+    expect(await own?.takeApart(name, "d11", account())).toBe(true);
+    expect(own?.getKept().apart).toEqual([]);
+    expect(subjects()).toEqual(["Con adjunto"]);
   });
 
   it("goes on being there when one of them cannot be read, and the others move", async () => {
@@ -660,6 +708,88 @@ describe("an account that its session does not list", () => {
   });
 });
 
+describe("sealed folders of nobody", () => {
+  const LOST = "lost_5f_1/d1.draft";
+  const isThere = (): boolean => phone.writing.held.has(LOST);
+  const openOn = async (day: number): Promise<void> => {
+    ahead = day * DAY;
+    await restart();
+  };
+
+  it("end at ninety days, on the second day that it is true, and not the ones of a sign-in", async () => {
+    await enter();
+    phone.writing.held.set(LOST, "sealed");
+    const mine = `${safe(only().id)}/bad.draft`;
+    phone.writing.held.set(mine, "not a draft");
+    phone.online = false;
+    await openOn(0);
+    await openOn(89);
+    expect(isThere()).toBe(true);
+    await openOn(91);
+    await openOn(91);
+    expect(isThere()).toBe(true);
+    await openOn(92);
+    expect(isThere()).toBe(false);
+    expect(phone.writing.held.has(mine)).toBe(true);
+    expect(phone.stored.has("unclaimed")).toBe(false);
+  });
+
+  it("stay when it was the clock, and when their sign-in is there again", async () => {
+    await enter();
+    phone.writing.held.set(LOST, "sealed");
+    phone.online = false;
+    await openOn(0);
+    await openOn(400);
+    await openOn(1);
+    await openOn(2);
+    expect(isThere()).toBe(true);
+    // A server says the time, with the phone's clock ahead on every start.
+    phone.online = true;
+    const real = phone.fetchImpl;
+    Object.assign(phone, {
+      fetchImpl: async (input: string, init?: RequestInit) => {
+        const answer = await real(input, init);
+        const headers = new Headers(answer.headers);
+        headers.set("date", new Date().toUTCString());
+        return new Response(answer.body, { status: answer.status, headers });
+      },
+    });
+    for (const day of [400, 401, 402]) {
+      await openOn(day);
+      await app.signIns.askAboutEnded();
+      await calm();
+    }
+    expect(isThere()).toBe(true);
+  });
+});
+
+it("a message on its way that comes back without its key says that it did not go out, until somebody opens it", async () => {
+  await enter();
+  phone.online = false;
+  const id = await write("Presupuesto");
+  app.writing.send(id);
+  await app.writing.flush();
+  const { store = "" } = only();
+  phone.stores.keys.delete(store);
+  await restart();
+  phone.stores.keys.add(store);
+  phone.online = true;
+  await restart();
+  const said = (): readonly string[] => outgoingOf(app.writing.getState(), Date.now()).map(({ kind }) => kind);
+  expect(app.writing.find(id)?.sending).toBeUndefined();
+  expect(said()).toEqual(["cameBack"]);
+  // Also when it is safe in Drafts, and on another start.
+  await calm(200);
+  await restart();
+  expect(said()).toEqual(["cameBack"]);
+  app.writing.reopen(id);
+  app.writing.leave(id);
+  await app.writing.flush();
+  expect(said()).not.toContain("cameBack");
+  await restart();
+  expect(said()).not.toContain("cameBack");
+});
+
 describe("what is kept apart", () => {
   /** Written in a mailbox that Ana does not have any more. */
   const apart = async (): Promise<string> => {
@@ -703,6 +833,37 @@ describe("what is kept apart", () => {
     phone.databases.before = () => Promise.resolve();
     expect(await own?.takeApart(name, id, account())).toBe(true);
     expect(phone.writing.held.get(app.writing.find(id)?.files[0]?.copy ?? "")).toBe("%PDF");
+  });
+
+  it("goes to another account once, although it is cut before it leaves the first place", async () => {
+    await enter();
+    const id = await write("Presupuesto");
+    await say(only().accounts.map((one) => ({ ...one, address: "help@aurora.example.com" })));
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    phone.databases.before = (commands) => (commands[0]?.[0].startsWith("DELETE FROM draft") === true ? Promise.reject(new Error("off")) : Promise.resolve());
+    await expect(own?.takeApart(name, id, account())).rejects.toThrow();
+    phone.databases.before = () => Promise.resolve();
+    expect(await own?.takeApart(name, id, account())).toBe(true);
+    expect(subjects()).toEqual(["Presupuesto"]);
+    expect(await app.signIns.drafts?.loadOf(only().id)).toHaveLength(1);
+    expect(phone.stores.aside.size).toBe(0);
+  });
+
+  it("does not offer one that was sent, and ends when it is all that is left", async () => {
+    await enter();
+    await write("Presupuesto");
+    const sent = message("Ya salio", account(), { sending: { stage: "gone", messageId: "m@example.com", emailId: "e1" } });
+    await app.signIns.drafts?.save(sent);
+    await say(only().accounts.map((one) => ({ ...one, address: "help@aurora.example.com" })));
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    const found = (await own?.readApart(name)) ?? [];
+    expect(found.map(({ subject }) => subject)).toEqual(["Presupuesto"]);
+    expect(await own?.takeApart(name, sent.id, account())).toBe(false);
+    expect(await own?.takeApart(name, found[0]?.id ?? "", account())).toBe(true);
+    expect(phone.stores.aside.size).toBe(0);
+    expect(subjects()).toEqual(["Presupuesto"]);
   });
 
   it("can be erased one by one", async () => {

@@ -30,10 +30,10 @@ import { safe, type MailFiles } from "../reader/files";
 import { accountKey, type Account } from "../state/accounts";
 import type { Connection } from "../state/mailStore";
 import type { Driver } from "../store/db";
-import { Keeper, type Erasure, type Owner } from "../store/keeper";
+import { Keeper, MOST_DAYS, type Erasure, type Owner } from "../store/keeper";
 import { within, type Timer } from "../store/limit";
 import type { Order, OrderReason, Stores } from "../store/stores";
-import { Records, type Ended, type Farewell, type FormerRecord, type SignInRecord } from "./records";
+import { Records, type Ended, type Farewell, type FormerRecord, type SignInRecord, type Unclaimed } from "./records";
 
 /** The parts of the phone a sign-in needs. Tests bring their own. */
 export interface Phone {
@@ -111,6 +111,8 @@ const REMOVED = "removed";
 /** What a server says of a session that may have ended. `silent`: nothing. */
 type Verdict = "wipe" | "over" | "open" | "unknown" | "silent";
 
+const DAY_MS = 24 * 60 * 60_000;
+
 /** A code is good for ten minutes; so is waiting for one. */
 const PENDING_MS = 10 * 60_000;
 
@@ -146,6 +148,7 @@ export class SignIns {
   readonly drafts: DraftFolder | undefined;
   private former: readonly FormerRecord[] = [];
   private askingFormer: Promise<void> | undefined;
+  private endingUnclaimed: Promise<void> | undefined;
 
   constructor(private readonly phone: Phone) {
     this.records = new Records(phone.vault);
@@ -179,6 +182,7 @@ export class SignIns {
                     accounts: item.accounts.map(({ ref }) => ref.accountId),
                     formerly: item.formerly ?? [],
                     asDrafts: item.asDrafts ?? [],
+                    isAgain: item.again === true,
                   };
             },
             areDrafts: (id, accountId) => this.change(id, { asDrafts: this.find(id)?.asDrafts?.filter((one) => one !== accountId) ?? [] }, true),
@@ -255,6 +259,44 @@ export class SignIns {
     else void asked.then((late) => this.endOrders(late)).then(start, start);
     void this.sayGoodbye();
     void this.askAboutEnded();
+  }
+
+  /**
+   * Drafts sealed before there were databases, whose sign-in is not here. A record that is
+   * missing is not an order, so they stay; but no order can reach them, and in a lost phone
+   * they would stay for ever next to their key. They end as what was set aside does: at
+   * ninety days, if that is true on two different days, by a clock that the servers correct.
+   */
+  private endUnclaimed(): Promise<void> {
+    this.endingUnclaimed ??= this.endUnclaimedOnce()
+      .catch(() => undefined)
+      .finally(() => {
+        this.endingUnclaimed = undefined;
+      });
+    return this.endingUnclaimed;
+  }
+
+  private async endUnclaimedOnce(): Promise<void> {
+    const { drafts: old } = this.phone;
+    if (this.own === undefined || this.keeper === undefined || old === undefined) return;
+    const names = await old.files.list("");
+    const before = await this.records.unclaimed();
+    if (names.length === 0 && Object.keys(before).length === 0) return;
+    const pending = await this.records.pending();
+    const now = this.keeper.time();
+    const day = Math.floor(now / DAY_MS);
+    const left: Record<string, Unclaimed> = {};
+    // After every wait: a sign-in that enters meanwhile has its folder.
+    const known = new Set(["camera", ...[...this.state.signIns, ...this.former.map(({ record }) => record)].flatMap(({ id, formerly = [] }) => [id, ...formerly]), pending?.id ?? ""].map(safe));
+    for (const name of names) {
+      if (known.has(name)) continue;
+      const { since, overdue } = before[name] ?? { since: now, overdue: 0 };
+      const isTooLong = now - since >= MOST_DAYS * DAY_MS;
+      const first = isTooLong ? overdue || day : 0;
+      if (isTooLong && first !== day && (await old.files.erase(name))) continue;
+      left[name] = { since, overdue: first };
+    }
+    if (JSON.stringify(left) !== JSON.stringify(before)) await this.records.saveUnclaimed(left);
   }
 
   private async startStores(): Promise<void> {
@@ -510,6 +552,7 @@ export class SignIns {
       record: {
         ...(same.store === undefined ? {} : { store: same.store, validAt: this.now() }),
         formerly,
+        ...(same.again === true ? { again: true } : {}),
         ...(verdict === "unknown" || (same.asDrafts ?? []).length > 0 ? { asDrafts: verdict === "unknown" ? same.accounts.map(({ ref }) => ref.accountId) : (same.asDrafts ?? []) } : {}),
       },
       isOver: true,
@@ -566,7 +609,7 @@ export class SignIns {
       }
       const next = this.state.signIns.find(({ server, login, ended }) => ended === undefined && server.issuer === record.server.issuer && login.toLowerCase() === record.login.toLowerCase());
       if (next !== undefined && !(next.formerly ?? []).includes(record.id)) {
-        await this.change(next.id, { formerly: [...(next.formerly ?? []), ...(record.formerly ?? []), record.id] }, true);
+        await this.change(next.id, { formerly: [...(next.formerly ?? []), ...(record.formerly ?? []), record.id], again: true }, true);
       }
       await this.leaveBehind(record);
       if (!(await this.erase(record.id, true))) continue;
@@ -741,6 +784,7 @@ export class SignIns {
    */
   async askAboutEnded(): Promise<void> {
     if (this.former.length > 0) void this.askFormer();
+    void this.endUnclaimed();
     const waiting = this.state.signIns.filter(
       ({ id, ended }) =>
         ended !== undefined &&

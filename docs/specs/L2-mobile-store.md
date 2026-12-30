@@ -839,12 +839,16 @@ The rounds are `mobile/src/store/sync.ts`. `docs/specs/L2-exact-changes.md` is w
 | An order for the new session | Reaches the old one that waits too: its writing, its key and its tokens |
 | Taking the account off the phone | The record says `ended`, with an order, before anything goes, and leaves the list last. So the next start finishes also when the order could not be written because the stores did not answer |
 | "It is the same session" (§6.5) | It is known by the name of the store. After a key that was lost the store has another name, so what comes back then comes as a draft, whatever time went by |
-| A draft that is brought in | Leaves a mark in `meta`. Without it, a sealed file that could not be erased would be brought in again after its message had been sent |
+| A draft that is brought in | Leaves a mark in `meta`, with the state it had where it was. Without it, a sealed file that could not be erased would be brought in again after its message had been sent. Another state of the same draft stays next to it, with nothing of the server: the copy in Drafts is of the first |
 | An account that the session does not list | Closes the first time. It is set aside the second |
 | Files to attach | `modules/muu-write` reaches `outgoing/` of an account and nothing else there, and never makes the folder of an account: a file that is still being copied when an order comes brings nothing back |
+| It is said | A message that was on its way and came back as a draft shows above the list until somebody opens it: it did not go out, and the person thinks that it did |
+| One that was sent | Can still have a row, while its earlier copies are taken away. It is never offered as something to write |
+| Orders that cannot be read (§6.3) | While the module of the stores does not say what orders there are, no store opens in that start: one could be of an order. What is written meanwhile is marked as not stored |
+| A clock set back by hand | Opens again what the ninety days had closed, as §6.3 admits: the phone's owner can move it, and an answer of the server puts it right only when it is ahead |
 | A draft that comes back as such | Keeps the Message-ID it was leaving under as its copy in Drafts. If it had been sent, the engine finds it out before sending it again, and says it |
-| Folders of sealed files without a sign-in | Were erased on starting. Now they stay: a record that is missing is not an order (ST-12). Nothing ends them yet |
-| "As drafts" is done once (§6.4) | When the account opens. A sealed file that could not be read at that moment and moves in on a later start keeps its stage. Its Message-ID is what keeps it from leaving twice |
+| Folders of sealed files without a sign-in | Were erased on starting. Now they stay: a record that is missing is not an order (ST-12). They end at ninety days, seen on two different days, by a clock that the servers correct: no order can reach them |
+| "As drafts" is done once (§6.4) | When the account opens. What was sealed and moves in later comes as a draft too, if the sign-in had another store before: the file can be an old state of a letter that went on there, and was called back |
 | Screenshots and the list of recent apps | Show what is on the screen, as any app that does not ask Android to hide it (`FLAG_SECURE`). Not asked for now: people share what they read |
 | A sealed draft of an account that is not listed | Has no database to move to. It is told with what was set aside, to who has the session, and nothing ends it |
 | A database for each account | Is made with its first letter. Whoever only reads has no `own.db`, and a store without one is deleted, and not set aside, when its record is lost. Once there was a letter the file stays, also empty: then a lost record is told although nothing is left to see |

@@ -88,7 +88,7 @@ export class OwnDisk implements BenchDisk {
       now,
       writer: (id) => {
         const owner = this.owners.find((one) => one.id === id);
-        return owner === undefined ? undefined : { server: owner.server, store: owner.store, accounts: (owner.accounts ?? []).map((account) => account.id), formerly: [], asDrafts: [] };
+        return owner === undefined ? undefined : { server: owner.server, store: owner.store, accounts: (owner.accounts ?? []).map((account) => account.id), formerly: [], asDrafts: [], isAgain: false };
       },
       areDrafts: () => Promise.resolve(),
       former: () => undefined,

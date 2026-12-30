@@ -49,14 +49,14 @@ describe("taking in what was somewhere else", () => {
   it("does it once: the one here counts, also after it is gone", async () => {
     await prepareOwn(connection);
     const rows = new OwnRows(connection);
-    expect(await rows.takeIn({ id: "d1", data: "old", quote: "said" })).toBe(true);
+    expect(await rows.takeIn({ id: "d1", state: "1", data: "old", quote: "said" })).toBe(true);
     await rows.put("d1", "new");
-    expect(await rows.takeIn({ id: "d1", data: "old", quote: "said" })).toBe(true);
+    expect(await rows.takeIn({ id: "d1", state: "1", data: "old", quote: "said" })).toBe(true);
     expect(await rows.drafts()).toEqual([{ id: "d1", data: "new" }]);
     expect(await rows.quote("d1")).toBe("said");
     await rows.remove("d1");
     expect(await rows.quote("d1")).toBeUndefined();
-    expect(await rows.takeIn({ id: "d1", data: "old" })).toBe(false);
+    expect(await rows.takeIn({ id: "d1", state: "1", data: "old" })).toBe(false);
     expect(await rows.drafts()).toEqual([]);
   });
 
@@ -64,7 +64,7 @@ describe("taking in what was somewhere else", () => {
     await prepareOwn(connection);
     const rows = new OwnRows(connection);
     await rows.put("d1", "being written");
-    await rows.takeIn({ id: "d1", data: "old" });
+    await rows.takeIn({ id: "d1", state: "1", data: "old" });
     expect(await rows.drafts()).toEqual([{ id: "d1", data: "being written" }]);
     await rows.setSetting("signature", "mine");
     await rows.takeInSetting("signature", "old");

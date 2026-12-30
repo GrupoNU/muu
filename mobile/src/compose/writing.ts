@@ -367,8 +367,8 @@ export class Writing {
   }
 
   /** Safe in Drafts for long enough, and nobody came back to it here. */
-  private isSpent({ sending, saved, edits, discarded, updatedAt }: LocalDraft): boolean {
-    return sending === undefined && discarded === undefined && saved?.edits === edits && this.now() - updatedAt > KEEP_MS;
+  private isSpent({ sending, saved, edits, discarded, updatedAt, cameBack }: LocalDraft): boolean {
+    return cameBack === undefined && sending === undefined && discarded === undefined && saved?.edits === edits && this.now() - updatedAt > KEEP_MS;
   }
 
   /** There may be a way to the servers now: the app is in front, the network or an account came back. */
@@ -442,6 +442,9 @@ export class Writing {
 
   reopen(id: string): void {
     this.mark("open", id, true);
+    if (this.find(id)?.cameBack === undefined) return;
+    this.change(id, (draft) => without(draft, "cameBack"));
+    void this.store(id).catch(() => undefined);
   }
 
   /** The person changed something. Nothing changes once it is on its way. */
@@ -1025,7 +1028,7 @@ export class Writing {
     const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, this.desk.reach(draft.account)?.identities ?? []));
     this.fresh.add(messageId);
     this.change(id, (one) => ({
-      ...without(one, "changedElsewhere", "onScreen"),
+      ...without(one, "changedElsewhere", "onScreen", "cameBack"),
       sending: { stage: "queued", messageId, ...(sendAt === undefined ? {} : { sendAt }) },
       updatedAt: this.now(),
     }));

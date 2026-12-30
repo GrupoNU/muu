@@ -10,7 +10,7 @@ export const COPY_DAYS = 90;
 /** What was set aside: after telling somebody, and at the most. */
 const TOLD_DAYS = 30;
 const USED_DAYS = 3;
-const MOST_DAYS = 90;
+export const MOST_DAYS = 90;
 /** What a connection has to end what it is doing, and whoever writes in it to say the last of it. */
 const CLOSE_MS = 2_000;
 
@@ -77,8 +77,8 @@ export interface KeeperOptions {
   readonly setTimer?: Timer | undefined;
   /** The sign-ins there are now. */
   readonly owners: () => readonly Owner[];
-  /** Resolves when the record of the sign-in says so. */
-  readonly remember: (signInId: string, change: { readonly store?: string; readonly validAt?: number }) => Promise<void>;
+  /** Resolves when the record of the sign-in says so. `again`: it had another store before. */
+  readonly remember: (signInId: string, change: { readonly store?: string; readonly validAt?: number; readonly again?: true }) => Promise<void>;
 }
 
 /**
@@ -162,6 +162,11 @@ export class Keeper {
     return this.options.now() + (errors.length === 0 ? 0 : Math.max(...errors));
   }
 
+  /** The same, for what somebody else ends by its date. */
+  time(): number {
+    return this.now();
+  }
+
   private inLine<T>(work: () => Promise<T>): Promise<T> {
     const next = this.line.then(work, work);
     this.line = next.catch(() => undefined);
@@ -219,7 +224,7 @@ export class Keeper {
     const store = this.options.random();
     await this.stores.create(store, owner.server, owner.address);
     // If the record cannot be written, the next start finds a store that is nobody's, and empty.
-    if (this.active(signInId) !== undefined) await this.options.remember(signInId, { store, validAt: this.now(signInId) });
+    if (this.active(signInId) !== undefined) await this.options.remember(signInId, { store, validAt: this.now(signInId), ...(owner.store === undefined ? {} : { again: true }) });
     if (!this.has(signInId, store)) {
       await this.stores.setAside(store, null, "noRecord");
       return undefined;

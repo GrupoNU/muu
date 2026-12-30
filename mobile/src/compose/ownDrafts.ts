@@ -17,6 +17,8 @@ export interface Writer {
   readonly formerly: readonly string[];
   /** Accounts whose writing was taken over without knowing if there was an order: nothing of it leaves by itself. */
   readonly asDrafts: readonly string[];
+  /** This is not its first store. */
+  readonly isAgain: boolean;
 }
 
 export interface OwnDraftsOptions {
@@ -370,8 +372,10 @@ export class OwnDrafts implements DraftFolder {
         try {
           // One that cannot be read now may be read later. One that is not there: sending says so.
           const quote = draft.quoted === true ? await old.quote(draft) : undefined;
-          const data = this.rowOf(draft, place);
-          const isHere = await rows.takeIn({ id: draft.id, data, quote: quote === undefined ? undefined : JSON.stringify(quote) });
+          // The file may be older than what became of it in another store: it was called back,
+          // or sent. An old text never leaves by itself.
+          const data = this.rowOf(writer(signInId)?.isAgain === true ? asDraft(draft) : draft, place);
+          const isHere = await rows.takeIn({ id: draft.id, data, state: String(draft.edits), quote: quote === undefined ? undefined : JSON.stringify(quote) });
           if (isHere && !(await this.followFiles(place, data, [id]))) continue;
           await old.remove(draft);
         } catch {
@@ -489,15 +493,17 @@ export class OwnDrafts implements DraftFolder {
     const quote = await from.rows.quote(id);
     // Another state of the same one can be there: a sealed file that could not be erased goes in
     // again when its store is another. Nobody knows which one the person wants, so both stay.
-    const other = parse((await to.rows.drafts()).find((row) => row.id === id)?.data ?? "");
-    const name = other === undefined || other.edits === stored.edits ? id : `${id}-${stored.edits}`;
+    // The state is the one it had where it was: what it is here may have changed on the way, or since.
+    const state = String(stored.edits);
+    const took = await to.rows.took(id);
+    const name = took === undefined || took === state ? id : `${id}-${stored.edits}`;
     const renamed = (rest: string): string => (name === id ? rest : `${safe(name)}/${rest.slice(rest.indexOf("/") + 1)}`);
     const own = change(read);
     const draft: LocalDraft =
       name === id
         ? own
         : {
-            ...asDraft(own),
+            ...asCopy(own),
             id: name,
             files: own.files.map((file) => (file.copy?.startsWith(`${to.outgoing}/`) === true ? { ...file, copy: `${to.outgoing}/${renamed(file.copy.slice(to.outgoing.length + 1))}` } : file)),
           };
@@ -511,15 +517,16 @@ export class OwnDrafts implements DraftFolder {
         await files.move(`${from.outgoing}/${rest}`, `${to.outgoing}/${renamed(rest)}`);
         moved.push(rest);
       }
-      isHere = await to.rows.takeIn({ id: name, data: toRow(draft, to.outgoing), quote });
+      isHere = await to.rows.takeIn({ id: name, data: toRow(draft, to.outgoing), quote, state });
     } catch (error) {
       // There was no room for the row. Its files go back to it: the person may choose another account.
       for (const rest of moved) await files.move(`${to.outgoing}/${renamed(rest)}`, `${from.outgoing}/${rest}`).catch(() => undefined);
       throw error;
     }
     await from.rows.remove(id);
-    // Taken in before: it is there already, or it was sent or thrown away since.
-    return isHere && (name !== id || other === undefined) ? draft : "gone";
+    // Taken in before, it is as it is there now; or it was sent or thrown away since.
+    const here = isHere ? (await to.rows.drafts()).find((row) => row.id === name) : undefined;
+    return (here === undefined ? undefined : this.fromRow(here.data, to)) ?? "gone";
   }
 
   /** What there is to tell the person about. */
@@ -552,7 +559,12 @@ export class OwnDrafts implements DraftFolder {
     const there = new Set(await old.files.list(""));
     const found: { from: string; draft: LocalDraft }[] = [];
     for (const from of [signInId, ...formerly].filter((id) => there.has(safe(id)))) {
-      for (const draft of await old.loadOf(from)) if (!accounts.includes(draft.account.accountId)) found.push({ from, draft });
+      for (const draft of await old.loadOf(from)) {
+        if (accounts.includes(draft.account.accountId)) continue;
+        // It left. What was still to do was to take away its earlier copies, in a mailbox that is not there.
+        if (isSent(draft)) await old.remove(draft).catch(() => undefined);
+        else found.push({ from, draft });
+      }
     }
     return found;
   }
@@ -565,7 +577,7 @@ export class OwnDrafts implements DraftFolder {
     const { from, draft } = stray;
     const quote = draft.quoted === true ? await old.quote(draft) : undefined;
     const data = this.rowOf(asNew(draft), target);
-    const isHere = await target.rows.takeIn({ id, data, quote: quote === undefined ? undefined : JSON.stringify(quote) });
+    const isHere = await target.rows.takeIn({ id, data, state: String(draft.edits), quote: quote === undefined ? undefined : JSON.stringify(quote) });
     if (isHere && !(await this.followFiles(target, data, [from]))) return false;
     await old.remove(draft);
     const taken = isHere ? this.fromRow(data, target) : undefined;
@@ -602,7 +614,7 @@ export class OwnDrafts implements DraftFolder {
         for (const { data } of await new OwnRows(own).drafts()) {
           const stored = parse(data);
           const draft = stored === undefined ? undefined : readDraft({ ...stored, version: 1, account: { server: "", signInId: "", accountId: account.id } });
-          if (draft !== undefined) drafts.push(draft);
+          if (draft !== undefined && !isSent(draft)) drafts.push(draft);
         }
       }
       return drafts;
@@ -620,8 +632,8 @@ export class OwnDrafts implements DraftFolder {
       for (const { account, own } of accounts) {
         const rows = new OwnRows(own);
         const change = sameText(account.address, target.account.address) ? asDraft : asNew;
-        if ((await rows.drafts()).some((row) => row.id === id)) draft ??= await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, target, change);
-        left += (await rows.drafts()).length;
+        if ((await toWrite(rows)).includes(id)) draft ??= await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, target, change);
+        left += (await toWrite(rows)).length;
       }
       return { draft, isEmpty: whole && left === 0 };
     });
@@ -648,7 +660,7 @@ export class OwnDrafts implements DraftFolder {
             await rows.remove(id);
             await this.options.old.files.erase(`${outgoingOf(account)}/${safe(id)}`);
           }
-          left += (await rows.drafts()).length;
+          left += (await toWrite(rows)).length;
         }
         return whole && left === 0;
       }));
@@ -663,6 +675,12 @@ const sameText = (a: string, b: string): boolean => a.toLowerCase() === b.toLowe
 
 /** The folder of an account, as modules/muu-write names it: from the one of all the stores. */
 const outgoingOf = ({ folder }: AccountStore): string => `mail/${folder.slice(folder.lastIndexOf("/mail/") + "/mail/".length)}/outgoing`;
+
+const isSent = ({ sending }: Pick<LocalDraft, "sending">): boolean => sending?.stage === "gone";
+
+/** Without those that were sent, that only had earlier copies to take away. One that does not parse counts: nobody knows. */
+const toWrite = async (rows: OwnRows): Promise<readonly string[]> =>
+  (await rows.drafts()).filter(({ data }) => !isSent(parse(data) ?? {})).map(({ id }) => id);
 
 type Stored = LocalDraft & { readonly files: readonly DraftFile[] };
 
@@ -683,6 +701,15 @@ function toRow({ account: _account, ...draft }: LocalDraft, outgoing: string): s
     version: 2,
     files: draft.files.map((file) => (file.copy?.startsWith(`${outgoing}/`) === true ? { ...file, copy: HERE + file.copy.slice(outgoing.length + 1) } : file)),
   });
+}
+
+/**
+ * Another state of a draft that is here too. The copy on the server is the other's: whoever
+ * throws this one away, or saves it, does nothing to that.
+ */
+function asCopy(draft: LocalDraft): LocalDraft {
+  const { saved: _saved, creating: _creating, old: _old, refile: _refile, sending: _sending, changedElsewhere: _changed, ...rest } = asDraft(draft);
+  return rest;
 }
 
 /** In another mailbox nothing of it is on the server: neither its copies, nor its files, nor who it was from. */
