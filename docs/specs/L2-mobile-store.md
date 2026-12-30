@@ -256,13 +256,13 @@ The first row needs a second look in the same start, after opening the Keystore 
 | The phone, off or never unlocked since it was switched on | Nothing. The system's encryption covers the files, and the hardware does not give the key |
 | The phone, locked, having been unlocked since | Nothing without breaking the system. **With a way into the system, the mail:** the key does not ask for the PIN. It is the same for any app that notifies with the phone locked |
 | The phone, unlocked | The mail, by opening the app. The system's lock is the lock |
-| Only a copy of the files (a backup, a repair shop that reads the memory) | Sizes, dates, and the server's `accountId`, which is the name of a folder. **And what is in clear at that moment:** the files being attached (`outgoing/`, D-6), and the attachment opened in another app (`MailFiles`). No other mail, no addresses |
+| Only a copy of the files (a backup, a repair shop that reads the memory) | Sizes, dates, and the server's `accountId`, which is the name of a folder. **And what is in clear at that moment:** the files being attached (`outgoing/`, D-6), the pictures of the open conversation, and the attachment opened in another app, for an hour (`MailFiles`). No other mail, no addresses |
 | Root on the phone while the app runs | Everything, keys included: they are in the memory of the app, and JavaScript cannot clean its strings |
 | The phone after an erase | Bytes without a key |
 
 ### 5.5 Files
 
-Attachments are sealed one by one with AES-256-GCM in blocks of 64 KB, each with its number and whether it is the last, so that a file cannot be cut or shuffled unnoticed. Their names in the folder are random. To open one in another app it is written in clear to the folder of `MailFiles`, that the app empties as it does today. **What was given to another app is out of reach:** the screen does not promise otherwise.
+Attachments are sealed one by one with AES-256-GCM in blocks of 64 KB, each with its number and whether it is the last, so that a file cannot be cut or shuffled unnoticed. Their names in the folder are random. To open one in another app it is written in clear to the folder of `MailFiles`, that empties when the process starts, but for what was lent within the hour (`ClearFiles.kt`). **What was given to another app is out of reach:** the screen does not promise otherwise.
 
 The files somebody attaches to a message stay in clear, as now, and only while they are being uploaded (D-6). They move from `writing/` to the account's folder, so that they go where its writing goes.
 

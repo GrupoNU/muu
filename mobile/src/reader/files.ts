@@ -4,6 +4,7 @@ import { NEVER_OPENED } from "@muu/core/mail/openingFiles";
 import type { EmailBodyPart } from "@muu/core/mail/types";
 
 import type { MuuMailModule } from "../../modules/muu-mail";
+import type { Drawn } from "./drawn";
 
 /**
  * What a message brings, on its way to a file of the phone: private to the app,
@@ -16,10 +17,12 @@ export interface PartSource {
   readonly files: MailFiles;
   readonly signInId: string;
   readonly accountId: string;
+  /** Who takes away, on leaving, what was only for drawing. */
+  readonly drawn?: Drawn | undefined;
 }
 
-/** The person can come back to a file for this long. */
-const KEEP_MS = 60 * 60_000;
+/** The person can come back to a file for this long. The native half counts the same for what it lends (LENT_MS). */
+export const KEEP_MS = 60 * 60_000;
 
 /**
  * Downloads a part, unless it is already here, and says where it is.
@@ -36,7 +39,7 @@ export async function download(
   if (part.blobId === null) throw new Error("The part has no content of its own.");
   const folder = `${safe(signInId)}/${safe(`${accountId} ${part.blobId}`)}`;
   const path = `${folder}/${fileName(part)}`;
-  if ((await files.size(path)) >= 0) return path;
+  if ((await files.use(path)) >= 0) return path;
   await files.clean(KEEP_MS);
 
   const unfinished = `${folder}/.${Date.now().toString(36)}`;
