@@ -537,12 +537,12 @@ export class Keeper {
     return false;
   }
 
-  /** Whose it was, if that person is among the sign-ins of the phone, and what may be done with it. */
+  /** What may be done with it, and for the person it belongs to, whose it was. Nobody else is told a name. */
   async access(name: string): Promise<{ readonly access: Access; readonly address?: string }> {
     for (const { id, server, address, ended } of this.owners()) {
       if (!(await this.stores.asidesOf(server, address).catch((): string[] => [])).includes(name)) continue;
-      if (ended) return { access: "signIn", address };
-      if (!this.valid.has(id)) return { access: "waiting", address };
+      if (ended) return { access: "signIn" };
+      if (!this.valid.has(id)) return { access: "waiting" };
       const opens = await this.withAside(name, ({ accounts }) => Promise.resolve(accounts.length > 0)).catch(() => false);
       return { access: opens ? "open" : "lost", address };
     }
@@ -582,10 +582,14 @@ export class Keeper {
     return this.inLine(() => this.end(name, "ended"));
   }
 
-  /** Somebody was told that it is there. */
+  /**
+   * The person it belongs to was told that it is there. Its days count from then. That
+   * anybody else holding the phone saw a notice changes nothing.
+   */
   told(name: string): Promise<void> {
     return this.inLine(() =>
       attempt(async () => {
+        if (!(await this.mayOpen(name))) return;
         const aside = (await this.stores.asides()).find((one) => one.name === name);
         if (aside?.shown === 0) await this.stores.note(name, this.now(), 0, dayOf(this.now()), aside.overdue);
       }),

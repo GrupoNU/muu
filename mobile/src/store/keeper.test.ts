@@ -397,6 +397,7 @@ describe("what was set aside", () => {
   it("ends thirty days after telling, with three days of use, and not before", async () => {
     const name = await lostRecord();
     owners = [owner({ id: "s2" })];
+    await keeper.listed("s2", []);
     await keeper.told(name);
     await keeper.told(name);
     await useOn(0, 1, 2, 29);
@@ -405,9 +406,23 @@ describe("what was set aside", () => {
     expect(stores.writing()).toEqual([]);
   });
 
+  it("does not begin to end because somebody else saw the notice, who is told no name", async () => {
+    const name = await lostRecord();
+    for (const others of [[], [owner({ id: "s2", ended: true })], [owner({ id: "s2" })], [owner({ id: "s3", address: "eva@example.com" })]]) {
+      owners = others;
+      await keeper.told(name);
+      expect(await keeper.access(name)).not.toHaveProperty("address");
+    }
+    expect([...stores.aside.values()].map(({ about }) => about.shown)).toEqual([0]);
+    owners = [owner({ id: "s2" })];
+    await useOn(0, 1, 2, 40);
+    expect(stores.writing()).toHaveLength(1);
+  });
+
   it("does not count days on which nobody opened the app", async () => {
     const name = await lostRecord();
     owners = [owner({ id: "s2" })];
+    await keeper.listed("s2", []);
     await keeper.told(name);
     await useOn(40, 41);
     expect(stores.writing()).toHaveLength(1);

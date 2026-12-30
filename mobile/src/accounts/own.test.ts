@@ -663,12 +663,12 @@ describe("what is kept apart", () => {
     phone.online = false;
     await restart();
     let { own } = app.signIns;
-    expect(own?.getKept().apart).toMatchObject([{ access: "waiting", address: ANA }]);
+    expect(own?.getKept().apart).toMatchObject([{ access: "waiting", address: undefined }]);
     await expect(own?.readApart(name)).rejects.toThrow();
     await app.signIns.end(only().id, { reason: "password_changed", wipe: false });
     await restart();
     ({ own } = app.signIns);
-    expect(own?.getKept().apart).toMatchObject([{ access: "signIn", address: ANA }]);
+    expect(own?.getKept().apart).toMatchObject([{ access: "signIn", address: undefined }]);
     await expect(own?.readApart(name)).rejects.toThrow();
     expect(await own?.eraseApart(name)).toBe(true);
     expect(phone.stores.aside.size).toBe(0);

@@ -12,11 +12,11 @@ export function KeptBanner() {
   const own = useOwnDrafts();
   const { apart, shut, isLost } = useKept();
   const [seen, setSeen] = useState(false);
-  const count = apart.length;
-  // Its days count from when somebody was told.
+  // Its days count from when the person it belongs to was told, who may come after others.
+  const seenBy = apart.map(({ name, access }) => `${name} ${access}`).join();
   useEffect(() => {
-    if (count > 0) void own?.told();
-  }, [own, count]);
+    if (seenBy !== "") void own?.told();
+  }, [own, seenBy]);
 
   const why = [...shut.values()];
   const [first] = apart;

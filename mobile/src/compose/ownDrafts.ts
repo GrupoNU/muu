@@ -44,7 +44,7 @@ interface Place {
 export interface KeptApart {
   readonly name: string;
   readonly access: Access;
-  /** Whose it was, when that person is among the sign-ins of the phone. */
+  /** Whose it was. Only for that person, with their session. */
   readonly address: string | undefined;
   /** The day it ends, once somebody was told. */
   readonly until: number;
