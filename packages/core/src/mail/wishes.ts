@@ -148,6 +148,13 @@ export function wishesFor(verb: Verb, conversation: Conversation, folders: Folde
   }
 }
 
+/** To Trash with one message, wherever it is, or for good if that is Trash. The rest of its conversation stays. */
+export function deletionOf(email: Email, folders: Folders): readonly Wish[] {
+  const shown = folders.mailboxes.find(({ id }) => isIn(email, id))?.id;
+  const alone: Conversation = { threadId: email.threadId ?? email.id, messages: [email], latest: email };
+  return shown === undefined ? [] : wishesFor({ kind: "delete" }, alone, { ...folders, shown });
+}
+
 /** The same wish about several conversations is one request, not many. */
 export function gathered(wishes: readonly Wish[]): readonly Wish[] {
   const out = new Map<string, Wish>();
@@ -187,9 +194,15 @@ export function withWish(email: Email, wish: Wish, snoozed?: string): Email {
  *
  * A snooze is undone by moving the message back, and not by waking it: woken, it
  * would be a new message on top of the list. The server forgets the hour by itself
- * when it finds nothing in Snoozed.
+ * when it finds nothing in Snoozed. `hours` are the ones that what was snoozed had
+ * before it got another, by message.
  */
-export function inverseOf(wishes: readonly Wish[], before: readonly Email[], snoozed: string | undefined): readonly Wish[] | undefined {
+export function inverseOf(
+  wishes: readonly Wish[],
+  before: readonly Email[],
+  snoozed: string | undefined,
+  hours: Readonly<Record<string, string>> = {},
+): readonly Wish[] | undefined {
   const out: Wish[] = [];
   const known = new Map(before.map((email) => [email.id, email]));
   for (const wish of wishes) {
@@ -204,8 +217,14 @@ export function inverseOf(wishes: readonly Wish[], before: readonly Email[], sno
         out.push({ kind: "move", ids: wish.ids, from: wish.to, to: wish.from });
         break;
       case "snooze":
-        // The hour it had before is not known here.
-        if (wish.from === snoozed) return undefined;
+        if (wish.from === snoozed) {
+          for (const id of wish.ids) {
+            const until = hours[id];
+            if (until === undefined) return undefined;
+            out.push({ ...wish, ids: [id], until });
+          }
+          break;
+        }
         out.push(snoozed === undefined ? { kind: "wake", ids: wish.ids } : { kind: "move", ids: wish.ids, from: snoozed, to: wish.from });
         break;
       case "mute":

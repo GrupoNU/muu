@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { JmapClient, type JmapInvocation } from "../api/jmap";
 import type { Email, Mailbox } from "./types";
-import { carryOut, gathered, inverseOf, isRepeatable, wishesFor, withWish, type Conversation, type Folders, type Verb, type Wish } from "./wishes";
+import { carryOut, deletionOf, gathered, inverseOf, isRepeatable, wishesFor, withWish, type Conversation, type Folders, type Verb, type Wish } from "./wishes";
 
 type Args = Record<string, unknown>;
 interface Stored { folder: string; keywords: Set<string> }
@@ -179,6 +179,16 @@ describe("what a verb means", () => {
     expect(wishesFor({ kind: "delete" }, thrown, folders())).toEqual([{ kind: "move", ids: ["b"], from: "inbox", to: "trash" }]);
   });
 
+  it("throws away one message from wherever it is, and leaves its conversation", () => {
+    const email = (folder: string): Email => serverWith({ a: folder }).email("a")!;
+    // Seen from the Inbox, an answer of one's own is still in Sent.
+    for (const from of ["inbox", "sent", "works"]) {
+      expect(deletionOf(email(from), folders("inbox"))).toEqual([{ kind: "move", ids: ["a"], from, to: "trash" }]);
+    }
+    expect(deletionOf(email("trash"), folders("inbox"))).toEqual([{ kind: "erase", ids: ["a"] }]);
+    expect(deletionOf({ id: "gone", mailboxIds: {} }, folders("inbox"))).toEqual([]);
+  });
+
   it("asks nothing for what is so already", () => {
     expect(wishesFor({ kind: "move", to: "inbox" }, conversation, folders("inbox"))).toEqual([]);
     expect(wishesFor({ kind: "markRead" }, serverWith({ a: "inbox $seen" }).conversation("a"), folders("inbox"))).toEqual([]);
@@ -299,6 +309,13 @@ describe("on the screen and back", () => {
   it("has no way back from erasing, nor from waking", () => {
     expect(inverseOf([{ kind: "erase", ids: ["a"] }], [], "snoozed")).toBeUndefined();
     expect(inverseOf([{ kind: "wake", ids: ["a"] }], [], "snoozed")).toBeUndefined();
+  });
+
+  it("gives what was snoozed already the hour it had, if it is known", () => {
+    const wishes: Wish[] = [{ kind: "snooze", ids: ["a", "b"], from: "snoozed", until: LATER }];
+    expect(inverseOf(wishes, [], "snoozed", { a: "2026-12-29T11:00:00Z" })).toBeUndefined();
+    const same = { a: "2026-12-29T11:00:00Z", b: "2026-12-29T11:00:00Z" };
+    expect(inverseOf(wishes, [], "snoozed", same)).toEqual([{ ...wishes[0], until: "2026-12-29T11:00:00Z" }]);
   });
 
   it("wakes what was snoozed when nobody knows yet where that folder is", () => {
