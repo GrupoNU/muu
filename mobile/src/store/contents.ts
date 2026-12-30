@@ -153,6 +153,12 @@ export class MailContents {
     return rows.map(({ blob }) => String(blob));
   }
 
+  /** Which of these are here, also as too large to be kept. */
+  async here(blobs: readonly string[]): Promise<ReadonlySet<string>> {
+    const rows = await this.writer.all(`SELECT blob FROM body WHERE blob IN ${LISTED} AND policy = ${CURRENT}`, [JSON.stringify(blobs)]);
+    return new Set(rows.map(({ blob }) => String(blob)));
+  }
+
   drop(blobs: readonly string[]): Promise<void> {
     return this.writer.batch([[`DELETE FROM body WHERE blob IN ${LISTED}`, [JSON.stringify(blobs)]]]);
   }

@@ -46,6 +46,10 @@ type Args = Readonly<Record<string, never>>;
 export class MailServer implements Server {
   data: Data = { messages: new Map(), folders: [], seq: 1 };
   epoch = "e1";
+  /** How it cleans HTML today. */
+  policy = "1";
+  /** What a message says, by its bytes. Without it, one line. */
+  readonly texts = new Map<string, Partial<Email>>();
   private epochs = 1;
   private next = 1;
   /** What it gives at once. */
@@ -152,13 +156,13 @@ export class MailServer implements Server {
     const capabilities = {
       "urn:ietf:params:jmap:core": { maxObjectsInGet: limits.get },
       "https://github.com/GrupoNU/muu/ns/prefs": {},
-      ...(this.kind === "muu" ? { [CAP_SYNC]: { epoch, htmlPolicy: "1" } } : {}),
+      ...(this.kind === "muu" ? { [CAP_SYNC]: { epoch, htmlPolicy: this.policy } } : {}),
     };
     return Promise.resolve({ capabilities, accounts: { [accountId]: {} }, state: this.sessionState } as unknown as JmapSession);
   }
 
   private get sessionState(): string {
-    return this.kind === "muu" ? `s-${this.epoch}` : "s";
+    return this.kind === "muu" ? `s-${this.epoch}-${this.policy}` : "s";
   }
 
   async call(calls: readonly JmapInvocation[], signal: AbortSignal): Promise<JmapResponse> {
@@ -219,7 +223,7 @@ export class MailServer implements Server {
       case "Email/get": {
         const state = this.state();
         const found = (ids ?? []).map((id) => this.data.messages.get(id));
-        const list = found.flatMap((message) => (message === undefined || message.isDead ? [] : [Object.fromEntries(Object.entries(emailOf(message)).filter(([key]) => properties.includes(key)))]));
+        const list = found.flatMap((message) => (message === undefined || message.isDead ? [] : [Object.fromEntries(Object.entries({ ...emailOf(message), ...bodyOf(message, this.policy), ...this.texts.get(message.blob) }).filter(([key]) => properties.includes(key)))]));
         return [name, { accountId, state, list, notFound: (ids ?? []).filter((_id, n) => found[n]?.isDead !== false) }];
       }
       case "Thread/get": {
@@ -287,5 +291,14 @@ export function emailOf({ id, blob, thread, folder, keywords, second }: Message)
     receivedAt: new Date(second * 1000).toISOString().replace(".000Z", "Z"),
     from: [{ name: `From ${blob}`, email: `${blob}@example.org` }], to: [{ name: null, email: "ana@example.com" }],
     subject: `About ${blob}`, preview: `Text of ${blob}`, hasAttachment: blob.endsWith("3"), size: blob.length,
+  };
+}
+
+/** It says which policy cleaned it, to tell one answer from another. */
+export function bodyOf({ blob }: Pick<Message, "blob">, policy: string): Partial<Email> {
+  const part = { partId: "1", blobId: null, size: 1, name: null, type: "text/html", charset: "utf-8", disposition: null, cid: null, language: null, location: null };
+  return {
+    htmlBody: [part], textBody: [part], bodyValues: { "1": { value: `<p>${blob} by ${policy}</p>`, isEncodingProblem: false, isTruncated: false } },
+    attachments: blob.endsWith("3") ? [{ ...part, partId: "2", blobId: `${blob}-2`, name: "plan.pdf", type: "application/pdf", size: 9, disposition: "attachment" }] : [],
   };
 }
