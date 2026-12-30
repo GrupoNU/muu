@@ -254,6 +254,24 @@ describe("an order, with stores that never answer", () => {
     expect(phone.stores.held.size + phone.stores.aside.size + phone.stores.keys.size + phone.stores.ordered.size).toBe(0);
   });
 
+  it("an order that is read late is carried out in the same start", async () => {
+    await enter();
+    const { store = "" } = only();
+    await write("Un secreto");
+    // Cut between the order and the record: only the folder of orders knows.
+    await phone.stores.order("removed", [store], [], null, null);
+    const { orders } = phone.stores;
+    let answer = (): void => undefined;
+    Object.assign(phone.stores, { orders: () => new Promise((resolve) => { answer = () => { resolve(orders()); }; }) });
+    await restart();
+    expect(app.signIns.getState().signIns).toHaveLength(1);
+    Object.assign(phone.stores, { orders });
+    answer();
+    await calm(300);
+    expect(app.signIns.getState().signIns).toEqual([]);
+    expect(phone.stores.held.size + phone.stores.ordered.size + phone.held.size).toBe(0);
+  });
+
   it("nor with a database that never finishes opening", async () => {
     await enter();
     const { id } = only();

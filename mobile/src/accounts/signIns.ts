@@ -239,7 +239,8 @@ export class SignIns {
     if (this.former.length < former.length) await this.records.saveFormer(this.former);
     this.publish(signIns);
     // A phone whose Keystore hangs opens the app all the same, and asks its servers.
-    const orders = await this.limited(this.keeper?.orders().catch(() => []) ?? Promise.resolve([]), undefined);
+    const asked = this.keeper?.orders().catch(() => []) ?? Promise.resolve([]);
+    const orders = await this.limited(asked, undefined);
     await this.endOrders(orders ?? []);
     for (const { id, ended } of this.state.signIns) {
       if (ended?.wipe !== true || ended.erased) continue;
@@ -248,8 +249,10 @@ export class SignIns {
     }
     await this.sweep();
     // Now that it is known who is here.
-    const started = this.startStores().catch(() => undefined);
-    if (orders !== undefined) await this.limited(started, undefined);
+    const start = (): Promise<void> => this.startStores().catch(() => undefined);
+    if (orders !== undefined) await this.limited(start(), undefined);
+    // Late, and obeyed all the same: before anything of the stores is put in order.
+    else void asked.then((late) => this.endOrders(late)).then(start, start);
     void this.sayGoodbye();
     void this.askAboutEnded();
   }
