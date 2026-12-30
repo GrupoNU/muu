@@ -307,6 +307,15 @@ func (s *Store) ListCollapsedMessages(ctx context.Context, q CollapsedQuery) (Co
 	limit := q.effectiveLimit()
 	window := q.effectiveWindow()
 
+	from := joinedSource
+	if q.Text == "" && q.MailboxID == nil && q.Keyword == "" {
+		var err error
+		from, err = s.aloneSource(ctx, q.AccountID, q.UnreadOnly, q.Since != nil || q.Until != nil, q.Narrow)
+		if err != nil {
+			return out, fmt.Errorf("collapsed search: %w", err)
+		}
+	}
+
 	where, args := q.conditions()
 	windowArg := len(args) + 1
 	args = append(args, window)
@@ -339,8 +348,7 @@ func (s *Store) ListCollapsedMessages(ctx context.Context, q CollapsedQuery) (Co
 		WITH w AS (
 			SELECT m.id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview, m.thread_id,
 			       ms.mailbox_id, ms.flags, ms.keywords
-			  FROM messages m
-			  JOIN message_state ms ON ms.message_id = m.id
+			  FROM ` + from + `
 			 WHERE ` + where + `
 			 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 			 LIMIT $` + fmt.Sprint(windowArg) + `

@@ -413,7 +413,15 @@ func (s *Store) ListMailboxMessages(ctx context.Context, q MailboxListQuery) ([]
 // is already account-first — so this is bounded by the same LIMIT as every other
 // method here rather than by how much mail the account happens to hold.
 func (s *Store) ListAccountMessages(ctx context.Context, q AccountListQuery) ([]SearchResult, error) {
-	sql, args := q.build()
+	from := joinedSource
+	if q.Keyword == "" {
+		var err error
+		from, err = s.aloneSource(ctx, q.AccountID, q.UnreadOnly, q.Since != nil || q.Until != nil, q.Narrow)
+		if err != nil {
+			return nil, fmt.Errorf("listing account messages: %w", err)
+		}
+	}
+	sql, args := q.build(from)
 
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
@@ -433,7 +441,7 @@ func (s *Store) ListAccountMessages(ctx context.Context, q AccountListQuery) ([]
 // a sequential scan — 145.9 ms instead of 1.8 ms — while a plan test written
 // against a hand-copied query keeps passing and reports everything is fine.
 // search_e3_test.go EXPLAINs what this returns, so the paraphrase fails.
-func (q AccountListQuery) build() (string, []any) {
+func (q AccountListQuery) build(from string) (string, []any) {
 	conds := []string{
 		"m.account_id = $1",
 		"ms.deleted_at IS NULL",
@@ -472,8 +480,7 @@ func (q AccountListQuery) build() (string, []any) {
 
 	return `
 		SELECT m.id, COALESCE(m.internal_date, m.date) AS date, m.subject, m.from_addr, m.preview, ms.mailbox_id, ms.flags, ms.keywords
-		  FROM messages m
-		  JOIN message_state ms ON ms.message_id = m.id
+		  FROM ` + from + `
 		 WHERE ` + strings.Join(conds, " AND ") + `
 		 ORDER BY COALESCE(m.internal_date, m.date) DESC, m.id DESC
 		 LIMIT $` + fmt.Sprint(len(args)), args

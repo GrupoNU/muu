@@ -1893,7 +1893,8 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. The
-  query below says which ones go before it: 0026 is what a folder that another
+  query below says which ones go before it: 0028 only adds two indexes, 0027 gave
+  every keyword one spelling and undoing it changes nothing, 0026 is what a folder that another
   program deleted waits by, 0025 holds the messages that waited to be sent when a
   backup was made (undoing it cancels those that are held; their drafts stay), 0024
   is for a restore with the clock behind, 0023 notes which messages have a date, 0022 and 0021 are what tells a client
@@ -1907,7 +1908,11 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0026_missing_mailboxes.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0028_filters_alone.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 28;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0027_keyword_case.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 27;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0026_missing_mailboxes.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 26;'
     sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0025_held_sends.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 25;'
