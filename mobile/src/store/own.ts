@@ -26,6 +26,11 @@ export interface DraftRow {
   readonly quote?: string | undefined;
 }
 
+/** A draft on its way in, and which of its states it is in the place it comes from. */
+export interface IncomingRow extends DraftRow {
+  readonly state: string;
+}
+
 /**
  * Brings it to the version of this app, one transaction for each step. One that a newer app
  * made is not touched: rejects with "newer".
@@ -80,18 +85,24 @@ export class OwnRows {
    * could not be erased, never comes back as something to send. False when it is not here
    * any more.
    */
-  async takeIn({ id, data, quote }: DraftRow): Promise<boolean> {
+  async takeIn({ id, data, quote, state }: IncomingRow): Promise<boolean> {
     const mark = `took:${id}`;
-    const isNew = !(await this.has(mark));
+    const isNew = (await this.took(id)) === undefined;
     if (isNew) await this.connection.batch([
       ["INSERT OR IGNORE INTO draft (id, data) VALUES (?, ?)", [id, data]],
       ...(quote === undefined ? [] : [["INSERT OR IGNORE INTO quote (draft, data) VALUES (?, ?)", [id, quote]] as const]),
-      ["INSERT INTO meta (key, value) VALUES (?, '1')", [mark]],
+      ["INSERT INTO meta (key, value) VALUES (?, ?)", [mark, state]],
     ]);
     const [row] = await this.connection.all("SELECT data FROM draft WHERE id = ?", [id]);
     // Read back, before whoever had it erases theirs.
     if (isNew && row === undefined) throw new StoreError("unknown");
     return row !== undefined;
+  }
+
+  /** Which state of a draft was taken in, although it changed or left since. */
+  async took(id: string): Promise<string | undefined> {
+    const [row] = await this.connection.all("SELECT value FROM meta WHERE key = ?", [`took:${id}`]);
+    return row === undefined ? undefined : String(row.value);
   }
 
   private async has(mark: string): Promise<boolean> {

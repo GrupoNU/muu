@@ -244,17 +244,25 @@ describe("what was sealed before there were databases", () => {
     Object.assign(writing, { erase: (path: string) => (path.endsWith(".draft") ? Promise.resolve(false) : real(path)) });
     await start();
     const { store = "" } = only();
-    app.writing.edit("d4", (draft) => ({ ...draft, subject: "Sola, y mucho más larga" }));
+    app.writing.edit("d4", (draft) => ({ ...draft, subject: "Sola, y mucho más larga", saved: { emailId: "e4", messageId: "m4@example.com", ours: true, edits: 1 } }));
+    // The file that is still there says the same of the server.
+    const [path = "", text = ""] = [...writing.held].find(([one]) => one.endsWith("d4.draft")) ?? [];
+    writing.held.set(path, JSON.stringify({ ...(JSON.parse(text) as LocalDraft), saved: { emailId: "e4", messageId: "m4@example.com", ours: true, edits: 1 } }));
     await app.writing.flush();
     phone.stores.keys.delete(store);
     await restart();
     phone.online = true;
-    phone.stores.keys.add(store);
     await app.store.reopen();
+    await calm();
+    phone.online = false;
+    phone.stores.keys.add(store);
     await app.signIns.own?.settled(only().id);
     await calm(200);
     expect(subjects()).toEqual(expect.arrayContaining(["Sola", "Sola, y mucho más larga"]));
     expect(phone.stores.aside.size).toBe(0);
+    // Each with a copy of its own on the server: throwing one away leaves the other's.
+    const copies = drafts().filter(({ id }) => id.startsWith("d4")).flatMap(({ saved, creating, old }) => [saved?.emailId, creating, ...(old ?? []).map(({ emailId }) => emailId)]).filter((one) => one !== undefined);
+    expect(new Set(copies).size).toBe(copies.length);
     await restart();
     expect(subjects()).toEqual(expect.arrayContaining(["Sola", "Sola, y mucho más larga"]));
   });
@@ -742,6 +750,21 @@ describe("what is kept apart", () => {
     phone.databases.before = () => Promise.resolve();
     expect(await own?.takeApart(name, id, account())).toBe(true);
     expect(phone.writing.held.get(app.writing.find(id)?.files[0]?.copy ?? "")).toBe("%PDF");
+  });
+
+  it("goes to another account once, although it is cut before it leaves the first place", async () => {
+    await enter();
+    const id = await write("Presupuesto");
+    await say(only().accounts.map((one) => ({ ...one, address: "help@aurora.example.com" })));
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    phone.databases.before = (commands) => (commands[0]?.[0].startsWith("DELETE FROM draft") === true ? Promise.reject(new Error("off")) : Promise.resolve());
+    await expect(own?.takeApart(name, id, account())).rejects.toThrow();
+    phone.databases.before = () => Promise.resolve();
+    expect(await own?.takeApart(name, id, account())).toBe(true);
+    expect(subjects()).toEqual(["Presupuesto"]);
+    expect(await app.signIns.drafts?.loadOf(only().id)).toHaveLength(1);
+    expect(phone.stores.aside.size).toBe(0);
   });
 
   it("does not offer one that was sent, and ends when it is all that is left", async () => {
