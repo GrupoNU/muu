@@ -1,7 +1,6 @@
-import type { Email, Mailbox } from "@muu/core/mail/types";
-import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
-import { ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
+import { useRouter } from "expo-router";
+import { useState } from "react";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AddAccount } from "../accounts/AddAccount";
@@ -27,10 +26,11 @@ import { MenuDrawer } from "../mail/MenuDrawer";
 import { SearchBar } from "../mail/SearchBar";
 import { SelectionBar } from "../mail/SelectionBar";
 import { UndoBar, useBarsHeight } from "../mail/UndoBar";
+import { useBack } from "../mail/useBack";
+import { useOpenRow } from "../mail/useOpenRow";
 import { useTriage } from "../mail/useTriage";
 import { viewTitle } from "../mail/labels";
 import { Banner, Empty, NotUpdatedBanner, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
-import type { Row } from "../state/rows";
 import { INBOX, type View as MailView } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -68,26 +68,14 @@ function ListScreen() {
   const offline = useOffline();
   const trouble = useTrouble(account);
   const resumed = useResumed();
-  const state = useMail((current) => current);
+  // Under a search it stays as it was, and draws nothing again.
+  const state = useMail((current) => current.behind ?? current);
   const [overlay, setOverlay] = useState<"menu" | "accounts">();
   const { view, selection } = state;
   const bars = useBarsHeight();
   const sendBar = useSendBar();
   const selected = selection.size > 0;
-  const open = useCallback(
-    (row: Row) => {
-      const { latest, account: key } = row;
-      if (latest.keywords?.$draft === true && isInDrafts(latest, store.mailboxes(key))) {
-        router.push({ pathname: "/compose", params: { account: key, email: latest.id, intent: "draft" } });
-        return;
-      }
-      router.push({
-        pathname: "/conversation",
-        params: { account: row.account, email: row.latest.id },
-      });
-    },
-    [router, store],
-  );
+  const open = useOpenRow();
 
   useBack(selected, () => {
     store.clearSelection();
@@ -243,25 +231,6 @@ function ListScreen() {
         }}
       />
     </View>
-  );
-}
-
-const isInDrafts = (email: Email, mailboxes: readonly Mailbox[]): boolean =>
-  mailboxes.some(({ id, role }) => role === "drafts" && email.mailboxIds?.[id] === true);
-
-/** Takes Android's back gesture while `active`, only with this screen in front. */
-function useBack(active: boolean, onBack: () => void): void {
-  useFocusEffect(
-    useCallback(() => {
-      if (!active) return undefined;
-      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-        onBack();
-        return true;
-      });
-      return () => {
-        subscription.remove();
-      };
-    }, [active, onBack]),
   );
 }
 

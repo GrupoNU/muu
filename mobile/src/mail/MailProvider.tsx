@@ -151,7 +151,7 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
   useEffect(() => {
     // Not while nobody knows which sign-ins there are.
     if (signIns === undefined || !known.loaded) return;
-    realSearches.keepOnly(known.signIns.flatMap((item) => ("ended" in item && item.ended?.wipe === true ? [] : [item.id])));
+    realSearches.keepOnly(known.signIns.flatMap((item) => ("ended" in item && item.ended?.wipe ? [] : [item.id])));
   }, [signIns, known, realSearches]);
   useWritingLife(writing, store, demoOn ? DEMO_SIGN_INS : known.loaded ? known.signIns : undefined);
 

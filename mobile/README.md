@@ -7,7 +7,7 @@ server.
 
 **In development.** It adds real accounts, reads their mail and puts it in
 order, with undo, live while the app is open, with its design, images and attachments,
-and writes, answers, passes on and schedules it. Of the mail it reads it keeps
+searches it, and writes, answers, passes on and schedules it. Of the mail it reads it keeps
 nothing on the phone: storage and notifications arrive epic by epic, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
@@ -79,7 +79,8 @@ take in.
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |
-| `src/settings/` | What is set on this phone, for every account |
+| `src/search/`, `src/state/search.ts` | Suggestions, filters, marks, and what a search says when it finds nothing; what a search asks a server for |
+| `src/settings/` | What is set on this phone, for every account, and the last searches of each one |
 | `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin only, so far |
 | `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads and the encrypted drafts. In Kotlin only, so far |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
@@ -146,6 +147,15 @@ the bar at the bottom says that and nothing else; what was acted on is read agai
 same bar takes back what was done. A new verb needs its line in `wishesFor`, `withWish` and
 `inverseOf`, and in `VERBS`: the gestures, the menus and the actions for a screen reader
 come from there.
+
+### How a search works
+
+[L2-mobile-search.md](../docs/specs/L2-mobile-search.md) is the design. The text of the
+box is the whole search: a filter only writes its operator there. A search is a view of the
+list, and what was on the list waits in `MailState.behind`: the screen under the search goes
+on drawing that. **What somebody looks for is private.** It is in the body of a request, in
+memory, and in the encrypted storage of the phone, by sign-in. Never put it in a route, in a
+log or in the text of an error.
 
 ### How a message is drawn
 

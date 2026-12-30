@@ -607,11 +607,11 @@ function matcher(filter: Args | null | undefined): Matcher {
       case "inMailbox":
         return (email) => email.mailboxIds?.[value as string] === true;
       case "hasKeyword":
-        return (email) => email.keywords?.[value as string] === true;
+        return (email) => Object.entries(email.keywords ?? {}).some(([name, on]) => on && name.toLowerCase() === (value as string).toLowerCase());
       case "notKeyword":
         return (email) => email.keywords?.[value as string] !== true;
       case "hasAttachment":
-        return (email) => (email.hasAttachment === true) === value;
+        return (email) => email.hasAttachment === value;
       case "after":
         return (email) => Date.parse(email.receivedAt) >= Date.parse(value as string);
       case "before":
@@ -663,7 +663,7 @@ function isAnswerable(filter: Args | null | undefined): boolean {
   if (filter == null) return true;
   const parts = filter.conditions as readonly Args[] | undefined;
   if (parts !== undefined) return filter.operator === "OR" ? parts.every(isAnswerable) : parts.some(isAnswerable);
-  return "text" in filter || "inMailbox" in filter || String(filter.hasKeyword ?? "$").startsWith("$label:");
+  return "text" in filter || "inMailbox" in filter || (typeof filter.hasKeyword === "string" && filter.hasKeyword.startsWith("$label:"));
 }
 
 /** RFC 8621 §5, with the marks and the escapes of the server. */

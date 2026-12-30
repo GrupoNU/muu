@@ -118,7 +118,7 @@ function parse(text: string | null): Kept {
         id,
         Object.fromEntries(Object.entries(accounts).map(([key, list]) => [key, Array.isArray(list) ? list.filter((one): one is string => typeof one === "string") : []])),
       ]),
-    ) as Kept;
+    );
   } catch {
     return {};
   }

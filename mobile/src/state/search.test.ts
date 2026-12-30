@@ -23,7 +23,7 @@ describe("what a search asks for", () => {
     expect(filters.filter).toEqual({ operator: "AND", conditions: [{ hasAttachment: true }, { notKeyword: "$seen" }, { inMailbox: "i" }] });
     expect(filters).toMatchObject({ inboxOnly: true, scopedMailboxId: "i", hasWords: false, problems: [] });
     expect(plan("casa is:unread")).toMatchObject({ inboxOnly: false, hasWords: true });
-    expect(plan("label:Obras")).toMatchObject({ inboxOnly: false, filter: { hasKeyword: "$label:Obras" } });
+    expect(plan("label:Obras")).toMatchObject({ inboxOnly: false, filter: { hasKeyword: "$label:obras" } });
     expect(plan("in:obras is:unread")).toMatchObject({ inboxOnly: false, scopedMailboxId: "Obras" });
   });
 

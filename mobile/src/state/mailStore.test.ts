@@ -703,7 +703,7 @@ describe("other views", () => {
 
 describe("a search", () => {
   const search = async (store: MailStore, text: string): Promise<(string | null | undefined)[]> => {
-    await store.search(text);
+    await store.search(store.searchFor(text));
     return subjects(store, 9);
   };
   /** Each request and its answer, to keep them waiting. */
@@ -716,7 +716,7 @@ describe("a search", () => {
       fetchImpl: async (input, init) => {
         const body = typeof init?.body === "string" ? init.body : "";
         seen.bodies.push(body);
-        seen.urls.push(String(input));
+        seen.urls.push(input as string);
         if (hold(body)) await new Promise<void>((go) => { waiting.push(go); });
         return original(input, init);
       },
@@ -736,7 +736,7 @@ describe("a search", () => {
 
   it("marks what it found, after showing it", async () => {
     const { store } = await start(0);
-    await store.search("ladrillo");
+    await store.search(store.searchFor("ladrillo"));
     await Promise.resolve();
     await new Promise((go) => { setTimeout(go, 0); });
     expect(Object.values(store.getState().marks)[0]?.preview).toContain("<mark>");
@@ -746,7 +746,7 @@ describe("a search", () => {
     const { store } = await start();
     await store.loadMore();
     const before = store.getState();
-    await store.search("casa");
+    await store.search(store.searchFor("casa"));
     expect(store.getState().behind).toBe(before);
     const plans = store.getState().list.rows.find(({ latest }) => latest.subject?.includes("Planos"))!;
     await store.act("archive", [plans]);
@@ -763,7 +763,7 @@ describe("a search", () => {
     const { store } = await start();
     const [first] = store.getState().list.rows;
     await store.act("archive", [first!]);
-    await store.search("casa");
+    await store.search(store.searchFor("casa"));
     await store.undo();
     await store.leaveSearch();
     expect(store.getState().list.rows[0]?.key).toBe(first?.key);
@@ -772,7 +772,7 @@ describe("a search", () => {
   it("does not lose the list when it was not there yet", async () => {
     const { store } = await start(0);
     const slow = store.show({ kind: "starred" });
-    await store.search("casa");
+    await store.search(store.searchFor("casa"));
     await slow;
     await store.leaveSearch();
     expect(subjects(store, 9)).toEqual(["Re: Fotos de la obra", "Ideas para la muestra"]);
@@ -783,8 +783,8 @@ describe("a search", () => {
     const seen = gate(links, (body) => body.includes("ladrillo"));
     const store = new MailStore();
     await store.start(links);
-    const slow = store.search("ladrillo");
-    await store.search("contrato");
+    const slow = store.search(store.searchFor("ladrillo"));
+    await store.search(store.searchFor("contrato"));
     expect(subjects(store, 1)).toEqual(["Contrato firmado"]);
     seen.open();
     await slow;
@@ -795,7 +795,7 @@ describe("a search", () => {
 
   it("keeps a result that was unread until it was opened", async () => {
     const { store } = await start(0);
-    await store.search("is:unread");
+    await store.search(store.searchFor("is:unread"));
     const [row, ...others] = store.getState().list.rows;
     await store.markRead(row!.account, row!.messages);
     await store.hear(row!.account);
@@ -807,11 +807,11 @@ describe("a search", () => {
 
   it("looks in every account from All inboxes", async () => {
     const { store } = await start(0);
-    await store.search("de");
+    await store.search(store.searchFor("de"));
     expect(new Set(store.getState().list.rows.map(({ account }) => account)).size).toBe(1);
     await store.leaveSearch();
     await store.show({ kind: "allInboxes" });
-    await store.search("de");
+    await store.search(store.searchFor("de"));
     expect(new Set(store.getState().list.rows.map(({ account }) => account)).size).toBe(2);
   });
 
@@ -819,14 +819,14 @@ describe("a search", () => {
     const { store } = await start(0);
     const plans = store.getState().list.rows[0]!;
     await store.act("mute", [plans]);
-    await store.search("casa is:muted");
+    await store.search(store.searchFor("casa is:muted"));
     expect(store.getState().list.rows.map(({ key }) => key)).toEqual([plans.key]);
   });
 
   it("goes on by page, whatever the list under it was doing", async () => {
     const { store } = await start(60);
     const behind = store.loadMore();
-    await store.search("de");
+    await store.search(store.searchFor("de"));
     expect(store.getState().list.more).toBe(true);
     const first = store.getState().list.rows.length;
     await store.loadMore();
@@ -839,7 +839,7 @@ describe("a search", () => {
 
   it("goes away with the account it was of", async () => {
     const { store } = await start(0);
-    await store.search("casa");
+    await store.search(store.searchFor("casa"));
     store.drop(store.getState().accounts[0]!.ref.signInId);
     expect(store.getState()).toMatchObject({ view: { kind: "inbox" }, behind: undefined, marks: {} });
     expect(JSON.stringify(store.getState())).not.toContain("Rivas");

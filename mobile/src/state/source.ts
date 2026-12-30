@@ -56,7 +56,7 @@ export interface MailSource {
    * docs/specs/L2-mobile-store.md goes here: it answers from what is on the phone, and has
    * to say so in {@link Page}, for the screen to tell the person.
    */
-  page(view: View, after: { readonly row: Row; readonly position: number } | undefined, count: number): Promise<Page>;
+  page(view: View, after: { readonly row: Row | undefined; readonly position: number } | undefined, count: number): Promise<Page>;
   /** In the order they were made. `before`: the messages as the person saw them. */
   act(wishes: readonly Wish[], before: readonly Email[]): Acted;
   /** Undefined: there is no way back, or it is too late to know it. */

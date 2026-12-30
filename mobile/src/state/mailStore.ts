@@ -248,6 +248,7 @@ export class MailStore {
   /** The request whose next page is on its way. */
   private loadingMore: number | undefined;
   private behind: Behind | undefined;
+  private searched: SearchView | undefined;
   private actCount = 0;
   private connections = new Map<string, Connection>();
   private readonly retries = new Map<string, { readonly timer: ReturnType<typeof setTimeout> | undefined; readonly tries: number }>();
@@ -637,14 +638,24 @@ export class MailStore {
     await this.reload();
   }
 
-  /** Looks for this on every folder of the account, or of all of them when their inboxes are together. */
-  async search(text: string): Promise<void> {
+  /** To look for this in the account, or in all of them when their inboxes are together. */
+  searchFor(text: string): SearchView {
+    const { view } = this.state.behind ?? this.state;
+    return { kind: "search", text, at: Date.now(), everyAccount: view.kind === "allInboxes" };
+  }
+
+  /** Whether this one was made: a view that is not on the list any more was. */
+  hasSearched(view: SearchView): boolean {
+    return this.searched === view;
+  }
+
+  /** Once for each view. */
+  async search(view: SearchView): Promise<void> {
+    if (this.searched === view) return;
+    this.searched = view;
     const { behind = this.state } = this.state;
-    if (this.behind === undefined) {
-      this.behind = { pages: this.pages, acts: this.actCount, whole: this.state.list.status === "ready" };
-    }
+    this.behind ??= { pages: this.pages, acts: this.actCount, whole: this.state.list.status === "ready" };
     this.pages = new Map();
-    const view: SearchView = { kind: "search", text, at: Date.now(), everyAccount: behind.view.kind === "allInboxes" };
     this.patch({ view, list: LOADING, selection: NO_SELECTION, marks: NO_MARKS, behind });
     await this.reload();
   }
@@ -768,8 +779,7 @@ export class MailStore {
   /** The next ones after `page`, with what was done here and its server may not have done yet. */
   private async fetchPage({ source }: AccountRuntime, view: View, page?: Page): Promise<Page> {
     const asked = this.actCount;
-    const row = page?.rows.at(-1);
-    const next = await source.page(view, page === undefined || row === undefined ? undefined : { row, position: page.position }, PAGE_SIZE);
+    const next = await source.page(view, page === undefined ? undefined : { row: page.rows.at(-1), position: page.position }, PAGE_SIZE);
     return { ...next, rows: next.rows.flatMap((one) => this.withWhatFollows(one, asked, view) ?? []) };
   }
 
