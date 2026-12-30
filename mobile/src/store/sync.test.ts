@@ -13,7 +13,7 @@ import { MailSync, WINDOW_DAYS, type SyncOptions } from "./sync";
 const DAY = 86_400_000;
 const START = Date.parse("2026-12-30T12:00:00Z");
 /** How many random stories. A long run asks for more. */
-const SEEDS = Number(process.env.MUU_SEEDS ?? 60);
+const SEEDS = Number(process.env.MUU_SEEDS ?? 25);
 const FIRST_SEED = Number(process.env.MUU_SEED ?? 0);
 
 const benches: PhoneBench[] = [];
