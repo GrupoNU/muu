@@ -81,6 +81,10 @@ type SendIntent struct {
 	// HeldUndecided is set on one of those that nobody can tell about.
 	HeldUndecided bool
 
+	// RestoredAt is when one that was held went on waiting for its date. If its
+	// owner had canceled it after the backup was made, nothing here says so.
+	RestoredAt *time.Time
+
 	// DestroyedAt is the record's tombstone (EmailSubmission/set destroy).
 	DestroyedAt *time.Time
 
@@ -93,7 +97,7 @@ func (s SendIntent) Accepted() bool { return s.AcceptedAt != nil }
 
 const sendIntentColumns = `id, account_id, email_id, message_rfc_id, payload,
 	state, attempts, last_error, not_before, accepted_at, accepted_reply,
-	appended_at, canceled_at, destroyed_at, created_at, updated_at, scheduled, held_since, held_undecided`
+	appended_at, canceled_at, destroyed_at, created_at, updated_at, scheduled, held_since, held_undecided, restored_at`
 
 // EnqueueSendIntent queues one submission for the outbox executor.
 //
@@ -494,7 +498,7 @@ func scanSendIntent(row scanner) (SendIntent, error) {
 	err := row.Scan(&in.ID, &in.AccountID, &emailID, &messageRFCID, &in.Payload,
 		&in.State, &in.Attempts, &lastError, &in.NotBefore,
 		&in.AcceptedAt, &acceptedReply, &in.AppendedAt,
-		&in.CanceledAt, &in.DestroyedAt, &in.CreatedAt, &in.UpdatedAt, &in.Scheduled, &in.HeldSince, &in.HeldUndecided)
+		&in.CanceledAt, &in.DestroyedAt, &in.CreatedAt, &in.UpdatedAt, &in.Scheduled, &in.HeldSince, &in.HeldUndecided, &in.RestoredAt)
 	if emailID != nil {
 		in.EmailID = *emailID
 	}

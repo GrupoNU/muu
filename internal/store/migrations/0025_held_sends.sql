@@ -13,10 +13,13 @@
 
 ALTER TABLE intents
     ADD COLUMN held_since     timestamptz,
-    ADD COLUMN held_undecided boolean NOT NULL DEFAULT false;
+    ADD COLUMN held_undecided boolean NOT NULL DEFAULT false,
+    ADD COLUMN restored_at    timestamptz;
 
 COMMENT ON COLUMN intents.held_since IS
     'When the epoch was renewed over a submission that had not left. The outbox does not send it until this is null again.';
+COMMENT ON COLUMN intents.restored_at IS
+    'When it was let go because its date had not come. A cancellation of after the backup was lost with it.';
 
 CREATE INDEX intents_send_held ON intents (account_id)
     WHERE kind = 'send' AND held_since IS NOT NULL AND NOT held_undecided;
@@ -98,6 +101,6 @@ END;
 $$;
 
 DROP INDEX intents_send_held;
-ALTER TABLE intents DROP COLUMN held_undecided, DROP COLUMN held_since;
+ALTER TABLE intents DROP COLUMN restored_at, DROP COLUMN held_undecided, DROP COLUMN held_since;
 
 -- +goose StatementEnd

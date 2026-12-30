@@ -125,6 +125,10 @@ type SubmissionRow struct {
 	// only its owner can put an end to it.
 	MayHaveLeft bool
 
+	// Restored: it waits for its date again after the store went back to a backup,
+	// and its owner may have canceled it since that was made.
+	Restored bool
+
 	// Destroyed reports the record tombstone.
 	Destroyed bool
 
@@ -289,8 +293,11 @@ var submissionProperties = map[string]bool{
 	"deliveryStatus": true, "dsnBlobIds": true, "mdnBlobIds": true,
 }
 
-// submissionScheduled is Muu's own property, under jmap.CapTriage.
-const submissionScheduled = "scheduled"
+// Muu's own properties, under jmap.CapTriage.
+const (
+	submissionScheduled = "scheduled"
+	submissionRestored  = "restored"
+)
 
 // handleSubmissionGet implements EmailSubmission/get (RFC 8620 §5.1 over the
 // §7.1 object).
@@ -304,6 +311,7 @@ func (d *Deps) handleSubmissionGet(ctx context.Context, args json.RawMessage) (a
 	if triage {
 		known = maps.Clone(known)
 		known[submissionScheduled] = true
+		known[submissionRestored] = true
 	}
 	if bad := unknownProperties(req.Properties, known); len(bad) > 0 {
 		return nil, jmap.NewMethodError(jmap.CodeInvalidArguments).
@@ -355,6 +363,9 @@ func (d *Deps) handleSubmissionGet(ctx context.Context, args json.RawMessage) (a
 		obj := submissionObject(r, threadOf[r.EmailID], props)
 		if triage && wants(props, submissionScheduled) {
 			obj[submissionScheduled] = r.Scheduled
+		}
+		if triage && wants(props, submissionRestored) {
+			obj[submissionRestored] = r.Restored
 		}
 		resp.List = append(resp.List, obj)
 	}

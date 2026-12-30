@@ -46,7 +46,9 @@ const notHeld = `(held_since IS NULL OR accepted_at IS NOT NULL)`
 // writes it, before anything is transmitted, so its being there says nothing.
 //
 // One with a date that had not come when the store was renewed cannot have left,
-// if its draft is still there: it goes on waiting for it. If the draft is not,
+// if its draft is still there: it goes on waiting for it. Its owner may have
+// canceled it meanwhile, which leaves the draft as it was, so it is marked
+// (restored_at) and the owner is told. If the draft is not,
 // somebody did something with it that this store knows nothing about.
 //
 // One whose date had passed and that is not in Sent is not decided either. It may
@@ -84,6 +86,7 @@ func (s *Store) ResolveHeldSends(ctx context.Context) ([]HeldSend, error) {
 		UPDATE intents i
 		   SET held_since     = CASE WHEN d.verdict = 'undecided' THEN i.held_since END,
 		       held_undecided = d.verdict = 'undecided',
+		       restored_at    = CASE WHEN d.verdict = 'released' THEN now() END,
 		       accepted_at    = CASE WHEN d.verdict = 'left' THEN now() END,
 		       accepted_reply = CASE WHEN d.verdict = 'left' THEN 'found in Sent after the store was restored' END,
 		       not_before     = CASE WHEN d.verdict = 'left' THEN least(i.not_before, now()) ELSE i.not_before END,

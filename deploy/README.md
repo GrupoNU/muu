@@ -1791,8 +1791,10 @@ comparison, and whoever pressed Send in those seconds has to send again.
 A new epoch also **holds the messages that were waiting to be sent**, because they
 may have left since. muud reads Sent and Drafts again and lets go of those it can
 tell about. The others never leave by themselves: they stay in *Scheduled*, with a
-warning, until their owner cancels them. Tell the people of a restored server to
-look there.
+warning, until their owner cancels them. One whose date had not come does leave on
+that date, **also if its owner had canceled it after the backup was made**: the
+cancellation was lost with the rest. *Scheduled* says of it that it came back. Tell
+the people of a restored server to look there.
 
 muud must **not** run before step 3: it would apply the migrations to the
 empty database, and the restore would then collide with them. Mail that

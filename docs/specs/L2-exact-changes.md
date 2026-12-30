@@ -178,7 +178,7 @@ A message without a date is always of the third kind. The client files it in Sen
 
 One that nobody can tell about stays `pending` and can be canceled. It says `"delivered": "unknown"`, with the reason in `smtpReply`; one that is held and was not looked at yet says it if its date has passed. The webmail keeps it in Scheduled with a warning, and tells of it above the mail, as of a message that failed. Sending twice cannot be undone, and a message that waits can still be sent.
 
-**What this does not see:** the person canceled a dated message after the backup was made: it comes back, and leaves on its date. When only the store went back and the draft was edited or deleted since, the draft in the backup is not the one in Drafts, and it does not leave.
+**What this does not see:** the person canceled a dated message after the backup was made: it comes back, and leaves on its date. That leaves no trace in Dovecot, so it is marked (`restored`, of the triage capability) and Scheduled says that it came back, for its owner to cancel it again. When only the store went back and the draft was edited or deleted since, the draft in the backup is not the one in Drafts, and it does not leave.
 
 ## 7. Clients of before
 

@@ -161,6 +161,9 @@ func TestNothingOfABackupIsSentTwice(t *testing.T) {
 				step("with both read", store.IntentDone, false)
 			case store.HeldReleased:
 				step("with both read", store.IntentQueued, false)
+				if now, err := r.GetSendIntent(t.Context(), r.acct.ID, in.ID); err != nil || now.RestoredAt == nil {
+					t.Errorf("it does not say that it came back: %+v, %v", now, err)
+				}
 				r.exec(`UPDATE intents SET not_before = now() WHERE id = $1`, in.ID)
 				ob.runOnce(context.Background())
 				if n := wire.deliveries(id); n != 1 {
