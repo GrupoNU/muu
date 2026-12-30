@@ -167,9 +167,9 @@ function responseFor(
  * list row properties do not include all of them. A patch touches exactly the
  * one property named.
  *
- * Clearing uses `false`, which RFC 8620 §5.3 defines as "remove this key",
- * rather than `null`; the server's `boolPatchValue` accepts both, but `false`
- * is what §4.1.1's object-as-set grammar means.
+ * Clearing uses `null`, which RFC 8620 §5.3 defines as "remove this key". The
+ * value of a keyword is `true` or nothing (RFC 8621 §4.1.1): the server refuses
+ * `false`, and for a long time nobody could take a star away.
  *
  * # The patch key is BUILT, never interpolated (E8, mechanism G3)
  *
@@ -191,7 +191,7 @@ export async function setKeyword(
 ): Promise<SetOutcome> {
   if (ids.length === 0) return emptyOutcome();
   const update: Record<string, Record<string, unknown>> = {};
-  for (const id of ids) update[id] = { [keywordPatchKey(keyword)]: value ? true : false };
+  for (const id of ids) update[id] = { [keywordPatchKey(keyword)]: value ? true : null };
 
   const response = await client.call(
     [["Email/set", { accountId, update }, "s"]],
@@ -225,7 +225,7 @@ export async function setKeywords(
 
   const patch: Record<string, unknown> = {};
   for (const [keyword, value] of Object.entries(keywords)) {
-    patch[keywordPatchKey(keyword)] = value ? true : false;
+    patch[keywordPatchKey(keyword)] = value ? true : null;
   }
 
   const update: Record<string, Record<string, unknown>> = {};

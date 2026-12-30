@@ -68,13 +68,13 @@ describe("setKeyword", () => {
     });
   });
 
-  it("clears with false, RFC 8620 §5.3's 'remove this key'", async () => {
+  it("clears with null, RFC 8620 §5.3's 'remove this key'", async () => {
     const { client, requests } = scriptedClient(response(["Email/set", { updated: {} }, "s"]));
     await setKeyword(client, "a", ["e1"], "$flagged", false);
 
     const call = (requests[0]?.methodCalls as [string, Record<string, unknown>, string][])[0];
     expect((call?.[1].update as Record<string, unknown>).e1).toEqual({
-      "keywords/$flagged": false,
+      "keywords/$flagged": null,
     });
   });
 
@@ -545,7 +545,7 @@ describe("setKeyword escapes the patch key (E8, mechanism G3)", () => {
 
     const call = (requests[0]?.methodCalls as [string, Record<string, unknown>, string][])[0];
     expect((call?.[1].update as Record<string, unknown>).e1).toEqual({
-      "keywords/$label:back~0up": false,
+      "keywords/$label:back~0up": null,
     });
   });
 
@@ -573,7 +573,7 @@ describe("setKeywords — the atomic swap a rename needs", () => {
     const update = call?.[1].update as Record<string, Record<string, unknown>>;
     for (const id of ["e1", "e2"]) {
       expect(update[id]).toEqual({
-        "keywords/$label:work": false,
+        "keywords/$label:work": null,
         "keywords/$label:trabajo": true,
       });
     }
@@ -588,7 +588,7 @@ describe("setKeywords — the atomic swap a rename needs", () => {
 
     const call = (requests[0]?.methodCalls as [string, Record<string, unknown>, string][])[0];
     expect((call?.[1].update as Record<string, unknown>).e1).toEqual({
-      "keywords/$label:a~1b": false,
+      "keywords/$label:a~1b": null,
       "keywords/$label:c~1d": true,
     });
   });
