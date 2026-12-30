@@ -203,6 +203,26 @@ describe("what was sealed before there were databases", () => {
     expect(cuts).toBeGreaterThan(10);
   }, 60_000);
 
+  it("comes when it does, if the phone takes longer than the app waits, and is not said to be shut any more", async () => {
+    await seal();
+    const move = phone.writing.move.bind(phone.writing);
+    let go = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { go = resolve; });
+    Object.assign(phone.writing, { move: async (from: string, to: string) => { await gate; return move(from, to); } });
+    await start();
+    expect(subjects()).toEqual([]);
+    expect(app.signIns.own?.getKept().shut.get(only().id)).toBe("failed");
+    // What is written meanwhile waits for the same, and is not lost.
+    const id = await Promise.race([write("Mientras tanto"), calm(50).then(() => "")]);
+    expect(id).toBe("");
+    go();
+    await calm(200);
+    expect([...subjects()].sort()).toEqual(["Con adjunto", "Mientras tanto", "Sola"]);
+    expect(app.signIns.own?.getKept().shut.size).toBe(0);
+    await restart();
+    expect([...subjects()].sort()).toEqual(["Con adjunto", "Mientras tanto", "Sola"]);
+  });
+
   it("does not come back as something to send, when its file could not be erased and it was sent since", async () => {
     await seal();
     const { writing } = phone;

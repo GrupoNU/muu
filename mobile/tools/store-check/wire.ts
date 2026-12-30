@@ -102,12 +102,24 @@ async function writingCheck(stores: Stores): Promise<void> {
     await old.saveQuote({ account, id: "d1" }, { html: SUBJECT, text: SUBJECT });
     await old.save({ ...draft, subject: SUBJECT, quoted: true, edits: 1, files: [{ id: "f1", name: "a.txt", type: "text/plain", size, copy }] });
     await old.setSignature(id, "A1", ADDRESS);
+    const began = Date.now();
     await start();
+    const opened = Date.now() - began;
+    // The app does not wait for them longer than it has to: they come when they do.
+    for (let waited = 0; waited < 60_000 && !shown.has("d1"); waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+    const took = Date.now() - began;
     const moved = shown.get("d1");
     const path = moved?.files[0]?.copy ?? "";
     const signature = (await own.settings(id)).signatures.A1;
-    if (moved?.subject !== SUBJECT || signature !== ADDRESS || (await own.quote(moved))?.text !== SUBJECT) return false;
-    return path.startsWith("mail/") && (await native.size(path)) === size && !(await native.list("")).includes(id);
+    const parts = {
+      subject: moved?.subject === SUBJECT,
+      signature: signature === ADDRESS,
+      quote: moved !== undefined && (await own.quote(moved))?.text === SUBJECT,
+      file: path.startsWith("mail/") && (await native.size(path)) === size,
+      nothingLeft: !(await native.list("")).includes(id),
+    };
+    if (Object.values(parts).includes(false)) throw new Error(JSON.stringify({ ...parts, opened, took }));
+    return { opened, took };
   });
   await check("a save is there for the next process", async () => {
     await own.save({ ...draft, id: "d2", subject: `${SUBJECT} 2`, edits: 1 });
