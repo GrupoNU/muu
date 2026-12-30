@@ -806,6 +806,30 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
 
+### What building S4 changed
+
+The rounds are `mobile/src/store/sync.ts`. `docs/specs/L2-exact-changes.md` is what they ask of the server.
+
+| | |
+|---|---|
+| **S0: which server is enough** | One whose session has the capability `…/ns/sync` with an epoch. It came in the same release as exact changes, one `receivedAt` and ids that are never given twice, so no version number is compared. A Muu without it is said to be old (`status.oldServer`, `phone.sync.oldServer`); any other server is only treated with care |
+| **Who writes in `mail.db`** | Only the rounds. S3 wrote what a page of the list brought: one asked for before a round and written after it brings back what the round took away, and nobody tells again. The list only reads, and past what is kept it shows the server's pages without keeping them |
+| One thing at a time | What was asked is written before anything else is asked, for each account. It is what makes a page of a walk and a round safe with each other. Two requests at a time is for all the accounts together |
+| The state after a round | Is `newState`, and not the state S from before asking: the contract makes it exact. S is for a gap, for the first time, and for a server without the contract |
+| Pages of a walk | 200, and not 500: it is what a query of this server gives at most. It says so (`limit`), and "fewer than were asked for" is measured against that. The first one is of 50 |
+| The oldest second of a page | Is not asked for apart: the next page begins one second later than that, so it has it again, whole. Only a page that is all of one second goes on by position, with the overlap that was only for other servers |
+| A conversation | Its members are asked for in the same request (`Thread/get`), for everything that is heard. New mail is one request, unless its conversation has something old that the phone does not have |
+| Transactions | An answer is written in parts of 50 messages, 25 on a small phone, and never cuts a conversation in two. The state goes with the last part: after a cut, the old state tells of all of it again. The size is by the measure of 143 ms with 100, and **has to be measured on the A01** |
+| Flags and folders | Do not write the words again: it was most of the work of a change |
+| What is said to be here | `covered(walk)`: from which second a folder is complete. A message is let in down to there, also when it is older than the window by then, and `trim` raises it before anything leaves. With a clock that was wrong, the walk goes on from it |
+| Headers after a refill | Are taken from the row with the same bytes. Nothing is downloaded but the ids |
+| How many times it looks at everything | Three in a day, with 10 minutes and an hour between them, and then once a day. Without it, a server that always answers `cannotCalculateChanges` would make the phone download its list for ever. Meanwhile the list asks the server |
+| The count of the Inbox | Compared after a round without news, twice in a row. If looking at everything did not make them equal, not again for a week |
+| A server without the contract | Only a folder that was walked to its end is said to be complete, because its order may be by another date (SV-7). In practice, the Inbox; the others ask it for their list while there is a network |
+| What a server says and makes no sense | An answer of another account, an id that nobody says anything of, more changes from the same place: nothing of it is written, and it is asked less each time |
+
+**Not done here:** bodies (S6); actions and drafts after another epoch, which are the person's (S5); the limits by free disk (S8); the setting "Days of mail to sync", that has its number in one place; and connecting it to the app, which `keepMail` (`mobile/src/state/keptMail.ts`) does in one call when the stores are switched on. An Inbox of more than 100,000 stops there, and what arrives afterwards is added to it.
+
 ### What building S2 changed
 
 | | |
