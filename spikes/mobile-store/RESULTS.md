@@ -1,4 +1,4 @@
-# Results, 2026-12-25
+# Results, 2026-12-25 and 2026-12-30
 
 **Verdict.** Either library is fast enough on this machine, and the difference in speed does
 not decide. What decides is in the [spec](../../docs/specs/L2-mobile-store.md) §3.3.
@@ -10,7 +10,7 @@ differences that are the same in the three runs mean something, and those are in
 table. Runs: A, the three libraries one after another in one process, without warming up;
 B and C, each library in its own process, in opposite orders. Three new processes after each run.
 
-**Not measured yet:** any real phone. See "Run it on a phone" in the [README](README.md).
+**On a real phone:** a Galaxy A01, on 2026-12-30, at the end of this page. It confirmed op-sqlite.
 
 ## What was the same in every run
 
@@ -200,3 +200,43 @@ Google sdk_gphone64_x86_64, Android 15, x86_64, 2 cores, 2473 MB; 100000 message
 | Memory of the app after filling / after searching, MB | 103 / 83 | 107 / 86 | 106 / 84 |
 | Opening with a pass phrase | 297.9 | 441.5 | — |
 
+## On a Galaxy A01, 2026-12-30
+
+Android 12, 32 bits, 8 cores, 1.8 GB; 100,000 messages, 10,000 with body. Its hardware key
+opened in 26 to 50 ms. Three new processes with op-sqlite: open 12.4 / 14.5 / 6.8 ms, and the
+first list 7.0 / 6.1 / 7.1 ms after it. Full, wrong key and damaged said what they say on the
+emulator: 13, 26 and 11, and without a key a damaged page is not noticed.
+
+Within the goals of the spec (§15, 31 to 34), but for one: with a delta of 100 messages the
+JavaScript thread stopped for up to 143 ms, four times over 100. Smaller batches on a small phone.
+
+| ms unless it says otherwise | expo | op | op-plain |
+|---|---|---|---|
+| Filling, total | 63454.2 | 62335.7 | 49623 |
+| — messages / conversations / bodies / words | 16142.2 / 6749.6 / 2607.1 / 37955.3 | 14661.4 / 4636.9 / 3110.4 / 39927 | 13259.5 / 5008.2 / 3714.2 / 27641.1 |
+| — page of 500, p50 / p95 / max | 241.1 / 974.8 / 1447.8 | 225.8 / 885.5 / 2722.9 | 160.1 / 783.4 / 2154.2 |
+| Opening again + list + counts | 35.8 + 21.3 + 207.5 | 24.4 + 6.2 + 91.1 | 18.7 + 5 + 144.8 |
+| Page of the list, p50 / p95 / max | 37.9 / 45 / 48.9 | 13.4 / 15 / 31.3 | 10.9 / 14.2 / 35.2 |
+| — with the JavaScript thread waiting | 11.5 / 15.1 / 29.1 | 4 / 8.2 / 12 | 3.1 / 6.6 / 8.7 |
+| List without the table of conversations | 3102.4 | 1154.3 | 1156 |
+| Delta of 100, p50 / p95 / max | 226.1 / 871.4 / 871.4 | 182.1 / 664.2 / 664.2 | 103.3 / 227.3 / 227.3 |
+| — page of the list meanwhile | 18.1 / 95 / 142.8 | 6 / 12.8 / 112 | 4.7 / 80.1 / 98.2 |
+| — JavaScript thread: longest pause, over 50, over 100 | 133.1, 20, 3 | 143, 20, 4 | 139.6, 20, 5 |
+| Search: one word, with its accent | 75.1, then 7.1 / 11.4 / 11.4 (50 of 36443) | 30.3, then 5.4 / 5.8 / 5.8 (50 of 36443) | 22.8, then 7.3 / 10.4 / 10.4 (50 of 36443) |
+| Search: the same, without it | 9.5, then 7.2 / 7.5 / 7.5 (50 of 36443) | 4.2, then 3.9 / 4.8 / 4.8 (50 of 36443) | 4.5, then 2.7 / 2.9 / 2.9 (50 of 36443) |
+| Search: the same, in capitals | 7.3, then 7.2 / 8.8 / 8.8 (50 of 36443) | 3.2, then 3.1 / 4.4 / 4.4 (50 of 36443) | 3.8, then 2.9 / 3 / 3 (50 of 36443) |
+| Search: ñ and ü | 23.8, then 10.8 / 11 / 11 (50 of 2147) | 16.1, then 6.6 / 7 / 7 (50 of 2147) | 7.1, then 4.2 / 4.4 / 4.4 (50 of 2147) |
+| Search: beginning of a word | 45.3, then 27.2 / 29.7 / 29.7 (50 of 25312) | 44.3, then 24.3 / 27.3 / 27.3 (50 of 25312) | 33.6, then 21.6 / 22.8 / 22.8 (50 of 25312) |
+| Search: two letters | 67.6, then 49 / 59.3 / 59.3 (50 of 46837) | 50.2, then 43.8 / 43.8 / 43.8 (50 of 46837) | 47.5, then 44.2 / 44.5 / 44.5 (50 of 46837) |
+| Search: three words | 21.1, then 11.1 / 12 / 12 (50 of 3174) | 9.3, then 4.1 / 4.8 / 4.8 (50 of 3174) | 10, then 3.6 / 3.9 / 3.9 (50 of 3174) |
+| Search: a person | 15.4, then 11 / 11.7 / 11.7 (50 of 6305) | 6.1, then 2.9 / 6.3 / 6.3 (50 of 6305) | 4.3, then 2.4 / 2.9 / 2.9 (50 of 6305) |
+| Search: an address | 34.1, then 21.2 / 23.4 / 23.4 (50 of 371) | 28.7, then 10.7 / 11 / 11 (50 of 371) | 18.5, then 10.9 / 14.7 / 14.7 (50 of 371) |
+| Search: in almost every message | 12, then 6.7 / 7.2 / 7.2 (50 of 78267) | 4.9, then 2.4 / 2.6 / 2.6 (50 of 78267) | 4.8, then 2.4 / 4 / 4 (50 of 78267) |
+| Search: a rare word | 4.8, then 1.5 / 1.7 / 1.7 (0 of 0) | 2.6, then 0.8 / 0.9 / 0.9 (0 of 0) | 2.6, then 0.8 / 0.9 / 0.9 (0 of 0) |
+| Search: in almost every message, by relevance | 1023.8 | 801.1 | 793.4 |
+| 2,000 rows one by one | 1394.6 | 291.1 | 263.5 |
+| 2,000 rows in one parameter | 314.1 | 262.3 | 238.2 |
+| Checkpoint | 5.3 | 3 | 2.7 |
+| File, MB | 151.4 | 151.4 | 144.2 |
+| Memory of the app after filling / after searching, MB | 76 / 74 | 88 / 74 | 87 / 69 |
+| Opening with a pass phrase | 782.2 | 793.5 | — |

@@ -85,6 +85,20 @@ Licences: SQLCipher Community Edition is BSD-style and asks to be credited insid
 
 The encryption costs 5% of file and about twice the time of what writes; on a page of the list it does not show.
 
+**On the Galaxy A01**, 2026-12-30 (Android 12, 32 bits, 8 cores, 1.8 GB), the same 100,000 messages. Milliseconds:
+
+| | expo-sqlite | op-sqlite |
+|---|---|---|
+| Page of the list, median and p95 | 38 and 45 | **13 and 15** |
+| The same while a delta is applied | 18 and 95 | **6 and 13** |
+| New process, three times: open + first list | — | 19, 21 and 14, and 26 to 50 for the key |
+| Search, the slowest of eleven shapes | 75 | 50 |
+| 2,000 rows, one by one | 1,395 | 291 |
+| Delta of 100 messages, median and worst | 226 and 871 | 182 and 664 |
+| — longest pause of the JavaScript thread | 133 | **143**, four times over 100 |
+| Everything, from nothing | 63 s | 62 s |
+| Memory over the app at rest | 14 MB | 26 MB |
+
 ### 3.3 What is chosen
 
 **op-sqlite 19.1.0, pinned.** Speed does not decide: both are well under what the screen needs. These do:
@@ -93,7 +107,7 @@ The encryption costs 5% of file and about twice the time of what writes; on a pa
 2. **It says what went wrong with a number.** Full, damaged and wrong key lead to opposite actions (§10), and one of them deletes. With the other they have to be read in a sentence in English.
 3. **A batch is one call.** In the other, `BEGIN`, each statement and `COMMIT` are separate trips, and anything else that uses the connection meanwhile gets inside. Its exclusive transaction opens a connection of its own, that does not have the key.
 
-What is against it is real: **one person maintains it**, it publishes a version every week or two, and it brings in its package engines that we do not use (they are compiled only if asked for). So: the interface below; exact versions, two weeks old except for security, which puts 19.1.0 at 2027-01-07; and the way back is known, because the file is SQLCipher 4 for both. If on the A01 it does not reach §15, the decision is made again with those numbers.
+What is against it is real: **one person maintains it**, it publishes a version every week or two, and it brings in its package engines that we do not use (they are compiled only if asked for). So: the interface below; exact versions, two weeks old except for security, which puts 19.1.0 at 2027-01-07; and the way back is known, because the file is SQLCipher 4 for both. **The A01 confirmed it** (2026-12-30): it reaches §15 with room to spare, but for the pause of a delta, which is the same with both libraries and is solved with smaller batches (§10.1).
 
 **A module of our own over SQLCipher** was left out. It is what the project did for the key and the WebView, but there the surface was a hundred lines; here it is threads, statements and conversions on two systems, for something both libraries do.
 
@@ -339,17 +353,19 @@ If the app is closed, the order waits for the phone to talk to its server: at th
 
 | | It says | It offers |
 |---|---|---|
-| With that session | "Some messages you were writing with ana@example.com were kept apart." | **See them:** the list, and for each one: copy the text, take it to an account of this phone (as a draft, choosing the From), erase it. "Erase all" |
-| Without it | "There is something you were writing with ana@example.com on this phone. Sign in to see it." The address, when it can be read or the record is there; if not, "with another account" | "Sign in". "Erase it" |
+| With that session | "Some messages you were writing were kept apart." | **See them:** the list, and for each one: copy the text, take it to an account of this phone (as a draft, choosing the From), erase it. "Erase all" |
+| Without it | "There is something that was being written with another account." No name: whoever holds the phone may be somebody else | "Sign in". "Erase it" |
 | With it, and it does not open | "This phone cannot open something you were writing in Muu. It will go on trying until January 25." It does not say how many, because it cannot know | "Try now". "Erase it" |
 
 **How it ends.** Whichever comes first:
 
 - The person, or an order, erases it.
-- **Thirty days after the notice was shown** for the first time, if the app was opened on at least three different days since then. A week before, it says it again.
+- **Thirty days after the notice was shown to the person it belongs to**, with their session, for the first time, if the app was opened on at least three different days since then. A week before, it says it again.
 - **Ninety days after it was set aside**, shown or not, if the phone has no session that could hear an order about it. In a lost phone nobody sees notices, and it would stay for ever next to its key. It is by the phone's clock. Since a clock can be wrong, it has to be true on two starts of different days, and the date of an answer of any server, when there is one, corrects it: only backwards, because a server whose clock runs fast must not end anything either.
 
 **When the key is gone for good** the ending is the same, and it is only then that the writing is lost: the phone waits for a key that may come back, and what it holds meanwhile says nothing to anybody. At the end it says it once, plainly: "What you were writing on this phone could not be recovered. What had been saved in Drafts is there."
+
+That somebody else saw the notice begins nothing (decided on 2026-12-30). The ninety days do not depend on who saw it.
 
 ## 7. Keeping it equal to the server
 
@@ -539,7 +555,7 @@ With a server without the third, the first two are left. What they do not see is
 
 **From the sealed files to the database**, once, before the engine loads:
 
-1. For each `<sign-in>/<draft>.draft`: read it and its `.quote`, write both rows in one transaction, without `account` and with the files named from `outgoing/`, read them back, compare. Then the settings, the same way.
+1. For each `<sign-in>/<draft>.draft`: read it and its `.quote`, write both rows in one transaction, without `account` and with the files named from `outgoing/`, read back that they are there. The row and a mark that it was taken in are one transaction, so nothing is compared. Then the settings, the same way.
 2. Move the draft's folder of files to `outgoing/`, by renaming it. A row whose files are still in the old place finds them there: this step is done again on the next start. Only then erase the sealed files.
 3. If a draft is in both places, the row wins: from the moment it exists, only the row is written.
 4. A file that does not open stays where it is, and is counted. It is not a reason to stop the others.
@@ -563,7 +579,7 @@ The server's half has the opposite problem: what it let through in January stays
 
 ### 10.1 Two gigabytes
 
-The Galaxy A01 (Android 12, 32 bits, 2 GB) is the floor. "Small" is `isLowRamDevice` or less than 3 GB. On it: pages of 200 instead of 500, caches of 2 MB, one account's database open at a time besides the ones on screen, and no bodies in advance while somebody is scrolling. On `onTrimMemory` the databases that are not on screen are closed. Each account that is open has two connections to `mail.db`, one that writes and one that reads, so that a list never waits for a delta (on the emulator, 26 to 44 ms for 95 of each 100 pages, with a delta being written).
+The Galaxy A01 (Android 12, 32 bits, 2 GB) is the floor. "Small" is `isLowRamDevice` or less than 3 GB. On it: pages of 200 instead of 500, **deltas applied in smaller batches** (with 100 changes at once the A01 stopped the JavaScript thread for up to 143 ms; S4 finds the size that stays under 100), caches of 2 MB, one account's database open at a time besides the ones on screen, and no bodies in advance while somebody is scrolling. On `onTrimMemory` the databases that are not on screen are closed. Each account that is open has two connections to `mail.db`, one that writes and one that reads, so that a list never waits for a delta (on the emulator, 26 to 44 ms for 95 of each 100 pages, with a delta being written).
 
 ### 10.2 The disk is full
 
@@ -718,10 +734,10 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 30. Two accounts in a sign-in: when one leaves, the other's file is byte for byte the same.
 
 **Fast (S3, S8)** — phone, with 100,000 messages, on the A01
-31. From the tap to the list, without a network: under 2.5 s. From the open process: under 300 ms.
-32. A page of the list, p95 under 50 ms, also while a delta is applied. No pause of the JavaScript thread over 100 ms from the store.
-33. A search without a connection, p95 under 300 ms, with and without accents.
-34. Memory of the app with the store open: at most 60 MB more than without it.
+31. From the tap to the list, without a network: under 2.5 s. From the open process: under 300 ms. *(A01, the store alone: 45 to 70 ms with its key.)*
+32. A page of the list, p95 under 50 ms, also while a delta is applied. No pause of the JavaScript thread over 100 ms from the store. *(A01: 15 ms, and 13 with a delta. **Not met:** 143 ms of pause with deltas of 100. S4, smaller batches.)*
+33. A search without a connection, p95 under 300 ms, with and without accents. *(A01: under 60 ms; the first one, 50.)*
+34. Memory of the app with the store open: at most 60 MB more than without it. *(A01: 26.)*
 
 **Bad days (S8)** — phone
 35. A full disk while writing: the draft is stored thanks to the reserve; the mail gives room.
@@ -736,7 +752,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 | # | Question | Decided |
 |---|---|---|
-| **D-1** | The library | op-sqlite, if the A01 agrees, with extensions off and iOS decided before its first build (§3.3). OpenSSL, in D-10 |
+| **D-1** | The library | op-sqlite, **confirmed on the A01 on 2026-12-30**, with extensions off and iOS decided before its first build (§3.3). OpenSSL, in D-10 |
 | **D-2** | The server changes first | Yes, and the app asks for a minimum version |
 | **D-3** | Unsent writing when an order to erase arrives | Erased. **Only with `wipe: true`** or when the person takes the account off |
 | **D-4** | How much to download with mobile data | 5,000 headers and the bodies of 7 days; the rest with Wi-Fi or by asking |
@@ -749,7 +765,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 ## 17. What was not verified
 
-- **Any real phone.** Everything of §3.2 has to be repeated on the A01: how long it takes to fill, the first list from a new process, the pauses while a delta arrives, search, memory next to the rest of the app, and how long its Keystore takes. The benchmark is ready for it. The numbers of §15, 31 to 34, are goals until then.
+- **The app itself on a real phone.** §3.2 has the library on the A01, and not the app around it.
 - **iOS**, all of it. Nothing was compiled.
 - That a database written by one library opens with the other. It is the same format, and it was not tried.
 - The real size and compression of headers. 569 bytes each, 140 with gzip, is from the invented ones.
@@ -804,6 +820,11 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Files to attach | `modules/muu-write` reaches `outgoing/` of an account and nothing else there, and never makes the folder of an account: a file that is still being copied when an order comes brings nothing back |
 | A draft that comes back as such | Keeps the Message-ID it was leaving under as its copy in Drafts. If it had been sent, the engine finds it out before sending it again, and says it |
 | Folders of sealed files without a sign-in | Were erased on starting. Now they stay: a record that is missing is not an order (ST-12). Nothing ends them yet |
+| "As drafts" is done once (§6.4) | When the account opens. A sealed file that could not be read at that moment and moves in on a later start keeps its stage. Its Message-ID is what keeps it from leaving twice |
+| Screenshots and the list of recent apps | Show what is on the screen, as any app that does not ask Android to hide it (`FLAG_SECURE`). Not asked for now: people share what they read |
+| A sealed draft of an account that is not listed | Has no database to move to. It is told with what was set aside, to who has the session, and nothing ends it |
+| A database for each account | Is made with its first letter. Whoever only reads has no `own.db`, and a store without one is deleted, and not set aside, when its record is lost. Once there was a letter the file stays, also empty: then a lost record is told although nothing is left to see |
+| The vault hangs too | It is the Keystore. Saying it in the record has the limit of §6.2, and an order stays written until the record says that it was carried out |
 | No request before everything was moved (§8.5) | It is so for each account, and not for all of them together: a draft can only be read from the database of its own |
 | Seven days before the end (§6.5) | The notice does not come back because it does not leave: it is on the first screen until there is nothing set aside |
 
