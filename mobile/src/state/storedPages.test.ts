@@ -135,6 +135,32 @@ it("goes on with the server past what is kept, and leaves nothing out", async ()
   expect(await bench.all(view)).toEqual([...made.slice(0, 20), made[30]!].map(({ id }) => id));
 });
 
+it("another device took away more than what is asked for again at the seam, and nothing is passed over", async () => {
+  const bench = new Bench("a");
+  const seconds = [...Array.from({ length: 80 }, (_none, n) => n * 3600), ...Array.from({ length: 20 }, (_none, n) => (91 + n) * DAY)];
+  const made = seconds.map((ago) => bench.server.add(bench.archive, NOW / 1000 - ago));
+  await bench.equal();
+  for (const message of made.slice(0, 60)) message.isDead = true;
+  expect(await bench.all({ kind: "mailbox", mailboxId: bench.archive })).toEqual(made.map(({ id }) => id));
+});
+
+it("shows from the phone down to the second that is said to be there, and not one more", async () => {
+  const bench = new Bench("a");
+  const made = [0, 1, 2, 3].map((ago) => bench.server.add(bench.inbox, NOW / 1000 - ago).id);
+  await bench.equal();
+  const { options } = bench.pages as unknown as { options: ConstructorParameters<typeof StoredPages>[0] };
+  let from = NOW / 1000 - 1;
+  const pages = new StoredPages({ ...options, covered: () => from });
+  const first = await pages.page(INBOX, undefined, 9);
+  expect([ids(first), first.position, first.more, bench.asked]).toEqual([made.slice(0, 2), 2, true, []]);
+  // It says less when it was read than when it was asked.
+  const said = [NOW / 1000 - 3, NOW / 1000];
+  expect(ids(await new StoredPages({ ...options, covered: () => said.shift() }).page(INBOX, undefined, 9))).toEqual(made.slice(0, 1));
+  from = NOW / 1000 + 1;
+  expect(ids(await pages.page(INBOX, undefined, 9))).toEqual(made);
+  expect(bench.asked).toEqual([0]);
+});
+
 it("while it looks at everything again the server is asked, and without it the list stays", async () => {
   const bench = new Bench("a");
   const { id } = bench.server.add(bench.inbox, NOW / 1000);

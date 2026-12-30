@@ -54,21 +54,23 @@ export class StoredPages implements Pages {
     const { network, covered, ready } = this.options;
     await ready?.();
     const walk = walkOf(view, this.options.mailboxes());
-    const from = walk === undefined ? undefined : covered(walk);
+    let from = walk === undefined ? undefined : covered(walk);
     const last = after === undefined ? undefined : second(after.row);
     const isSeam = last !== undefined && from !== undefined && last >= (from ?? 0);
     // From the top, or going on where the phone still has everything.
     if (from !== undefined && (last === undefined || isSeam)) {
       const stored = await this.stored(view, after, count).catch(() => undefined);
+      // It may have changed while it was read: what counts is what is said to be here now, and before.
+      const now = walk === undefined ? undefined : covered(walk);
+      from = now === undefined || from === undefined ? undefined : now === null ? from : Math.max(now, from ?? now);
       if (stored !== undefined && from === null) return stored;
       // Under that second the phone has some and not all. A page that ends there is shorter.
-      const whole = stored?.rows.filter((row) => second(row) >= (from ?? 0)) ?? [];
+      const whole = from === undefined ? [] : (stored?.rows.filter((row) => second(row) >= (from ?? 0)) ?? []);
       if (stored?.more === true && whole.length === stored.rows.length) return stored;
       if (whole.length > 0) return { rows: whole, position: (after?.position ?? 0) + whole.length, more: true };
     }
     try {
-      const again = isSeam ? Math.min(SEAM, after?.position ?? 0) : 0;
-      return await network.page(view, after && { ...after, position: after.position - again }, count + again);
+      return isSeam && after !== undefined ? await this.seam(view, after, count) : await network.page(view, after, count);
     } catch (thrown) {
       const { kind } = apiErrorFromThrown(thrown);
       // An answer that says no is an answer: a session that ended shows no mail.
@@ -76,6 +78,21 @@ export class StoredPages implements Pages {
       const stored = await this.stored(view, after, count).catch(() => undefined);
       if (stored === undefined || (stored.rows.length === 0 && after === undefined)) throw thrown;
       return stored;
+    }
+  }
+
+  /**
+   * The first page of the server under the ones of the phone. It begins at the last row of the
+   * phone or above it: another device may have taken many away, and nobody told the phone yet.
+   */
+  private async seam(view: View, after: NonNullable<After>, count: number): Promise<Page> {
+    for (let again = SEAM; ; again *= 4) {
+      const position = Math.max(after.position - again, 0);
+      const page = await this.options.network.page(view, { ...after, position }, count + after.position - position);
+      const [first] = page.rows;
+      // An empty one is of a list that ends above.
+      const joins = page.rows.some(({ key }) => key === after.row.key) || (first !== undefined && second(first) > second(after.row));
+      if (joins || position === 0) return page;
     }
   }
 
