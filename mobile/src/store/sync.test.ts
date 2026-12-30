@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { nodeDriver } from "../test/database";
-import { emailOf, MailServer, randomOf, type Message } from "../test/mailServer";
+import { emailOf, MailServer, placesOf, randomOf, type Message } from "../test/mailServer";
 import { openDatabase, StoreError, type Connection } from "./db";
 import { MailRows, prepareMail, type Walk } from "./mail";
 import { MailSync, WINDOW_DAYS, type SyncOptions } from "./sync";
@@ -18,7 +18,10 @@ const FIRST_SEED = Number(process.env.MUU_SEED ?? 0);
 
 const benches: PhoneBench[] = [];
 afterEach(async () => {
-  for (const bench of benches.splice(0)) await bench.end();
+  for (const bench of benches.splice(0)) {
+    await bench.end();
+    expect(bench.server.requests.length).toBeLessThan(bench.server.most);
+  }
 });
 
 /** A phone with its copy, its clock and its server. */
@@ -41,6 +44,7 @@ class PhoneBench {
     private readonly options: Partial<SyncOptions> = {},
   ) {
     server.now = () => this.now;
+    server.before = () => this.claims();
     benches.push(this);
   }
 
@@ -95,6 +99,31 @@ class PhoneBench {
     rmSync(this.folder, { recursive: true, force: true });
   }
 
+  /**
+   * What the phone says that is here, at any moment: between two pages, in the middle of a look
+   * at everything, with a round to hear. Of the messages that did not change since the state it
+   * follows from, those of that date on are there, and none that is not.
+   */
+  async claims(): Promise<void> {
+    const { server, sync } = this;
+    const state = (sync as unknown as { state?: { cursors: readonly { state: string }[] } }).state?.cursors.at(-1)?.state ?? "";
+    const [epoch, seq = "0", n = "Infinity"] = state.split("-");
+    if (server.kind !== "muu" || epoch !== server.epoch) return;
+    for (const { id, name } of server.data.folders) {
+      const from = sync.covered({ kind: "folder", mailboxId: id });
+      if (from === undefined) continue;
+      const rows = await this.connection.all("SELECT m.id FROM message m JOIN place p ON p.pk = m.pk JOIN mailbox b ON b.n = p.mailbox WHERE b.id = ?", [id]);
+      const here = new Set(rows.map((row) => String(row.id)));
+      for (const message of server.data.messages.values()) {
+        if (message.changed > Number(seq) || (message.changed === Number(seq) && message.n > Number(n))) continue;
+        const isThere = !message.isDead && placesOf(message).includes(id);
+        if (isThere && message.second >= (from ?? -Infinity) && !here.has(message.id)) this.lies.push(`${name} from ${from}: without ${message.id}`);
+        if (!isThere && here.has(message.id)) this.lies.push(`${name} from ${from}: with ${message.id}`);
+      }
+    }
+  }
+  readonly lies: string[] = [];
+
   /** Asks until there is nothing else to do. */
   async quiet(): Promise<void> {
     for (let turns = 0; ; turns += 1) {
@@ -115,9 +144,10 @@ class PhoneBench {
     const inbox = server.data.folders.find(({ role }) => role === "inbox")?.id ?? "";
     const floor = now / 1000 - WINDOW_DAYS * 86_400;
     const live = server.live();
-    const coveredIn = (id: string): number | null | undefined => this.sync.covered({ kind: "folder", mailboxId: id });
-    // Of an old server, only what is said to be here has to be.
-    const inWindow = new Set(live.filter(({ folder, second }) => folder === inbox || (second >= floor && (server.kind === "muu" || coveredIn(folder) !== undefined))).map(({ thread }) => thread));
+    // What has to be here is decided here, and not by what the phone says of itself. Under an old
+    // server that sorts by another date, a walk cannot know where the window ends: only the Inbox, to its end.
+    const isLost = server.kind === "old" && live.some(({ second, written }) => second !== written);
+    const inWindow = new Set(live.filter((message) => placesOf(message).includes(inbox) || (message.second >= floor && !isLost)).map(({ thread }) => thread));
     const threads = (await this.connection.all("SELECT DISTINCT thread FROM message")).map(({ thread }) => String(thread));
     const wrong: string[] = [];
     const order = (some: readonly { readonly id: string }[]): string => JSON.stringify([...some].sort((a, b) => (a.id < b.id ? -1 : 1)));
@@ -127,11 +157,12 @@ class PhoneBench {
     }
     for (const { id, name } of server.data.folders) {
       const walk: Walk = { kind: "folder", mailboxId: id };
-      const from = coveredIn(id);
-      if (from === undefined && (server.kind === "muu" || id === inbox)) wrong.push(`${name} is not covered`);
+      const from = this.sync.covered(walk);
+      // The floor goes up with the clock, and what is said goes after it once a day.
+      if (id === inbox ? from !== null : server.kind === "muu" && (from === undefined || (from !== null && from > floor + 86_400))) wrong.push(`${name} is said to be here from ${from}`);
       if (from === undefined) continue;
       const latest = new Map<string, Message>();
-      for (const message of live.filter(({ folder }) => folder === id).sort((a, b) => a.second - b.second)) latest.set(message.thread, message);
+      for (const message of live.filter((message) => placesOf(message).includes(id)).sort((a, b) => a.second - b.second)) latest.set(message.thread, message);
       const there = [...latest.values()].filter(({ second }) => second >= (from ?? -Infinity)).map(({ thread }) => thread);
       const here = (await rows.page(walk, undefined, 100_000)).filter(({ latest: email }) => Date.parse(email.receivedAt ?? "") / 1000 >= (from ?? -Infinity));
       if (JSON.stringify([...there].sort()) !== JSON.stringify(here.map((one) => one.latest.threadId).sort())) wrong.push(`the list of ${name}: ${there.length} and ${here.length}`);
@@ -144,7 +175,8 @@ class PhoneBench {
 const brief = (some: readonly Email[]): string =>
   some.map(({ id, blobId, threadId, mailboxIds, keywords, receivedAt }) => [id, blobId, threadId, ...Object.keys(mailboxIds ?? {}), ...Object.keys(keywords ?? {}), receivedAt].join(" ")).join(", ") || "nothing";
 const pickAs = (email: Email): Email => {
-  const { id, blobId, threadId, mailboxIds, receivedAt, from, to, subject, preview, hasAttachment, size } = email;
+  const { id, blobId, threadId, receivedAt, from, to, subject, preview, hasAttachment, size } = email;
+  const mailboxIds = Object.fromEntries(Object.entries(email.mailboxIds ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
   const keywords = Object.fromEntries(Object.entries(email.keywords ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
   return { id, blobId, threadId, mailboxIds, keywords, receivedAt, from, to, subject, preview, hasAttachment, size } as Email;
 };
@@ -203,6 +235,11 @@ describe("a round", () => {
     server.change(() => server.add(server.inbox, START / 1000, { thread: "long" }));
     await bench.sync.hear();
     expect((await bench.rows.conversation("long")).map(({ id }) => id)).toContain(mate.id);
+    // Old, and in no window: it is wanted because its conversation is here.
+    const late = server.add(server.archive, old, { thread: "long" });
+    server.change((touch) => { touch(late); });
+    await bench.sync.hear();
+    expect((await bench.rows.known([late.id])).size).toBe(1);
     server.change((touch) => {
       alone.keywords.$seen = true;
       touch(alone);
@@ -430,6 +467,8 @@ describe("another epoch", () => {
     await bench.sync.hear();
     await settled(() => !isRunning(bench.sync));
     expect(bench.sync.status.phase).toBe("checking");
+    // Nobody saw them yet under this one, so it does not say that they are here.
+    expect(server.data.folders.map(({ id }) => bench.sync.covered({ kind: "folder", mailboxId: id }))).toEqual([undefined, undefined, undefined].slice(0, server.data.folders.length));
     for (const { id } of server.data.folders) expect(await bench.rows.page({ kind: "folder", mailboxId: id }, undefined, 9)).toHaveLength(3);
   });
 
@@ -446,6 +485,37 @@ describe("another epoch", () => {
     await bench.quiet();
     expect((await bench.rows.known([old.id])).size).toBe(1);
     expect(await bench.differences()).toEqual([]);
+  });
+
+  // What one row needs to give its place to another with the same bytes. In each, breaking the rule
+  // loses a message that the server has, and that nothing else would bring back.
+  it("a copy in another folder is another message", async () => {
+    const server = filled(2);
+    const second = START / 1000 - 200 * 86_400;
+    const old = server.add(server.archive, second, { thread: server.live()[0]!.thread, blob: "same" });
+    const bench = await phoneOf(server);
+    server.renew();
+    server.add(server.inbox, second, { blob: "same" });
+    await bench.quiet();
+    expect((await bench.rows.known([old.id])).size).toBe(1);
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("two copies in one folder are two, together in a page or one after the other", async () => {
+    for (const between of [0, 5]) {
+      const server = filled(2);
+      server.limits.query = between === 0 ? 200 : 2;
+      const second = START / 1000 - 200 * 86_400;
+      const hidden = server.add(server.archive, second, { blob: "same" });
+      for (let n = 0; n < between; n += 1) server.add(server.inbox, second);
+      server.add(server.inbox, second, { blob: "same" });
+      const bench = await phoneOf(server);
+      expect((await bench.rows.known([hidden.id])).size).toBe(0);
+      server.renew();
+      hidden.folder = server.inbox;
+      await bench.quiet();
+      expect(await bench.differences()).toEqual([]);
+    }
   });
 
   it("nothing is written of an answer that is already of the other one", async () => {
@@ -489,17 +559,231 @@ describe("another epoch", () => {
     const server = filled(3, new MailServer("old"));
     const bench = await phoneOf(server);
     const backup = server.copy();
-    server.change(() => server.add(server.inbox, START / 1000 + 5, { blob: "before" }));
-    await bench.quiet();
+    bench.now += 1000;
+    server.change((touch) => {
+      server.add(server.inbox, START / 1000 + 5, { blob: "before" });
+      const [marked] = server.live() as Message[];
+      marked!.keywords = { $seen: true };
+      touch(marked!);
+    });
+    await bench.sync.hear();
     server.restore(backup);
     bench.now += 300_000;
     server.change(() => server.add(server.inbox, START / 1000 + 5, { blob: "after" }));
-    await bench.quiet();
+    // Nobody tells that the first one is not read any more: only looking at everything finds it.
+    await bench.sync.hear();
+    await settled(() => bench.sync.status.phase === "equal");
     expect(await bench.differences()).toEqual([]);
   });
 });
 
+describe("a server that does not keep its word", () => {
+  /** Two stores behind one name: which one answers a session, a page of a walk, and the rest. */
+  it.each([
+    ["one and the other", undefined],
+    ["the sessions from the first", { session: 0 }],
+    ["the pages from the second", { session: 0, rest: 0, page: 1 }],
+  ] as const)("two stores: %s", async (_name, split) => {
+    const server = filled(120);
+    const other = new MailServer();
+    other.data = server.copy();
+    other.epoch = "other";
+    for (const message of other.live().slice(0, 15)) message.isDead = true;
+    for (let n = 0; n < 15; n += 1) other.add(server.archive, START / 1000 - n, { blob: `only ${n}` }).keywords = {};
+    server.limits.query = 40;
+    let turn = 0;
+    const [call, session] = [server.call.bind(server), server.session.bind(server)];
+    const pick = (what: "session" | "page" | "rest"): boolean => ((split as Record<string, number> | undefined)?.[what] ?? (turn += 1) % 2) === 1;
+    server.call = (calls, signal) => (pick(calls.some(([name]) => name === "Email/query") ? "page" : "rest") ? other.call(calls, signal) : call(calls, signal));
+    server.session = () => (pick("session") ? other.session() : session());
+    const bench = await new PhoneBench(server).open();
+    for (let n = 0; n < 5; n += 1) {
+      await bench.sync.hear();
+      await settled(() => !isRunning(bench.sync));
+      // Whatever it took from the second one was thrown away: it is the first, or it does not say that it is.
+      if (bench.sync.status.phase === "equal") expect(await bench.differences()).toEqual([]);
+      bench.now += 3_700_000;
+    }
+    Object.assign(server, { call, session });
+    await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it.each([
+    ["and brings nothing", false, 10],
+    ["and brings always the same", true, 260],
+  ])("there is always more, each time from another state, %s", async (_name, isSome, most) => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    server.requests = [];
+    let n = 0;
+    server.spoil = (name, args) =>
+      name === "Email/changes" ? [name, { ...args, hasMoreChanges: true, newState: `e1-1-${(n += 1)}-1`, updated: isSome ? [server.live()[0]!.id] : [] }] : [name, args];
+    expect(await bench.sync.hear()).toBe(false);
+    expect(server.requests.length).toBeLessThan(most);
+    expect([bench.sync.status.trouble, bench.alarms.length]).toEqual(["answers", 1]);
+    server.spoil = (name, args) => [name, args];
+    await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("a page of Archive that comes short, once, is found by the count", async () => {
+    const server = filled(60);
+    server.limits.query = 13;
+    let pages = 0;
+    server.spoil = (name, args) => {
+      if (name !== "Email/query" || (args.ids as string[]).some((id) => server.data.messages.get(id)?.folder !== server.archive) || (pages += 1) !== 3) return [name, args];
+      return [name, { ...args, ids: (args.ids as string[]).slice(0, -2) }];
+    };
+    const bench = await phoneOf(server);
+    for (let n = 0; n < 3; n += 1) await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("one that says that there is nothing else is looked at once a month, and not with data that costs", async () => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    // A defect that no count finds: a mark that nobody told of.
+    server.live()[0]!.keywords.$seen = true;
+    bench.metered = true;
+    bench.now += 31 * DAY;
+    await bench.quiet();
+    expect(await bench.differences()).toHaveLength(1);
+    bench.metered = false;
+    await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("asking for one at a time is not obeyed", async () => {
+    const server = filled(150);
+    const session = server.session.bind(server);
+    server.session = async () => {
+      const said = await session();
+      return { ...said, capabilities: { ...said.capabilities, "urn:ietf:params:jmap:core": { maxObjectsInGet: 1 } } };
+    };
+    await phoneOf(server);
+    expect(server.requests.length).toBeLessThan(20);
+  });
+
+  it.each(["Email/query", "Email/changes"])("more than was asked for, in %s, is not read", async (method) => {
+    const server = filled(3);
+    const extra = Array.from({ length: 5000 }, (_none, n) => `x${n}`);
+    const bench = await new PhoneBench(server).open();
+    server.spoil = (name, args) => (name === method ? [name, { ...args, [name === "Email/query" ? "ids" : "updated"]: extra }] : [name, args]);
+    await bench.sync.hear();
+    await settled(() => !isRunning(bench.sync));
+    expect(bench.sync.status.trouble).toBe("answers");
+    server.spoil = (name, args) => [name, args];
+    await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("a conversation that the answer leaves out is not written in part", async () => {
+    const server = filled(1);
+    const old = server.add(server.archive, START / 1000 - 200 * 86_400, { thread: "long" });
+    const bench = await phoneOf(server);
+    const { writes } = bench;
+    const { id } = server.add(server.inbox, START / 1000, { thread: "long" });
+    server.change((touch) => { touch(server.data.messages.get(id)!); });
+    server.spoil = (name, args) => [name, name === "Thread/get" ? { ...args, list: [] } : args];
+    expect(await bench.sync.hear()).toBe(false);
+    expect([bench.writes, bench.sync.status.trouble]).toEqual([writes, "answers"]);
+    server.spoil = (name, args) => [name, args];
+    await bench.quiet();
+    expect((await bench.rows.known([id, old.id])).size).toBe(2);
+  });
+
+  it("gives its answer although the request was cut: nothing is written after closing", async () => {
+    const server = filled(120);
+    const bench = await phoneOf(server, { small: true });
+    server.isDeaf = true;
+    const change = (): void => {
+      server.change((touch) => {
+        for (const message of server.live()) {
+          message.keywords = {};
+          touch(message);
+        }
+      });
+    };
+    // When the answer comes.
+    change();
+    let { writes } = bench;
+    server.between = () => { bench.sync.close(); };
+    expect(await bench.sync.hear()).toBe(false);
+    await settled();
+    expect(bench.writes).toBe(writes);
+    server.between = () => undefined;
+    // Between two parts of what it brought.
+    await bench.restart();
+    ({ writes } = bench);
+    bench.kill = () => {
+      bench.sync.close();
+      return undefined;
+    };
+    expect(await bench.sync.hear()).toBe(false);
+    await settled();
+    expect(bench.writes).toBe(writes + 1);
+    bench.kill = () => undefined;
+    // While it looks at what there is, before the only part.
+    await bench.restart();
+    await bench.quiet();
+    server.change((touch) => { touch(server.live()[0]!); });
+    ({ writes } = bench);
+    const known = bench.rows.known.bind(bench.rows);
+    bench.rows.known = (ids) => {
+      bench.sync.close();
+      return known(ids);
+    };
+    expect(await bench.sync.hear()).toBe(false);
+    await settled();
+    expect(bench.writes).toBe(writes);
+    await bench.restart();
+    await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("no alarm stays when the app leaves the screen in the middle of a failure", async () => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    server.fault = () => "before";
+    await bench.sync.hear();
+    bench.alarms = [];
+    server.fault = () => {
+      bench.sync.setFront(false);
+      return "before";
+    };
+    await bench.sync.hear();
+    await settled();
+    expect(bench.alarms).toEqual([]);
+  });
+});
+
 describe("a walk", () => {
+  it("at each step says that it has what it has, and not a second that is cut", async () => {
+    const server = filled(0);
+    server.limits.query = 7;
+    for (let n = 0; n < 200; n += 1) server.add(n % 2 === 0 ? server.inbox : server.archive, START / 1000 - Math.floor(n / 10) + [0, 0.5][n % 2]!);
+    const bench = await phoneOf(server);
+    expect(bench.lies).toEqual([]);
+    expect(await bench.differences()).toEqual([]);
+  });
+
+  it("stops at the most of a folder that is kept, and in a second that nobody can walk to its end, and says no more than that", async () => {
+    const server = filled(0);
+    const cut = server.folder("Imported");
+    for (let n = 0; n < 700; n += 1) server.add(cut, START / 1000 - 500);
+    for (let n = 0; n < 20; n += 1) {
+      server.add(cut, START / 1000 - 1000 - n);
+      server.add(cut, START / 1000 - n);
+    }
+    for (let n = 0; n < 1500; n += 1) server.add(server.inbox, START / 1000 - n);
+    const bench = await phoneOf(server, { most: 500 });
+    expect(bench.sync.covered({ kind: "folder", mailboxId: cut })).toBe(START / 1000 - 499);
+    expect(await bench.rows.countIn(server.inbox)).toBeLessThan(900);
+    expect(bench.sync.covered({ kind: "folder", mailboxId: server.inbox })).toBeGreaterThan(START / 1000 - 900);
+    expect(bench.lies).toEqual([]);
+  });
+
   // One is fewer than what a page has again of the last one, and fifteen are more.
   it.each([["muu", 1], ["old", 1], ["muu", 15], ["old", 15]] as const)("three pages of messages in one second, with some arriving and leaving at each step (%s, %d)", async (kind, count) => {
     const server = new MailServer(kind);
@@ -587,6 +871,31 @@ describe("a walk", () => {
   });
 });
 
+it("an old server: a page that is not the last one is a gap, and only a folder seen to its end is said to be here", async () => {
+  const server = filled(3, new MailServer("old"));
+  server.add(server.archive, START / 1000 - 200 * 86_400);
+  const bench = await phoneOf(server);
+  const covered = [server.inbox, server.archive].map((id) => bench.sync.covered({ kind: "folder", mailboxId: id }));
+  expect(covered).toEqual([null, undefined]);
+  server.limits.changes = 2;
+  for (let n = 1; n < 6; n += 1) {
+    bench.now += 1000;
+    server.change(() => server.add(server.inbox, START / 1000 + n));
+  }
+  await bench.sync.hear();
+  await settled(() => bench.sync.status.phase === "equal");
+  expect(await bench.differences()).toEqual([]);
+});
+
+it("an old server: a folder with something that is not kept is not said to be all here, whatever its last page brings", async () => {
+  const server = filled(0, new MailServer("old"));
+  server.limits.query = 4;
+  for (let n = 0; n < 9; n += 1) server.add(server.archive, START / 1000 - (n % 2 === 0 ? 0 : 200) * 86_400, { written: START / 1000 - n });
+  const bench = await phoneOf(server);
+  expect(bench.sync.covered({ kind: "folder", mailboxId: server.archive })).toBeUndefined();
+  expect(await bench.rows.countIn(server.archive)).toBe(5);
+});
+
 it("an old server is asked from some minutes back: a transaction that ended late is heard of, without waiting for the weekly look", async () => {
   const server = filled(3, new MailServer("old"));
   const bench = await phoneOf(server);
@@ -612,13 +921,15 @@ it("says that an older Muu should be updated, and of another server nothing", as
  */
 describe("the copy and a server, after anything", () => {
   /** Some transactions, with one or many messages in each. */
-  function live(server: MailServer, random: (below: number) => number, now: number): void {
+  function live(server: MailServer, random: (below: number) => number, now: number, isStraight: boolean): void {
     const { folders } = server.data;
     const folder = (): string => folders[random(folders.length)]?.id ?? "";
     const all = server.live();
     const some = (count: number): readonly Message[] => Array.from({ length: Math.min(count, all.length) }, () => all[random(all.length)]!);
-    // Often in the same second, and often older than what is kept.
-    const second = (): number => Math.floor(now / 1000) - [random(3), random(5) * 86_400, random(200) * 86_400, 95 * 86_400][random(4)]!;
+    const also = (): readonly string[] => (random(4) === 0 ? [folder()] : []);
+    // Often in the same second, often older than what is kept, and now and then of no date that makes sense.
+    const second = (): number =>
+      random(60) === 0 ? [-86_400, 2 ** 33 + 1000][random(2)]! : Math.floor(now / 1000) - [random(3), random(5) * 86_400, random(200) * 86_400, 95 * 86_400][random(4)]! + [0, 0, 0.25, 0.75][random(4)]!;
     switch (random(10)) {
       case 0:
       case 1:
@@ -626,7 +937,10 @@ describe("the copy and a server, after anything", () => {
         server.change(() => {
           for (let n = 0; n <= random(4) * random(4); n += 1) {
             const [mate] = random(2) === 0 ? some(1) : [];
-            server.add(folder(), second(), { ...(mate === undefined ? {} : { thread: mate.thread }), written: second() });
+            // A copy has the same bytes, and often the same date.
+            const [twin] = random(6) === 0 ? some(1) : [];
+            const at = twin !== undefined && random(2) === 0 ? twin.second : second();
+            server.add(folder(), at, { also: also(), written: isStraight ? at : second(), ...(twin === undefined ? {} : { blob: twin.blob }), ...(mate === undefined ? {} : { thread: mate.thread }) });
           }
         });
         return;
@@ -646,7 +960,7 @@ describe("the copy and a server, after anything", () => {
         server.change((touch) => {
           const to = folder();
           for (const message of some(1 + random(12))) {
-            message.folder = to;
+            Object.assign(message, { folder: to, also: also() });
             touch(message);
           }
         });
@@ -676,22 +990,22 @@ describe("the copy and a server, after anything", () => {
     }
   }
 
-  async function story(seed: number, kind: "muu" | "old"): Promise<readonly string[]> {
+  async function story(seed: number, kind: "muu" | "old", isStraight: boolean): Promise<readonly string[]> {
     const random = randomOf(seed);
     const server = new MailServer(kind);
-    server.limits = { query: [3, 8, 200][random(3)]!, get: [8, 30, 500][random(3)]!, changes: [2, 7, 500][random(3)]! };
+    server.limits = { query: [3, 8, 200][random(3)]!, get: [50, 80, 500][random(3)]!, changes: [2, 7, 500][random(3)]! };
     server.now = () => START;
     server.folder("Inbox", "inbox");
     server.folder("Archive", "archive");
     server.folder("Trash", "trash");
-    for (let n = 0; n < random(30); n += 1) live(server, random, START);
+    for (let n = 0; n < random(30); n += 1) live(server, random, START, isStraight);
     const bench = new PhoneBench(server, { small: random(2) === 0 });
     if (kind === "old") server.lag = () => [0, 0, random(100_000)][random(3)]!;
     const backups = [server.copy()];
     // It arrives without its last answers, and nobody chooses where.
     const noise = (): void => {
       server.between = () => {
-        if (random(6) === 0) live(server, random, bench.now);
+        if (random(6) === 0) live(server, random, bench.now, isStraight);
         if (random(80) === 0) bench.sync.setFront(false);
       };
       server.fault = () => [undefined, undefined, undefined, undefined, undefined, "before", "after"][random(7)] as "before" | "after" | undefined;
@@ -706,7 +1020,7 @@ describe("the copy and a server, after anything", () => {
     for (let phase = 0; phase < 4; phase += 1) {
       noise();
       for (let n = 0; n < 6 + random(10); n += 1) {
-        for (let m = 0; m < random(5); m += 1) live(server, random, bench.now);
+        for (let m = 0; m < random(5); m += 1) live(server, random, bench.now, isStraight);
         if (random(25) === 0) backups.push(server.copy());
         if (random(25) === 0) server.restore(backups[random(backups.length)]!);
         if (kind === "muu" && random(40) === 0) server.refill();
@@ -725,15 +1039,19 @@ describe("the copy and a server, after anything", () => {
         bench.now += 8 * DAY;
         await bench.quiet();
       }
-      const wrong = await bench.differences();
+      const wrong = [...bench.lies, ...(await bench.differences())];
       if (wrong.length > 0) return [`seed ${seed}, phase ${phase}`, ...wrong];
     }
     return [];
   }
 
-  it.each(["muu", "old"] as const)("%s", async (kind) => {
+  it.each([
+    ["a server with the contract", "muu", true],
+    ["an old one", "old", true],
+    ["an old one that sorts by another date", "old", false],
+  ] as const)("%s", async (_name, kind, isStraight) => {
     for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed += 1) {
-      expect(await story(seed, kind)).toEqual([]);
+      expect(await story(seed, kind, isStraight)).toEqual([]);
       for (const bench of benches.splice(0)) await bench.end();
     }
   }, 3_600_000);
