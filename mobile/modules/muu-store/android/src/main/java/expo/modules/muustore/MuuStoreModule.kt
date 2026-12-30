@@ -1,18 +1,23 @@
 package expo.modules.muustore
 
+import android.content.Context
+import android.os.PowerManager
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.muustore.folder.AccountKeys
 import expo.modules.muustore.folder.Opened
+import expo.modules.muustore.folder.SealedFiles
 import expo.modules.muustore.folder.StoreFolders
 import expo.modules.muustore.folder.Targets
 import java.io.File
+import java.security.SecureRandom
 
 /** The folders and the keys of the mail on the phone, for JavaScript. The rules are in folder/. */
 class MuuStoreModule : Module() {
   private val context get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
   private val folders by lazy { storeFolders(context) }
+  private val files by lazy { SealedFiles(storeRoot(context)) { ByteArray(it).also(SecureRandom()::nextBytes) } }
 
   override fun definition() = ModuleDefinition {
     Name("MuuStore")
@@ -56,6 +61,21 @@ class MuuStoreModule : Module() {
     }
     AsyncFunction("finish") { id: String -> folders.finish(id) }
     AsyncFunction("forgetUnusedKeys") { folders.forgetUnusedKeys() }
+
+    AsyncFunction("sealBlock") { account: String, name: String, key: String, about: String, number: Int, bytes: ByteArray, last: Boolean ->
+      files.add(account, name, unhex(key), about, number, bytes, last)
+    }
+    AsyncFunction("sealedBlocks") { account: String, name: String -> files.blocks(account, name) }
+    // As text, with one character for each byte.
+    AsyncFunction("openBlock") { account: String, name: String, key: String, about: String, number: Int ->
+      String(files.read(account, name, unhex(key), about, number), Charsets.ISO_8859_1)
+    }
+    AsyncFunction("eraseSealed") { account: String, name: String -> files.erase(account, name) }
+    AsyncFunction("sealedNames") { account: String -> files.names(account) }
+    AsyncFunction("conditions") {
+      val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+      mapOf("free" to context.noBackupFilesDir.usableSpace.toDouble(), "saving" to power.isPowerSaveMode)
+    }
   }
 
   private fun said(store: String, opened: Opened): Map<String, Any> = when (opened) {
@@ -80,4 +100,6 @@ class MuuStoreModule : Module() {
   )
 
   private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+
+  private fun unhex(text: String) = ByteArray(text.length / 2) { text.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
 }
