@@ -23,10 +23,14 @@ export type Wish =
   /** What is not in `from` any more, and not in `to`, somebody else moved: it stays there. */
   | { readonly kind: "move"; readonly ids: readonly string[]; readonly from: string; readonly to: string }
   | { readonly kind: "snooze"; readonly ids: readonly string[]; readonly from: string; readonly until: string }
-  /** Back from Snoozed now, on top of the folder it came from. It gets another id. */
+  /**
+   * Back from Snoozed now, on top of the folder it came from. It gets another id.
+   * Asked for once only too: the server writes the new one and then takes the old
+   * one away, and between the two, asking again writes another.
+   */
   | { readonly kind: "wake"; readonly ids: readonly string[] }
   | { readonly kind: "mute"; readonly threadIds: readonly string[]; readonly muted: boolean }
-  /** For good. The one that is asked for once only. */
+  /** For good, and asked for once only. */
   | { readonly kind: "erase"; readonly ids: readonly string[] };
 
 export type Verb =
@@ -250,7 +254,7 @@ export interface Outcome {
 /** Refused because what is not there is the folder, and not the messages. */
 export const isFolderGone = ({ refused }: Pick<Outcome, "refused">): boolean => Object.values(refused).some(({ type }) => type === "notFound");
 
-export const isRepeatable = (wish: Wish): boolean => wish.kind !== "erase";
+export const isRepeatable = ({ kind }: Wish): boolean => kind !== "erase" && kind !== "wake";
 
 /** What one request names at most. Servers must take 500 (RFC 8620 §2 suggests no less). */
 const MOST = 250;
