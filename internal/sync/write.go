@@ -42,7 +42,9 @@ import (
 //     at (destination, new UID) using COPYUID, so MarkDeleted's WHERE clause
 //     (old mailbox, old UID, deleted_at IS NULL) matches nothing, and the
 //     destination pass finds the UID in ExistingUIDs and never re-fetches the
-//     body. Convergent from both directions.
+//     body. Convergent from both directions. A pass that is faster than the
+//     reflection has stored the message as a new one: MoveMessages makes the
+//     two rows one again, the one that clients know.
 //   - A DESTROY echo is a VANISHED for a row that is already tombstoned;
 //     MarkDeleted is idempotent by its deleted_at IS NULL guard.
 //
@@ -447,10 +449,7 @@ func (w *WriteExecutor) ApplyMove(ctx context.Context, accountID, messageID, tar
 		out.Flags, out.Keywords = st.Flags, st.Keywords
 
 		// Read back the moved message for its new modseq (flags survive a
-		// MOVE, but the modseq is the destination mailbox's). Best-effort in
-		// one narrow sense: if the message was ALREADY expunged or moved on
-		// by another client, the row keeps a stale modseq_seen of 0-risk —
-		// the incremental pass owns whatever happened next.
+		// MOVE, but the modseq is the destination mailbox's).
 		msg, err := fetchOne(ctx, c, destUID)
 		if err != nil {
 			return err
@@ -463,6 +462,12 @@ func (w *WriteExecutor) ApplyMove(ctx context.Context, accountID, messageID, tar
 				return err
 			}
 			out.Flags, out.Keywords = flags, keywords
+			return nil
+		}
+		// Another client deleted it or moved it on already. The watcher may have
+		// heard of that before the row had this UID, and will not hear it again.
+		if err := w.store.MarkDeleted(ctx, targetMailboxID, destValidity, []int64{int64(destUID)}); err != nil {
+			return fmt.Errorf("tombstoning what was gone after the move: %w", err)
 		}
 		return nil
 	})

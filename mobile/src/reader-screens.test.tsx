@@ -13,6 +13,7 @@ import { renderWith } from "./test/render";
 
 let mockParams: Record<string, string> = {};
 jest.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), dismissAll: jest.fn() }),
   useLocalSearchParams: () => mockParams,
 }));
@@ -349,10 +350,27 @@ describe("the preference", () => {
     await screen.unmount();
     await renderWith(store, <SettingsScreen />, undefined, files);
     // The note under the settings does not say that this one cannot be changed.
-    expect(screen.getByText(/Por ahora solo se pueden cambiar «Firma del celular» y «Mostrar imágenes»/)).toBeTruthy();
-    expect(screen.queryByText(/Todavía no se pueden cambiar/)).toBeNull();
+    expect(screen.getByText(/Todavía no se pueden cambiar/)).toBeTruthy();
+    expect(screen.queryByText(/imágenes.*Todavía no se pueden cambiar/)).toBeNull();
     await press(/^Mostrar imágenes/);
     await fireEvent.press(screen.getByRole("radio", { name: "Preguntar antes" }));
     await waitFor(() => { expect(store.getState().mail[store.getState().active!]?.imagesPolicy).toBe("ask"); });
+  });
+
+  it("says what each gesture does, and lets it do another thing", async () => {
+    await read({ html: "<p>x</p>" });
+    await screen.unmount();
+    await renderWith(store, <SettingsScreen />, undefined, files);
+    await press(/^Al quitar correos/);
+    await fireEvent.press(screen.getByRole("radio", { name: "Borrar" }));
+    await press(/^Deslizar a la izquierda/);
+    // Nobody chose for this one, and it follows the other.
+    expect(screen.getByRole("radio", { name: "Borrar" }).props.accessibilityState).toEqual({ checked: true });
+    await fireEvent.press(screen.getByRole("radio", { name: "Leído o no leído" }));
+    expect(screen.getByRole("button", { name: /^Deslizar a la derecha.*Borrar/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Deslizar a la izquierda.*Leído o no leído/ })).toBeTruthy();
+    await press(/^Después de archivar o borrar/);
+    await fireEvent.press(screen.getByRole("radio", { name: "Mensaje más viejo" }));
+    await waitFor(() => { expect(store.getState().mail[store.getState().active!]?.autoAdvance).toBe("older"); });
   });
 });

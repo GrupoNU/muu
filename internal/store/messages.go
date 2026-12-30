@@ -305,6 +305,13 @@ func (s *Store) updateFlags(ctx context.Context, updates []FlagUpdate) error {
 // watcher may have seen them leave the old mailbox first, and marked them as
 // deleted: left like that they would not be seen again, because the row that says
 // so holds the new UID too.
+//
+// Or it saw them arrive first, and stored each as a new message: the row that
+// has the UID is then a second one of the same mail. The one that clients know
+// stays, with its conversation and whatever was sent of it. It takes from the
+// other what the server said of the message in its new place, and the other one is
+// deleted, for the clients that heard of it. It is left without a number, like a
+// detached row, and so nothing that looks for the UID finds it.
 func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxID, uidvalidity int64, uids []int64) error {
 	if len(messageIDs) == 0 {
 		return nil
@@ -318,6 +325,19 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 		batch.Queue(lockMessages, messageIDs)
 		for i, id := range messageIDs {
 			batch.Queue(`
+				UPDATE message_state ms
+				   SET flags = o.flags, keywords = o.keywords, modseq_seen = o.modseq_seen, updated_at = now()
+				  FROM message_state o
+				 WHERE ms.message_id = $1 AND o.mailbox_id = $2 AND o.uid = $3 AND o.uidvalidity = $4
+				   AND o.message_id <> ms.message_id AND o.account_id = ms.account_id`, id, toMailboxID, uids[i], uidvalidity)
+			batch.Queue(`
+				UPDATE message_state o
+				   SET uid = o.message_id, uidvalidity = $5, modseq_seen = 0, deleted_at = coalesce(o.deleted_at, now()),
+				       updated_at = CASE WHEN o.deleted_at IS NULL THEN now() ELSE o.updated_at END
+				  FROM message_state ms
+				 WHERE ms.message_id = $1 AND o.mailbox_id = $2 AND o.uid = $3 AND o.uidvalidity = $4
+				   AND o.message_id <> ms.message_id AND o.account_id = ms.account_id`, id, toMailboxID, uids[i], uidvalidity, detached)
+			batch.Queue(`
 				UPDATE message_state
 				   SET mailbox_id = $2, uid = $3, uidvalidity = $4, deleted_at = NULL, updated_at = now()
 				 WHERE message_id = $1`, id, toMailboxID, uids[i], uidvalidity)
@@ -329,8 +349,10 @@ func (s *Store) MoveMessages(ctx context.Context, messageIDs []int64, toMailboxI
 			return fmt.Errorf("taking the turn of the account: %w", err)
 		}
 		for i := range messageIDs {
-			if _, err := results.Exec(); err != nil {
-				return fmt.Errorf("moving message %d of %d: %w", i+1, len(messageIDs), err)
+			for range 3 {
+				if _, err := results.Exec(); err != nil {
+					return fmt.Errorf("moving message %d of %d: %w", i+1, len(messageIDs), err)
+				}
 			}
 		}
 		return nil

@@ -1,18 +1,20 @@
 import { FlashList } from "@shopify/flash-list";
-import { useCallback, type ReactElement } from "react";
+import { useCallback, useMemo, type ReactElement } from "react";
 import { ActivityIndicator, RefreshControl, StyleSheet, View } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
-import type { RowAction } from "../state/mailStore";
+import { swipeOf } from "../settings/phoneSettings";
+import { snoozedFolder } from "../state/mailStore";
 import type { Row } from "../state/rows";
-import { canArchive, mailboxOf } from "../state/view";
+import { mailboxOf } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
-import { useMail, useMailStore } from "./MailProvider";
+import { useMail, useMailStore, usePhoneSettings } from "./MailProvider";
 import { MailRow } from "./MailRow";
 import { Empty, InboxZero } from "./notices";
-import { useAct } from "./useAct";
+import type { Triage } from "./useTriage";
+import { formatWake, rememberedVerbs, verbOfSwipe, type RowVerb } from "./verbs";
 
 export interface MailListProps {
   readonly header: ReactElement;
@@ -20,11 +22,19 @@ export interface MailListProps {
   readonly bottomSpace: number;
   /** Must be stable between renders, or every row draws again. */
   readonly onOpen: (row: Row) => void;
+  /** Stable too. */
+  readonly onVerb: Triage["run"];
 }
+
+/**
+ * What is being read stays where it is when mail arrives above it. At the top, what
+ * arrives is seen, and so is the first row when somebody undoes what they did to it.
+ */
+const STAY = { autoscrollToTopThreshold: 24 } as const;
 
 const keyOf = (row: Row): string => row.key;
 
-export function MailList({ header, bottomSpace, onOpen }: MailListProps) {
+export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps) {
   const { colors } = useTheme();
   const strings = useStrings();
   const { t } = strings;
@@ -39,29 +49,47 @@ export function MailList({ header, bottomSpace, onOpen }: MailListProps) {
     },
     [store],
   );
-  const act = useAct();
   const handleAction = useCallback(
-    (action: RowAction, row: Row) => {
-      act(action, [row]);
+    (verb: RowVerb, row: Row) => {
+      onVerb(verb, [row]);
     },
-    [act],
+    [onVerb],
   );
+  const settings = usePhoneSettings();
+  // Choosing a row draws the list again, and what can be done to the others is the
+  // same. It depends on the folder on the screen and on what each account has.
+  const offers = useMemo(() => rememberedVerbs(store, view, mail), [store, view, mail]);
 
   const renderItem = useCallback(
     ({ item }: { item: Row }) => {
       const account = accounts.find((candidate) => candidate.key === item.account);
       const folder = mail[item.account];
       if (account === undefined || folder === undefined) return null;
+      const verbs = offers(item);
+      const shown = mailboxOf(view, folder.mailboxes);
+      const right = verbOfSwipe(swipeOf(settings, "right"), verbs);
+      const left = verbOfSwipe(swipeOf(settings, "left"), verbs);
+      // From Trash it asks first, and a list of no folder keeps what is archived.
+      const leaves = (verb: RowVerb | undefined): boolean =>
+        verb === "delete" ? shown?.role !== "trash" : shown !== undefined && (verb === "archive" || (verb === "mute" && shown.role === "inbox"));
+      const asleep = shown !== undefined && shown === snoozedFolder(folder);
+      const hours = asleep ? item.messages.flatMap(({ id }) => folder.snoozes[id] ?? []).sort() : [];
       return (
         <MailRow
           row={item}
           account={account}
           showAccount={view.kind === "allInboxes"}
           labels={folder.labels}
-          role={mailboxOf(view, folder.mailboxes)?.role}
+          role={shown?.role}
           selected={selection.has(item.key)}
           selecting={selecting}
-          canArchive={canArchive(view, folder.mailboxes)}
+          verbs={verbs.join()}
+          right={right}
+          left={left}
+          rightLeaves={leaves(right)}
+          leftLeaves={leaves(left)}
+          muted={folder.muted.includes(item.threadId)}
+          wakes={hours[0] === undefined ? undefined : formatWake(hours[0], strings.region)}
           strings={strings}
           onOpen={onOpen}
           onSelect={handleSelect}
@@ -69,7 +97,7 @@ export function MailList({ header, bottomSpace, onOpen }: MailListProps) {
         />
       );
     },
-    [accounts, mail, view, selection, selecting, strings, onOpen, handleSelect, handleAction],
+    [accounts, mail, view, selection, selecting, strings, onOpen, handleSelect, handleAction, offers, settings],
   );
 
   if (list.status !== "ready" || list.rows.length === 0) {
@@ -113,6 +141,7 @@ export function MailList({ header, bottomSpace, onOpen }: MailListProps) {
         ) : null
       }
       contentContainerStyle={{ paddingBottom: bottomSpace }}
+      maintainVisibleContentPosition={STAY}
       onEndReached={() => void store.loadMore()}
       onEndReachedThreshold={1}
       refreshControl={

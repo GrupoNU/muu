@@ -168,6 +168,9 @@ func (c *fakeClient) Move(_ context.Context, uids []imap.UID, dest string) (imap
 	if moved {
 		c.srv.notify(srcName, srcStatus)
 		c.srv.notify(dest, dstStatus)
+		if c.srv.arrived != nil {
+			c.srv.arrived(dest)
+		}
 	}
 	return out, nil
 }

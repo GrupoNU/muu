@@ -5,8 +5,8 @@ Architecture. It shares its mail logic with the PWA through
 [`@muu/core`](../packages/core/README.md) and talks standard JMAP to a Muu
 server.
 
-**In development.** It adds real accounts, reads, archives, deletes and stars
-their mail, live while the app is open, with its design, images and attachments,
+**In development.** It adds real accounts, reads their mail and puts it in
+order, with undo, live while the app is open, with its design, images and attachments,
 and writes, answers, passes on and schedules it. Of the mail it reads it keeps
 nothing on the phone: storage and notifications arrive epic by epic, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
@@ -78,7 +78,8 @@ take in.
 | `src/store/`, `modules/muu-store/` | The folders, keys and databases of what is kept on the phone. Today, what somebody is writing |
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
-| `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation |
+| `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |
+| `src/settings/` | What is set on this phone, for every account |
 | `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin only, so far |
 | `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads and the encrypted drafts. In Kotlin only, so far |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
@@ -146,6 +147,19 @@ either version, look at what changed first; then the checksums are the ones of M
 `src/demo/server.ts` answers JMAP requests inside the app. The real client of
 `@muu/core` talks to it through its `fetchImpl` option, so the screens and the
 store do not know there is no network.
+
+### How an action works
+
+[L2-mobile-list.md](../docs/specs/L2-mobile-list.md) is the design. A verb becomes
+*wishes* (`@muu/core/mail/wishes`): which messages, the ones the person saw, and how
+they have to end up. They are painted at once, and `src/state/source.ts` asks the server
+for them, in order, and again when no answer comes: asking twice gives the same, except for
+erasing, that is asked for once and only from Trash, and for waking what was snoozed.
+What the server refuses goes back to how it was. When nobody answers, nobody knows, and
+the bar at the bottom says that and nothing else; what was acted on is read again. The
+same bar takes back what was done. A new verb needs its line in `wishesFor`, `withWish` and
+`inverseOf`, and in `VERBS`: the gestures, the menus and the actions for a screen reader
+come from there.
 
 ### How a message is drawn
 

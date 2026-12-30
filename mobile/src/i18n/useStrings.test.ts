@@ -31,7 +31,7 @@ describe("the app's words", () => {
   it("finds shared and phone strings alike, with parameters", () => {
     const { t, format } = createTranslator(["es-AR"]);
     expect(t("action.archive")).toBe("Archivar");
-    expect(format("phone.archived", 2)).toBe("2 correos archivados");
+    expect(format("phone.archived", 2)).toBe("2 mensajes archivados");
     expect(format("action.doneMoved", "Obras")).toBe("Movido a Obras");
   });
 });

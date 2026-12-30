@@ -135,6 +135,7 @@ func (s *Store) AssignThreads(ctx context.Context, accountID int64, ids []int64,
 //     This is the out-of-order parent case, and it is why step 2 exists at all.
 //  3. If the graph found nothing, and the subject looks like a reply, consult
 //     the subject-key hint (RFC 8621 §3 condition 2).
+//     A second copy of the message is found with them (threadsOfCopies).
 //  4. The winner is the SMALLEST id among {this message} ∪ {every thread
 //     found}. Every other thread merges into it.
 //
@@ -175,6 +176,14 @@ func assignOne(ctx context.Context, tx pgx.Tx, accountID, id int64, c ThreadCand
 		for _, t := range found {
 			threads[t] = true
 		}
+	}
+
+	copies, err := threadsOfCopies(ctx, tx, accountID, id)
+	if err != nil {
+		return assignment, err
+	}
+	for _, t := range copies {
+		threads[t] = true
 	}
 
 	// ---- step 3: the subject fallback, only when the graph is silent -------
@@ -469,6 +478,28 @@ func threadsOfMessageIDs(ctx context.Context, tx pgx.Tx, accountID int64, messag
 	}
 	defer rows.Close()
 	return scanInt64s(rows, "resolving thread ancestors")
+}
+
+// threadsOfCopies returns the threads of the other messages of the account that
+// are this one, byte for byte: the same mail in another folder, or the row it had
+// before it moved. They have the same durable key (ThreadKey), and so one row in
+// threads: in two conversations, the last one stored would take that row from the
+// first, and with it that the conversation is muted.
+func threadsOfCopies(ctx context.Context, tx pgx.Tx, accountID, id int64) ([]int64, error) {
+	const q = `
+		SELECT DISTINCT o.thread_id
+		  FROM messages m
+		  JOIN messages o ON o.account_id = m.account_id AND o.raw_sha256 = m.raw_sha256
+		 WHERE m.id = $2 AND m.account_id = $1 AND o.id <> m.id
+		   AND o.message_id = m.message_id
+		 LIMIT $3`
+
+	rows, err := tx.Query(ctx, q, accountID, id, threadLookupLimit)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the threads of copies: %w", err)
+	}
+	defer rows.Close()
+	return scanInt64s(rows, "resolving the threads of copies")
 }
 
 // threadsReferencing finds the threads of messages that name this Message-ID —

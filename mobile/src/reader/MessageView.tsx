@@ -64,7 +64,7 @@ interface Names {
   readonly names: { readonly shown: string; readonly avatar: string };
 }
 
-function FoldedMessage({ email, names, onToggle }: MessageViewProps & Names) {
+function FoldedMessage({ email, names, onToggle, onMore }: MessageViewProps & Names) {
   const { colors } = useTheme();
   const { t, region } = useStrings();
   const date = rowDate(email.receivedAt, region, new Date(), t("phone.yesterday"));
@@ -76,6 +76,9 @@ function FoldedMessage({ email, names, onToggle }: MessageViewProps & Names) {
       accessibilityState={{ expanded: false }}
       android_ripple={{ color: colors.line }}
       onPress={onToggle}
+      onLongPress={onMore}
+      accessibilityActions={[{ name: "more", label: t("phone.messageMenu") }]}
+      onAccessibilityAction={onMore}
       style={[styles.folded, { borderTopColor: colors.line }]}
     >
       <Avatar name={names.avatar} />
@@ -182,7 +185,7 @@ function OpenMessage({
             onPress={onReply}
           />
         )}
-        <IconButton icon={MORE_ICON} label={t("action.more")} onPress={onMore} />
+        <IconButton icon={MORE_ICON} label={t("phone.messageMenu")} onPress={onMore} />
       </View>
 
       {details && (

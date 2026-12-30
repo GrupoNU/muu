@@ -1,5 +1,7 @@
 import type { MailFilter } from "@muu/core/mail/api";
-import type { Mailbox, MailboxRole } from "@muu/core/mail/types";
+import type { Email, Mailbox, MailboxRole } from "@muu/core/mail/types";
+
+import type { Row } from "./rows";
 
 /** What the list is showing. */
 export type View =
@@ -53,13 +55,37 @@ export function mailboxOf(view: View, mailboxes: readonly Mailbox[]): Mailbox | 
 }
 
 /**
- * Whether archiving means anything here: the conversation has to be in a
- * folder it can leave. The folders that are already an ending are out.
+ * Whether archiving means anything here. The folders that are already an ending
+ * are out. Where no folder is shown it is for what is still in the inbox, and
+ * that is for each conversation to say.
  */
 export function canArchive(view: View, mailboxes: readonly Mailbox[]): boolean {
+  if (byRole(mailboxes, "archive") === undefined) return false;
   const mailbox = mailboxOf(view, mailboxes);
-  if (mailbox === undefined || byRole(mailboxes, "archive") === undefined) return false;
+  if (mailbox === undefined) return view.kind !== "mailbox";
   return mailbox.role === null || mailbox.role === "inbox";
+}
+
+/**
+ * The conversation as this view shows it, or undefined when nothing of it is here
+ * any more. The newest message that is here stands for it. What is in Trash or in
+ * Spam is no part of it, except for somebody who is looking there.
+ */
+export function shownIn(view: View, mailboxes: readonly Mailbox[], row: Row): Row | undefined {
+  const folder = mailboxOf(view, mailboxes)?.id;
+  const apart = [byRole(mailboxes, "trash")?.id, byRole(mailboxes, "junk")?.id];
+  const isIn = (email: Email, id: string | undefined): boolean => id !== undefined && email.mailboxIds?.[id] === true;
+  const isApart = (email: Email): boolean => apart.some((id) => isIn(email, id));
+  const isHere = (email: Email): boolean => {
+    if (folder !== undefined) return isIn(email, folder);
+    if (Object.keys(email.mailboxIds ?? {}).length === 0 || isApart(email)) return false;
+    return view.kind !== "label" || email.keywords?.[view.keyword] === true;
+  };
+  const current = row.messages.find(({ id }) => id === row.latest.id) ?? row.latest;
+  const latest = isHere(current) ? current : row.messages.findLast(isHere);
+  if (latest === undefined) return undefined;
+  const messages = row.messages.filter((email) => isHere(email) || (!isApart(email) && Object.keys(email.mailboxIds ?? {}).length > 0));
+  return latest === row.latest && messages.length === row.messages.length ? row : { ...row, latest, messages };
 }
 
 /** "All mail" and search leave out what was thrown away, as Gmail does. */
