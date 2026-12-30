@@ -65,7 +65,7 @@ const SEALED = {
   "one file in the place of another": [" + about.toByteArray()", ""],
   "blocks in any order": ["putInt(8, number)", "putInt(8, 0)"],
   "the same key for every file": ["doFinal(salt)", "doFinal(ByteArray(SALT))"],
-  "a block that is sealed twice": [`if (it.length() != placeOf(number)) throw`, "if (false) throw"],
+  "a block that is sealed twice": ["if (it.length() != placeOf(number)) {", "if (false) {"],
   "an erased account that comes back": ["!folder.mkdir()", "!folder.mkdirs()"],
   "an erased file that comes back": [`if (!file.isFile) throw IOException("The file is gone")`, ""],
   "an empty file that stays": ["if (it.length() == 0L) file.delete()", ""],
