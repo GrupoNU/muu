@@ -45,6 +45,7 @@ import {
   type SignIn,
   type Trouble,
 } from "./accounts";
+import { NetworkReading, type Reading } from "./reading";
 import { compareRows, makeRow, type Row } from "./rows";
 import { byRole, filterFor, hiddenMailboxes, INBOX, mailboxOf, sameView, type View } from "./view";
 
@@ -160,6 +161,7 @@ export class MailStore {
   };
   private readonly listeners = new Set<() => void>();
   private readonly runtimes = new Map<AccountKey, AccountRuntime>();
+  private readonly readings = new Map<AccountKey, Reading>();
   private pages = new Map<AccountKey, Page>();
   /** Each list request takes a number; an answer to an old one is dropped. */
   private listRequest = 0;
@@ -220,6 +222,7 @@ export class MailStore {
     this.retries.clear();
     this.connections.clear();
     this.runtimes.clear();
+    this.readings.clear();
     this.pages.clear();
     this.news.clear();
     this.undoWork = undefined;
@@ -256,6 +259,7 @@ export class MailStore {
   private forget(signInId: string): void {
     clearTimeout(this.retries.get(signInId)?.timer);
     this.retries.delete(signInId);
+    for (const [key, { ref }] of this.readings) if (ref.signInId === signInId) this.readings.delete(key);
     const gone = new Set<string>();
     for (const [key, { account }] of this.runtimes) {
       if (account.ref.signInId !== signInId) continue;
@@ -439,6 +443,21 @@ export class MailStore {
     );
   }
 
+  /** From here on the reader has this for an account, and not only its server. */
+  keep(reading: Reading): void {
+    this.readings.set(accountKey(reading.ref), reading);
+  }
+
+  /** Where the reader has the messages of an account from. Undefined: there is no way to have them. */
+  reading(key: AccountKey): Reading | undefined {
+    const kept = this.readings.get(key);
+    const trouble = kept === undefined ? undefined : this.state.trouble[kept.ref.signInId]?.kind;
+    // A session that ended shows nothing of what it left on the phone.
+    if (kept !== undefined && (trouble === undefined || trouble === "unreachable")) return kept;
+    const runtime = this.runtimes.get(key);
+    return runtime === undefined ? undefined : new NetworkReading(runtime.account.ref, runtime.client);
+  }
+
   client(key: AccountKey): JmapClient | undefined {
     return this.runtimes.get(key)?.client;
   }
@@ -457,7 +476,9 @@ export class MailStore {
   }
 
   account(key: AccountKey | undefined): Account | undefined {
-    return key === undefined ? undefined : this.runtimes.get(key)?.account;
+    if (key === undefined) return undefined;
+    // Before its server answers, an account whose mail is on the phone can be read.
+    return this.runtimes.get(key)?.account ?? (this.reading(key) === undefined ? undefined : this.state.accounts.find((account) => account.key === key));
   }
 
   /** A preference of the account, and so also of the webmail. True when the server took it. */

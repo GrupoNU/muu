@@ -39,7 +39,7 @@ export default function ConversationScreen() {
   const offline = useOffline();
   const mail = useMail((state) => state.mail[account]);
   const view = useMail((state) => state.view);
-  const { status, messages, expanded, toggle } = useConversation(account, params.email);
+  const { status, error, messages, expanded, textError, toggle, retry } = useConversation(account, params.email);
   /** The ⋮ of the conversation, or that of one message, by its id. */
   const [more, setMore] = useState<string | boolean>(false);
   const [showAll, setShowAll] = useState(false);
@@ -51,14 +51,18 @@ export default function ConversationScreen() {
 
   const owner = store.account(account);
   const client = store.client(account);
+  const reading = store.reading(account);
+  const kept = reading?.files;
+  // Without a connection the phone knows which folder is Spam, and its rules are the same.
+  const folders = mail?.mailboxes ?? reading?.folders ?? [];
   const signInId = owner?.ref.signInId;
   const accountId = owner?.ref.accountId;
   const source = useMemo(
     () =>
-      client === undefined || files === undefined || signInId === undefined || accountId === undefined
+      files === undefined || signInId === undefined || accountId === undefined
         ? undefined
-        : { client, files, signInId, accountId },
-    [client, files, signInId, accountId],
+        : { client, files, signInId, accountId, kept },
+    [client, kept, files, signInId, accountId],
   );
   const { height } = useWindowDimensions();
   useEffect(() => {
@@ -82,7 +86,7 @@ export default function ConversationScreen() {
           {status === "loading" ? (
             <ActivityIndicator accessibilityLabel={t("reader.loading")} color={colors.accent} />
           ) : (
-            <Empty title={t(status === "failed" ? "reader.loadFailed" : "phone.conversationGone")} />
+            <Empty title={t(error === "network" ? "phone.conversationNotHere" : status === "failed" ? "reader.loadFailed" : "phone.conversationGone")} />
           )}
         </View>
       </View>
@@ -200,8 +204,10 @@ export default function ConversationScreen() {
             onSpam={() => {
               later(t("action.spam"));
             }}
-            inSpam={mail?.mailboxes.some(({ id, role }) => role === "junk" && email.mailboxIds?.[id] === true) ?? false}
+            inSpam={folders.some(({ id, role }) => role === "junk" && email.mailboxIds?.[id] === true)}
             askImages={mail?.imagesPolicy === "ask"}
+            missing={textError === undefined ? undefined : textError === "network" ? "offline" : "failed"}
+            onRetry={retry}
             source={source}
           />
         ))}
