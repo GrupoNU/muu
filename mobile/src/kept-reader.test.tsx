@@ -241,6 +241,8 @@ it("a session that ends with the conversation open takes its text and its files 
   const message = saying(`<p>Van los planos</p><img src="data:image/png;base64,iVBORw0KGgo=">`);
   server.texts.set(message.blob, { ...server.texts.get(message.blob), attachments: [{ partId: "2", blobId: "p2", size: 9, name: "uno.pdf", type: "application/pdf", charset: null, disposition: "attachment", cid: null, language: null, location: null }] });
   await sync();
+  // Its server answered since the app started, so the account goes on being known after its session ends.
+  jest.spyOn(store, "account").mockReturnValue(ACCOUNT);
   await open(message);
   await web();
   await waitFor(() => { expect(files.paths()).toHaveLength(1); });
