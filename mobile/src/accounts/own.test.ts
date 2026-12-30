@@ -2,6 +2,7 @@ import type { FakeMuu } from "@muu/core/testing/fakeMuu";
 
 import { deskFor } from "../compose/desk";
 import type { LocalDraft } from "../compose/draft";
+import { outgoingOf } from "../compose/outgoing";
 import { newMessage } from "../compose/quote";
 import { Writing } from "../compose/writing";
 import { safe } from "../reader/files";
@@ -705,6 +706,33 @@ describe("an account that its session does not list", () => {
     expect(drafts()).toEqual([]);
     expect(phone.stores.aside.size).toBe(1);
   });
+});
+
+it("a message on its way that comes back without its key says that it did not go out, until somebody opens it", async () => {
+  await enter();
+  phone.online = false;
+  const id = await write("Presupuesto");
+  app.writing.send(id);
+  await app.writing.flush();
+  const { store = "" } = only();
+  phone.stores.keys.delete(store);
+  await restart();
+  phone.stores.keys.add(store);
+  phone.online = true;
+  await restart();
+  const said = (): readonly string[] => outgoingOf(app.writing.getState(), Date.now()).map(({ kind }) => kind);
+  expect(app.writing.find(id)?.sending).toBeUndefined();
+  expect(said()).toEqual(["cameBack"]);
+  // Also when it is safe in Drafts, and on another start.
+  await calm(200);
+  await restart();
+  expect(said()).toEqual(["cameBack"]);
+  app.writing.reopen(id);
+  app.writing.leave(id);
+  await app.writing.flush();
+  expect(said()).not.toContain("cameBack");
+  await restart();
+  expect(said()).not.toContain("cameBack");
 });
 
 describe("what is kept apart", () => {

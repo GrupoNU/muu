@@ -126,6 +126,8 @@ export interface LocalDraft {
    * app in the middle, and the person has to find it again without looking for it.
    */
   readonly onScreen?: true;
+  /** It was on its way out, and came back as a draft without anybody asking. Until somebody opens it, it is told. */
+  readonly cameBack?: true;
   /** Thrown away by the person. It is here until its copy on the server is too. */
   readonly discarded?: true;
   readonly updatedAt: number;
@@ -143,10 +145,10 @@ export function asDraft(draft: LocalDraft): LocalDraft {
   const { sending: _sending, saved, ...rest } = draft;
   const old = [...(draft.old ?? []), ...(saved === undefined ? [] : [{ emailId: saved.emailId, ours: saved.ours, ...(saved.messageId === undefined ? {} : { messageId: saved.messageId }) }])];
   if (sending.stage === "queued" || sending.stage === "creating") {
-    return { ...rest, ...(saved === undefined ? {} : { saved }), creating: sending.messageId };
+    return { ...rest, ...(saved === undefined ? {} : { saved }), creating: sending.messageId, cameBack: true };
   }
   const { emailId, messageId } = sending;
-  return { ...rest, saved: { emailId, messageId, ours: true, edits: draft.edits }, ...(old.length === 0 ? {} : { old }) };
+  return { ...rest, cameBack: true, saved: { emailId, messageId, ours: true, edits: draft.edits }, ...(old.length === 0 ? {} : { old }) };
 }
 
 export interface Quote {
