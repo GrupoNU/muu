@@ -278,6 +278,26 @@ describe("what was sealed before there were databases", () => {
     expect(app.writing.find("d4")?.sending).toBeUndefined();
   });
 
+  it("one that was sent is not offered as something to write, in an account that is not listed", async () => {
+    await seal();
+    for (const [path, text] of [...phone.writing.held].filter(([one]) => one.endsWith(".draft"))) {
+      const draft = JSON.parse(text) as LocalDraft;
+      const sent = { stage: "gone", messageId: "m@example.com", emailId: "e1" } as const;
+      phone.writing.held.set(path, JSON.stringify({ ...draft, ...(draft.id === "d4" ? { sending: sent } : {}), account: { ...draft.account, accountId: "gone" } }));
+    }
+    await start();
+    phone.online = true;
+    await app.store.reopen();
+    await calm();
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    expect((await own?.readApart(name))?.map(({ subject }) => subject)).toEqual(["Con adjunto"]);
+    expect(await own?.takeApart(name, "d4", account())).toBe(false);
+    expect(await own?.takeApart(name, "d11", account())).toBe(true);
+    expect(own?.getKept().apart).toEqual([]);
+    expect(subjects()).toEqual(["Con adjunto"]);
+  });
+
   it("goes on being there when one of them cannot be read, and the others move", async () => {
     await seal();
     const path = [...phone.writing.held.keys()].find((one) => one.endsWith("d4.draft")) ?? "";
@@ -722,6 +742,22 @@ describe("what is kept apart", () => {
     phone.databases.before = () => Promise.resolve();
     expect(await own?.takeApart(name, id, account())).toBe(true);
     expect(phone.writing.held.get(app.writing.find(id)?.files[0]?.copy ?? "")).toBe("%PDF");
+  });
+
+  it("does not offer one that was sent, and ends when it is all that is left", async () => {
+    await enter();
+    await write("Presupuesto");
+    const sent = message("Ya salio", account(), { sending: { stage: "gone", messageId: "m@example.com", emailId: "e1" } });
+    await app.signIns.drafts?.save(sent);
+    await say(only().accounts.map((one) => ({ ...one, address: "help@aurora.example.com" })));
+    const { own } = app.signIns;
+    const name = own?.getKept().apart[0]?.name ?? "";
+    const found = (await own?.readApart(name)) ?? [];
+    expect(found.map(({ subject }) => subject)).toEqual(["Presupuesto"]);
+    expect(await own?.takeApart(name, sent.id, account())).toBe(false);
+    expect(await own?.takeApart(name, found[0]?.id ?? "", account())).toBe(true);
+    expect(phone.stores.aside.size).toBe(0);
+    expect(subjects()).toEqual(["Presupuesto"]);
   });
 
   it("can be erased one by one", async () => {

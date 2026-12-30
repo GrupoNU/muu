@@ -556,7 +556,12 @@ export class OwnDrafts implements DraftFolder {
     const there = new Set(await old.files.list(""));
     const found: { from: string; draft: LocalDraft }[] = [];
     for (const from of [signInId, ...formerly].filter((id) => there.has(safe(id)))) {
-      for (const draft of await old.loadOf(from)) if (!accounts.includes(draft.account.accountId)) found.push({ from, draft });
+      for (const draft of await old.loadOf(from)) {
+        if (accounts.includes(draft.account.accountId)) continue;
+        // It left. What was still to do was to take away its earlier copies, in a mailbox that is not there.
+        if (isSent(draft)) await old.remove(draft).catch(() => undefined);
+        else found.push({ from, draft });
+      }
     }
     return found;
   }
@@ -606,7 +611,7 @@ export class OwnDrafts implements DraftFolder {
         for (const { data } of await new OwnRows(own).drafts()) {
           const stored = parse(data);
           const draft = stored === undefined ? undefined : readDraft({ ...stored, version: 1, account: { server: "", signInId: "", accountId: account.id } });
-          if (draft !== undefined) drafts.push(draft);
+          if (draft !== undefined && !isSent(draft)) drafts.push(draft);
         }
       }
       return drafts;
@@ -624,8 +629,8 @@ export class OwnDrafts implements DraftFolder {
       for (const { account, own } of accounts) {
         const rows = new OwnRows(own);
         const change = sameText(account.address, target.account.address) ? asDraft : asNew;
-        if ((await rows.drafts()).some((row) => row.id === id)) draft ??= await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, target, change);
-        left += (await rows.drafts()).length;
+        if ((await toWrite(rows)).includes(id)) draft ??= await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, target, change);
+        left += (await toWrite(rows)).length;
       }
       return { draft, isEmpty: whole && left === 0 };
     });
@@ -652,7 +657,7 @@ export class OwnDrafts implements DraftFolder {
             await rows.remove(id);
             await this.options.old.files.erase(`${outgoingOf(account)}/${safe(id)}`);
           }
-          left += (await rows.drafts()).length;
+          left += (await toWrite(rows)).length;
         }
         return whole && left === 0;
       }));
@@ -667,6 +672,12 @@ const sameText = (a: string, b: string): boolean => a.toLowerCase() === b.toLowe
 
 /** The folder of an account, as modules/muu-write names it: from the one of all the stores. */
 const outgoingOf = ({ folder }: AccountStore): string => `mail/${folder.slice(folder.lastIndexOf("/mail/") + "/mail/".length)}/outgoing`;
+
+const isSent = ({ sending }: Pick<LocalDraft, "sending">): boolean => sending?.stage === "gone";
+
+/** Without those that were sent, that only had earlier copies to take away. One that does not parse counts: nobody knows. */
+const toWrite = async (rows: OwnRows): Promise<readonly string[]> =>
+  (await rows.drafts()).filter(({ data }) => !isSent(parse(data) ?? {})).map(({ id }) => id);
 
 type Stored = LocalDraft & { readonly files: readonly DraftFile[] };
 
