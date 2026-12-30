@@ -166,17 +166,6 @@ describe("without an order, what somebody was writing stays", () => {
     expect(only().store).toBe(store);
   });
 
-  it("when the same person enters again", async () => {
-    const { id, store } = await writing();
-    await signIns.end(id, { reason: "password_changed", wipe: false });
-    await enter();
-    expect(only().store).not.toBe(store);
-    expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
-    await openMail();
-    const [aside] = (await signIns.keeper?.asides()) ?? [];
-    expect(await signIns.keeper?.mayOpen(aside?.name ?? "")).toBe(true);
-  });
-
   it("when the server lists no account, and an order that comes later reaches it", async () => {
     const { id } = await writing();
     let now = Date.now();

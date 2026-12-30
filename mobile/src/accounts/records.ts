@@ -14,6 +14,7 @@ import type { Account } from "../state/accounts";
  *                 answers.
  *   tokens.<id>   what opens it, useless without the key of the same id.
  *   client.<host> the app's registration at that server. Nobody's in particular.
+ *   former        sign-ins that were entered again and still have to be asked something.
  *   farewells     sessions left here whose servers do not know it yet.
  *   pending       a sign-in waiting for the browser. On a phone with little
  *                 memory the system closes the app behind the page.
@@ -43,6 +44,19 @@ export interface SignInRecord {
   readonly store?: string;
   /** The last time its server answered that the session was valid. */
   readonly validAt?: number;
+  /** Earlier sign-ins of the same person whose sealed drafts may still be here (compose/ownDrafts.ts). */
+  readonly formerly?: readonly string[];
+  /** Accounts whose unsent writing came from a session that could not be asked: it comes back as drafts. */
+  readonly asDrafts?: readonly string[];
+}
+
+/**
+ * A sign-in that was entered again before its server said whether there was an order to
+ * erase. Its writing waits aside, and it goes on being asked with its own tokens.
+ */
+export interface FormerRecord {
+  readonly record: SignInRecord;
+  readonly verdict?: "answered" | "unknown" | "wipe";
 }
 
 export interface PendingRecord {
@@ -61,6 +75,7 @@ export interface Farewell {
 
 const LIST = "signins";
 const FAREWELLS = "farewells";
+const FORMER = "former";
 const PENDING = "pending";
 const record = (id: string): string => `signin.${id}`;
 const tokens = (id: string): string => `tokens.${id}`;
@@ -113,6 +128,16 @@ export class Records {
   async saveFarewells(items: readonly Farewell[]): Promise<void> {
     if (items.length === 0) await this.vault.erase(FAREWELLS);
     else await this.vault.set(FAREWELLS, JSON.stringify(items));
+  }
+
+  async former(): Promise<readonly FormerRecord[]> {
+    const value = await readJson(this.vault, FORMER);
+    return Array.isArray(value) ? (value as FormerRecord[]).filter(({ record: item }) => isObject(item) && typeof item.id === "string") : [];
+  }
+
+  async saveFormer(items: readonly FormerRecord[]): Promise<void> {
+    if (items.length === 0) await this.vault.erase(FORMER);
+    else await this.vault.set(FORMER, JSON.stringify(items));
   }
 
   eraseTokens(id: string): Promise<void> {
