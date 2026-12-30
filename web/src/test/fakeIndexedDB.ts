@@ -21,12 +21,15 @@
  *   - transactions that COMPLETE asynchronously, so `withTransaction`'s
  *     completion-not-request contract is genuinely exercised;
  *   - `onupgradeneeded` with a real `oldVersion`, so the migration chain runs;
+ *   - connections: a newer version asks the open ones to step aside
+ *     (`onversionchange`), waits for those that do not (`onblocked`), and shuts out
+ *     whoever asks for an older one, which is how two builds share a browser;
  *   - injectable failure (`failNextOpen`, `failNextTransaction`), because the
  *     whole design of the cache layer is "a broken store degrades to
  *     online-only" and a suite that never breaks the store never checks that.
  *
  * NOT modelled, deliberately: key ordering across mixed types, `IDBKeyRange`
- * variants beyond `bound`/`only`, versionchange events, `getAllKeys`, blob
+ * variants beyond `bound`/`only`, `getAllKeys`, blob
  * values (the cache stores none — see the attachment note in `cache.ts`), and
  * structured-clone semantics. Values are deep-copied through a JSON round trip,
  * which is exactly the fidelity the cache needs (everything it stores is JSON)
@@ -358,14 +361,31 @@ class FakeTransaction {
   }
 }
 
+/** What is on disk. */
+interface Disk {
+  version: number;
+  readonly stores: Map<string, StoreDefinition>;
+  readonly connections: Set<FakeDatabase>;
+}
+
+/** One connection to it. */
 class FakeDatabase {
-  public readonly stores = new Map<string, StoreDefinition>();
+  public onversionchange: (() => void) | null = null;
+  public onclosed: (() => void) | undefined;
+  public readonly stores: Map<string, StoreDefinition>;
 
   constructor(
     public readonly name: string,
-    public version: number,
+    private readonly disk: Disk,
     private readonly owner: FakeIndexedDB,
-  ) {}
+  ) {
+    this.stores = disk.stores;
+    disk.connections.add(this);
+  }
+
+  get version(): number {
+    return this.disk.version;
+  }
 
   createObjectStore(name: string, options: { keyPath: string }): FakeObjectStore {
     const definition: StoreDefinition = {
@@ -385,6 +405,7 @@ class FakeDatabase {
       this.owner.failNextTransaction = false;
       throw new Error("simulated transaction failure");
     }
+    if (!this.disk.connections.has(this)) throw new Error("InvalidStateError: the connection is closed");
     const tx = new FakeTransaction(this, stores, mode);
     // Arm it so an empty transaction still completes, as the real API does.
     queueMicrotask(() => {
@@ -394,13 +415,13 @@ class FakeDatabase {
   }
 
   close(): void {
-    // Nothing to release in memory; present because callers may call it.
+    if (this.disk.connections.delete(this)) this.onclosed?.();
   }
 }
 
 /** The factory. Hand it to `openDatabase` in place of `globalThis.indexedDB`. */
 export class FakeIndexedDB {
-  private readonly databases = new Map<string, FakeDatabase>();
+  private readonly databases = new Map<string, Disk>();
 
   /** Set to make the next `open` fail — the "IndexedDB is unavailable" case. */
   public failNextOpen = false;
@@ -433,16 +454,28 @@ export class FakeIndexedDB {
     }
 
     queueMicrotask(() => {
-      const existing = this.databases.get(name);
-      const oldVersion = existing?.version ?? 0;
-      const db = existing ?? new FakeDatabase(name, version, this);
-      db.version = version;
-      this.databases.set(name, db);
-      req.result = db;
-      if (oldVersion < version) {
-        req.onupgradeneeded?.({ oldVersion });
+      const disk: Disk = this.databases.get(name) ?? { version: 0, stores: new Map(), connections: new Set() };
+      this.databases.set(name, disk);
+      const oldVersion = disk.version;
+      if (version < oldVersion) {
+        // VersionError.
+        req.onerror?.();
+        return;
       }
-      req.onsuccess?.();
+      const go = (): void => {
+        if (disk.connections.size > 0 && oldVersion < version) return;
+        disk.version = version;
+        req.result = new FakeDatabase(name, disk, this);
+        if (oldVersion < version) req.onupgradeneeded?.({ oldVersion });
+        req.onsuccess?.();
+      };
+      if (oldVersion < version) {
+        const open = [...disk.connections];
+        for (const db of open) db.onversionchange?.();
+        for (const db of disk.connections) db.onclosed = go;
+        if (disk.connections.size > 0) req.onblocked?.();
+      }
+      go();
     });
 
     return req;

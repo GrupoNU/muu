@@ -1,9 +1,11 @@
 package submit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -346,7 +348,8 @@ type outboxEnv struct {
 	raws      *fakeRaws
 	notifier  *countingNotifier
 	observer  *countingObserver
-	failed    []int64 // the submissions reported as given up
+	failed    []int64       // the submissions reported as given up
+	log       *bytes.Buffer // read it only after the tick that writes it
 	outbox    *Outbox
 }
 
@@ -361,6 +364,7 @@ func newOutboxEnv(t *testing.T) *outboxEnv {
 		raws:      &fakeRaws{raw: map[int64][]byte{}},
 		notifier:  &countingNotifier{},
 		observer:  newCountingObserver(),
+		log:       &bytes.Buffer{},
 	}
 	env.raws.raw[7] = []byte("Message-ID: <" + testMsgID + ">\r\n" +
 		"Date: Sat, 15 Aug 2026 10:00:00 +0000\r\n" +
@@ -368,7 +372,7 @@ func newOutboxEnv(t *testing.T) *outboxEnv {
 		"Bcc: hidden@example.test\r\nSubject: w3\r\n\r\nhello\r\n")
 
 	ob, err := NewOutbox(env.queue, env.transport, env.sent, env.raws, Options{
-		Logger:   slog.New(slog.DiscardHandler),
+		Logger:   slog.New(slog.NewTextHandler(env.log, nil)),
 		Notifier: env.notifier,
 		Observer: env.observer,
 		Failed:   func(_ context.Context, _, id int64) { env.failed = append(env.failed, id) },
@@ -915,6 +919,17 @@ func TestOutboxAcceptedUnrecordedNeverRequeuesTheSend(t *testing.T) {
 	}
 	if n := env.transport.deliveries(testMsgID); n != 1 {
 		t.Errorf("delivered %d times, want 1", n)
+	}
+
+	// What deploy/README.md 5.10 tells the operator to look for and to run.
+	for _, want := range []string{
+		`msg="CRITICAL: acceptance could not be persisted`,
+		fmt.Sprintf("intent_id=%d ", in.ID),
+		fmt.Sprintf(`"muuctl submission mark-sent %d"`, in.ID),
+	} {
+		if !strings.Contains(env.log.String(), want) {
+			t.Errorf("the log does not say %s:\n%s", want, env.log)
+		}
 	}
 }
 

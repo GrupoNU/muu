@@ -170,6 +170,9 @@ let emailQueryFilters: unknown[] = [];
  */
 let emailQueryPositions: unknown[] = [];
 
+/** What `EmailSubmission/get` serves. */
+let submissions: Record<string, unknown>[] = [];
+
 /** Answers one JMAP method call with something shaped like the real thing. */
 function respond(name: string, args: Record<string, unknown>): Record<string, unknown> {
   switch (name) {
@@ -263,6 +266,8 @@ function respond(name: string, args: Record<string, unknown>): Record<string, un
       }
       return { accountId: ACCOUNT, oldState: "e-1", newState: "e-2", updated, notUpdated };
     }
+    case "EmailSubmission/get":
+      return { accountId: ACCOUNT, state: "es-1", list: submissions, notFound: [] };
     default:
       // Anything else the shell probes for (submission, vendor capabilities)
       // answers empty rather than erroring: an unimplemented extra must not
@@ -395,6 +400,24 @@ describe("MailScreen — the shell's canary", () => {
       { timeout: 5000 },
     );
     expect(screen.getByText("The second message")).toBeInTheDocument();
+  });
+
+  it("says that a message did not leave", async () => {
+    submissions = [
+      {
+        id: "s1",
+        emailId: "e1",
+        undoStatus: "final",
+        sendAt: new Date().toISOString(),
+        deliveryStatus: { "ana@example.test": { delivered: "no", smtpReply: "550 no" } },
+      },
+    ];
+    renderShell();
+    try {
+      expect(await screen.findByText(/ana@example\.test\. (The mail server did not take it|El servidor de correo no lo aceptó)/)).toBeInTheDocument();
+    } finally {
+      submissions = [];
+    }
   });
 
   it("opens a message with Enter — the keyboard layer against real state", async () => {

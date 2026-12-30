@@ -101,6 +101,22 @@ func WithCreationIDs(ctx context.Context, c *CreationIDs) context.Context {
 	return context.WithValue(ctx, creationIDsKey{}, c)
 }
 
+type usingKey struct{}
+
+// WithUsing installs the capabilities of the request's "using" in the context.
+func WithUsing(ctx context.Context, using map[string]bool) context.Context {
+	return context.WithValue(ctx, usingKey{}, using)
+}
+
+// Uses reports whether the request opted into a capability. The dispatcher holds
+// back the methods of the others; a handler needs it when a vendor capability adds
+// a property to an object of the RFC (§1.8: "behave as though it does not implement
+// anything else").
+func Uses(ctx context.Context, capability string) bool {
+	using, _ := ctx.Value(usingKey{}).(map[string]bool)
+	return using[capability]
+}
+
 // CreationIDsFromContext retrieves the request's map. It returns a non-nil,
 // empty map when none was installed, so a handler running outside an engine
 // (a direct-call test) resolves plain ids and rejects "#" references — the

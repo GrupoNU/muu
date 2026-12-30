@@ -164,6 +164,7 @@ func submissionRow(in store.SendIntent) SubmissionRow {
 		ID:         in.ID,
 		EmailID:    in.EmailID,
 		SendAt:     in.NotBefore,
+		Scheduled:  in.Scheduled,
 		UndoStatus: undoStatusOf(in),
 		SMTPReply:  in.AcceptedReply,
 		Destroyed:  in.DestroyedAt != nil,

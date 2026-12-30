@@ -55,6 +55,7 @@ import {
   type ArrivalState,
 } from "../../mail/notify";
 import { useOffline } from "../../offline/OfflineProvider";
+import { countRows, defaultFactory, STORE_OUTBOX } from "../../offline/idb";
 import { confirmSignOutWithOutbox } from "../../offline/signOutGuard";
 import { bootMode, type BootMode } from "../../offline/boot";
 import { emptyOutbox } from "../../offline/emptyOutbox";
@@ -176,6 +177,7 @@ import type { ConversationControls } from "./ConversationView";
 import { LabelList } from "./LabelList";
 import { useLabels } from "./useLabels";
 import { useFilters } from "./useFilters";
+import { UnsentBanner } from "./UnsentBanner";
 import { VacationBanner } from "./VacationBanner";
 import { blockAdvice, blockDraft } from "@muu/core/mail/blockedSenders";
 import { MailboxList } from "./MailboxList";
@@ -652,17 +654,17 @@ export function MailScreen(): React.JSX.Element {
   const handleSignOut = useCallback(async (): Promise<void> => {
     const proceed = await confirmSignOutWithOutbox({
       outbox: offline.outbox,
-      known: offline.outboxItems,
+      count: () => countRows(defaultFactory(), STORE_OUTBOX),
       ask: (unsent) =>
         confirm({
           title: t("shell.signOutUnsentTitle"),
-          message: format("shell.signOutUnsent", unsent),
+          message: unsent === undefined ? t("shell.signOutUnknown") : format("shell.signOutUnsent", unsent),
           confirmLabel: t("shell.signOutAnyway"),
           destructive: true,
         }),
     });
     if (proceed) signOut();
-  }, [confirm, format, offline.outbox, offline.outboxItems, signOut, t]);
+  }, [confirm, format, offline.outbox, signOut, t]);
   /*
    * The three write-through helpers, destructured.
    *
@@ -4849,6 +4851,16 @@ export function MailScreen(): React.JSX.Element {
         <VacationBanner
           vacation={filtersApi.vacation}
           onEndNow={() => filtersApi.saveVacationResponse({ isEnabled: false })}
+        />
+      )}
+
+      {client !== undefined && accountId !== "" && (
+        <UnsentBanner
+          key={accountId}
+          client={client}
+          accountId={accountId}
+          refreshToken={refreshToken} // secret-guard:allow — a counter, not a credential
+          undoWindowSeconds={prefs.undoSendSeconds}
         />
       )}
 

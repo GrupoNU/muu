@@ -68,7 +68,7 @@ func startPush(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 }
 
 func buildPush(ctx context.Context, cfg config.Config, allow push.Allowlist, keyring *crypto.Keyring, logger *slog.Logger, m *metrics.Metrics) (*pushComponents, error) {
-	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL})
+	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL, ApplicationName: "muud"})
 	if err != nil {
 		return nil, fmt.Errorf("opening store for push: %w", err)
 	}

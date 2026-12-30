@@ -61,7 +61,7 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		return nil, nil //nolint:nilnil // "disabled" is a valid, non-error outcome
 	}
 
-	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL})
+	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL, ApplicationName: "muud"})
 	if err != nil {
 		return nil, fmt.Errorf("opening store for jmap: %w", err)
 	}

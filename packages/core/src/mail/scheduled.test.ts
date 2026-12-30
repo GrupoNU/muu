@@ -10,6 +10,7 @@ import {
   withinDelayHorizon,
   type SchedulePresetId,
 } from "./scheduled";
+import { CAP_TRIAGE } from "./triage";
 import { sendDraft, sendScheduledNow, type DraftSpec } from "./write";
 
 /**
@@ -148,6 +149,34 @@ describe("fetchScheduled", () => {
       ["s2", true],
       ["s1", false],
     ]);
+  });
+
+  describe("with a server that says which ones have a date", () => {
+    const said = (scheduled: boolean, sendAt: string) =>
+      stub({ q: { ids: ["s1"] }, s: { list: [{ id: "s1", emailId: "e1", sendAt, undoStatus: "pending", scheduled }] }, e: { list: [] } });
+    const options = { now: NOW, undoWindowSeconds: UNDO_SECONDS };
+
+    it("leaves out an ordinary one that is being tried again, however far that is", async () => {
+      expect(await fetchScheduled(said(false, iso(20 * 60_000)).client, ACCOUNT, options)).toEqual([]);
+    });
+
+    it("keeps one with a date until it leaves, also when the date is now or has passed", async () => {
+      for (const sendAt of [iso(2_000), iso(-60_000)]) {
+        expect(await fetchScheduled(said(true, sendAt).client, ACCOUNT, options)).toMatchObject([{ id: "s1", sendAt }]);
+      }
+    });
+  });
+
+  it("opts into the property only where the server has the capability", async () => {
+    for (const has of [true, false]) {
+      const { client, usingLog } = stub(RESPONSES);
+      vi.spyOn(client, "currentSession", "get").mockReturnValue({
+        capabilities: has ? { [CAP_TRIAGE]: {} } : {},
+        accounts: {},
+      } as never);
+      await fetchScheduled(client, ACCOUNT, { now: NOW, undoWindowSeconds: UNDO_SECONDS });
+      expect(usingLog[0]?.includes(CAP_TRIAGE)).toBe(has);
+    }
   });
 
   it("carries subject and recipients from the joined draft", async () => {

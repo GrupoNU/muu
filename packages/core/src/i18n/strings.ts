@@ -188,6 +188,8 @@ export const en = {
     count === 1
       ? "1 message in your Outbox has not been sent yet. Signing out deletes it from this device and it will not be sent."
       : `${count} messages in your Outbox have not been sent yet. Signing out deletes them from this device and they will not be sent.`,
+  "shell.signOutUnknown":
+    "Your Outbox could not be read. If a message was waiting there, signing out deletes it from this device and it will not be sent. Reloading the page may show it.",
   "shell.signOutAnyway": "Sign out and delete",
   "shell.signedInAs": (email: string): string => `Signed in as ${email}`,
 
@@ -1778,6 +1780,12 @@ export const en = {
   "schedule.sendNow": "Send now",
   "schedule.sentNow": "Sending now",
   "schedule.noRecipients": "(no recipients)",
+  "unsent.failed": (subject: string, people: string): string =>
+    `“${subject}” was not sent${people === "" ? "" : ` to ${people}`}. The mail server did not take it.`,
+  "unsent.retrying": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, to ${people},`} has not left yet. The server goes on trying by itself.`,
+  "unsent.more": (count: number): string => `And ${count} more.`,
+  "unsent.dismiss": "Got it",
   "schedule.overQuota": (limit: number): string =>
     `You already have ${limit} scheduled sends, which is the limit. Cancel one to schedule another.`,
 
@@ -2003,6 +2011,8 @@ export const es: Strings = {
     count === 1
       ? "Hay 1 mensaje en la Bandeja de salida que todavía no se envió. Si cerrás sesión se borra de este dispositivo y no se enviará."
       : `Hay ${count} mensajes en la Bandeja de salida que todavía no se enviaron. Si cerrás sesión se borran de este dispositivo y no se enviarán.`,
+  "shell.signOutUnknown":
+    "No se pudo leer la Bandeja de salida. Si había un mensaje esperando, al cerrar sesión se borra de este dispositivo y no se enviará. Volver a cargar la página puede mostrarlo.",
   "shell.signOutAnyway": "Cerrar sesión y borrar",
   "shell.signedInAs": (email: string): string => `Sesión iniciada como ${email}`,
 
@@ -3286,6 +3296,12 @@ export const es: Strings = {
   "schedule.sendNow": "Enviar ahora",
   "schedule.sentNow": "Enviando ahora",
   "schedule.noRecipients": "(sin destinatarios)",
+  "unsent.failed": (subject: string, people: string): string =>
+    `“${subject}” no se envió${people === "" ? "" : ` a ${people}`}. El servidor de correo no lo aceptó.`,
+  "unsent.retrying": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, para ${people},`} todavía no salió. El servidor sigue intentando solo.`,
+  "unsent.more": (count: number): string => `Y ${count} más.`,
+  "unsent.dismiss": "Entendido",
   "schedule.overQuota": (limit: number): string =>
     `Ya tenés ${limit} envíos programados, que es el límite. Cancelá uno para programar otro.`,
 

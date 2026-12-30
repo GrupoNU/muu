@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/mail"
 	"sort"
 	"strings"
@@ -103,6 +104,10 @@ type SubmissionRow struct {
 	// SendAt is when the submission is (or was) released — the row's
 	// not_before, which is RFC 8621 §7.1's sendAt for a server-delayed send.
 	SendAt time.Time
+
+	// Scheduled says that it was made with a date. SendAt does not: a retry
+	// moves it.
+	Scheduled bool
 
 	// UndoStatus is the derived §7.1 value: "pending" | "final" | "canceled".
 	UndoStatus string
@@ -283,6 +288,9 @@ var submissionProperties = map[string]bool{
 	"deliveryStatus": true, "dsnBlobIds": true, "mdnBlobIds": true,
 }
 
+// submissionScheduled is Muu's own property, under jmap.CapTriage.
+const submissionScheduled = "scheduled"
+
 // handleSubmissionGet implements EmailSubmission/get (RFC 8620 §5.1 over the
 // §7.1 object).
 func (d *Deps) handleSubmissionGet(ctx context.Context, args json.RawMessage) (any, *jmap.MethodError) {
@@ -290,7 +298,13 @@ func (d *Deps) handleSubmissionGet(ctx context.Context, args json.RawMessage) (a
 	if merr != nil {
 		return nil, merr
 	}
-	if bad := unknownProperties(req.Properties, submissionProperties); len(bad) > 0 {
+	known := submissionProperties
+	triage := jmap.Uses(ctx, jmap.CapTriage)
+	if triage {
+		known = maps.Clone(known)
+		known[submissionScheduled] = true
+	}
+	if bad := unknownProperties(req.Properties, known); len(bad) > 0 {
 		return nil, jmap.NewMethodError(jmap.CodeInvalidArguments).
 			WithDescription("unknown EmailSubmission properties: %s", strings.Join(bad, ", "))
 	}
@@ -337,7 +351,11 @@ func (d *Deps) handleSubmissionGet(ctx context.Context, args json.RawMessage) (a
 		if r.Destroyed {
 			continue
 		}
-		resp.List = append(resp.List, submissionObject(r, threadOf[r.EmailID], props))
+		obj := submissionObject(r, threadOf[r.EmailID], props)
+		if triage && wants(props, submissionScheduled) {
+			obj[submissionScheduled] = r.Scheduled
+		}
+		resp.List = append(resp.List, obj)
 	}
 	sort.Strings(resp.NotFound)
 	return resp, nil
@@ -614,7 +632,7 @@ func (d *Deps) handleSubmissionSet(ctx context.Context, args json.RawMessage) ([
 		created.Record(cid, wire)
 		emailOf["#"+cid] = row.EmailID
 		emailOf[wire] = row.EmailID
-		if scheduledSubmission(row) {
+		if row.Scheduled {
 			// A SCHEDULED send keeps its draft (L3 epic E4, canon §2.3: "cancel
 			// reverts to draft"). See holdsItsDraft below.
 			scheduled["#"+cid] = true
@@ -681,19 +699,6 @@ func (d *Deps) handleSubmissionSet(ctx context.Context, args json.RawMessage) ([
 		results = append(results, *implicit)
 	}
 	return results, nil
-}
-
-// scheduledSubmission reports whether a freshly created submission is a future
-// release rather than an ordinary undo-window send.
-//
-// The test is the row's own sendAt against the maximum undo window, not
-// against "now": a submission released ten seconds from now is an ordinary
-// send with a grace period, and one released in an hour is a schedule. Any
-// threshold inside [MaxUndoWindow, ∞) separates the two, and the top of the
-// undo contract is the one place the boundary is already defined — so the two
-// notions cannot drift apart when the undo window's domain changes.
-func scheduledSubmission(row SubmissionRow) bool {
-	return row.SendAt.After(time.Now().Add(MaxUndoWindow))
 }
 
 // holdsItsDraft is the rule that makes cancel-reverts-to-draft true.
@@ -1088,8 +1093,9 @@ func parseSendAt(s string) (time.Time, *setError) {
 	return t, nil
 }
 
-// countScheduled reports how many of the account's submissions are pending
-// with a future release — the population the canon's cap of 100 bounds.
+// countScheduled reports how many of the account's submissions are waiting for
+// a date — the population the canon's cap of 100 bounds. An ordinary one that is
+// being tried again is not one of them.
 //
 // It counts over the pending ones, however many messages were sent after them.
 func (d *Deps) countScheduled(ctx context.Context, accountID int64) (int, error) {
@@ -1097,13 +1103,9 @@ func (d *Deps) countScheduled(ctx context.Context, accountID int64) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	now := time.Now()
 	n := 0
 	for _, r := range rows {
-		if r.Destroyed || r.UndoStatus != "pending" {
-			continue
-		}
-		if r.SendAt.After(now) {
+		if !r.Destroyed && r.UndoStatus == "pending" && r.Scheduled {
 			n++
 		}
 	}

@@ -96,7 +96,7 @@ func (f *fakeSubmissions) Enqueue(_ context.Context, _ int64, spec SubmissionSpe
 	row := &SubmissionRow{
 		ID: f.next, EmailID: spec.EmailID, IdentityID: spec.IdentityID,
 		MailFrom: spec.MailFrom, RcptTo: spec.RcptTo,
-		SendAt: sendAt, UndoStatus: "pending",
+		SendAt: sendAt, Scheduled: sendAt.After(now.Add(MaxUndoWindow)), UndoStatus: "pending",
 		CreatedAt: now, UpdatedAt: now,
 	}
 	f.rows[row.ID] = row

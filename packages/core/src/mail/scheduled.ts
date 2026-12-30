@@ -32,14 +32,18 @@
  *
  * Every ordinary send is `pending` for the length of the undo window, so a
  * naive `undoStatus:"pending"` query lists the message the user pressed Send on
- * four seconds ago next to one scheduled for Friday. {@link isScheduled}
- * separates them by the only fact that distinguishes them: how far out `sendAt`
- * is. The threshold is the undo window itself, which is a preference — so it is
- * a parameter here rather than a constant.
+ * four seconds ago next to one scheduled for Friday. The server says which is
+ * which (`scheduled`, under the triage capability): `sendAt` does not, because a
+ * message that is tried again after a refusal has it twenty minutes away too.
+ *
+ * A server that does not say it is older, and {@link isScheduled} guesses from how
+ * far out `sendAt` is. The threshold is the undo window itself, which is a
+ * preference — so it is a parameter here rather than a constant.
  */
 
 import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, backRef, type JmapClient, type JmapInvocation } from "../api/jmap";
 import { MailApiError, isMethodError } from "./api";
+import { CAP_TRIAGE, sessionHasTriage } from "./triage";
 import type { EmailAddress } from "./types";
 
 /** The `using` array the submission calls send. */
@@ -81,8 +85,8 @@ function mayHaveLeft(submission: Record<string, unknown>): boolean {
 const SCHEDULE_MARGIN_MS = 5_000;
 
 /**
- * True when a pending submission is a SCHEDULED send rather than an undoable
- * one.
+ * True when a pending submission looks like a SCHEDULED send rather than an
+ * undoable one. For servers that do not say it.
  *
  * `undoWindowSeconds` is the account's setting (E5's `undoSendSeconds`), which
  * the server uses to compute `sendAt` for an ordinary send.
@@ -97,7 +101,7 @@ export function isScheduled(
   return at - now > undoWindowSeconds * 1000 + SCHEDULE_MARGIN_MS;
 }
 
-function responseFor(
+export function responseFor(
   responses: readonly JmapInvocation[],
   clientId: string,
 ): Record<string, unknown> {
@@ -113,7 +117,7 @@ function responseFor(
 }
 
 /** Flattens an Email's To/Cc into display addresses. */
-function recipientsOf(email: Record<string, unknown> | undefined): readonly string[] {
+export function recipientsOf(email: Record<string, unknown> | undefined): readonly string[] {
   if (email === undefined) return [];
   const out: string[] = [];
   for (const field of ["to", "cc"] as const) {
@@ -134,12 +138,12 @@ function recipientsOf(email: Record<string, unknown> | undefined): readonly stri
 /**
  * The account's scheduled sends, with their drafts' subjects and recipients.
  *
- * Returns them soonest-first. Ordinary sends inside their undo window are
- * FILTERED OUT here rather than by the server: the server cannot know the
- * account's undo window is the dividing line (it is a Muu preference, not a
- * JMAP concept), and `EmailSubmission/query`'s `after` filter would express the
- * wrong thing — a cutoff computed from the client's clock, sent to a server
- * whose clock is the authority on `sendAt`.
+ * Returns them soonest-first. The ordinary ones, inside their undo window or being
+ * tried again, are FILTERED OUT here: `EmailSubmission/query` has no condition for
+ * it, and its `after` would express the wrong thing — a cutoff computed from the
+ * client's clock, sent to a server whose clock is the authority on `sendAt`.
+ *
+ * One with a date stays until it leaves, also while it is being tried again.
  */
 export async function fetchScheduled(
   client: JmapClient,
@@ -189,7 +193,7 @@ export async function fetchScheduled(
         "e",
       ],
     ],
-    SUBMISSION_CAPS,
+    sessionHasTriage(client.currentSession, accountId) ? [...SUBMISSION_CAPS, CAP_TRIAGE] : SUBMISSION_CAPS,
     signal,
   );
 
@@ -219,8 +223,10 @@ export async function fetchScheduled(
     const emailId = submission.emailId;
     const sendAt = submission.sendAt;
     if (typeof id !== "string" || typeof sendAt !== "string") continue;
+    const { scheduled } = submission;
     const unknown = mayHaveLeft(submission);
-    if (!unknown && !isScheduled(sendAt, now, undoWindowSeconds)) continue;
+    // One that nobody can tell about waits for its owner, with a date or without.
+    if (!unknown && !(typeof scheduled === "boolean" ? scheduled : isScheduled(sendAt, now, undoWindowSeconds))) continue;
     const email = typeof emailId === "string" ? emailById.get(emailId) : undefined;
     out.push({
       id,

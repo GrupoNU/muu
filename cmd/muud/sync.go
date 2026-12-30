@@ -69,7 +69,7 @@ func startSync(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 	}
 	logger.Info("credential keyring loaded", "key_ids", keyring.IDs(), "primary", keyring.PrimaryID())
 
-	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL})
+	st, err := store.Open(ctx, store.Config{DSN: cfg.DatabaseURL, ApplicationName: "muud"})
 	if err != nil {
 		return nil, fmt.Errorf("opening store: %w", err)
 	}

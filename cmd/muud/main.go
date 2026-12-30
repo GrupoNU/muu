@@ -302,7 +302,7 @@ func newLogger(cfg config.Config, w *os.File) *slog.Logger {
 	if cfg.LogFormat == "text" {
 		h = slog.NewTextHandler(w, opts)
 	} else {
-		h = slog.NewJSONHandler(w, opts)
+		h = slog.NewJSONHandler(visibleJSON{w}, opts)
 	}
 	return slog.New(h).With("service", "muud")
 }
