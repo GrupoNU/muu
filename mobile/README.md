@@ -140,9 +140,10 @@ store do not know there is no network.
 *wishes* (`@muu/core/mail/wishes`): which messages, the ones the person saw, and how
 they have to end up. They are painted at once, and `src/state/source.ts` asks the server
 for them, in order, and again when no answer comes: asking twice gives the same, except for
-erasing, that is asked for once and only from Trash. If nobody answers, or the server
-refuses, the list goes back, the bar at the bottom says so, and the list is read again.
-The same bar takes it back. A new verb needs its line in `wishesFor`, `withWish` and
+erasing, that is asked for once and only from Trash, and for waking what was snoozed.
+What the server refuses goes back to how it was. When nobody answers, nobody knows, and
+the bar at the bottom says that and nothing else; what was acted on is read again. The
+same bar takes back what was done. A new verb needs its line in `wishesFor`, `withWish` and
 `inverseOf`, and in `VERBS`: the gestures, the menus and the actions for a screen reader
 come from there.
 

@@ -27,7 +27,7 @@
 | ML-2 | A wish names the messages the person saw. Mute is the exception: it is about the conversation | An answer that arrives later is not archived with the others |
 | ML-3 | A move says where it leaves **from** and where it goes. The server refuses it when the message is in a third place, and that is an ending, not a failure | The last person who moved it wins |
 | ML-4 | Snooze is asked for one time. If the answer is lost, `Snooze/get` says whether it is there before asking again | Asked for twice, a server up to 1.0 answers `forbidden` to the second |
-| ML-5 | A failure to answer is asked again after 1 and 4 seconds. Then the row goes back, the person is told, and the list is read again: what the server says is what stays | Only until M6 keeps the action on the disk (S5) |
+| ML-5 | A failure to answer is asked again after 1 and 4 seconds, except erasing and waking, that asked for twice do something else. Then what was acted on goes back to how it was and is read again, wherever it is in the list, and the person is told that **nobody knows** whether it was done. That is not the same as a refusal, nor as a folder that is gone, and each has its words | Only until M6 keeps the action on the disk (S5) |
 | ML-6 | Everything can be undone from the bar at the bottom, except erasing for good. Undoing is another list of wishes, taken from what each message was before | |
 | ML-7 | Muting also archives what is in the Inbox | Canon 06 §2.2: a muted conversation is out of the Inbox. The server does it for what arrives |
 | ML-8 | The gestures and "when removing" are of the phone. Where the reader goes afterwards is of the account, because the webmail has it already (`autoAdvance`) | Canon 08 §3.14 |
@@ -37,6 +37,9 @@
 | ML-13 | What is in Trash or in Spam is no part of a conversation seen from anywhere else. The reader says that there is some in Trash, and shows it if asked | If not, a message somebody has just deleted would go on being there |
 | ML-14 | The bar counts messages when they moved, and conversations when they were only marked | It is what changed of each |
 | ML-15 | What is painted is what the server said with the actions on their way on top, also for a page that comes later | Store §8.2, in memory |
+| ML-16 | What went wrong has a line of its own in the bar. Of what was asked for only what was refused comes back, and the bar counts what was done | It may be of an action before the last one |
+| ML-17 | The offer to undo lasts what it lasts, whatever screen is in front, and goes with the connection it was made through | It could be pressed minutes later, and undo something else |
+| ML-18 | There is no Spam for one's own mail, in Sent nor in Drafts, and no Snooze in Spam nor in Trash | The filter of the server learns from what goes into Spam and what comes out |
 | ML-11 | No new dependency. The settings of the phone go where the app already keeps small things (`expo-secure-store`) | |
 
 ## 3. One interface
@@ -48,9 +51,15 @@ interface MailSource {
   page(view, after: { row, position } | undefined, count): Promise<Page>;   // rows, newest first
   act(wishes, before): Acted;                    // on its way; `before`: the messages as the person saw them
   undo(id): Promise<Outcome> | undefined;        // the wishes that put it back, or nothing if there is no way
+  again(view, rows): Promise<Map<key, Row | undefined>>;  // these conversations as they are now
 }
 interface Acted { id: ActionId; reversible: boolean; settled: Promise<Outcome> }
-interface Outcome { refused: readonly string[]; lost: boolean }
+interface Outcome {
+  refused: readonly string[];                    // the server did not want to
+  missed: readonly string[];                     // another device moved them before, or they are gone
+  folderGone: boolean;                           // refused because of where they had to go
+  lost: boolean;                                 // nobody answered
+}
 ```
 
 - It differs from store §12.1 in one thing: `act` takes the wishes and not a verb. What a verb means for a row (which folder, which messages) is one function of `@muu/core` that both use, so the store does not decide it again. `before` is what §8.4 calls the same.
