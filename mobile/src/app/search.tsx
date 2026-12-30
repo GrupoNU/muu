@@ -1,6 +1,6 @@
 import { SEARCH_DEBOUNCE_MS, isSearchable, normalizeQuery } from "@muu/core/mail/search";
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { BackHandler, Platform, StyleSheet, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -12,7 +12,6 @@ import { SelectionBar, useSelecting } from "../mail/SelectionBar";
 import { UndoBar } from "../mail/UndoBar";
 import { useTriage } from "../mail/useTriage";
 import type { Row } from "../state/rows";
-import { INBOX, type View as MailView } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
 import { IconButton } from "../ui/IconButton";
@@ -38,19 +37,17 @@ export default function SearchScreen() {
     },
     [router],
   );
-  const before = useRef<MailView>(INBOX);
-
-  useEffect(() => {
-    before.current = store.getState().view;
-    return () => {
-      void store.show(before.current);
-    };
-  }, [store]);
+  useEffect(
+    () => () => {
+      void store.leaveSearch();
+    },
+    [store],
+  );
 
   useEffect(() => {
     const query = normalizeQuery(text);
     if (!isSearchable(query)) return undefined;
-    const timer = setTimeout(() => void store.show({ kind: "search", text: query }), SEARCH_DEBOUNCE_MS);
+    const timer = setTimeout(() => void store.search(query), SEARCH_DEBOUNCE_MS);
     return () => {
       clearTimeout(timer);
     };
