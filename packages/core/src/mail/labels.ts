@@ -180,6 +180,17 @@ export function encodeLabelKeyword(name: string): string {
 }
 
 /**
+ * How a filter has to spell a label.
+ *
+ * The server writes every `$` keyword in lower case (`imapNameForKeyword` in
+ * `internal/jmap/mail/mapping.go`) and compares a filter's as it comes. Asked for
+ * "$label:Clientes" it finds nothing, with no error to tell why.
+ */
+export function keywordInFilter(keyword: string): string {
+  return keyword.toLowerCase();
+}
+
+/**
  * The display name of a label keyword, or `undefined` when it is not one.
  *
  * Returning `undefined` rather than the raw keyword is deliberate: the callers

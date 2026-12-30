@@ -312,7 +312,7 @@ export function buildSuggestions({
       suggestions.push({
         kind: "person",
         value: whole.length > 0 ? term : replaceActiveToken(input, term),
-        label: person.displayName || person.email,
+        label: person.displayName === undefined || person.displayName === "" ? person.email : person.displayName,
         id: `person:${person.email}`,
         person,
       });
