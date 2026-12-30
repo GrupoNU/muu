@@ -75,7 +75,7 @@ take in.
 | `src/app/` | One file per screen (Expo Router) |
 | `src/accounts/` | Adding an account, its session, what can go wrong, taking it off the phone |
 | `src/device/`, `modules/muu-device/` | The key in the phone's security chip, the keychain, SRV records. The module is ours, in Kotlin and Swift |
-| `src/store/`, `modules/muu-store/` | The folders, keys and databases for mail that is kept. Not switched on yet |
+| `src/store/`, `modules/muu-store/` | The folders, keys and databases of what is kept on the phone. Today, what somebody is writing |
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation |
@@ -103,9 +103,8 @@ the protocol is in `@muu/core` (`signin/`). In the app:
 
 ### What is kept, and what erases it
 
-[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design; so far there are the
-folders, the keys and the way to a database, and **none of it is switched on**: `phone.ts` gives
-the app no stores, so it makes no folder and no key.
+[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design; so far
+the app keeps what somebody is writing, and no mail. On iOS nothing is kept yet.
 
 - **What somebody was writing is erased by an order and by nothing else**: `wipe: true` from
   its server, the person, or the terms the person was told. A key, a record or an account that
@@ -113,6 +112,9 @@ the app no stores, so it makes no folder and no key.
   `src/store/keeper.ts` decides it.
 - **An order is on the disk before the first thing goes.** `EraseFirst` finishes it when the
   process starts, before anything else of the app.
+- **What is outside of the stores does not wait for them**: tokens, keys and copied files are gone
+  five seconds after an order, although the Keystore never answers. Nothing says that it is done
+  until all of it is, and the next start finishes.
 - **A call that fails decides nothing.** `Stores` never answers "none" for "I cannot say".
 
 The rules of the folders have tests with a disk that stops at each step, as when the app is
@@ -252,7 +254,15 @@ more than its code:
   screen says that it does not know.
 - **A draft belongs to one account**, by its full name, and goes with it: when the
   account is removed or erased from afar, its folder and its key go, and nothing
-  can write there again. When the same person enters again, it is theirs again.
+  can write there again. When the same person enters again, it is theirs again,
+  once the old session said that there was no order to erase it.
+- **It is in `own.db` of that account** (`src/compose/ownDrafts.ts`), and only the
+  keeper opens it (`src/store/keeper.ts`): a database opened after an order would
+  make its folder again. A draft that a database does not take is marked as not
+  stored, and nothing is asked of the server for it.
+- **Only an order erases it.** Whatever is only deduced, such as an account that is not
+  listed or a key that is missing, sets it aside. The first screen says so, and only
+  somebody with a session of the same mailbox can see what it is.
 - **The time to undo, and the date of a scheduled message, are the server's.** The
   clock of the phone only decides how long the button is on the screen. But it is on
   that clock that a date is chosen. When it is two minutes or more from the

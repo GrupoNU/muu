@@ -1,6 +1,6 @@
 # Spec L2 — Mail stored on the phone (epic M6)
 
-> **Status:** draft v2. Nothing of it is built. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
+> **Status:** draft v2. S1 and S2 are built. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
 > **Level:** L2, reinforced review: it holds people's mail, their unsent writing, and the order to erase both.
 > **Base:** [mobile plan](L3-mobile-app-plan.md) M6, A-M7 to A-M11, D-M9 · [device sessions](L2-device-sessions.md) §5.14, §5.20 · [app contract](app-sign-in-contract.md) §4, §9 · [push](L2-push.md) §6.9 · [`mobile/README.md`](../../mobile/README.md), "How a message is sent".
 > **Measured by:** [`spikes/mobile-store`](../../spikes/mobile-store/README.md), 2026-12-25. Every number here says where it was taken.
@@ -790,6 +790,23 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
 
+### What building S2 changed
+
+| | |
+|---|---|
+| Entering again, when the store does not close | It is treated as an old session that did not answer: a new store begins, and what was written comes back from aside |
+| The old session, while it waits | Its record, its tokens and its key stay apart from the accounts (`former`), and it is asked again on each start and each hour. Until it answers, what it wrote is not listed: the screen says that it waits for its server, and offers to erase it |
+| An order for the new session | Reaches the old one that waits too: its writing, its key and its tokens |
+| Taking the account off the phone | The record says `ended`, with an order, before anything goes, and leaves the list last. So the next start finishes also when the order could not be written because the stores did not answer |
+| "It is the same session" (§6.5) | It is known by the name of the store. After a key that was lost the store has another name, so what comes back then comes as a draft, whatever time went by |
+| A draft that is brought in | Leaves a mark in `meta`. Without it, a sealed file that could not be erased would be brought in again after its message had been sent |
+| An account that the session does not list | Closes the first time. It is set aside the second |
+| Files to attach | `modules/muu-write` reaches `outgoing/` of an account and nothing else there, and never makes the folder of an account: a file that is still being copied when an order comes brings nothing back |
+| A draft that comes back as such | Keeps the Message-ID it was leaving under as its copy in Drafts. If it had been sent, the engine finds it out before sending it again, and says it |
+| Folders of sealed files without a sign-in | Were erased on starting. Now they stay: a record that is missing is not an order (ST-12). Nothing ends them yet |
+| No request before everything was moved (§8.5) | It is so for each account, and not for all of them together: a draft can only be read from the database of its own |
+| Seven days before the end (§6.5) | The notice does not come back because it does not leave: it is on the first screen until there is nothing set aside |
+
 ### What building S1 changed
 
 | | |
@@ -805,5 +822,4 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | An empty store | One with nothing written in it is not set aside: it is deleted, key and all. It is what a cut while making it leaves |
 | The key of something set aside | It may be the one of a store that is in use. An order that erases one leaves the key while anything else needs it, and says that it is done by looking |
 | **The library makes the folder of a database that is not there** | Seen on the emulator, when the keeper set a folder aside under an open database: the next opening made another in its place. An opening that arrives after an order would bring back an account's folder. So S2 opens databases only in the keeper's line, after `open` said that the store is there, and an order closes them first. With a test |
-| Entering again, until S2 | The old store is set aside. Nothing is in it yet |
 | The three conditions of the library | Extensions off by a patch of two lines (`tools/patch-native.mjs`); OpenSSL by checksum, in Gradle and in the build script (`tools/openssl.json`); iOS has no native half, and nothing to fix yet |
