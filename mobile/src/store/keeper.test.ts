@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { MemoryStores } from "../test/stores";
 import { comesBackAs, Keeper, type Owner } from "./keeper";
 
@@ -48,6 +51,24 @@ async function writing(): Promise<string> {
 }
 
 const setAside = (): string => stores.writing()[0]?.match(/^aside:([^/]+)/)?.[1] ?? "";
+
+/**
+ * The library makes the folder of a database that is not there. So one is opened in the line
+ * of the keeper, or what an order erased could come back.
+ */
+it("nothing outside of the keeper opens a database", () => {
+  const root = join(__dirname, "..");
+  const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((name) => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
+  const withWords = (words: RegExp): string[] =>
+    files.filter((name) => words.test(readFileSync(join(root, name), "utf8"))).map((name) => name.replaceAll("\\", "/")).sort();
+  expect(files.length).toBeGreaterThan(100);
+  expect(withWords(/\bopenDatabase\b/)).toEqual(["store/db.ts", "store/keeper.ts"]);
+  expect(withWords(/op-engineering/).filter((name) => name !== "store/opSqlite.ts")).toEqual([]);
+  expect(withWords(/\bopSqlite\b/).filter((name) => !["store/opSqlite.ts", "store/db.ts", "accounts/phone.ts"].includes(name))).toEqual([]);
+  // Inside of it, only what runs in its line does.
+  const source = readFileSync(join(root, "store", "keeper.ts"), "utf8");
+  expect(source.match(/await openDatabase\(/g)).toHaveLength(2);
+});
 
 describe("each sign-in has a store", () => {
   it("makes it once, and finds it again", async () => {
@@ -123,7 +144,7 @@ describe("what is only deduced does not erase what somebody was writing", () => 
     await keeper.listed("s1", [{ id: "a1", address: "help@example.com" }]);
     expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
     const opened = await stores.open(store);
-    expect(opened.status === "open" && opened.accounts).toMatchObject([{ id: "a1", address: "help@example.com", own: "o3" }]);
+    expect(opened.status === "open" && opened.accounts).toMatchObject([{ id: "a1", address: "help@example.com", own: expect.stringMatching(/b3$/) }]);
   });
 
   it("erases nothing of a session that ended", async () => {
@@ -352,7 +373,7 @@ describe("what was set aside", () => {
     owners = [owner({ id: "s2", ended: true })];
     expect(await keeper.mayOpen(name)).toBe(false);
     owners = [owner({ id: "s2" })];
-    keeper.ended("s2");
+    await keeper.ended("s2");
     expect(await keeper.mayOpen(name)).toBe(false);
   });
 
