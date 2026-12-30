@@ -607,7 +607,8 @@ function matcher(filter: Args | null | undefined): Matcher {
       case "inMailbox":
         return (email) => email.mailboxIds?.[value as string] === true;
       case "hasKeyword":
-        return (email) => Object.entries(email.keywords ?? {}).some(([name, on]) => on && name.toLowerCase() === (value as string).toLowerCase());
+        // By its text, as servers did until they folded it: nobody here forgives a capital.
+        return (email) => email.keywords?.[value as string] === true;
       case "notKeyword":
         return (email) => email.keywords?.[value as string] !== true;
       case "hasAttachment":
@@ -707,7 +708,8 @@ function applyPatch(email: DemoEmail, patch: Args): DemoEmail {
       next[property] = value;
       continue;
     }
-    const key = decodePointerToken(member);
+    // Keywords are kept, and returned, in lower case (RFC 8621 §4.1.1).
+    const key = property === "keywords" ? decodePointerToken(member).toLowerCase() : decodePointerToken(member);
     const others = Object.entries((next[property] ?? {}) as Args).filter(([name]) => name !== key);
     next[property] = Object.fromEntries(value === true ? [...others, [key, true]] : others);
   }
