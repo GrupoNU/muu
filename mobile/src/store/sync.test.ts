@@ -100,7 +100,7 @@ class PhoneBench {
     for (let turns = 0; ; turns += 1) {
       if (turns > 40) throw new Error(`It does not end: ${JSON.stringify(this.sync.status)}`);
       const heard = await this.sync.hear();
-      await settled(() => !(this.sync as unknown as { running: boolean }).running);
+      await settled(() => !isRunning(this.sync));
       if (this.isDead) await this.restart();
       else if (heard && this.sync.status.phase === "equal") return;
       // What rested was a pause, and time goes by.
@@ -148,6 +148,8 @@ const pickAs = (email: Email): Email => {
   const keywords = Object.fromEntries(Object.entries(email.keywords ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
   return { id, blobId, threadId, mailboxIds, keywords, receivedAt, from, to, subject, preview, hasAttachment, size } as Email;
 };
+
+const isRunning = (sync: MailSync): boolean => (sync as unknown as { running: boolean }).running;
 
 async function settled(isDone: () => boolean = () => true): Promise<void> {
   do await new Promise((resolve) => setImmediate(resolve));
@@ -416,6 +418,37 @@ describe("another epoch", () => {
     await bench.quiet();
     expect(await bench.differences()).toEqual([]);
     expect(headers).toBe(0);
+  });
+
+  it("the list stays under the new ids of its folders while it looks", async () => {
+    const server = filled(3);
+    const bench = await phoneOf(server);
+    server.refill();
+    server.between = (name) => {
+      if (name === "Email/query") bench.sync.setFront(false);
+    };
+    await bench.sync.hear();
+    await settled(() => !isRunning(bench.sync));
+    expect(bench.sync.status.phase).toBe("checking");
+    for (const { id } of server.data.folders) expect(await bench.rows.page({ kind: "folder", mailboxId: id }, undefined, 9)).toHaveLength(3);
+  });
+
+  it("nothing is written of an answer that is already of the other one", async () => {
+    const server = filled(400);
+    const bench = await new PhoneBench(server).open();
+    const written: number[] = [];
+    server.fault = () => {
+      const pages = server.requests.filter((names) => names.includes("Email/query")).length;
+      if (pages === 2 && written.length === 0) server.refill();
+      if (pages >= 2) written.push(bench.writes);
+      return undefined;
+    };
+    await settled(() => written.length >= 3);
+    // The page of the walk, the session, and the first question to the new store.
+    expect(written[1]).toBe(written[0]);
+    expect(written[2]).toBe(written[0]);
+    await bench.quiet();
+    expect(await bench.differences()).toEqual([]);
   });
 
   it("is asked for before anything else when the app starts", async () => {
