@@ -1,0 +1,56 @@
+import { useRouter } from "expo-router";
+import { useEffect, useState } from "react";
+
+import { useStrings } from "../i18n/useStrings";
+import { useKept, useOwnDrafts } from "../mail/MailProvider";
+import { Banner } from "../mail/notices";
+
+/** Above the list: what somebody was writing that is on this phone and is not among the drafts. */
+export function KeptBanner() {
+  const { t, format } = useStrings();
+  const router = useRouter();
+  const own = useOwnDrafts();
+  const { apart, shut, isLost } = useKept();
+  const [seen, setSeen] = useState(false);
+  const count = apart.length;
+  // Its days count from when somebody was told.
+  useEffect(() => {
+    if (count > 0) void own?.told();
+  }, [own, count]);
+
+  const why = [...shut.values()];
+  const [first] = apart;
+  const address = first?.address;
+  const canSee = apart.some(({ access }) => access === "open");
+  return (
+    <>
+      {why.length > 0 && (
+        <Banner
+          icon="draft"
+          title={t("phone.kept.shut")}
+          body={t(why.includes("newer") ? "phone.kept.newer" : why.includes("failed") ? "phone.kept.failed" : "phone.kept.locked")}
+        />
+      )}
+      {first !== undefined && (
+        <Banner
+          icon="draft"
+          title={canSee ? t("phone.kept.title") : address === undefined ? t("phone.kept.titleOther") : format("phone.kept.titleOf", address)}
+          body={t(canSee ? "phone.kept.see" : first.access === "signIn" ? "phone.kept.signIn" : first.access === "waiting" ? "phone.kept.waiting" : "phone.kept.lost")}
+          onPress={() => {
+            router.push("/settings/apart");
+          }}
+        />
+      )}
+      {isLost && !seen && (
+        <Banner
+          icon="error"
+          title={t("phone.kept.gone")}
+          body={t("phone.kept.goneBody")}
+          onPress={() => {
+            setSeen(true);
+          }}
+        />
+      )}
+    </>
+  );
+}

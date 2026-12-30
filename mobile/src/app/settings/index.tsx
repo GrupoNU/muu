@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Switch, View } from "react-native";
 
 import { useStrings } from "../../i18n/useStrings";
-import { useActiveAccount, useDemo, useMail, useMailStore } from "../../mail/MailProvider";
+import { useActiveAccount, useDemo, useKept, useMail, useMailStore } from "../../mail/MailProvider";
 import { useTheme } from "../../theme/ThemeProvider";
 import { MARGIN } from "../../theme/tokens";
 import { Card, GroupNote, GroupTitle } from "../../ui/Card";
@@ -21,6 +21,7 @@ export default function SettingsScreen() {
   const router = useRouter();
   const store = useMailStore();
   const demo = useDemo();
+  const kept = useKept();
   const account = useActiveAccount();
   const policy = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.imagesPolicy));
   const [choosing, setChoosing] = useState(false);
@@ -182,8 +183,19 @@ export default function SettingsScreen() {
 
       <View style={styles.about}>
         <Card>
+          {kept.apart.length > 0 && (
+            <SettingRow
+              first
+              icon="draft"
+              title={t("phone.kept.screen")}
+              end={arrow}
+              onPress={() => {
+                router.push("/settings/apart");
+              }}
+            />
+          )}
           <SettingRow
-            first
+            first={kept.apart.length === 0}
             icon="license"
             title={t("phone.about")}
             end={arrow}

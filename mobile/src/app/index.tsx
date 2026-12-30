@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AddAccount } from "../accounts/AddAccount";
 import { wordsFor } from "../accounts/problems";
 import { TroubleView } from "../accounts/TroubleView";
+import { KeptBanner } from "../compose/KeptBanner";
 import { OutgoingBanners } from "../compose/OutgoingBanners";
 import { useSendBar } from "../compose/SendBar";
 import { useStrings } from "../i18n/useStrings";
@@ -15,6 +16,7 @@ import { ComposeButton } from "../mail/ComposeButton";
 import { MailList, SectionTitle } from "../mail/MailList";
 import {
   useActiveAccount,
+  useKept,
   useMail,
   useMailStore,
   useOffline,
@@ -40,7 +42,12 @@ export default function FirstScreen() {
   const { t } = useStrings();
   switch (stage) {
     case "welcome":
-      return <AddAccount />;
+      return (
+        <View style={[styles.fill, { backgroundColor: colors.background }]}>
+          <KeptOnly />
+          <AddAccount />
+        </View>
+      );
     case "storageFailed":
       return (
         <View style={[styles.fill, styles.centre, { backgroundColor: colors.background }]}>
@@ -52,6 +59,17 @@ export default function FirstScreen() {
     case "mail":
       return <ListScreen />;
   }
+}
+
+/** Without any account there may still be something that somebody was writing. */
+function KeptOnly() {
+  const { top } = useSafeAreaInsets();
+  const { apart } = useKept();
+  return apart.length === 0 ? null : (
+    <View style={{ paddingTop: top }}>
+      <KeptBanner />
+    </View>
+  );
 }
 
 /** The list, which everything returns to. */
