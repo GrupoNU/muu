@@ -67,7 +67,6 @@ const SEALED = {
   "the same key for every file": ["doFinal(salt)", "doFinal(ByteArray(SALT))"],
   "a block that is sealed twice": ["if (it.length() != placeOf(number)) {", "if (false) {"],
   "an erased account that comes back": ["!folder.mkdir()", "!folder.mkdirs()"],
-  "an erased file that comes back": [`if (!file.isFile) throw IOException("The file is gone")`, ""],
   "an empty file that stays": ["if (it.length() == 0L) file.delete()", ""],
   "a link to another place": ["if (folder.canonicalFile != folder) throw", "if (false) throw"],
   "a name that leaves the folder": ["if (!NAME.matches(name)) throw", "if (false) throw"],

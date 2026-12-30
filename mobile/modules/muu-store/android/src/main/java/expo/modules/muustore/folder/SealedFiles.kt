@@ -39,11 +39,9 @@ class SealedFiles(private val root: File, private val random: (Int) -> ByteArray
       if (!file.createNewFile()) throw IOException("There is a file with that name")
       FileOutputStream(file).use { it.write(random(SALT)) }
     }
-    // It is not made again if it was erased meanwhile.
-    if (!file.isFile) throw IOException("The file is gone")
     RandomAccessFile(file, "rw").use {
       if (it.length() != placeOf(number)) {
-        // Opening makes one that was erased a moment ago. Every file of ours has a salt from its first moment.
+        // Opening makes one that was erased meanwhile, and it is not to come back. Every file of ours has a salt from its first moment.
         if (it.length() == 0L) file.delete()
         throw IOException("Not the next block")
       }
