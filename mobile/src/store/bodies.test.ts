@@ -328,6 +328,30 @@ describe("a message that somebody opens", () => {
 });
 
 describe("when the server cleans in another way", () => {
+  // It is as the rest once the rounds look at whose session an answer is of (sync.ts, ask).
+  it.failing("with two servers behind one name, what the old one cleaned is not kept as if the new one had", async () => {
+    const one = server.add(inbox, NOW - DAY);
+    const inner = server.call.bind(server);
+    let old = 0;
+    server.policy = "2";
+    server.call = async (calls, signal) => {
+      if (calls.length !== 1 || calls[0]?.[0] !== "Email/get" || old >= 2) return inner(calls, signal);
+      // The one that was not updated yet answers, and the other one is who says the session.
+      old += 1;
+      server.policy = "1";
+      try {
+        return await inner(calls, signal);
+      } finally {
+        server.policy = "2";
+      }
+    };
+    await quiet(begin());
+    expect(old).toBeGreaterThan(0);
+    const [body] = await connection.all("SELECT blob, policy, data FROM body");
+    expect(body).toMatchObject({ blob: one.blob, policy: "2" });
+    expect(String(body?.data)).toContain("by 2<");
+  });
+
   it("nothing kept before is shown, from its first word on; it is brought again", async () => {
     const one = server.add(inbox, NOW - DAY);
     const sync = begin();
