@@ -62,6 +62,13 @@ func TestAMoveThatTheWatcherSawFirst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			row, err := e.store.ThreadRowByThreadID(ctx, e.account.ID, before.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.store.SetMute(ctx, e.account.ID, row.ID, true); err != nil {
+				t.Fatal(err)
+			}
 
 			e.srv.arrived = func(string) { watcher(t, e) }
 			res, err := e.exec.ApplyMove(ctx, e.account.ID, id, e.folder(t, "Archive").ID)
@@ -89,6 +96,9 @@ func TestAMoveThatTheWatcherSawFirst(t *testing.T) {
 			}
 			if after.ThreadID != before.ThreadID {
 				t.Errorf("its conversation went from %d to %d", before.ThreadID, after.ThreadID)
+			}
+			if muted, err := e.store.IsThreadMuted(ctx, e.account.ID, before.ThreadID); err != nil || !muted {
+				t.Errorf("its conversation is not muted any more (%v)", err)
 			}
 
 			// What the watcher still hears finds nothing to do, and the message
