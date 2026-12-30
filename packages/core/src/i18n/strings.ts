@@ -1778,6 +1778,12 @@ export const en = {
   "schedule.sendNow": "Send now",
   "schedule.sentNow": "Sending now",
   "schedule.noRecipients": "(no recipients)",
+  "unsent.failed": (subject: string, people: string): string =>
+    `“${subject}” was not sent${people === "" ? "" : ` to ${people}`}. The mail server did not take it.`,
+  "unsent.retrying": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, to ${people},`} has not left yet. The server goes on trying by itself.`,
+  "unsent.more": (count: number): string => `And ${count} more.`,
+  "unsent.dismiss": "Got it",
   "schedule.overQuota": (limit: number): string =>
     `You already have ${limit} scheduled sends, which is the limit. Cancel one to schedule another.`,
 
@@ -3286,6 +3292,12 @@ export const es: Strings = {
   "schedule.sendNow": "Enviar ahora",
   "schedule.sentNow": "Enviando ahora",
   "schedule.noRecipients": "(sin destinatarios)",
+  "unsent.failed": (subject: string, people: string): string =>
+    `“${subject}” no se envió${people === "" ? "" : ` a ${people}`}. El servidor de correo no lo aceptó.`,
+  "unsent.retrying": (subject: string, people: string): string =>
+    `“${subject}”${people === "" ? "" : `, para ${people},`} todavía no salió. El servidor sigue intentando solo.`,
+  "unsent.more": (count: number): string => `Y ${count} más.`,
+  "unsent.dismiss": "Entendido",
   "schedule.overQuota": (limit: number): string =>
     `Ya tenés ${limit} envíos programados, que es el límite. Cancelá uno para programar otro.`,
 

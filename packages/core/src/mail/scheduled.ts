@@ -89,7 +89,7 @@ export function isScheduled(
   return at - now > undoWindowSeconds * 1000 + SCHEDULE_MARGIN_MS;
 }
 
-function responseFor(
+export function responseFor(
   responses: readonly JmapInvocation[],
   clientId: string,
 ): Record<string, unknown> {
@@ -105,7 +105,7 @@ function responseFor(
 }
 
 /** Flattens an Email's To/Cc into display addresses. */
-function recipientsOf(email: Record<string, unknown> | undefined): readonly string[] {
+export function recipientsOf(email: Record<string, unknown> | undefined): readonly string[] {
   if (email === undefined) return [];
   const out: string[] = [];
   for (const field of ["to", "cc"] as const) {
