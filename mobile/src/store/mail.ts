@@ -156,7 +156,8 @@ export class MailRows {
       const before = known.get(email.id);
       if (before === undefined) continue;
       // Its id names other bytes: another message, that takes nothing of the one there was.
-      if (before.blob !== (email.blobId ?? "") || secondOf(email.receivedAt) !== Math.floor(before.pk / PER_SECOND)) leaving.push(before);
+      const isOther = before.blob !== "" && email.blobId !== undefined && before.blob !== email.blobId;
+      if (isOther || secondOf(email.receivedAt) !== Math.floor(before.pk / PER_SECOND)) leaving.push(before);
       else stay.set(email.id, before.pk);
     }
     const numbers = await this.numbers(now.filter(({ id }) => !stay.has(id)), new Set(leaving.map(({ pk }) => pk)));
@@ -175,7 +176,7 @@ export class MailRows {
       [
         `INSERT INTO message (pk, id, blob, thread, flags, from_name, from_email, subject, preview, rest, seen)
          SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8, value->>9, 0 FROM json_each(?) WHERE true
-         ON CONFLICT (pk) DO UPDATE SET thread = excluded.thread, flags = excluded.flags, from_name = excluded.from_name, from_email = excluded.from_email,
+         ON CONFLICT (pk) DO UPDATE SET blob = iif(excluded.blob = '', blob, excluded.blob), thread = excluded.thread, flags = excluded.flags, from_name = excluded.from_name, from_email = excluded.from_email,
            subject = excluded.subject, preview = excluded.preview, rest = excluded.rest`,
         [JSON.stringify(now.map((email) => columnsOf(email, pkOf(email))))],
       ],

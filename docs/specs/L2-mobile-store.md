@@ -1,6 +1,6 @@
 # Spec L2 — Mail stored on the phone (epic M6)
 
-> **Status:** draft v2. S1 and S2 are built. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
+> **Status:** draft v2. S1, S2 and S3 are built; the list does not read from S3 yet. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
 > **Level:** L2, reinforced review: it holds people's mail, their unsent writing, and the order to erase both.
 > **Base:** [mobile plan](L3-mobile-app-plan.md) M6, A-M7 to A-M11, D-M9 · [device sessions](L2-device-sessions.md) §5.14, §5.20 · [app contract](app-sign-in-contract.md) §4, §9 · [push](L2-push.md) §6.9 · [`mobile/README.md`](../../mobile/README.md), "How a message is sent".
 > **Measured by:** [`spikes/mobile-store`](../../spikes/mobile-store/README.md), 2026-12-25. Every number here says where it was taken.
@@ -806,6 +806,16 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Folders of sealed files without a sign-in | Were erased on starting. Now they stay: a record that is missing is not an order (ST-12). Nothing ends them yet |
 | No request before everything was moved (§8.5) | It is so for each account, and not for all of them together: a draft can only be read from the database of its own |
 | Seven days before the end (§6.5) | The notice does not come back because it does not leave: it is on the first screen until there is nothing set aside |
+
+### What building S3 changed
+
+| | |
+|---|---|
+| The star | Is a bit of `flags` and a row of `label` too: "Starred" is a view, and is walked like a label |
+| `convo.unread`, `convo.starred` | Are of the whole conversation, like `count`, in each folder where it has a message |
+| `blob` | Is empty for what a page of the list brought: the list does not ask for `blobId`. An id that comes with other bytes, or with another date, is another message and takes nothing of the one there was. Rounds ask for it (§7.2) |
+| Before there are rounds (S4) | The server is asked for each page, and what it says is kept. Without an answer the list is what is on the phone. What a first page should have brought and did not is asked for by its id: not having come erases nothing |
+| Marks in the SQL | Each one gets its value in order. Not every library binds `?1` |
 
 ### What building S1 changed
 
