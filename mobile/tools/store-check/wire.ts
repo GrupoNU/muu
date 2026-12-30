@@ -1,3 +1,4 @@
+import type { Email } from "@muu/core/mail/types";
 import { open } from "@op-engineering/op-sqlite";
 
 import { nativeStores } from "../../modules/muu-store";
@@ -8,6 +9,7 @@ import { OwnDrafts } from "../../src/compose/ownDrafts";
 import { newMessage } from "../../src/compose/quote";
 import { openDatabase, StoreError, type Connection, type Kind } from "../../src/store/db";
 import { opSqlite } from "../../src/store/opSqlite";
+import { openCopy } from "../../src/store/copy";
 import { Keeper, type Owner } from "../../src/store/keeper";
 import type { AccountStore, Stores } from "../../src/store/stores";
 
@@ -113,6 +115,40 @@ async function writingCheck(stores: Stores): Promise<void> {
     await start();
     return [...shown.keys()].sort().join() === "d1,d2";
   });
+  await check("the copy of the mail: written, walked and searched for, with 5,000 messages", async () => {
+    const rows = await openCopy(keeper, id, "A1");
+    const began = Date.now();
+    for (let first = 0; first < 5_000; first += 500) {
+      await rows.write({
+        emails: Array.from({ length: 500 }, (_, k): Email => {
+          const n = first + k;
+          return {
+            id: `m${n}`, threadId: `t${Math.floor(n / 2)}`, mailboxIds: { [n % 5 === 0 ? "trash" : "inbox"]: true },
+            keywords: { $seen: n % 3 > 0, ...(n % 100 === 1 ? { $flagged: true } : {}) },
+            receivedAt: new Date(1.7e12 + Math.floor(n / 4) * 1000).toISOString(), from: [{ name: null, email: ADDRESS }], subject: `${SUBJECT} ${n}`, preview: SUBJECT,
+          };
+        }),
+      });
+    }
+    const filled = Date.now() - began;
+    const seen = new Set<string>();
+    const times: number[] = [];
+    for (let below: Email | undefined; ; ) {
+      const from = Date.now();
+      const page = await rows.page({ kind: "folder", mailboxId: "inbox" }, below, 40);
+      times.push(Date.now() - from);
+      for (const { latest } of page) seen.add(latest.threadId ?? "");
+      below = page.at(-1)?.latest;
+      if (below === undefined) break;
+    }
+    const starred = await rows.page({ kind: "keyword", keyword: "$flagged", mailboxId: "inbox", hidden: [] }, undefined, 999);
+    const all = await rows.page({ kind: "all", hidden: ["trash"] }, undefined, 40);
+    await rows.write({ gone: ["m4999"], emails: [{ id: "m4998", threadId: "t2499", mailboxIds: { archive: true }, receivedAt: new Date(1.7e12 + 1249 * 1000).toISOString() }] });
+    const [top] = await rows.page({ kind: "folder", mailboxId: "inbox" }, undefined, 1);
+    if (seen.size !== 2_500 || starred.length !== 50 || all.length !== 40 || top?.latest.id !== "m4997") throw new Error([seen.size, starred.length, all.length, top?.latest.id].join());
+    times.sort((a, b) => a - b);
+    return { filled, page: times[Math.floor(times.length / 2)], slowest: times.at(-1) };
+  });
   await check("no path leaves the folder of the files", async () => {
     const folder = (shown.get("d1")?.files[0]?.copy ?? "").replace(/outgoing.*/, "outgoing");
     const answers = await Promise.all(
@@ -146,22 +182,107 @@ async function writingCheck(stores: Stores): Promise<void> {
     const names = await stores.stores();
     return names.includes(owner.store ?? "?") ? false : `${save} / ${file.slice(0, 60)}`;
   });
+  // In use while somebody looks at the files from outside: a draft and a message.
+  await check("what is written and what is read stay open", async () => {
+    owners = [{ id: `${id}b`, server: SERVER, address, ended: false, canHear: true, accounts: [{ id: "A1", address }] }];
+    await keeper.entered(`${id}b`);
+    await own.save({ ...draft, account: { ...account, signInId: `${id}b` }, id: "d9", subject: SUBJECT, body: { text: `${SUBJECT} ${ADDRESS}`, spans: [] }, edits: 1 });
+    await (await openCopy(keeper, `${id}b`, "A1")).write({ emails: [{ id: "m1", threadId: "t1", mailboxIds: { inbox: true }, receivedAt: "2026-12-24T12:00:00Z", from: [{ name: SUBJECT, email: ADDRESS }], subject: SUBJECT, preview: SUBJECT }] });
+  });
+  await sealMany();
+}
+
+/** An empty store of nobody, that the app's own keeper takes away when it has put its own in order. */
+async function appIsReady(stores: Stores): Promise<boolean> {
+  const probe = `probe${Date.now().toString(36)}`;
+  await stores.create(probe, SERVER, ADDRESS);
+  for (let waited = 0; waited < 90_000; waited += 500) {
+    if (!(await stores.stores()).includes(probe)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
+}
+
+const KILLED = "killed";
+const MANY = 40;
+
+/** Sealed drafts for the next starts to move, while run.mjs kills the process in the middle. */
+async function sealMany(): Promise<void> {
+  const native = nativeWrite;
+  if (native === undefined) return;
+  const old = new DraftFiles(native);
+  const account = { server: SERVER, signInId: KILLED, accountId: "A1" };
+  for (let n = 0; n < MANY; n += 1) {
+    const id = `k${n}`;
+    const copy = old.copyPath({ account, id }, "f1");
+    await native.seal(copy, `file ${n}`);
+    const { draft } = newMessage({ account, id, now: Date.now(), newId: () => "x", identities: [], ownAddresses: [], signature: undefined });
+    await old.save({ ...draft, subject: `${SUBJECT} ${n}`, edits: 1, files: [{ id: "f1", name: "a.txt", type: "text/plain", size: await native.size(copy), copy }] });
+  }
+}
+
+/**
+ * One start after having been killed. This process has no record of the store, so the app's
+ * keeper sets it aside each time: what was moved comes back from there, and what was not, from
+ * the sealed files. Each one has to be there once, whole.
+ */
+async function moveMany(stores: Stores): Promise<void> {
+  const native = nativeWrite;
+  if (native === undefined) return;
+  await appIsReady(stores);
+  const address = "killed@example.com";
+  let owners: Owner[] = [{ id: KILLED, server: SERVER, address, ended: false, canHear: true, accounts: [{ id: "A1", address }] }];
+  const keeper = new Keeper({
+    stores,
+    driver: opSqlite,
+    random: () => `k${Math.random().toString(36).slice(2)}`,
+    now: Date.now,
+    owners: () => owners,
+    remember: (_id, change) => {
+      owners = owners.map((one) => ({ ...one, ...change }));
+      return Promise.resolve();
+    },
+  });
+  const own = new OwnDrafts({
+    keeper,
+    old: new DraftFiles(native),
+    now: Date.now,
+    writer: () => ({ server: SERVER, store: owners[0]?.store, accounts: ["A1"], formerly: [], asDrafts: [] }),
+    areDrafts: () => Promise.resolve(),
+    former: () => undefined,
+  });
+  const seen: LocalDraft[] = [];
+  own.subscribe((event) => {
+    if (event.kind === "opened") seen.push(...event.drafts.filter(({ id }) => !seen.some((one) => one.id === id)));
+  });
+  say("moving");
+  await keeper.entered(KILLED);
+  await own.load([KILLED]);
+  await keeper.listed(KILLED, [{ id: "A1", address }]);
+  for (let waited = 0; waited < 60_000 && seen.length < MANY; waited += 250) await new Promise((resolve) => setTimeout(resolve, 250));
+  // One that is there twice may come later.
+  await new Promise((resolve) => setTimeout(resolve, 4_000));
+  await check("killed while the drafts moved, each one is there once, with its file", async () => {
+    const files = await Promise.all(seen.map(({ files: [file] }) => native.size(file?.copy ?? "none/x")));
+    const subjects = new Set(seen.map(({ subject }) => subject));
+    const left = await native.list(KILLED);
+    if (seen.length !== MANY || subjects.size !== MANY || files.some((size) => size <= 0) || left.length > 0) {
+      throw new Error([seen.length, subjects.size, files.filter((size) => size <= 0).length, left.length].join());
+    }
+    return MANY;
+  });
 }
 
 async function run(): Promise<void> {
   const stores = nativeStores;
   if (stores === undefined) throw new Error("There are no stores in this build");
+  if ((await nativeWrite?.list(""))?.includes(KILLED) === true || (await stores.stores()).length > 0) {
+    await moveMany(stores);
+    return;
+  }
   // The app's own keeper puts away whatever has no record, and what is made here has none:
   // this waits until it did, with an empty store.
-  await check("the app opens its stores on starting, and takes away an empty one of nobody", async () => {
-    const probe = `probe${Date.now().toString(36)}`;
-    await stores.create(probe, SERVER, ADDRESS);
-    for (let waited = 0; waited < 90_000; waited += 500) {
-      if (!(await stores.stores()).includes(probe)) return true;
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    return false;
-  });
+  await check("the app opens its stores on starting, and takes away an empty one of nobody", () => appIsReady(stores));
   await writingCheck(stores);
   const store = `check${Date.now().toString(36)}`;
   let account: AccountStore | undefined;

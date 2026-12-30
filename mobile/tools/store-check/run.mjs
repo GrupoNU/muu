@@ -52,5 +52,24 @@ for (const word of WORDS) {
   if (where !== "" || logged) wrong += 1;
   console.log(`${where === "" && !logged ? "ok" : "FAIL"} "${word}" is not in clear in ${files} files (${databases} of own.db), nor in the log ${where}`);
 }
+/** The app starts again on what there is, and says when it begins to move the drafts. */
+const said = () => [...device("logcat", "-d", "-s", "ReactNativeJS:V", "-v", "raw").matchAll(/MUUSTORE (.+)/g)].map(([, line]) => line.replace(/'?\r?$/, ""));
+const again = () => {
+  device("shell", "am", "force-stop", values.app);
+  device("logcat", "-c");
+  device("shell", "am", "start", "-W", "-n", `${values.app}/.MainActivity`);
+  for (let waited = 0; waited < 120_000 && !said().includes("moving"); waited += 100) pause(100);
+};
+let cuts = 0;
+for (const ms of [150, 400, 700, 1_000, 1_500, 2_200]) {
+  again();
+  pause(ms);
+  if (said().some((line) => line.startsWith("done "))) break;
+  cuts += 1;
+}
+again();
+for (let waited = 0; waited < 120_000 && !said().some((line) => line.startsWith("done ")); waited += 500) pause(500);
+console.log(`Killed ${cuts} times while the drafts moved.\n${said().join("\n")}`);
+wrong += Number(said().find((line) => line.startsWith("done "))?.slice(5) ?? 1);
 console.log(wrong === 0 ? "All of it held." : `${wrong} did not hold.`);
 process.exit(wrong === 0 ? 0 : 1);
