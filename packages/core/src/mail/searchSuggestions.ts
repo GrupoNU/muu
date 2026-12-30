@@ -41,7 +41,7 @@ export interface Suggestion {
   readonly label: string;
   /** A stable key for React, unique across kinds. */
   readonly id: string;
-  /** Of a `person`: who it is. */
+  /** Of a `person`, and of the value of from:, to:, cc: and bcc:. */
   readonly person?: IndexedAddress;
 }
 
@@ -427,7 +427,7 @@ function valueSuggestions(
           : `${address.displayName} — ${address.email}`,
         `value:${operator}:${address.email}`,
       ),
-    );
+    ).map((suggestion, index): Suggestion => ({ ...suggestion, ...(matched[index] === undefined ? {} : { person: matched[index] }) }));
   }
 
   if (operator === "in") {
