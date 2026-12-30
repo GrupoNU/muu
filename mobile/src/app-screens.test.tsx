@@ -264,6 +264,24 @@ describe("the reader", () => {
     expect(await screen.findByText(/Por mí está perfecto/)).toBeTruthy();
   });
 
+  it("reads the conversation again when nobody knows how it ended", async () => {
+    await open(PLANS);
+    const client = store.client(store.getState().active!)!;
+    const call = client.call.bind(client);
+    const lost = jest.spyOn(client, "call").mockImplementation(async (calls, ...rest) => {
+      const answer = await call(calls, ...rest);
+      if (calls.some(([name]) => name === "Email/set")) throw new Error("no answer");
+      return answer;
+    });
+    await fireEvent.press(screen.getByRole("button", { name: "Opciones de este mensaje" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Eliminar este mensaje" }));
+    // It was done, and the message is not shown as if it were still here.
+    await waitFor(() => { expect(screen.getByText(/^No se pudo saber si se hizo. La lista/)).toBeTruthy(); });
+    await waitFor(() => { expect(screen.getByText("1 mensaje de esta conversación está en la Papelera")).toBeTruthy(); });
+    expect(screen.queryByText(/Te mando la versión 3/)).toBeNull();
+    lost.mockRestore();
+  });
+
   it("says how many went with the whole conversation", async () => {
     await open(PLANS);
     await fireEvent.press(screen.getByRole("button", { name: "Borrar" }));
@@ -287,6 +305,52 @@ describe("the reader", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Silenciar" }));
     expect(store.getState().undo).toMatchObject({ verb: { kind: "mute" } });
     expect(mockRouter.back).toHaveBeenCalled();
+  });
+});
+
+describe("what does not go well", () => {
+  const erase = (id: string): Promise<unknown> => {
+    const { key, ref } = store.account(store.getState().active)!;
+    return store.client(key)!.call([["Mailbox/set", { accountId: ref.accountId, destroy: [id] }, "x"]]);
+  };
+
+  it("is said above what was done after it, and each goes away by itself", async () => {
+    await renderWith(store, <ListScreen />);
+    const [first, second] = store.getState().list.rows;
+    await act(async () => {
+      await erase("proveedores");
+      await store.act({ kind: "move", to: "proveedores" }, [first!]);
+      await store.act("archive", [second!]);
+    });
+    expect(screen.getByText("Esa carpeta ya no existe. No se movió nada")).toBeTruthy();
+    expect(screen.getByText("1 mensaje archivado")).toBeTruthy();
+    expect(rowNamed(PLANS)).toBeTruthy();
+    await act(() => { store.dismissFailure(store.getState().failure!.id); });
+    expect(screen.queryByText(/Esa carpeta/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Deshacer" })).toBeTruthy();
+  });
+
+  it("does not say that nothing was done when nobody knows", async () => {
+    await renderWith(store, <ListScreen />);
+    const call = jest.spyOn(store.client(store.getState().active!)!, "call").mockRejectedValue(new Error("no answer"));
+    await act(() => store.act("archive", store.getState().list.rows.slice(0, 1)));
+    expect(screen.getByText("No se pudo saber si se hizo. Actualizá la lista cuando vuelva la conexión")).toBeTruthy();
+    expect(screen.queryByText("Esa acción no se aplicó")).toBeNull();
+    call.mockRestore();
+  });
+
+  it("does not offer Spam for one's own mail, nor Snooze in Spam", async () => {
+    const offered = async (folder: string, name: RegExp): Promise<string[]> => {
+      await store.show({ kind: "mailbox", mailboxId: folder });
+      const list = await renderWith(store, <ListScreen />);
+      const names = (rowNamed(name).props.accessibilityActions as { name: string }[]).map((one) => one.name);
+      await act(async () => { await list.unmount(); });
+      return names;
+    };
+    expect(await offered("sent", /Planos de la casa Rivas/)).not.toContain("spam");
+    const spam = await offered("junk", /Usted ha sido elegido/);
+    expect(spam).toContain("notSpam");
+    expect(spam).not.toContain("snooze");
   });
 });
 

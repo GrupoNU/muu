@@ -43,6 +43,9 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
   const [since, setSince] = useState(0);
   const [state, setState] = useState<ConversationState>(EMPTY_CONVERSATION);
 
+  // Something did not go well, and it may have been done here: what there is now is asked for.
+  const failures = useMail((state) => state.failedAction);
+
   const complete = useCallback(
     async (next: ConversationState, messages: readonly Email[]): Promise<readonly Email[]> => {
       const client = store.client(account);
@@ -88,12 +91,15 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
     };
     load().catch((error: unknown) => {
       if (!current) return;
-      setLoaded({ status: "failed", error: apiErrorFromThrown(error).kind, messages: [] });
+      // What is on the screen stays on it.
+      setLoaded((before) =>
+        before.status === "ready" ? before : { status: "failed", error: apiErrorFromThrown(error).kind, messages: [] },
+      );
     });
     return () => {
       current = false;
     };
-  }, [store, account, emailId, complete]);
+  }, [store, account, emailId, complete, failures]);
 
   const { messages } = loaded;
   const acts = useMail((state) => state.acts);
