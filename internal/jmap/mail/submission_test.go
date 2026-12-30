@@ -722,10 +722,11 @@ func TestASubmissionThatMayHaveLeftSaysSo(t *testing.T) {
 		in   store.SendIntent
 		want bool
 	}{
-		"held, and its date passed":       {store.SendIntent{HeldSince: &past, NotBefore: past, State: store.IntentQueued}, true},
-		"held, and its date has not come": {store.SendIntent{HeldSince: &past, NotBefore: future, State: store.IntentQueued}, false},
-		"late, not held":                  {store.SendIntent{NotBefore: past, State: store.IntentQueued}, false},
-		"held, and canceled":              {store.SendIntent{HeldSince: &past, NotBefore: past, State: store.IntentCanceled}, false},
+		"held, and its date passed":                  {store.SendIntent{HeldSince: &past, NotBefore: past, State: store.IntentQueued}, true},
+		"held, and its date has not come":            {store.SendIntent{HeldSince: &past, NotBefore: future, State: store.IntentQueued}, false},
+		"nobody can tell, and its date has not come": {store.SendIntent{HeldSince: &past, HeldUndecided: true, NotBefore: future, State: store.IntentQueued}, true},
+		"late, not held":                             {store.SendIntent{NotBefore: past, State: store.IntentQueued}, false},
+		"held, and canceled":                         {store.SendIntent{HeldSince: &past, NotBefore: past, State: store.IntentCanceled}, false},
 	} {
 		c.in.Payload = []byte(`{"rcptTo":["a@example.test"]}`)
 		status, _ := deliveryStatus(submissionRow(c.in)).(map[string]any)

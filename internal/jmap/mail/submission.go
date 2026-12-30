@@ -119,8 +119,9 @@ type SubmissionRow struct {
 	// Failed reports a permanent failure (deliveryStatus delivered:"no").
 	Failed bool
 
-	// MayHaveLeft: the store went back to a backup in which this was waiting, its
-	// date has passed, and nobody can tell whether it was sent. It is pending, and
+	// MayHaveLeft: the store went back to a backup in which this was waiting, and
+	// nobody can tell whether it was sent, or its date has passed and nobody has
+	// looked yet. It is pending, and
 	// only its owner can put an end to it.
 	MayHaveLeft bool
 

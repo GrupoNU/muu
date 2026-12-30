@@ -168,6 +168,9 @@ func TestNothingOfABackupIsSentTwice(t *testing.T) {
 				}
 			case store.HeldUndecided:
 				step("with both read", store.IntentQueued, true)
+				if now, err := r.GetSendIntent(t.Context(), r.acct.ID, in.ID); err != nil || !now.HeldUndecided {
+					t.Errorf("it does not say so: %+v, %v", now, err)
+				}
 				r.reconciled(r.sent, r.drafts)
 				step("much later", store.IntentQueued, true)
 				if _, err := r.CancelSendIntent(t.Context(), r.acct.ID, in.ID); err != nil {

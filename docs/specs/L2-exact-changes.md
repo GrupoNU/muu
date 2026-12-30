@@ -176,7 +176,7 @@ Nothing is decided before the account's Sent and Drafts were read again from the
 
 A message without a date is always of the third kind. The client files it in Sent when it submits it, before anything is transmitted, so its being there says nothing. These are the ones of the few seconds of the undo window, and those waiting for a mail server that did not answer. One with a date that was tried already is of the third kind as well.
 
-One that nobody can tell about stays `pending` and can be canceled. When its date has passed it says `"delivered": "unknown"`, with the reason in `smtpReply`, and the webmail keeps it in Scheduled with a warning. Sending twice cannot be undone, and a message that waits can still be sent.
+One that nobody can tell about stays `pending` and can be canceled. It says `"delivered": "unknown"`, with the reason in `smtpReply`; one that is held and was not looked at yet says it if its date has passed. The webmail keeps it in Scheduled with a warning, and tells of it above the mail, as of a message that failed. Sending twice cannot be undone, and a message that waits can still be sent.
 
 **What this does not see:** the person canceled a dated message after the backup was made: it comes back, and leaves on its date. When only the store went back and the draft was edited or deleted since, the draft in the backup is not the one in Drafts, and it does not leave.
 
