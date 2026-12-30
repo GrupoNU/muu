@@ -236,3 +236,30 @@ it("a session that ended shows nothing of what is on the phone", async () => {
   store.drop("s1");
   expect(store.reading(KEY)).toBeUndefined();
 });
+
+it("a session that ends with the conversation open takes its text and its files off the screen", async () => {
+  const message = saying(`<p>Van los planos</p><img src="data:image/png;base64,iVBORw0KGgo=">`);
+  server.texts.set(message.blob, { ...server.texts.get(message.blob), attachments: [{ partId: "2", blobId: "p2", size: 9, name: "uno.pdf", type: "application/pdf", charset: null, disposition: "attachment", cid: null, language: null, location: null }] });
+  await sync();
+  await open(message);
+  await web();
+  await waitFor(() => { expect(files.paths()).toHaveLength(1); });
+  // A server that cannot be reached takes nothing away.
+  await act(() => { store.setTrouble("s1", { kind: "unreachable", error: "network" }); });
+  expect(screen.getByRole("button", { name: /^uno\.pdf, / })).toBeTruthy();
+  await act(() => { store.setTrouble("s1", { kind: "ended" } as never); });
+  expect(screen.queryByRole("button", { name: /uno\.pdf/ })).toBeNull();
+  expect(screen.root!.queryAll((node) => node.type === "MailWebView")).toHaveLength(0);
+  expect(screen.queryByRole("header", { name: `About ${message.blob}` })).toBeNull();
+  await waitFor(() => { expect(files.paths()).toEqual([]); });
+});
+
+it("a message that is open is read again when the server cleans in another way", async () => {
+  const message = server.add(inbox, now() - DAY);
+  await sync();
+  await open(message);
+  expect((await web()).document).toContain("by 1<");
+  server.policy = "2";
+  await act(async () => { await sync(); });
+  await waitFor(async () => { expect((await web()).document).toContain("by 2<"); });
+});

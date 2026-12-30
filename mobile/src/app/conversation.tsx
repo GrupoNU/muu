@@ -72,21 +72,25 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   // Without a connection the phone knows which folder is Spam, and its rules are the same.
   const folders = mail?.mailboxes ?? reading?.folders ?? [];
   const signInId = owner?.ref.signInId;
+  // A server that does not answer takes nothing away. With anything else, what is open is not to be read any more.
+  const trouble = useMail((state) => (signInId === undefined ? undefined : state.trouble[signInId]?.kind));
+  const isShut = trouble !== undefined && trouble !== "unreachable";
   const accountId = owner?.ref.accountId;
   const source = useMemo(
     () =>
-      files === undefined || signInId === undefined || accountId === undefined
+      isShut || files === undefined || signInId === undefined || accountId === undefined
         ? undefined
         : { client, files, signInId, accountId, kept, drawn },
-    [client, kept, files, signInId, accountId, drawn],
+    [isShut, client, kept, files, signInId, accountId, drawn],
   );
   // The pictures of the conversation do not stay in clear behind it.
   useEffect(() => {
+    if (isShut) return undefined;
     drawn?.enter();
     return () => {
       drawn?.leave();
     };
-  }, [drawn]);
+  }, [drawn, isShut]);
   const { height } = useWindowDimensions();
   useEffect(() => {
     nearness.resize(height);
@@ -105,12 +109,12 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
     router.back();
   };
 
-  if (status !== "ready" || latest === undefined || newest === undefined || owner === undefined) {
+  if (isShut || status !== "ready" || latest === undefined || newest === undefined || owner === undefined) {
     return (
       <View style={[styles.fill, { backgroundColor: colors.background, paddingTop: insets.top }]}>
         <ScreenHeader onBack={back} />
         <View style={[styles.fill, styles.centre]}>
-          {status === "loading" ? (
+          {status === "loading" && !isShut ? (
             <ActivityIndicator accessibilityLabel={t("reader.loading")} color={colors.accent} />
           ) : (
             <Empty title={t(error === "network" ? "phone.conversationNotHere" : status === "failed" ? "reader.loadFailed" : "phone.conversationGone")} />

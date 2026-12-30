@@ -104,6 +104,8 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
   const retry = useCallback(() => {
     setTries((before) => before + 1);
   }, []);
+  // What is on the screen was cleaned in a way that its server does not trust any more.
+  useEffect(() => store.reading(account)?.onRenewed(retry), [store, account, retry]);
   // What was missing for want of a connection comes by itself when there is one.
   const offline = useOffline();
   const isMissing = loaded.error === "network" || loaded.textError === "network";
