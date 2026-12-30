@@ -391,6 +391,33 @@ describe("when", () => {
 });
 
 describe("a gap", () => {
+  it("counts what it asks for with data that costs, also what no walk sees, and does not begin the count again with each look", async () => {
+    const server = filled(1);
+    const [newest] = server.live();
+    for (let n = 0; n < 30; n += 1) server.add(server.archive, START / 1000 - (200 + n) * 86_400, { thread: newest!.thread });
+    // Under the floor and out of the page that ends there, so that only a question by its id finds them.
+    server.limits.query = 2;
+    const bench = await phoneOf(server);
+    bench.metered = true;
+    const spent = (): number => (bench.sync as unknown as { state: { metered: number } }).state.metered;
+    const look = async (): Promise<void> => {
+      let isFirst = true;
+      server.spoil = (name, args) => {
+        if (name !== "Email/changes" || !isFirst) return [name, args];
+        isFirst = false;
+        return ["error", { type: "cannotCalculateChanges" }];
+      };
+      await bench.sync.hear();
+      await settled(() => bench.sync.status.phase === "equal");
+    };
+    await look();
+    const first = spent();
+    expect(first).toBeGreaterThanOrEqual(30);
+    bench.now += 3_700_000;
+    await look();
+    expect(spent()).toBeGreaterThanOrEqual(2 * first - 1);
+  });
+
   it("looks at everything, keeps the list on the screen, and downloads no header that is here", async () => {
     const server = filled(400);
     const bench = await phoneOf(server);

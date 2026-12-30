@@ -65,7 +65,7 @@ export class KeptMails {
     this.drop(key);
     const { currentSession: session } = client;
     if (session === undefined || epochOf(session) === null) return source;
-    const { keeper, onHeard, ...options } = this.options;
+    const { keeper, onHeard: _onHeard, ...options } = this.options;
     const copy: SyncOptions["copy"] = () => openCopy(keeper, ref.signInId, ref.accountId);
     const sync = new MailSync({
       ...options,
