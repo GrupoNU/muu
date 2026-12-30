@@ -85,7 +85,7 @@ Tallas: S (días), M (1-2 semanas), L (2-4 semanas), XL (más). **Revisión refo
 
 **M9 — Redactar [L].** Redactar, responder y reenviar; selector "De" con las identidades; destinatarios con sugerencias; Cc/Cco; adjuntos desde cámara, fotos y archivos; firma del móvil con respaldo en la de la cuenta; programar envío; deshacer envío; borradores automáticos.
 
-**M10 — Búsqueda [M].** Caja arriba, sugerencias, filtros rápidos (De, Para, Etiqueta, Adjunto, Fecha, No leídos) que generan operadores, operadores escritos a mano (la gramática de `@muu/core`), resultados del servidor y, sin conexión, de lo sincronizado, avisándolo.
+**M10 — Búsqueda [M].** Caja arriba, sugerencias, filtros rápidos (De, Para, Etiqueta, Adjunto, Fecha, No leídos) que generan operadores, operadores escritos a mano (la gramática de `@muu/core`), resultados del servidor y, sin conexión, de lo sincronizado, avisándolo. Spec y criterios de aceptación: [L2-mobile-search.md](L2-mobile-search.md).
 
 **M11 — Notificaciones nativas [L] — revisión reforzada.** iOS: Notification Service Extension en Swift que descifra el aviso y arma "Remitente — Asunto" (y, si hace falta, lo pide directo al Muu dentro de los 30 s). Android: servicio de FCM en Kotlin que descifra y siempre muestra una notificación visible. Un grupo de canales por cuenta; agrupación por conversación; badge; acciones Archivar o Borrar (configurable), Responder en línea, Marcar como leído (con desbloqueo para las que escriben); respeto del "ocultar contenido sensible" de la pantalla de bloqueo. UnifiedPush como opción en Android.
 
