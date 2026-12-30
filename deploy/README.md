@@ -1848,6 +1848,11 @@ docker compose logs -f muud                  # "database migrations applied", th
   and by their Message-ID. For each one there is, ask its owner which is the good
   one, and have them cancel the rest that are `queued` in *Scheduled*. The
   migration never cancels anything by itself.
+- **After migration 0026, old folders go away.** A folder that another mail program
+  deleted or renamed, months ago perhaps, was still in Muu. In the first half hour
+  they are removed, with `a folder was deleted by another program` in the log for
+  each one. Nothing changes on the mail server, which is asked about each folder
+  first.
 - **Downtime**: compose recreates muud and web. muud drains in-flight
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes

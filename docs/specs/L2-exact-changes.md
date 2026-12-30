@@ -170,7 +170,7 @@ Nothing is decided before the account's Sent and Drafts were read again from the
 
 | | |
 |---|---|
-| It had a date, and its Message-ID is in Sent | It left. It is finished as any other, and nothing is transmitted |
+| It had a date, and its Message-ID is in Sent, in another email than the one submitted | It left. It is finished as any other, and nothing is transmitted |
 | Its date is later than the renewal, and its draft is still in Drafts | It cannot have left. It leaves on its date |
 | Anything else | Nobody can tell. **It is never sent by itself** |
 
@@ -178,7 +178,7 @@ A message without a date is always of the third kind. The client files it in Sen
 
 One that nobody can tell about stays `pending` and can be canceled. It says `"delivered": "unknown"`, with the reason in `smtpReply`; one that is held and was not looked at yet says it if its date has passed. The webmail keeps it in Scheduled with a warning, and tells of it above the mail, as of a message that failed. Sending twice cannot be undone, and a message that waits can still be sent.
 
-**What this does not see:** the person canceled a dated message after the backup was made: it comes back, and leaves on its date. That leaves no trace in Dovecot, so it is marked (`restored`, of the triage capability) and Scheduled says that it came back, for its owner to cancel it again. When only the store went back and the draft was edited or deleted since, the draft in the backup is not the one in Drafts, and it does not leave.
+**What this does not see:** the person canceled a dated message after the backup was made: it comes back, and leaves on its date. That leaves no trace in Dovecot, so it is marked (`restored`, of the triage capability) and Scheduled says that it came back, for its owner to cancel it again. When only the store went back and the draft was edited or deleted since, the draft in the backup is not the one in Drafts, and it does not leave. And a draft that somebody copied to Sent by hand (not moved) is taken for the copy of one that left.
 
 ## 7. Clients of before
 
