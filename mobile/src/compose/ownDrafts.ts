@@ -100,6 +100,11 @@ export class OwnDrafts implements DraftFolder {
         }
         if (isErased) this.gone.add(signInId);
         this.tell(isErased ? { kind: "erased", signInId } : { kind: "closed", signInId, accountId });
+        if (this.kept.apart.length > 0) {
+          // Off the screen now. What may be said of it is known when the records say who is left.
+          this.keep({ apart: this.kept.apart.map((one) => ({ ...one, access: "waiting", address: undefined })) });
+          void this.lookApart();
+        }
       },
       settled: (signInId) => {
         void this.settled(signInId);

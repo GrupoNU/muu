@@ -869,6 +869,7 @@ export class SignIns {
       const closed = this.keeper?.ended(id) ?? Promise.resolve();
       await publish({ reason: over.reason, wipe: false, erased: false });
       await this.limited(closed, undefined);
+      void this.own?.lookApart();
       return;
     }
     const isDone = await this.carryOut(id, "wipe", () => publish({ reason: over.reason, wipe: true, erased: false }));
@@ -876,6 +877,7 @@ export class SignIns {
       const told = this.change(id, { ended: { reason: over.reason, wipe: true, erased: true } }, true);
       // Without the record saying so, the order stays: it is what the next start would know it by.
       if (await this.limited(told.then(() => true, () => false), false)) await isDone();
+      void this.own?.lookApart();
     }
   }
 
@@ -968,6 +970,7 @@ export class SignIns {
       this.publish(this.state.signIns.filter((other) => other.id !== id));
     }
     void this.sayGoodbye();
+    void this.own?.lookApart();
     return gone;
   }
 

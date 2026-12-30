@@ -42,16 +42,18 @@ function Apart({ item }: { readonly item: KeptApart }) {
   const router = useRouter();
   const own = useOwnDrafts();
   const accounts = useMail((state) => state.accounts).filter(({ readOnly }) => !readOnly);
-  const [drafts, setDrafts] = useState<readonly LocalDraft[]>();
+  const [read, setDrafts] = useState<readonly LocalDraft[]>();
   const [question, setQuestion] = useState<Question>();
   const [failed, setFailed] = useState(false);
+  // What may not be seen any more goes at once, and not when its reading is over.
+  const drafts = access === "open" ? read : undefined;
   const day = new Date(until).toLocaleDateString(region, { day: "numeric", month: "long" });
 
   useEffect(() => {
     let isHere = true;
     // Nothing stays on the screen of what may not be seen any more.
-    const read = access === "open" ? own?.readApart(name).catch(() => undefined) : undefined;
-    void Promise.resolve(read).then((found) => {
+    const reading = access === "open" ? own?.readApart(name).catch(() => undefined) : undefined;
+    void Promise.resolve(reading).then((found) => {
       if (isHere) setDrafts(found);
     });
     return () => {

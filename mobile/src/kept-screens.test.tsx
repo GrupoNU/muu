@@ -93,6 +93,20 @@ it("with it, lists what there is and takes it to an account to go on writing", a
   await act(calm);
 });
 
+it.each([
+  ["the session ends", false],
+  ["an order comes", true],
+])("shows nothing of it any more when %s", async (_when, wipe) => {
+  await show(<ApartScreen />);
+  await waitFor(() => screen.getByText("Presupuesto de la obra"), { timeout: 5000 });
+  const { id } = signIns.getState().signIns[0]!;
+  await act(async () => {
+    await signIns.end(id, { reason: wipe ? "user_revoked" : "password_changed", wipe });
+  });
+  expect(screen.queryByText(/Presupuesto|números/)).toBeNull();
+  await waitFor(() => screen.getByText(wipe ? "No hay nada guardado aparte." : "Entrá con esa cuenta para verlo."));
+});
+
 it("what cannot be opened is said above the mail, and not that it was lost", async () => {
   const { store = "" } = signIns.getState().signIns[0] ?? {};
   expect(store).toBe("");
