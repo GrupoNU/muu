@@ -112,8 +112,12 @@ export function wishesFor(verb: Verb, conversation: Conversation, folders: Folde
       const ids = messages.filter((email) => isIn(email, trash)).map(({ id }) => id);
       return ids.length === 0 ? [] : [{ kind: "erase", ids }];
     }
-    case "spam":
-      return to(roleId(folders, "junk"));
+    case "spam": {
+      // The filter of the server learns from it. Of what one sent it would learn against oneself.
+      const own = [roleId(folders, "sent"), roleId(folders, "drafts")];
+      const junk = roleId(folders, "junk");
+      return moves(new Map([...leaving(conversation, folders, junk)].filter(([folder]) => !own.includes(folder))), junk);
+    }
     case "notSpam": {
       const junk = roleId(folders, "junk");
       const ids = junk === undefined ? [] : messages.filter((email) => isIn(email, junk)).map(({ id }) => id);
@@ -143,7 +147,10 @@ export function wishesFor(verb: Verb, conversation: Conversation, folders: Folde
       return [mute, ...away];
     }
     case "snooze":
-      return [...leaving(conversation, folders, undefined)].map(([from, ids]) => ({ kind: "snooze", ids, from, until: verb.until }));
+      // Out of Spam teaches the filter that it is not spam, and what is in Trash is on its way out.
+      return [...leaving(conversation, folders, undefined)]
+        .filter(([folder]) => folder !== roleId(folders, "junk") && folder !== roleId(folders, "trash"))
+        .map(([from, ids]) => ({ kind: "snooze", ids, from, until: verb.until }));
     case "wake": {
       const { snoozed } = folders;
       const ids = snoozed === undefined ? [] : messages.filter((email) => isIn(email, snoozed)).map(({ id }) => id);
