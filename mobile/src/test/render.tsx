@@ -28,6 +28,7 @@ export function renderWith(
   signIns?: SignIns,
   files: MailFiles = new MemoryFiles(),
   drafts: DraftFiles = new DraftFiles(new MemoryWriting()),
+  searches: RecentSearches = new RecentSearches(inMemory()),
 ): ReturnType<typeof render> {
   return render(
     <SafeAreaProvider
@@ -37,7 +38,7 @@ export function renderWith(
       }}
     >
       <GestureHandlerRootView>
-        <MailProvider searches={new RecentSearches(inMemory())} files={files} drafts={drafts} settings={new PhoneSettingsStore({ read: () => null, write: () => undefined })} {...(store && { store })} {...(signIns && { signIns })}>
+        <MailProvider searches={searches} files={files} drafts={drafts} settings={new PhoneSettingsStore({ read: () => null, write: () => undefined })} {...(store && { store })} {...(signIns && { signIns })}>
             {element}</MailProvider>
       </GestureHandlerRootView>
     </SafeAreaProvider>,

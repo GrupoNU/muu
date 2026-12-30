@@ -7,6 +7,7 @@ import AccountsScreen from "./app/accounts/index";
 import ConversationScreen from "./app/conversation";
 import FirstScreen from "./app/index";
 import type { DemoServerData } from "./demo/server";
+import { inMemory, RecentSearches, type PrivatePlace } from "./settings/recentSearches";
 import { renderWith } from "./test/render";
 import { companyMuu, TestPhone } from "./test/phone";
 
@@ -67,8 +68,20 @@ async function type(address: string): Promise<void> {
   await press(/Continuar|Probar de nuevo/);
 }
 
+let place: PrivatePlace;
+let searches: RecentSearches;
+/** Somebody looked for something here. */
+async function lookFor(text: string): Promise<void> {
+  await act(() => {
+    searches.add([signIns.getState().signIns[0]!.accounts[0]!.ref], text);
+  });
+  await waitFor(async () => { expect(await place.read()).toContain(text); });
+}
+
 async function enter(): Promise<void> {
-  await renderWith(undefined, <FirstScreen />, signIns);
+  place = inMemory();
+  searches = new RecentSearches(place);
+  await renderWith(undefined, <FirstScreen />, signIns, undefined, undefined, searches);
   await type(ANA);
   await title("Encontramos tu correo");
   await press("Abrir la página");
@@ -259,9 +272,11 @@ describe("an account in trouble", () => {
 
   it("asks kindly to enter again after a while without use, and goes on where it was", async () => {
     await enter();
+    await lookFor("casa rivas");
     aurora.endSessions("idle_expired", false);
     await refresh();
     await title("Entrá de nuevo");
+    expect(await place.read()).toContain("casa rivas");
     expect(screen.getByText(/Pasó un tiempo sin uso/)).toBeTruthy();
     expect(screen.queryByText(/ya no está en este teléfono/)).toBeNull();
     expect(screen.queryByRole("button", { name: PLANS })).toBeNull();
@@ -273,11 +288,13 @@ describe("an account in trouble", () => {
 
   it("says the mail is gone only when it was told to erase, and it did", async () => {
     await enter();
+    await lookFor("casa rivas");
     aurora.endSessions("user_revoked", true);
     await refresh();
     await title("Se cerró tu sesión en este teléfono");
     await waitFor(() => screen.getByText("El correo de Aurora Arquitectura ya no está en este teléfono. En tu cuenta queda todo."));
     expect(phone.held.size).toBe(0);
+    await waitFor(async () => { expect(await place.read()).toBeNull(); });
   });
 
   it("explains a suspended mailbox, and is back when it is", async () => {
@@ -309,9 +326,10 @@ describe("an account in trouble", () => {
 describe("the accounts on this phone", () => {
   it("removes one after asking, and says nothing is left when nothing is", async () => {
     await enter();
+    await lookFor("casa rivas");
     await screen.unmount();
     signIns = new SignIns(phone);
-    await renderWith(undefined, <AccountsScreen />, signIns);
+    await renderWith(undefined, <AccountsScreen />, signIns, undefined, undefined, searches);
     await waitFor(() => button(`Quitar ${ANA} de este teléfono`));
     await press(`Quitar ${ANA} de este teléfono`);
     await title("¿Quitamos esta cuenta?");
@@ -320,6 +338,7 @@ describe("the accounts on this phone", () => {
     await waitFor(() => screen.getByText(`No queda nada de ${ANA} en este teléfono.`));
     expect(signIns.getState().signIns).toEqual([]);
     expect(phone.held.size).toBe(0);
+    await waitFor(async () => { expect(await place.read()).toBeNull(); });
   });
 });
 
