@@ -250,6 +250,20 @@ describe("the reader", () => {
     expect(screen.queryByText(/está en la Papelera/)).toBeNull();
   });
 
+  it("erases one of those in Trash, and the other stays", async () => {
+    const alert = jest.spyOn(Alert, "alert").mockClear();
+    await store.act("delete", store.getState().list.rows.slice(0, 1));
+    await store.show({ kind: "mailbox", mailboxId: "trash" });
+    await open(PLANS);
+    await fireEvent.press(screen.getByRole("button", { name: "Opciones de este mensaje" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Eliminar este mensaje definitivamente" }));
+    expect(alert).toHaveBeenCalledWith("¿Eliminar este mensaje definitivamente? No se puede deshacer.", undefined, expect.anything());
+    const [, erase] = alert.mock.calls[0]![2]!;
+    await act(() => { erase!.onPress!(); });
+    await waitFor(() => { expect(screen.queryByText(/Te mando la versión 3/)).toBeNull(); });
+    expect(await screen.findByText(/Por mí está perfecto/)).toBeTruthy();
+  });
+
   it("says how many went with the whole conversation", async () => {
     await open(PLANS);
     await fireEvent.press(screen.getByRole("button", { name: "Borrar" }));

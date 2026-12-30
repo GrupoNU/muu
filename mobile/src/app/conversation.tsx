@@ -50,7 +50,10 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const mail = useMail((state) => state.mail[account]);
   // What can be done depends on the list behind.
   useMail((state) => state.view);
-  const { status, messages: all, expanded, toggle } = useConversation(account, opened);
+  const { status, messages: read, expanded, toggle } = useConversation(account, opened);
+  // One that was erased here is nowhere. If they all were, the screen is on its way out with them.
+  const left = read.filter(({ mailboxIds }) => Object.keys(mailboxIds ?? {}).length > 0);
+  const all = left.length === 0 ? read : left;
   /** The message whose ⋮ is open, by its id. */
   const [more, setMore] = useState<string>();
   const [showTrash, setShowTrash] = useState(false);
@@ -117,12 +120,12 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   };
   const deleteOne = (email: Email): void => {
     setMore(undefined);
-    const left = messages.filter((other) => other.id !== email.id && !thrown.includes(other));
-    if (left.length === 0) {
+    const others = messages.filter((other) => other.id !== email.id && !thrown.includes(other));
+    if (others.length === 0) {
       triage.deleteMessage(account, email, leave);
       return;
     }
-    const last = left[left.length - 1];
+    const last = others[others.length - 1];
     triage.deleteMessage(account, email, () => {
       // The last one is always open: it is what the person comes for.
       if (last !== undefined && !expanded.has(last.id)) toggle(last.id);
