@@ -708,6 +708,61 @@ describe("an account that its session does not list", () => {
   });
 });
 
+describe("sealed folders of nobody", () => {
+  const LOST = "lost_5f_1/d1.draft";
+  const isThere = (): boolean => phone.writing.held.has(LOST);
+  const openOn = async (day: number): Promise<void> => {
+    ahead = day * DAY;
+    await restart();
+  };
+
+  it("end at ninety days, on the second day that it is true, and not the ones of a sign-in", async () => {
+    await enter();
+    phone.writing.held.set(LOST, "sealed");
+    const mine = `${safe(only().id)}/bad.draft`;
+    phone.writing.held.set(mine, "not a draft");
+    phone.online = false;
+    await openOn(0);
+    await openOn(89);
+    expect(isThere()).toBe(true);
+    await openOn(91);
+    await openOn(91);
+    expect(isThere()).toBe(true);
+    await openOn(92);
+    expect(isThere()).toBe(false);
+    expect(phone.writing.held.has(mine)).toBe(true);
+    expect(phone.stored.has("unclaimed")).toBe(false);
+  });
+
+  it("stay when it was the clock, and when their sign-in is there again", async () => {
+    await enter();
+    phone.writing.held.set(LOST, "sealed");
+    phone.online = false;
+    await openOn(0);
+    await openOn(400);
+    await openOn(1);
+    await openOn(2);
+    expect(isThere()).toBe(true);
+    // A server says the time, with the phone's clock ahead on every start.
+    phone.online = true;
+    const real = phone.fetchImpl;
+    Object.assign(phone, {
+      fetchImpl: async (input: string, init?: RequestInit) => {
+        const answer = await real(input, init);
+        const headers = new Headers(answer.headers);
+        headers.set("date", new Date().toUTCString());
+        return new Response(answer.body, { status: answer.status, headers });
+      },
+    });
+    for (const day of [400, 401, 402]) {
+      await openOn(day);
+      await app.signIns.askAboutEnded();
+      await calm();
+    }
+    expect(isThere()).toBe(true);
+  });
+});
+
 it("a message on its way that comes back without its key says that it did not go out, until somebody opens it", async () => {
   await enter();
   phone.online = false;

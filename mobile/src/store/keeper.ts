@@ -10,7 +10,7 @@ export const COPY_DAYS = 90;
 /** What was set aside: after telling somebody, and at the most. */
 const TOLD_DAYS = 30;
 const USED_DAYS = 3;
-const MOST_DAYS = 90;
+export const MOST_DAYS = 90;
 /** What a connection has to end what it is doing, and whoever writes in it to say the last of it. */
 const CLOSE_MS = 2_000;
 
@@ -160,6 +160,11 @@ export class Keeper {
   private now(signInId?: string): number {
     const errors = signInId === undefined ? [...this.clocks.values()] : [this.clocks.get(signInId) ?? 0];
     return this.options.now() + (errors.length === 0 ? 0 : Math.max(...errors));
+  }
+
+  /** The same, for what somebody else ends by its date. */
+  time(): number {
+    return this.now();
   }
 
   private inLine<T>(work: () => Promise<T>): Promise<T> {

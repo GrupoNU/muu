@@ -15,6 +15,7 @@ import type { Account } from "../state/accounts";
  *   tokens.<id>   what opens it, useless without the key of the same id.
  *   client.<host> the app's registration at that server. Nobody's in particular.
  *   former        sign-ins that were entered again and still have to be asked something.
+ *   unclaimed     folders of sealed drafts that no sign-in here is of, and since when.
  *   farewells     sessions left here whose servers do not know it yet.
  *   pending       a sign-in waiting for the browser. On a phone with little
  *                 memory the system closes the app behind the page.
@@ -61,6 +62,12 @@ export interface FormerRecord {
   readonly verdict?: "answered" | "unknown" | "wipe";
 }
 
+/** When a folder of nobody was first seen, and the first day on which it was there for too long. 0: it was not. */
+export interface Unclaimed {
+  readonly since: number;
+  readonly overdue: number;
+}
+
 export interface PendingRecord {
   readonly id: string;
   readonly address: string;
@@ -78,6 +85,7 @@ export interface Farewell {
 const LIST = "signins";
 const FAREWELLS = "farewells";
 const FORMER = "former";
+const UNCLAIMED = "unclaimed";
 const PENDING = "pending";
 const record = (id: string): string => `signin.${id}`;
 const tokens = (id: string): string => `tokens.${id}`;
@@ -140,6 +148,16 @@ export class Records {
   async saveFormer(items: readonly FormerRecord[]): Promise<void> {
     if (items.length === 0) await this.vault.erase(FORMER);
     else await this.vault.set(FORMER, JSON.stringify(items));
+  }
+
+  async unclaimed(): Promise<Readonly<Record<string, Unclaimed>>> {
+    const value = await readJson(this.vault, UNCLAIMED);
+    return isObject(value) ? (value as Record<string, Unclaimed>) : {};
+  }
+
+  async saveUnclaimed(folders: Readonly<Record<string, Unclaimed>>): Promise<void> {
+    if (Object.keys(folders).length === 0) await this.vault.erase(UNCLAIMED);
+    else await this.vault.set(UNCLAIMED, JSON.stringify(folders));
   }
 
   eraseTokens(id: string): Promise<void> {
