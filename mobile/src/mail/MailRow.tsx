@@ -17,7 +17,7 @@ import type { IconName } from "../ui/iconPaths";
 import { Text } from "../ui/Text";
 import type { Colors } from "../theme/tokens";
 import { SwipeRow } from "./SwipeRow";
-import { VERBS, type RowVerb } from "./verbs";
+import { swipeLabel, VERBS, type RowVerb } from "./verbs";
 
 export interface MailRowProps {
   readonly row: Row;
@@ -104,8 +104,8 @@ export const MailRow = memo(function MailRow({
   return (
     <SwipeRow
       rowKey={row.key}
-      right={right === undefined || selecting ? undefined : { ...VERBS[right], label: t(VERBS[right].label), leaves: rightLeaves }}
-      left={left === undefined || selecting ? undefined : { ...VERBS[left], label: t(VERBS[left].label), leaves: leftLeaves }}
+      right={right === undefined || selecting ? undefined : { ...VERBS[right], label: t(swipeLabel(right)), leaves: rightLeaves }}
+      left={left === undefined || selecting ? undefined : { ...VERBS[left], label: t(swipeLabel(left)), leaves: leftLeaves }}
       onSwipe={(side) => {
         const verb = side === "right" ? right : left;
         if (verb !== undefined) onAction(verb, row);

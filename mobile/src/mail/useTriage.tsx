@@ -67,7 +67,8 @@ export function useTriage(): Triage {
         go();
         return;
       }
-      Alert.alert(format("action.confirmDeleteForever", erased), undefined, [
+      // Android cuts a long title, and the end of this one is what matters.
+      Alert.alert(t("action.deleteForever"), format("action.confirmDeleteForever", erased), [
         { text: t("action.cancel"), style: "cancel" },
         { text: t("action.confirm"), style: "destructive", onPress: go },
       ]);

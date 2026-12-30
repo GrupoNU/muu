@@ -33,6 +33,11 @@ export const VERBS: Readonly<Record<RowVerb, { readonly icon: IconName; readonly
   snooze: { icon: "schedule", label: "snooze.action", color: "later" },
 };
 
+const SHORT: Partial<Record<RowVerb, PlainKey>> = { markRead: "phone.swipe.markRead", markUnread: "phone.swipe.markUnread", unmute: "phone.swipe.unmute" };
+
+/** What is read behind a row while the finger moves it: the row covers the end of a long one. */
+export const swipeLabel = (verb: RowVerb): PlainKey => SHORT[verb] ?? VERBS[verb].label;
+
 /** The verbs that mean something for these, in the order they are offered. For several, one decision for all of them. */
 export function verbsFor(store: MailStore, rows: readonly Row[]): readonly RowVerb[] {
   const { view, mail } = store.getState();
