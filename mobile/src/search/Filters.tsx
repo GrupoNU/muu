@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type ComponentRef } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 
 import { useStrings, type Translator } from "../i18n/useStrings";
@@ -27,17 +27,23 @@ export function Filters({ text, hasLabels, onWrite, onRun }: FiltersProps) {
   const { t, format } = strings;
   const { colors } = useTheme();
   const [asking, setAsking] = useState(false);
+  const line = useRef<ComponentRef<typeof ScrollView>>(null);
   const filters = filtersOf(text, hasLabels);
   if (filters.length === 0) return null;
+  // One that is on goes first, and has to be seen.
+  const go = (next: string): void => {
+    line.current?.scrollTo({ x: 0 });
+    onRun(next);
+  };
   const press = ({ value, without, tap }: Filter): void => {
-    if (value !== undefined) onRun(without);
-    else if (tap.kind === "run") onRun(tap.text);
+    if (value !== undefined) go(without);
+    else if (tap.kind === "run") go(tap.text);
     else if (tap.kind === "write") onWrite(tap.text);
     else setAsking(true);
   };
   return (
     <View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" accessibilityLabel={t("search.chips.label")} contentContainerStyle={styles.line}>
+      <ScrollView ref={line} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" accessibilityLabel={t("search.chips.label")} contentContainerStyle={styles.line}>
         {filters.map((filter) => {
           const { id, value, tap } = filter;
           const on = value !== undefined;
@@ -84,7 +90,7 @@ export function Filters({ text, hasLabels, onWrite, onRun }: FiltersProps) {
               title={t(DAYS[days])}
               onPress={() => {
                 setAsking(false);
-                onRun(withDays(text, days));
+                go(withDays(text, days));
               }}
             />
           ))}

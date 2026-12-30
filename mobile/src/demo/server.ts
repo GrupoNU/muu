@@ -685,7 +685,8 @@ function snippets(state: AccountState, args: Args): Args {
   const list = (args.emailIds as readonly string[]).flatMap((emailId) => {
     const email = state.emails.get(emailId);
     if (email === undefined) return [];
-    const body = Object.values(email.bodyValues ?? {}).map(({ value }) => value).join(" ").replace(/\s+/g, " ");
+    const text = email.textBody?.[0]?.partId ?? "";
+    const body = (email.bodyValues?.[text]?.value ?? "").replace(/\s+/g, " ");
     const at = Math.max(0, ...[...words].map((word) => body.toLowerCase().indexOf(word)));
     const from = at < 60 ? 0 : body.lastIndexOf(" ", at - 30) + 1;
     return [{ emailId, subject: marked(email.subject ?? ""), preview: marked(body.slice(from, from + 160)) }];
