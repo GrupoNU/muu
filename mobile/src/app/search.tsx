@@ -142,8 +142,9 @@ export default function SearchScreen() {
               onFocus={() => {
                 setWriting(true);
               }}
-              onSubmitEditing={() => {
-                run(text);
+              onSubmitEditing={({ nativeEvent }) => {
+                // What the box has. The last letters may not be in `text` yet.
+                run(nativeEvent.text);
               }}
               style={[styles.input, { color: colors.strong }]}
             />

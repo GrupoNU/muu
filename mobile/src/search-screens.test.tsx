@@ -40,7 +40,7 @@ const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const type = async (text: string): Promise<void> => { await fireEvent.changeText(box(), text); };
 const look = async (text: string): Promise<void> => {
   await type(text);
-  await fireEvent(box(), "submitEditing");
+  await fireEvent(box(), "submitEditing", { nativeEvent: { text } });
 };
 const goBack = async (): Promise<void> => { await act(() => { back.at(-1)?.({} as never); }); };
 const open = async (): Promise<void> => {
@@ -78,6 +78,14 @@ describe("while somebody writes", () => {
     await fireEvent.press(button("Limpiar la búsqueda"));
     await fireEvent.press(button("Borrar búsquedas recientes"));
     await waitFor(() => { expect(screen.queryByRole("button", { name: "ladrillo" })).toBeNull(); });
+  });
+
+  it("looks for all that was typed, also by who is faster than the screen", async () => {
+    await open();
+    await type("ladr");
+    await fireEvent(box(), "submitEditing", { nativeEvent: { text: "ladrillo" } });
+    expect(box().props.value).toBe("ladrillo");
+    await waitFor(() => { expect(button(/Materiales para la fachada/)).toBeTruthy(); });
   });
 
   it("completes an operator, and then its values", async () => {
