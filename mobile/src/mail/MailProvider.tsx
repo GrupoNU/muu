@@ -24,7 +24,7 @@ import { Writing, type WritingState } from "../compose/writing";
 import { demoConnections } from "../demo/connections";
 import { LiveMail } from "../live/liveMail";
 import { newName } from "../device/random";
-import type { MailFiles } from "../reader/files";
+import { KEEP_MS, type MailFiles } from "../reader/files";
 import type { PhoneSettings, PhoneSettingsStore } from "../settings/phoneSettings";
 import { inMemory, RecentSearches } from "../settings/recentSearches";
 import { thisPhonesSearches, thisPhonesSettings } from "../settings/thisPhone";
@@ -135,6 +135,7 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
   }, [signIns, given, reset]);
 
   useLive(store, signIns, signIns !== undefined && !demoOn);
+  useClearFiles(files);
   const [book] = useState(() => new AddressBook(store));
   // The demonstration writes in memory, apart from the real drafts, and leaves nothing.
   const [desks] = useState(() => {
@@ -193,6 +194,23 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
       </BrandedTheme>
     </MailContext>
   );
+}
+
+/**
+ * What messages brought does not stay in clear while the app is behind. What is on the screen
+ * is there when the person comes back, for the hour that everything has; and if Android
+ * closes the app meanwhile, all of it goes when it starts (MailFiles.kt).
+ */
+function useClearFiles(files: MailFiles | undefined): void {
+  useEffect(() => {
+    if (files === undefined) return undefined;
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "inactive") files.clean(KEEP_MS).catch(() => undefined);
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [files]);
 }
 
 /** Listens to the servers while the app is in front, and again when the network is back. */

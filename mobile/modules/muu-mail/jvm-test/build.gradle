@@ -1,0 +1,14 @@
+// The files in clear, without a phone: `gradle -p modules/muu-mail/jvm-test test`
+plugins {
+  id 'org.jetbrains.kotlin.jvm' version '2.2.0'
+}
+
+repositories { mavenCentral() }
+
+sourceSets.main.kotlin.srcDirs = ['../android/src/main/java/expo/modules/muumail/clear']
+
+dependencies { testImplementation 'junit:junit:4.13.2' }
+
+tasks.withType(Test).configureEach {
+  testLogging { events 'failed'; exceptionFormat 'full'; showStandardStreams = true }
+}

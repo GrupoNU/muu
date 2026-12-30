@@ -11,6 +11,7 @@ import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import { UndoBar } from "../mail/UndoBar";
 import { useTriage } from "../mail/useTriage";
 import { VERBS, verbsFor, type RowVerb } from "../mail/verbs";
+import { Drawn } from "../reader/drawn";
 import { MessageView } from "../reader/MessageView";
 import { MessageSheet } from "../reader/MessageSheet";
 import { Nearness, NearnessProvider } from "../reader/nearness";
@@ -61,6 +62,7 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const [notice, setNotice] = useState<string>();
 
   const files = useMailFiles();
+  const drawn = useMemo(() => (files === undefined ? undefined : new Drawn(files)), [files]);
   const [nearness] = useState(() => new Nearness());
 
   const owner = store.account(account);
@@ -71,9 +73,16 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
     () =>
       client === undefined || files === undefined || signInId === undefined || accountId === undefined
         ? undefined
-        : { client, files, signInId, accountId },
-    [client, files, signInId, accountId],
+        : { client, files, signInId, accountId, drawn },
+    [client, files, signInId, accountId, drawn],
   );
+  // The pictures of the conversation do not stay in clear behind it.
+  useEffect(() => {
+    drawn?.enter();
+    return () => {
+      drawn?.leave();
+    };
+  }, [drawn]);
   const { height } = useWindowDimensions();
   useEffect(() => {
     nearness.resize(height);

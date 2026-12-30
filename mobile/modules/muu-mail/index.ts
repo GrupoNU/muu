@@ -10,16 +10,19 @@ import type { ViewProps } from "react-native";
  */
 export interface MuuMailModule {
   write(path: string, bytes: Uint8Array, append: boolean): Promise<void>;
-  /** In bytes, or -1 when there is no such file. */
-  size(path: string): Promise<number>;
+  /** Its size in bytes, or -1 when there is no such file. It counts as just written. */
+  use(path: string): Promise<number>;
   move(from: string, to: string): Promise<void>;
-  /** A file, or a folder with everything in it. True when nothing is left. */
+  /** Nobody draws it any more. It goes, unless another app has it. */
+  release(path: string): Promise<void>;
+  /** A file, or a folder with everything in it, whoever has it. True when nothing is left. */
   erase(path: string): Promise<boolean>;
   /** What there is at the top. */
   names(): Promise<string[]>;
+  /** Everything not written nor used since then, but what was lent to another app within the hour. */
   clean(olderThanMs: number): Promise<void>;
   /**
-   * In the system's viewer for it. Rejects with ERR_NO_APP when there is none, and
+   * Lends it to the system's viewer for it. Rejects with ERR_NO_APP when there is none, and
    * with ERR_ONLY_SHARED for what is not opened (openingFiles.ts in @muu/core).
    */
   open(path: string, type: string): Promise<void>;
