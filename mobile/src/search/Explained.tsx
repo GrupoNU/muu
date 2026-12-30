@@ -60,11 +60,11 @@ function whyNot({ operator, raw, reason }: UnsupportedTerm, { format }: Translat
 }
 
 /** Instead of results: there are none, or nobody could look. Each says what to do. */
-export function NoResults({ list, plan, text, onRetry, onMore, onEverything }: {
+export function NoResults({ list, plan, view, onRetry, onMore, onEverything }: {
   /** Undefined: it waits for a connection. */
   readonly list: ListState | undefined;
   readonly plan: SearchPlan;
-  readonly text: string;
+  readonly view: SearchView;
   readonly onRetry?: () => void;
   readonly onMore?: () => void;
   readonly onEverything?: () => void;
@@ -82,7 +82,7 @@ export function NoResults({ list, plan, text, onRetry, onMore, onEverything }: {
     return list.refused === true ? <Said title={t("search.unsupported")} body={t("phone.search.refusedBody")} /> : <Said title={t("phone.search.failed")} body={t("phone.search.failedBody")} button={t("phone.tryAgain")} onPress={onRetry} />;
   }
   if (list.more) return <Said title={t("phone.search.soFar")} body={t("phone.search.soFarBody")} button={t("phone.search.goOn")} onPress={onMore} />;
-  const wider = canIncludeEverything(text);
+  const wider = canIncludeEverything(view);
   return <Said title={t("search.zeroResults")} body={t(wider ? "phone.search.noneBody" : "phone.search.noneAnywhereBody")} button={wider ? t("phone.search.include") : undefined} onPress={onEverything} />;
 }
 

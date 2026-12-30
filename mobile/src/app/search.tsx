@@ -178,7 +178,7 @@ export default function SearchScreen() {
             }}
           />
         ) : plan === undefined ? null : !isOn || plan.filter === undefined ? (
-          <NoResults list={undefined} plan={plan} text={text} />
+          <NoResults list={undefined} plan={plan} view={asked} />
         ) : (
           <MailList
             header={<SearchNotes view={asked} plan={plan} mailboxes={mailboxes} failed={list.error !== undefined && list.rows.length > 0} />}
@@ -190,13 +190,13 @@ export default function SearchScreen() {
                 <NoResults
                   list={list}
                   plan={plan}
-                  text={text}
+                  view={asked}
                   onRetry={() => void store.refresh()}
                   onMore={() => void store.loadMore()}
                   onEverything={everything}
                 />
               ),
-              foot: canIncludeEverything(text) ? <IncludeEverything onPress={everything} /> : null,
+              foot: canIncludeEverything(asked) ? <IncludeEverything onPress={everything} /> : null,
             }}
           />
         )}

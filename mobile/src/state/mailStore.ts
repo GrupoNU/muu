@@ -23,6 +23,7 @@ import {
 import { fetchScheduled } from "@muu/core/mail/scheduled";
 import { fetchMutedThreadIds, fetchSnoozes, sessionHasTriage, snoozeMailboxName } from "@muu/core/mail/triage";
 import { refusalFor } from "@muu/core/mail/search";
+import { searchesFiltersAlone } from "@muu/core/mail/searchFilter";
 import type { SearchSnippet } from "@muu/core/mail/snippet";
 import type { Email, Mailbox } from "@muu/core/mail/types";
 import { fetchUnsent, type UnsentMessage } from "@muu/core/mail/unsent";
@@ -641,7 +642,10 @@ export class MailStore {
   /** To look for this in the account, or in all of them when their inboxes are together. */
   searchFor(text: string): SearchView {
     const { view } = this.state.behind ?? this.state;
-    return { kind: "search", text, at: Date.now(), everyAccount: view.kind === "allInboxes" };
+    const search = { kind: "search", text, at: Date.now(), everyAccount: view.kind === "allInboxes" } as const;
+    // Of several servers, what all of them do: the screen says one thing.
+    const filtersAlone = this.activeRuntimes({ ...search, filtersAlone: false }).every(({ client }) => searchesFiltersAlone(client.currentSession));
+    return { ...search, filtersAlone };
   }
 
   /** Whether this one was made: a view that is not on the list any more was. */

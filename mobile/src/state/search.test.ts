@@ -5,7 +5,8 @@ import { canIncludeEverything, canSearch, planSearch } from "./search";
 const box = (id: string, role: string | null): Mailbox => ({ id, name: id, role }) as unknown as Mailbox;
 const BOXES = [box("i", "inbox"), box("t", "trash"), box("j", "junk"), box("Obras", null)];
 const AT = Date.UTC(2026, 11, 30, 12);
-const plan = (text: string) => planSearch({ text, at: AT }, BOXES);
+const plan = (text: string, filtersAlone = false) => planSearch({ text, at: AT, filtersAlone }, BOXES);
+const everything = (text: string) => canIncludeEverything({ text, filtersAlone: false });
 
 describe("what a search asks for", () => {
   it("is what the webmail asks for", () => {
@@ -18,7 +19,15 @@ describe("what a search asks for", () => {
     expect(plan("casa newer_than:7d").filter).toEqual({ operator: "AND", conditions: [{ text: "casa" }, { after: new Date(AT - 7 * 86_400_000).toISOString() }] });
   });
 
-  it("is about the Inbox when there are only filters, and says so", () => {
+  it("is about everything when there are only filters", () => {
+    expect(plan("is:unread has:attachment", true)).toMatchObject({ inboxOnly: false, problems: [], filter: { operator: "AND", conditions: [{ hasAttachment: true }, { notKeyword: "$seen" }] } });
+    expect(plan("newer_than:7d", true).inboxOnly).toBe(false);
+    // Nothing says how few these are.
+    expect(plan("larger:5M", true).inboxOnly).toBe(true);
+    expect(canIncludeEverything({ text: "is:unread", filtersAlone: true })).toBe(true);
+  });
+
+  it("is about the Inbox on a server from before that, and says so", () => {
     const filters = plan("is:unread has:attachment");
     expect(filters.filter).toEqual({ operator: "AND", conditions: [{ hasAttachment: true }, { notKeyword: "$seen" }, { inMailbox: "i" }] });
     expect(filters).toMatchObject({ inboxOnly: true, scopedMailboxId: "i", hasWords: false, problems: [] });
@@ -39,6 +48,6 @@ it("needs something to search for", () => {
 });
 
 it("offers Spam and Trash where they can be searched", () => {
-  expect(["casa", "from:ana is:unread"].map(canIncludeEverything)).toEqual([true, true]);
-  expect(["is:unread", "in:inbox casa", "casa in:anywhere", "a OR b", "label:Obras"].map(canIncludeEverything)).toEqual([false, false, false, false, false]);
+  expect(["casa", "from:ana is:unread"].map(everything)).toEqual([true, true]);
+  expect(["is:unread", "in:inbox casa", "casa in:anywhere", "a OR b", "label:Obras"].map(everything)).toEqual([false, false, false, false, false]);
 });

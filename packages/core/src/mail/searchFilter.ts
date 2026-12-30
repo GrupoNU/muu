@@ -59,6 +59,7 @@ import {
   type UnsupportedTerm,
 } from "./searchQuery";
 import { SYSTEM_FLAG_KEYWORDS, encodeLabelKeyword, foldKeyword } from "./labels";
+import { VENDOR_NS, type JmapSession } from "../api/jmap";
 import { KEYWORD_FLAGGED, KEYWORD_SEEN, type Mailbox } from "./types";
 
 /**
@@ -317,12 +318,34 @@ function planGroup(group: QueryGroup, mailboxes: readonly Mailbox[]): GroupPlan 
  * as a standalone filter that the server would reject — the exact
  * round-trip-and-fail this module exists to avoid.
  */
-function isAnswerable(conditions: readonly Record<string, unknown>[]): boolean {
+function isAnswerable(conditions: readonly Record<string, unknown>[], filtersAlone: boolean): boolean {
+  if (filtersAlone && answersAlone(conditions)) return true;
   return conditions.some((condition) => {
     if ("text" in condition || "inMailbox" in condition) return true;
     const keyword = condition.hasKeyword;
     return typeof keyword === "string" && !isSystemFlagKeyword(keyword);
   });
+}
+
+/**
+ * Whether filters with no folder and no words are searched over the whole account
+ * by a server that says it does ({@link searchesFiltersAlone}): `answersAlone` of
+ * `internal/jmap/mail/query.go`, that says why these and not the others.
+ */
+function answersAlone(conditions: readonly Record<string, unknown>[]): boolean {
+  const has = (key: string, value?: unknown): boolean =>
+    conditions.some((condition) => (value === undefined ? key in condition : condition[key] === value));
+  if (has("hasAttachment", true) || has("notKeyword", KEYWORD_SEEN) || has("hasKeyword", KEYWORD_FLAGGED)) return true;
+  const rare = has("minSize") || has("maxSize") || has("cc") || has("bcc");
+  return !rare && (has("after") || has("before") || has("hasAttachment"));
+}
+
+const CAP_SEARCH = `${VENDOR_NS}search`;
+
+/** Whether the server searches a whole account by filters without words. Older ones refuse. */
+export function searchesFiltersAlone(session: JmapSession | undefined): boolean {
+  const capability = session?.capabilities[CAP_SEARCH];
+  return typeof capability === "object" && capability !== null && (capability as { filtersAlone?: unknown }).filtersAlone === true;
 }
 
 /** True for the four IMAP system flags the server keeps in its bitmask. */
@@ -352,6 +375,8 @@ function toNode(
 export function planFilter(
   query: ParsedQuery,
   mailboxes: readonly Mailbox[],
+  /** What the server says it answers. */
+  { filtersAlone = false }: { readonly filtersAlone?: boolean } = {},
 ): FilterPlan {
   const groups = query.groups.filter((group) => !isEmptyGroup(group));
 
@@ -410,7 +435,7 @@ export function planFilter(
    * server's own error also does — but without spending the round trip.
    */
   for (const [index, plan] of plans.entries()) {
-    if (plans.length > 1 && !isAnswerable(plan.conditions)) {
+    if (plans.length > 1 && !isAnswerable(plan.conditions, filtersAlone)) {
       problems.push({ code: "branchNotAnswerable", detail: String(index + 1) });
     }
   }
@@ -436,7 +461,7 @@ export function planFilter(
         includesEverything,
       };
     }
-    if (!isAnswerable(only.conditions)) {
+    if (!isAnswerable(only.conditions, filtersAlone)) {
       return {
         filter: undefined,
         unsupported,
