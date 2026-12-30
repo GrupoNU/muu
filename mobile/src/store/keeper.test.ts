@@ -566,6 +566,20 @@ describe("opening a database", () => {
     await expect(keeper.openMail("s9", "a1")).rejects.toMatchObject({ trouble: "closed" });
   });
 
+  it("a copy that does not close is not opened again next to it", async () => {
+    await writing();
+    await withDriver();
+    const mail = await keeper.openMail("s1", "a1");
+    const { close } = mail.reader;
+    Object.assign(mail.reader, { close: () => Promise.reject(new Error("busy")) });
+    await expect(keeper.eraseMail("s1", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect(stores.copies()).toHaveLength(1);
+    expect((await keeper.openMail("s1", "a1")).writer).toBe(mail.writer);
+    expect(opened).toHaveLength(2);
+    Object.assign(mail.reader, { close });
+    await mail.reader.close();
+  });
+
   it("does not happen when the id is of another address by now", async () => {
     await writing();
     owners = [owner({ store: owners[0]?.store, accounts: [{ id: "a1", address: "help@example.com" }] })];

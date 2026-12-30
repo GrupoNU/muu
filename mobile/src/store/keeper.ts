@@ -262,8 +262,9 @@ export class Keeper {
     return this.inLine(async () => {
       const key = `${signInId} ${accountId} mail`;
       const held = this.held.get(key);
-      this.held.delete(key);
+      // One that did not close is still there for whoever asks: a second one over the same file is worse.
       if (held !== undefined && !(await this.shut(held.connections))) throw new Closed();
+      this.held.delete(key);
       const { store } = this.active(signInId) ?? {};
       if (store !== undefined) await this.stores.eraseCopy(store, accountId);
     });
