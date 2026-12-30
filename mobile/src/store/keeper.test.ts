@@ -1,6 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { nodeDriver } from "../test/database";
 import { MemoryStores } from "../test/stores";
 import { comesBackAs, Keeper, type Owner } from "./keeper";
 
@@ -478,5 +480,110 @@ describe("what was set aside", () => {
     expect(comesBackAs(aside, START + DAY + 60_000, true)).toBe("draft");
     expect(comesBackAs(aside, START + 1, false)).toBe("draft");
     expect(comesBackAs(aside, START - 1, true)).toBe("draft");
+  });
+});
+
+describe("opening a database", () => {
+  /** Folders that were opened, and connections that are open. */
+  let opened: string[];
+  let open: number;
+  /** While the library opens one. */
+  let meanwhile: () => void;
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "muu-keeper-"));
+    [opened, open] = [[], 0];
+    meanwhile = () => undefined;
+  });
+
+  const withDriver = async (): Promise<void> => {
+    keeper = new Keeper({
+      stores,
+      driver: (folder, file, key) => {
+        opened.push(folder);
+        open += 1;
+        meanwhile();
+        expect(file).toBe("own.db");
+        return nodeDriver()(root, `${opened.length}.${file}`, key).then((connection) => ({
+          ...connection,
+          close: () => {
+            open -= 1;
+            return connection.close();
+          },
+        }));
+      },
+      random: () => "another",
+      now: () => now,
+      owners: () => owners,
+      remember: (id, change) => {
+        owners = owners.map((one) => (one.id === id ? { ...one, ...change } : one));
+        return Promise.resolve();
+      },
+    });
+    await keeper.start();
+  };
+
+  it("is for an account of a sign-in that is there, and once", async () => {
+    await writing();
+    await withDriver();
+    const first = await keeper.open("s1", "a1");
+    expect(await keeper.open("s1", "a1")).toBe(first);
+    expect(open).toBe(1);
+    await expect(keeper.open("s1", "a9")).rejects.toMatchObject({ trouble: "closed" });
+    await expect(keeper.open("s9", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect(opened).toHaveLength(1);
+  });
+
+  it("does not happen when the id is of another address by now", async () => {
+    await writing();
+    owners = [owner({ store: owners[0]?.store, accounts: [{ id: "a1", address: "help@example.com" }] })];
+    await withDriver();
+    await expect(keeper.open("s1", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect(opened).toEqual([]);
+  });
+
+  it("does not happen when the account was taken off while its keys were made", async () => {
+    await writing();
+    const store = owners[0]?.store ?? "";
+    owners = [owner({ store, accounts: [{ id: "a2", address: "help@example.com" }] })];
+    await withDriver();
+    const { account } = stores;
+    stores.account = (...what) => {
+      owners = [];
+      return account(...what);
+    };
+    await expect(keeper.open("s1", "a2")).rejects.toMatchObject({ trouble: "closed" });
+    expect(opened).toEqual([]);
+  });
+
+  it("leaves nothing open when the session ended while it opened", async () => {
+    await writing();
+    await withDriver();
+    meanwhile = () => {
+      owners = owners.map((one) => ({ ...one, ended: true }));
+    };
+    await expect(keeper.open("s1", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect([opened.length, open]).toEqual([1, 0]);
+    expect(keeper.openNow("s1", "a1")).toBeUndefined();
+  });
+
+  it("never touches what was set aside for whoever has no right to see it, not even to count", async () => {
+    await writing();
+    await withDriver();
+    await keeper.listed("s1", [{ id: "a1", address: "help@example.com" }]);
+    const name = setAside();
+    const look = jest.fn(() => Promise.resolve(true));
+    const mine = owners;
+    for (const others of [[], [owner({ ended: true })], [owner({ address: "eva@example.com" })], [owner({ server: "https://other.example.com" })], [owner({ id: "s2" })]]) {
+      owners = others;
+      await expect(keeper.withAside(name, look)).rejects.toMatchObject({ trouble: "closed" });
+      expect((await keeper.access(name)).access).not.toBe("open");
+    }
+    expect(opened).toEqual([]);
+    expect(look).not.toHaveBeenCalled();
+    owners = mine;
+    expect(await keeper.withAside(name, look)).toBe(true);
+    expect([opened.length, open]).toEqual([1, 0]);
   });
 });
