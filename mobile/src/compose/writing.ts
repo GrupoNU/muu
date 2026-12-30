@@ -401,7 +401,7 @@ export class Writing {
 
   private follow(event: FolderEvent): void {
     if (event.kind === "opened") {
-      void this.take(event.drafts);
+      if (event.drafts.length > 0) void this.take(event.drafts);
       return;
     }
     const gone = event.kind === "moved" ? event.from : event.signInId;
@@ -435,6 +435,8 @@ export class Writing {
   async begin(draft: LocalDraft, quote?: Quote): Promise<void> {
     this.put(draft);
     this.mark("open", draft.id, true);
+    // If it cannot be, storing the first change says so.
+    void this.desk.files.prepare?.(draft.account).catch(() => undefined);
     if (quote !== undefined) await this.desk.files.saveQuote(draft, quote);
   }
 
@@ -775,6 +777,7 @@ export class Writing {
     let path = "";
     let end: Partial<DraftFile>;
     try {
+      await this.desk.files.prepare?.(draft.account);
       path = this.desk.files.copyPath(draft, fileId);
       const size = await copy(path, Math.min(each, together));
       const problem = problemOf(size);

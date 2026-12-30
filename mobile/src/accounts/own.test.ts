@@ -126,6 +126,17 @@ it("keeps the signature of this phone there too", async () => {
   expect((await app.signIns.drafts?.settings(signInId))?.signatures).toEqual({ [accountId]: "Ana, de Aurora" });
 });
 
+it("makes no database for who only reads: a store that lost its record is not told as something written", async () => {
+  await enter();
+  await restart();
+  expect((await app.signIns.drafts?.settings(only().id))?.signatures).toEqual({});
+  expect(phone.stores.writing()).toEqual([]);
+  phone.stored.clear();
+  await restart();
+  expect(phone.stores.held.size + phone.stores.aside.size + phone.stores.keys.size).toBe(0);
+  expect(app.signIns.own?.getKept().apart).toEqual([]);
+});
+
 describe("what was sealed before there were databases", () => {
   /** An app from before: its drafts, a quote, a file and a signature, sealed one by one. */
   const seal = async (): Promise<void> => {
@@ -318,7 +329,7 @@ describe("an order, with a phone whose Keystore hangs outside of the stores", ()
     const { id } = only();
     await write("Un secreto");
     phone.writing.held.set(`${safe(id)}/old.draft`, "sealed before");
-    const { set } = phone.vault;
+    const set = phone.vault.set.bind(phone.vault);
     Object.assign(phone.vault, { set: never });
     const before = Date.now();
     if (reason === "wipe") await app.signIns.end(id, { reason: "user_revoked", wipe: true });
@@ -336,7 +347,7 @@ describe("an order, with a phone whose Keystore hangs outside of the stores", ()
     await enter();
     const { id } = only();
     await write("Un secreto");
-    const { erase } = phone.keys;
+    const erase = phone.keys.erase.bind(phone.keys);
     Object.assign(phone.keys, { erase: never });
     const before = Date.now();
     await app.signIns.end(id, { reason: "user_revoked", wipe: true });
@@ -471,7 +482,7 @@ describe("entering again", () => {
     const id = await write("Presupuesto");
     const { id: old, store } = only();
     const answer = silenceOld();
-    const { set } = phone.vault;
+    const set = phone.vault.set.bind(phone.vault);
     Object.assign(phone.vault, { set: (name: string, value: string) => (name === "former" ? Promise.reject(new Error("no room")) : set(name, value)) });
     const found = await app.signIns.discover(ANA, new AbortController().signal);
     if (found.status !== "found" && found.status !== "confirm") throw new Error(found.status);

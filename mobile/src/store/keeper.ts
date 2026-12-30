@@ -310,6 +310,18 @@ export class Keeper {
     }
   }
 
+  /**
+   * Whether there is something written to open. Opening makes the file, and a store with a
+   * file is one that somebody wrote in: without a record it is set aside, and told.
+   */
+  async isWritten(signInId: string, accountId: string): Promise<boolean> {
+    if (this.openNow(signInId, accountId) !== undefined) return true;
+    return this.inLine(async () => {
+      const { store } = this.active(signInId) ?? {};
+      return store !== undefined && (await this.stores.isWritten(store, accountId));
+    });
+  }
+
   /** Its session was answered as valid since the app started, and goes on. */
   isValid(signInId: string): boolean {
     return this.valid.has(signInId) && this.active(signInId) !== undefined;

@@ -160,8 +160,8 @@ export class OwnDrafts implements DraftFolder {
     let why: "locked" | "newer" | "failed" | undefined;
     for (const accountId of accounts) {
       try {
-        const place = this.placeOf({ signInId, accountId });
-        if ((await within(place, OPEN_MS, undefined, this.options.setTimer)) === undefined) {
+        const place = this.placeIfWritten({ signInId, accountId });
+        if ((await within(place, OPEN_MS, "late", this.options.setTimer)) === "late") {
           why = "failed";
           // It opens in the end, or it says why not.
           void place.then(() => this.openAll(signInId), () => undefined);
@@ -176,7 +176,7 @@ export class OwnDrafts implements DraftFolder {
     if (why === undefined) shut.delete(signInId);
     else shut.set(signInId, why);
     this.keep({ shut });
-    return accounts.every((accountId) => this.places.has(keyOf({ signInId, accountId })));
+    return why === undefined && !keeper.locked(signInId);
   }
 
   /** Its session answered. Not before the app asked for what it had. */
@@ -197,6 +197,18 @@ export class OwnDrafts implements DraftFolder {
     const opening = this.open(account).finally(() => this.opening.delete(key));
     this.opening.set(key, opening);
     return opening;
+  }
+
+  /** Undefined for an account that nobody wrote with on this phone: it gets its database with its first letter. */
+  private async placeIfWritten(account: Pick<AccountRef, "signInId" | "accountId">): Promise<Place | undefined> {
+    const { keeper, old, writer } = this.options;
+    if (!(await keeper.isWritten(account.signInId, account.accountId))) {
+      if (keeper.locked(account.signInId)) throw new StoreError("closed");
+      const there = new Set(await old.files.list(""));
+      const folders = [account.signInId, ...(writer(account.signInId)?.formerly ?? [])];
+      if (!folders.some((id) => there.has(safe(id)))) return undefined;
+    }
+    return this.placeOf(account);
   }
 
   private async open({ signInId, accountId }: Pick<AccountRef, "signInId" | "accountId">): Promise<Place> {
@@ -252,6 +264,10 @@ export class OwnDrafts implements DraftFolder {
   // -------------------------------------------------------------------------
   // the engine's
   // -------------------------------------------------------------------------
+
+  async prepare(account: AccountRef): Promise<void> {
+    await this.placeOf(account);
+  }
 
   async save(draft: LocalDraft): Promise<void> {
     const place = await this.placeOf(draft.account);
@@ -310,7 +326,7 @@ export class OwnDrafts implements DraftFolder {
   async settings(signInId: string): Promise<WritingSettings> {
     const signatures: Record<string, string> = {};
     for (const accountId of this.options.writer(signInId)?.accounts ?? []) {
-      const text = await this.placeOf({ signInId, accountId }).then(({ rows }) => rows.setting(SIGNATURE)).catch(() => undefined);
+      const text = await this.placeIfWritten({ signInId, accountId }).then((place) => place?.rows.setting(SIGNATURE)).catch(() => undefined);
       if (text !== undefined) signatures[accountId] = text;
     }
     return { signatures };
@@ -429,6 +445,8 @@ export class OwnDrafts implements DraftFolder {
     const { keeper, former } = this.options;
     for (const { name, store } of await keeper.asides().catch(() => [])) {
       if (former(store) === "waiting" || !(await keeper.mayOpen(name))) continue;
+      // Before the line: what is inside of it cannot wait for its turn.
+      for (const accountId of this.options.writer(signInId)?.accounts ?? []) await this.placeOf({ signInId, accountId }).catch(() => undefined);
       const brought: LocalDraft[] = [];
       const work = async (open: OpenAside): Promise<boolean> => {
         let isEmpty = open.whole;

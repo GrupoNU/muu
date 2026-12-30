@@ -192,6 +192,17 @@ class StoreFoldersTest {
   }
 
   @Test
+  fun `an account is written when it has more than its copy`() {
+    val phone = phoneWithWriting()
+    assertTrue(phone.folders.isWritten("one", "a1"))
+    phone.folders.create("two", "https://mail.example.com", "eva@example.com")
+    phone.folders.account("two", "a1", "eva@example.com")
+    phone.disk.write("two/a1/mail.db", byteArrayOf(1))
+    assertFalse(phone.folders.isWritten("two", "a1"))
+    assertFalse(phone.folders.isWritten("two", "nobody"))
+  }
+
+  @Test
   fun `a store with nothing of anybody leaves nothing behind`() {
     val phone = FakePhone()
     phone.folders.create("one", SERVER, ANA)

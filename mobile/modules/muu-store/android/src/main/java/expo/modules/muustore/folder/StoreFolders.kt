@@ -172,6 +172,12 @@ class StoreFolders(
   private fun holdsWriting(folder: String): Boolean =
     disk.exists(folder) && disk.list(folder).any { !isCopy(it) && !(it == OUTGOING && disk.list("$folder/$it").isEmpty()) }
 
+  /** Whether somebody wrote anything with an account, by what its folder has. */
+  fun isWritten(name: String, id: String): Boolean {
+    check(name)
+    return holdsWriting("$name/${folderOf(id)}")
+  }
+
   private fun storeHoldsWriting(folder: String): Boolean = accountsIn(folder).any { holdsWriting("$folder/$it") }
 
   // -------------------------------------------------------------------------

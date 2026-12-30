@@ -12,6 +12,8 @@ export interface Stores {
   open(name: string): Promise<OpenedStore>;
   /** Makes the keys of an account the first time. Rejects for one that was of another address. */
   account(name: string, id: string, address: string): Promise<AccountStore>;
+  /** Whether there is anything of an account besides its copy. */
+  isWritten(name: string, id: string): Promise<boolean>;
   /** The downloaded copy, of one account or of all of them. */
   eraseCopy(name: string, id: string | null): Promise<void>;
 

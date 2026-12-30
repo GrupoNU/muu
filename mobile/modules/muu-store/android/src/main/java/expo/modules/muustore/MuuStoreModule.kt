@@ -23,6 +23,7 @@ class MuuStoreModule : Module() {
     AsyncFunction("open") { name: String -> said(name, folders.open(name)) }
     AsyncFunction("openAside") { name: String -> said(StoreFolders.asideAt(name), folders.openAside(name)) }
     AsyncFunction("account") { name: String, id: String, address: String -> said(name, folders.account(name, id, address)) }
+    AsyncFunction("isWritten") { name: String, id: String -> folders.isWritten(name, id) }
     AsyncFunction("eraseCopy") { name: String, id: String? ->
       if (id == null) folders.eraseCopies(name) else folders.eraseCopy(name, id)
     }

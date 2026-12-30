@@ -110,7 +110,8 @@ it.each([
 it("what cannot be opened is said above the mail, and not that it was lost", async () => {
   const { store = "" } = signIns.getState().signIns[0] ?? {};
   expect(store).toBe("");
-  phone.stores.failing.add("open");
+  // Nobody knows whether there is something.
+  phone.stores.failing.add("isWritten");
   await show(<FirstScreen />);
   await waitFor(() => screen.getByText("Algo que estabas escribiendo no se puede abrir ahora"), { timeout: 5000 });
   screen.getByText("No se borró nada. Probamos de nuevo cada vez que se abre la app.");

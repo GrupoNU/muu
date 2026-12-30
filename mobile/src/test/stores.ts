@@ -88,6 +88,11 @@ export class MemoryStores implements Stores {
     return Promise.resolve(made);
   };
 
+  isWritten = async (name: string, id: string): Promise<boolean> => {
+    this.step("isWritten");
+    return Promise.resolve([...(this.held.get(name)?.files.get(id) ?? [])].some((file) => file !== "mail.db"));
+  };
+
   eraseCopy = async (name: string, id: string | null): Promise<void> => {
     this.step("eraseCopy");
     for (const [account, files] of this.held.get(name)?.files ?? []) if (id === null || id === account) files.delete("mail.db");

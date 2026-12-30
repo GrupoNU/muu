@@ -585,7 +585,7 @@ describe("opening a database", () => {
     await writing();
     await withDriver();
     const mail = await keeper.openMail("s1", "a1");
-    const { close } = mail.reader;
+    const close = mail.reader.close.bind(mail.reader);
     Object.assign(mail.reader, { close: () => Promise.reject(new Error("busy")) });
     await expect(keeper.eraseMail("s1", "a1")).rejects.toMatchObject({ trouble: "closed" });
     expect(stores.copies()).toHaveLength(1);

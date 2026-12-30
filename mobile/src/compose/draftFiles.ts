@@ -49,6 +49,8 @@ export interface DraftFolder {
   readonly subscribe: (listener: (event: FolderEvent) => void) => () => void;
   /** Whoever has something only in memory, for before an account is closed. */
   readonly beforeClosing?: (flush: (account: Pick<LocalDraft["account"], "signInId" | "accountId">) => Promise<void>) => void;
+  /** Makes room for the first one of an account. */
+  readonly prepare?: (account: LocalDraft["account"]) => Promise<void>;
   /** Resolves when it is on the disk: the promise of not sending twice rests on that. */
   save(draft: LocalDraft): Promise<void>;
   saveQuote(draft: DraftName, quote: Quote): Promise<void>;
