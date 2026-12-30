@@ -64,6 +64,11 @@ export interface ScheduledSend {
    * tell whether it was sent. It never sends it by itself: its owner decides.
    */
   readonly mayHaveLeft: boolean;
+  /**
+   * It came back with a backup and leaves on its date. If its owner had canceled
+   * it since the backup was made, the server does not know.
+   */
+  readonly restored: boolean;
 }
 
 /** Pending and with something to say of its delivery: see {@link ScheduledSend.mayHaveLeft}. */
@@ -235,6 +240,7 @@ export async function fetchScheduled(
       subject: typeof email?.subject === "string" ? email.subject : "",
       recipients: recipientsOf(email),
       mayHaveLeft: unknown,
+      restored: submission.restored === true,
     });
   }
   // The server sorts by sentAt, but the join above cannot re-order and a

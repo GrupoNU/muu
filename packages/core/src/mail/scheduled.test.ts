@@ -151,6 +151,16 @@ describe("fetchScheduled", () => {
     ]);
   });
 
+  it("tells the ones that came back with a backup", async () => {
+    const [soon, late] = RESPONSES.s.list;
+    const { client } = stub({ ...RESPONSES, s: { list: [soon, { ...late, sendAt: iso(60_000), restored: true }] } });
+    const rows = await fetchScheduled(client, ACCOUNT, { now: NOW, undoWindowSeconds: UNDO_SECONDS });
+    expect(rows.map((row) => [row.id, row.restored])).toEqual([
+      ["s2", true],
+      ["s1", false],
+    ]);
+  });
+
   describe("with a server that says which ones have a date", () => {
     const said = (scheduled: boolean, sendAt: string) =>
       stub({ q: { ids: ["s1"] }, s: { list: [{ id: "s1", emailId: "e1", sendAt, undoStatus: "pending", scheduled }] }, e: { list: [] } });

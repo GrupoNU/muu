@@ -1775,6 +1775,8 @@ export const en = {
     "These messages are still drafts. They go out at the time you chose, and cancelling one leaves the draft where it is.",
   "schedule.mayHaveLeft":
     "The server was restored from a backup, and nobody can tell whether this message was already sent. It will not leave by itself. Look for it in Sent, or ask whoever it is for, before you send it again.",
+  "schedule.restored":
+    "The server was restored from a backup, and this message came back with it. If you had cancelled it, cancel it again.",
   "schedule.cancel": "Cancel send",
   "schedule.canceled": "Send cancelled — the message is still in Drafts",
   "schedule.sendNow": "Send now",
@@ -3291,6 +3293,8 @@ export const es: Strings = {
     "Estos mensajes siguen siendo borradores. Salen a la hora que elegiste, y si cancelás uno el borrador se queda donde está.",
   "schedule.mayHaveLeft":
     "El servidor se restauró desde una copia y no se puede saber si este mensaje ya salió. No va a salir solo. Buscalo en Enviados, o preguntale a quien lo tenía que recibir, antes de enviarlo de nuevo.",
+  "schedule.restored":
+    "El servidor se restauró desde una copia y este mensaje volvió con ella. Si lo habías cancelado, cancelalo de nuevo.",
   "schedule.cancel": "Cancelar envío",
   "schedule.canceled": "Envío cancelado — el mensaje sigue en Borradores",
   "schedule.sendNow": "Enviar ahora",

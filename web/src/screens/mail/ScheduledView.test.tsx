@@ -25,6 +25,7 @@ const ITEMS: readonly ScheduledSend[] = [
     subject: "Propuesta",
     recipients: ["Ana <ana@x.test>"],
     mayHaveLeft: false,
+    restored: false,
   },
   {
     id: "s2",
@@ -33,6 +34,7 @@ const ITEMS: readonly ScheduledSend[] = [
     subject: "",
     recipients: [],
     mayHaveLeft: true,
+    restored: false,
   },
 ];
 
@@ -123,9 +125,17 @@ describe("ScheduledView", () => {
     expect(screen.queryByRole("listitem")).toBeNull();
   });
 
+  it("says which one came back with a backup, and only of that one", () => {
+    const [first, second] = ITEMS;
+    if (first === undefined || second === undefined) throw new Error("two items");
+    renderView({ items: [{ ...first, restored: true }, { ...second, mayHaveLeft: false, subject: "Otra" }] });
+    expect(within(rowFor("Propuesta")).getByText(/si lo habías cancelado, cancelalo de nuevo/i)).toBeInTheDocument();
+    expect(within(rowFor("Otra")).queryByText(/cancelalo de nuevo/i)).toBeNull();
+  });
+
   it("falls back to the raw value for an unparseable timestamp, never 'Invalid Date'", () => {
     renderView({
-      items: [{ id: "s9", emailId: "e9", sendAt: "later", subject: "Raro", recipients: [], mayHaveLeft: false }],
+      items: [{ id: "s9", emailId: "e9", sendAt: "later", subject: "Raro", recipients: [], mayHaveLeft: false, restored: false }],
     });
     expect(within(rowFor("Raro")).getByText("later")).toBeInTheDocument();
   });
