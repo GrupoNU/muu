@@ -174,6 +174,29 @@ func TestAFolderIsNotDeletedOnADoubt(t *testing.T) {
 }
 
 // A renamed folder is the same one: its id, its mail, and what comes back to it.
+// A first sync that is repeated has read a LIST like any other: what was not in it
+// was not seen with the INBOX of now.
+func TestAFirstSyncNotesOnlyTheFoldersThatItSaw(t *testing.T) {
+	f, work := withFolder(t)
+	if _, err := f.store.Pool().Exec(t.Context(), `UPDATE mailboxes SET seen_with = 1 WHERE account_id = $1`, f.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.drop("Work")
+	if _, err := f.syncer.Run(t.Context(), f.account); err != nil {
+		t.Fatal(err)
+	}
+	seen := func(id int64) (with int64) {
+		if err := f.store.Pool().QueryRow(t.Context(), `SELECT seen_with FROM mailboxes WHERE id = $1`, id).Scan(&with); err != nil {
+			t.Fatal(err)
+		}
+		return with
+	}
+	inbox := f.folders(t)["INBOX"]
+	if seen(work.ID) != 1 || seen(inbox.ID) != inbox.UIDValidityOrZero() {
+		t.Errorf("the one that is missing was seen with %d, and INBOX with %d", seen(work.ID), seen(inbox.ID))
+	}
+}
+
 func TestAFolderThatAnotherProgramRenamedIsTheSame(t *testing.T) {
 	f, work := withFolder(t)
 	f.srv.addMailbox("Work/2026", imap.RoleNone, 500) // made in the same second

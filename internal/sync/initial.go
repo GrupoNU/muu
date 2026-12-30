@@ -337,7 +337,11 @@ func (s *Syncer) Run(ctx context.Context, account store.Account) (Result, error)
 		if err != nil {
 			return res, s.recordFailure(ctx, account.ID, PhaseBackfill, err)
 		}
-		if _, err := s.store.NoteLIST(ctx, account.ID, inbox.UIDValidityOrZero(), nil, missingFor, missingElsewhere); err != nil {
+		listed := make([]int64, len(boxes))
+		for i, box := range boxes {
+			listed[i] = box.row.ID
+		}
+		if err := s.store.NoteSeen(ctx, inbox.UIDValidityOrZero(), listed); err != nil {
 			return res, s.recordFailure(ctx, account.ID, PhaseBackfill, err)
 		}
 	}

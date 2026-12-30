@@ -77,6 +77,17 @@ func (s *Store) NoteLIST(ctx context.Context, accountID, inbox int64, missing []
 	return out, nil
 }
 
+// NoteSeen writes down that these folders were in a LIST whose INBOX has this
+// UIDVALIDITY, and says nothing about the others.
+func (s *Store) NoteSeen(ctx context.Context, inbox int64, folders []int64) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE mailboxes SET seen_with = $1 WHERE id = ANY($2) AND seen_with IS DISTINCT FROM $1`, inbox, folders)
+	if err != nil {
+		return fmt.Errorf("noting the folders that were listed: %w", err)
+	}
+	return nil
+}
+
 // SampleOfMailbox returns the number and the hash of a few of the messages of a
 // folder, the smallest: enough to know it again under another name.
 func (s *Store) SampleOfMailbox(ctx context.Context, m Mailbox, n int) (map[int64][]byte, error) {
