@@ -237,6 +237,28 @@ describe("what was sealed before there were databases", () => {
     expect([...phone.writing.held.keys()].filter((one) => !one.startsWith("mail/"))).toEqual([]);
   });
 
+  it("loses no later state of a draft whose sealed file could not be erased, when its store is another for a while", async () => {
+    await seal();
+    const { writing } = phone;
+    const real = writing.erase.bind(writing);
+    Object.assign(writing, { erase: (path: string) => (path.endsWith(".draft") ? Promise.resolve(false) : real(path)) });
+    await start();
+    const { store = "" } = only();
+    app.writing.edit("d4", (draft) => ({ ...draft, subject: "Sola, y mucho más larga" }));
+    await app.writing.flush();
+    phone.stores.keys.delete(store);
+    await restart();
+    phone.online = true;
+    phone.stores.keys.add(store);
+    await app.store.reopen();
+    await app.signIns.own?.settled(only().id);
+    await calm(200);
+    expect(subjects()).toEqual(expect.arrayContaining(["Sola", "Sola, y mucho más larga"]));
+    expect(phone.stores.aside.size).toBe(0);
+    await restart();
+    expect(subjects()).toEqual(expect.arrayContaining(["Sola", "Sola, y mucho más larga"]));
+  });
+
   it("goes on being there when one of them cannot be read, and the others move", async () => {
     await seal();
     const path = [...phone.writing.held.keys()].find((one) => one.endsWith("d4.draft")) ?? "";

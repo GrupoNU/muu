@@ -457,7 +457,7 @@ export class OwnDrafts implements DraftFolder {
           for (const { id } of await rows.drafts()) {
             const draft = place === undefined ? undefined : await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, place, this.comesBack(open, signInId));
             if (draft === undefined) isEmpty = false;
-            else brought.push(draft);
+            else if (draft !== "gone") brought.push(draft);
           }
           const signature = await rows.setting(SIGNATURE);
           if (place !== undefined && signature !== undefined) await place.rows.takeInSetting(SIGNATURE, signature);
@@ -480,14 +480,27 @@ export class OwnDrafts implements DraftFolder {
    * Moves one draft from what was set aside to an account that is open. Its files go first,
    * and the row in the other place last: wherever this is cut, it is whole in one of them.
    */
-  private async takeFrom(from: Pick<Place, "rows" | "outgoing">, id: string, to: Place, change: (draft: LocalDraft) => LocalDraft): Promise<LocalDraft | undefined> {
+  private async takeFrom(from: Pick<Place, "rows" | "outgoing">, id: string, to: Place, change: (draft: LocalDraft) => LocalDraft): Promise<LocalDraft | "gone" | undefined> {
     const { files } = this.options.old;
     const data = (await from.rows.drafts()).find((row) => row.id === id)?.data ?? "";
     const stored = parse(data);
     const read = this.fromRow(data, to);
     if (stored === undefined || read === undefined) return undefined;
     const quote = await from.rows.quote(id);
-    const draft = change(read);
+    // Another state of the same one can be there: a sealed file that could not be erased goes in
+    // again when its store is another. Nobody knows which one the person wants, so both stay.
+    const other = parse((await to.rows.drafts()).find((row) => row.id === id)?.data ?? "");
+    const name = other === undefined || other.edits === stored.edits ? id : `${id}-${stored.edits}`;
+    const renamed = (rest: string): string => (name === id ? rest : `${safe(name)}/${rest.slice(rest.indexOf("/") + 1)}`);
+    const own = change(read);
+    const draft: LocalDraft =
+      name === id
+        ? own
+        : {
+            ...asDraft(own),
+            id: name,
+            files: own.files.map((file) => (file.copy?.startsWith(`${to.outgoing}/`) === true ? { ...file, copy: `${to.outgoing}/${renamed(file.copy.slice(to.outgoing.length + 1))}` } : file)),
+          };
     const moved: string[] = [];
     let isHere: boolean;
     try {
@@ -495,18 +508,18 @@ export class OwnDrafts implements DraftFolder {
         if (file.copy?.startsWith(HERE) !== true) continue;
         const rest = file.copy.slice(HERE.length);
         if ((await files.size(`${from.outgoing}/${rest}`)) < 0) continue;
-        await files.move(`${from.outgoing}/${rest}`, `${to.outgoing}/${rest}`);
+        await files.move(`${from.outgoing}/${rest}`, `${to.outgoing}/${renamed(rest)}`);
         moved.push(rest);
       }
-      isHere = await to.rows.takeIn({ id, data: toRow(draft, to.outgoing), quote });
+      isHere = await to.rows.takeIn({ id: name, data: toRow(draft, to.outgoing), quote });
     } catch (error) {
       // There was no room for the row. Its files go back to it: the person may choose another account.
-      for (const rest of moved) await files.move(`${to.outgoing}/${rest}`, `${from.outgoing}/${rest}`).catch(() => undefined);
+      for (const rest of moved) await files.move(`${to.outgoing}/${renamed(rest)}`, `${from.outgoing}/${rest}`).catch(() => undefined);
       throw error;
     }
     await from.rows.remove(id);
-    // Taken in before, and sent or thrown away since.
-    return isHere ? draft : undefined;
+    // Taken in before: it is there already, or it was sent or thrown away since.
+    return isHere && (name !== id || other === undefined) ? draft : "gone";
   }
 
   /** What there is to tell the person about. */
@@ -602,7 +615,7 @@ export class OwnDrafts implements DraftFolder {
     const target = await this.placeOf(to);
     const taken = await this.options.keeper.withAside(name, async ({ aside, accounts, whole }) => {
       if (this.options.former(aside.store) === "waiting") throw new StoreError("closed");
-      let draft: LocalDraft | undefined;
+      let draft: LocalDraft | "gone" | undefined;
       let left = 0;
       for (const { account, own } of accounts) {
         const rows = new OwnRows(own);
@@ -612,10 +625,10 @@ export class OwnDrafts implements DraftFolder {
       }
       return { draft, isEmpty: whole && left === 0 };
     });
-    if (taken.draft !== undefined) this.tell({ kind: "opened", drafts: [taken.draft] });
+    if (typeof taken.draft === "object") this.tell({ kind: "opened", drafts: [taken.draft] });
     if (taken.isEmpty) await this.options.keeper.emptied(name);
     await this.lookApart();
-    return taken.draft !== undefined;
+    return typeof taken.draft === "object";
   }
 
   /** The person erases one of them, or all of it. For all of it no session is needed. */
