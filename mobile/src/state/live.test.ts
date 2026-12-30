@@ -181,8 +181,12 @@ const RUN = `m7-${Date.now()}`;
     await store.undo();
     expect(hours()).toEqual([Date.parse(LATER)]);
     lose = ["answer"];
+    writes = 0;
     await store.act("wake", [rowOf("dormir")!]);
-    expect(failed()).toBe(0);
+    // Asked for once. Nobody knows how it ended, and the list has been read again.
+    expect(writes).toBe(1);
+    expect(store.getState().failure).toMatchObject({ kind: "unknown", readAgain: true });
+    expect(rowOf("dormir")).toBeUndefined();
     await store.show({ kind: "inbox" }, true);
     // Woken once, and not twice.
     expect(rowOf("dormir")?.messages).toHaveLength(2);

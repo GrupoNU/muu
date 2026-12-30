@@ -584,6 +584,65 @@ describe("what does not go well", () => {
   });
 });
 
+describe("the offer to undo", () => {
+  it("does not outlive the connection it was made with", async () => {
+    const links = [...demoConnections(NOW, 5)];
+    const store = patient();
+    await store.start(links);
+    const [row] = store.getState().list.rows;
+    await store.act("archive", [row!]);
+    const { signInId } = row === undefined ? { signInId: "" } : store.account(row.account)!.ref;
+    store.setTrouble(signInId, { kind: "unreachable", error: "network" });
+    await store.reopen(signInId);
+    // Another action has the number of that one now.
+    expect(store.getState().undo).toBeUndefined();
+    const [, unread] = store.getState().list.rows;
+    await store.markRead(unread!.account, unread!.messages);
+    await store.undo();
+    await store.refresh();
+    expect(store.getState().list.rows.find(({ key }) => key === unread!.key)!.latest.keywords?.$seen).toBe(true);
+    expect(subjects(store, 1)).not.toEqual([row!.latest.subject]);
+  });
+
+  it("holds while the person reads other mail", async () => {
+    const { store } = await start(20);
+    const [row, ...others] = store.getState().list.rows;
+    await store.act("archive", [row!]);
+    for (const other of others.slice(0, 8)) await store.markRead(other.account, other.messages);
+    await store.undo();
+    await store.refresh();
+    expect(store.getState().failure).toBeUndefined();
+    expect(subjects(store, 1)).toEqual([row!.latest.subject]);
+  });
+
+  it("gives back the first thing that was ever snoozed as it was, and not as new mail", async () => {
+    const links = [...demoConnections(NOW, 5)];
+    // The server makes the folder when it is needed, and the phone has not heard of it.
+    const original = links[0]!.fetchImpl;
+    let hidden = true;
+    links[0] = {
+      ...links[0]!,
+      fetchImpl: async (input, init) => {
+        const answer = await original(input, init);
+        const { body } = init ?? {};
+        if (typeof body !== "string" || !body.includes("Mailbox/get") || !hidden) return answer;
+        const said = (await answer.json()) as { methodResponses: [string, { list?: { id: string }[] }, string][] };
+        for (const [name, args] of said.methodResponses) if (name === "Mailbox/get") args.list = args.list?.filter(({ id }) => id !== "snoozed") ?? [];
+        return new Response(JSON.stringify(said));
+      },
+    };
+    const store = patient();
+    await store.start(links);
+    const before = store.getState().list.rows;
+    const work = store.act({ kind: "snooze", until: "2100-01-01T11:00:00Z" }, [before[0]!]);
+    hidden = false;
+    await Promise.all([work, store.undo()]);
+    await store.refresh();
+    expect(store.getState().failure).toBeUndefined();
+    expect(store.getState().list.rows).toEqual(before);
+  });
+});
+
 describe("marking", () => {
   it("reads, stars and undoes both on the whole conversation", async () => {
     const { store } = await start();

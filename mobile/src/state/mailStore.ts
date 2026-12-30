@@ -377,6 +377,9 @@ export class MailStore {
       return;
     }
     for (const runtime of runtimes) this.runtimes.set(runtime.account.key, runtime);
+    // The way back of what was done through the connection before went with it.
+    const { way } = this;
+    if (way?.runs.some(({ account }) => runtimes.some((runtime) => runtime.account.key === account)) === true) this.dismissUndo(way.id);
     const mail = Object.fromEntries(runtimes.map(({ account, mail: folders }) => [account.key, folders]));
     // In the order of the sign-ins, whichever answered first.
     const accounts = [...this.connections.keys()].flatMap((id) => {
@@ -545,7 +548,12 @@ export class MailStore {
   /** What an action needs to know of its account, as it is now. */
   private known(key: AccountKey): Known {
     const mail = this.state.mail[key];
-    return { mailboxes: mail?.mailboxes ?? [], snoozed: mail === undefined ? undefined : snoozedFolder(mail)?.id, hours: mail?.snoozes ?? {} };
+    return {
+      mailboxes: mail?.mailboxes ?? [],
+      snoozed: mail === undefined ? undefined : snoozedFolder(mail)?.id,
+      snoozedName: mail?.snoozeMailboxName,
+      hours: mail?.snoozes ?? {},
+    };
   }
 
   private activeRuntimes(view: View): readonly AccountRuntime[] {

@@ -1,9 +1,9 @@
 import { apiErrorFromThrown } from "@muu/core/api/errors";
 import type { JmapClient } from "@muu/core/api/jmap";
 import { isTemporary, pause, type Pause } from "@muu/core/api/patience";
-import { fetchEmailsByIds, queryEmails } from "@muu/core/mail/api";
+import { fetchEmailsByIds, fetchMailboxes, queryEmails } from "@muu/core/mail/api";
 import { isSeen, type Email, type Mailbox } from "@muu/core/mail/types";
-import { carryOut, inverseOf, isFolderGone, isRepeatable, type Outcome as WishOutcome, type Wish } from "@muu/core/mail/wishes";
+import { carryOut, inverseOf, isFolderGone, isRepeatable, type Wish } from "@muu/core/mail/wishes";
 import { refetchEmails } from "@muu/core/mail/write";
 
 import type { AccountKey } from "./accounts";
@@ -59,14 +59,16 @@ export interface MailSource {
 
 /** How long to wait before asking again for what nobody answered. */
 const PAUSES_MS = [1_000, 4_000];
-/** Actions whose way back is remembered. The bar offers one. */
-const REMEMBERED = 5;
+/** Actions whose way back is remembered. The bar offers one, and reading mail is an action too. */
+const REMEMBERED = 100;
 
 /** What the account has at a moment. */
 export interface Known {
   readonly mailboxes: readonly Mailbox[];
   /** The folder of what is snoozed, once there is one. */
   readonly snoozed: string | undefined;
+  /** What the server calls that folder. */
+  readonly snoozedName: string | undefined;
   /** When each snoozed message comes back, by its id. */
   readonly hours: Readonly<Record<string, string>>;
 }
@@ -108,19 +110,29 @@ export class NetworkSource implements MailSource {
     const done = this.done.get(id);
     this.done.delete(id);
     if (done === undefined || this.wayBack(done) === undefined) return undefined;
-    // Asked again then: the folder of what is snoozed may have been made by the action itself.
-    return this.inLine(() => this.wayBack(done) ?? []);
+    return this.inLine(() => this.stepsBack(done));
+  }
+
+  /** The folder of what is snoozed may have been made by the action itself, and nobody here has heard of it. */
+  private async stepsBack(done: Done): Promise<readonly Wish[]> {
+    const { snoozed, snoozedName } = this.known();
+    if (snoozed !== undefined || !done.wishes.some(({ kind }) => kind === "snooze")) return this.wayBack(done) ?? [];
+    const mailboxes = await fetchMailboxes(this.client, this.accountId);
+    const folder = mailboxes.find(({ role, name }) => role === null && name === snoozedName)?.id;
+    // Never made: nothing went there.
+    return folder === undefined ? [] : (inverseOf(done.wishes, done.before, folder, done.hours) ?? []);
   }
 
   /** One after another: a star that is asked for again must not come after its removal. */
-  private inLine(wishes: () => readonly Wish[]): Promise<Outcome> {
+  private inLine(wishes: () => readonly Wish[] | Promise<readonly Wish[]>): Promise<Outcome> {
     const mine = this.line.then(async (): Promise<Outcome> => {
       const refused: string[] = [];
       const missed: string[] = [];
       let folderGone = false;
       let lost = false;
-      for (const wish of wishes()) {
-        const outcome = await this.insist(wish);
+      const steps = await this.insist(async () => await wishes());
+      for (const wish of steps ?? []) {
+        const outcome = await this.insist((again) => carryOut(this.client, this.accountId, wish, { again }), isRepeatable(wish));
         if (outcome === undefined) {
           lost = true;
           // What comes after rests on it.
@@ -130,21 +142,21 @@ export class NetworkSource implements MailSource {
         missed.push(...outcome.elsewhere, ...outcome.gone);
         folderGone ||= isFolderGone(outcome);
       }
-      return { refused, missed, folderGone, lost };
+      return { refused, missed, folderGone, lost: lost || steps === undefined };
     });
     this.line = mine;
     return mine;
   }
 
   /** Undefined when nobody knows. */
-  private async insist(wish: Wish): Promise<WishOutcome | undefined> {
+  private async insist<T>(ask: (again: boolean) => Promise<T>, repeatable = true): Promise<T | undefined> {
     for (let tries = 0; ; tries += 1) {
       try {
-        return await carryOut(this.client, this.accountId, wish, { again: tries > 0 });
+        return await ask(tries > 0);
       } catch (thrown) {
         const error = apiErrorFromThrown(thrown);
         const delay = PAUSES_MS[tries];
-        if (delay === undefined || !isRepeatable(wish) || !isTemporary(error)) return undefined;
+        if (delay === undefined || !repeatable || !isTemporary(error)) return undefined;
         await this.wait(delay);
       }
     }
