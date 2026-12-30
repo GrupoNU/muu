@@ -1,7 +1,8 @@
 import { apiErrorFromThrown } from "@muu/core/api/errors";
-import type { Email, Mailbox } from "@muu/core/mail/types";
+import type { Mailbox } from "@muu/core/mail/types";
 
-import type { Below, Conversation, MailRows, Walk } from "../store/mail";
+import { secondOf, type Below, type Conversation, type MailRows, type Walk } from "../store/mail";
+import type { MailSync } from "../store/sync";
 import type { AccountKey } from "./accounts";
 import { makeRow, type Row } from "./rows";
 import { byRole, hiddenMailboxes, type View } from "./view";
@@ -24,28 +25,47 @@ export interface StoredPagesOptions {
   readonly network: Pages;
   /** Rejects while the copy cannot be used: then this is the network and nothing else. */
   readonly copy: () => Promise<MailRows>;
+  /** How much of a walk is on the phone, as {@link MailSync} says it. */
+  readonly covered: MailSync["covered"];
   readonly mailboxes: () => readonly Mailbox[];
-  /** What these are now, and which of them the server says that are not there. */
-  readonly ask: (ids: readonly string[]) => Promise<{ readonly emails: readonly Email[]; readonly notFound: readonly string[] }>;
   /** The conversation as the view shows it. */
   readonly shown?: (view: View, row: Row) => Row | undefined;
 }
 
-/** More than this that a page did not bring is for the rounds of the store, and not for a page. */
-const MOST_ASKED = 500;
+/**
+ * Asked again to the server where the phone's list ends: it may have fewer than the phone
+ * above that place, and counts from the top. Whoever shows them passes over what it has.
+ */
+const SEAM = 10;
 
 /**
- * The list of one account, with its copy on the phone behind it (docs/specs/L2-mobile-store.md
- * §4.3, §12.1). Until the rounds of the store keep the copy equal to the server, the server
- * is asked first and what it says is kept; without an answer, the list is what is on the phone.
+ * The list of one account, from its copy on the phone, and from its server past what is kept
+ * (docs/specs/L2-mobile-store.md §4.3, §12.1).
+ *
+ * It only reads. The rounds of the store are the only ones that write there: a page asked for
+ * before a round, and written after it, would bring back what the round took away (sync.ts).
  */
 export class StoredPages implements Pages {
   constructor(private readonly options: StoredPagesOptions) {}
 
   async page(view: View, after: After, count: number): Promise<Page> {
-    let page: Page;
+    const { network, covered } = this.options;
+    const walk = walkOf(view, this.options.mailboxes());
+    const from = walk === undefined ? undefined : covered(walk);
+    const last = after === undefined ? undefined : second(after.row);
+    const isSeam = last !== undefined && from !== undefined && last >= (from ?? 0);
+    if (from !== undefined && (after === undefined || isSeam)) {
+      const stored = await this.stored(view, after, count).catch(() => undefined);
+      if (stored !== undefined && from === null) return stored;
+      // Under that second the phone has some and not all. A page that ends there is shorter.
+      const whole = stored?.rows.filter((row) => second(row) >= (from ?? 0)) ?? [];
+      if (stored !== undefined && whole.length === stored.rows.length && stored.more) return stored;
+      if (whole.length > 0) return { rows: whole, position: (after?.position ?? 0) + whole.length, more: true };
+    }
     try {
-      page = await this.options.network.page(view, after, count);
+      if (after === undefined || !isSeam) return await network.page(view, after, count);
+      const again = Math.min(SEAM, after.position);
+      return await network.page(view, { ...after, position: after.position - again }, count + again);
     } catch (thrown) {
       const { kind } = apiErrorFromThrown(thrown);
       // An answer that says no is an answer: a session that ended shows no mail.
@@ -54,9 +74,6 @@ export class StoredPages implements Pages {
       if (stored === undefined || (stored.rows.length === 0 && after === undefined)) throw thrown;
       return stored;
     }
-    // The list does not wait for the disk, nor fails because of it.
-    void this.keep(view, after, page).catch(() => undefined);
-    return page;
   }
 
   /** What there is on the phone, at once. Undefined for a view that it cannot answer. */
@@ -64,38 +81,37 @@ export class StoredPages implements Pages {
     const walk = walkOf(view, this.options.mailboxes());
     if (walk === undefined) return undefined;
     const copy = await this.options.copy();
-    const found = await copy.page(walk, after?.row.latest, count);
     const { account, shown } = this.options;
     const rowOf = ({ latest, messages }: Conversation): Row | undefined => {
       const row = makeRow(account, latest, messages);
       return shown === undefined ? row : shown(view, row);
     };
-    return {
-      rows: found.map(rowOf).filter((row) => row !== undefined),
-      position: (after?.position ?? 0) + found.length,
-      more: found.length === count,
-    };
-  }
-
-  /** Writes what a page brought, and looks again at what it should have brought and did not. */
-  async keep(view: View, after: After, { rows, more }: Page): Promise<void> {
-    const { mailboxes, ask } = this.options;
-    const copy = await this.options.copy();
-    const emails = rows.flatMap(({ messages }) => messages);
-    await copy.write({ emails });
-    const walk = walkOf(view, mailboxes());
-    if (walk?.kind !== "folder" || after !== undefined) return;
-    const oldest: Below | undefined = more ? rows.at(-1)?.latest : undefined;
-    if (more && oldest === undefined) return;
-    const brought = new Set(emails.map(({ id }) => id));
-    const missing = (await copy.idsFrom(walk.mailboxId, oldest)).filter((id) => !brought.has(id)).slice(0, MOST_ASKED);
-    if (missing.length === 0) return;
-    // Not having come is not a proof of anything. The server says where each one is.
-    const { emails: moved, notFound } = await ask(missing);
-    const asked = new Set(missing);
-    await copy.write({ emails: moved, gone: notFound.filter((id) => asked.has(id)) });
+    let below: Below | undefined = after?.row.latest;
+    let position = after?.position ?? 0;
+    for (;;) {
+      const found = await copy.page(walk, below, count);
+      const rows = found.map(rowOf).filter((row) => row !== undefined);
+      position += found.length;
+      const more = found.length === count;
+      // Whoever asks goes on from the last row it has, and with none it would get the same ones for ever.
+      if (rows.length > 0 || !more) return { rows, position, more };
+      below = found.at(-1)?.latest;
+    }
   }
 }
+
+const second = ({ latest }: Row): number => secondOf(latest.receivedAt);
+
+/** A source of the list that reads its pages from here, and does everything else as before. */
+export const readingFrom = <S extends Pages>(pages: Pages, source: S): S =>
+  // Only `page` is another one. The rest goes on being the source's, with what it remembers.
+  new Proxy(source, {
+    get: (target, name) => {
+      if (name === "page") return pages.page.bind(pages);
+      const value: unknown = Reflect.get(target, name, target);
+      return typeof value === "function" ? (value.bind(target) as unknown) : value;
+    },
+  });
 
 /** How the store walks a view. Undefined: it cannot, as with a search for now. */
 export function walkOf(view: View, mailboxes: readonly Mailbox[]): Walk | undefined {

@@ -1,5 +1,4 @@
 import { ApiError } from "@muu/core/api/errors";
-import type { Email, Mailbox } from "@muu/core/mail/types";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,46 +6,51 @@ import { join } from "node:path";
 import { openCopy } from "../store/copy";
 import { openDatabase, StoreError, type Connection } from "../store/db";
 import type { MailRows } from "../store/mail";
+import { MailSync } from "../store/sync";
 import { nodeDriver } from "../test/database";
+import { emailOf, MailServer, type Message } from "../test/mailServer";
 import type { AccountKey } from "./accounts";
 import { mergePages } from "./mailStore";
-import { makeRow } from "./rows";
-import { StoredPages, type Page } from "./storedPages";
-import { INBOX } from "./view";
+import { makeRow, type Row } from "./rows";
+import { readingFrom, StoredPages, type Page, type Pages } from "./storedPages";
+import { INBOX, type View } from "./view";
 
-const MAILBOXES = ["inbox", "archive", "trash"].map((role) => ({ id: role, name: role, role })) as unknown as readonly Mailbox[];
-const mail = (id: string, minute: number, change: Partial<Email> = {}): Email => ({
-  id, blobId: `b${id}`, threadId: `t${id}`, mailboxIds: { inbox: true }, keywords: {}, subject: id, preview: "", hasAttachment: false,
-  receivedAt: `2026-12-24T12:${String(minute).padStart(2, "0")}:00Z`, from: [{ name: null, email: "bea@example.org" }], ...change,
-});
+const NOW = Date.parse("2026-12-24T12:00:00Z");
+const DAY = 86_400;
+const OFFLINE = new ApiError("network", "offline");
 
 const open: Connection[] = [];
+const syncs: MailSync[] = [];
 afterEach(async () => {
+  for (const sync of syncs.splice(0)) sync.close();
+  await new Promise((resolve) => setTimeout(resolve, 5));
   for (const one of open.splice(0)) await one.close();
 });
 
 /** An account with its server, that can stop answering, and its copy. */
 class Bench {
   readonly key: AccountKey;
-  readonly server = new Map<string, Email>();
+  readonly server = new MailServer();
+  readonly inbox: string;
+  readonly archive: string;
   refuses: ApiError | undefined;
-  readonly asked: string[][] = [];
+  /** Pages asked for to the server, by where they begin. */
+  readonly asked: number[] = [];
+  readonly sync: MailSync;
+  readonly pages: StoredPages;
   private readonly folder = mkdtempSync(join(tmpdir(), "muu-pages-"));
   private made: Promise<MailRows> | undefined;
-  readonly pages: StoredPages;
 
   constructor(name: string) {
     this.key = name as AccountKey;
-    this.pages = new StoredPages({
-      account: this.key,
-      mailboxes: () => MAILBOXES,
-      copy: () => (this.made ??= this.openCopy()),
-      ask: (ids) => {
-        this.asked.push([...ids]);
-        return Promise.resolve({ emails: ids.flatMap((id) => this.server.get(id) ?? []), notFound: ids.filter((id) => !this.server.has(id)) });
-      },
-      network: { page: (_view, after, count) => this.answer(after?.position ?? 0, count) },
-    });
+    this.server.now = () => NOW;
+    this.inbox = this.server.folder("Inbox", "inbox");
+    this.archive = this.server.folder("Archive", "archive");
+    this.server.fault = () => (this.refuses === undefined ? undefined : "before");
+    const copy = (): Promise<MailRows> => (this.made ??= this.openCopy());
+    this.sync = new MailSync({ accountId: "a1", server: this.server, copy, now: () => NOW, timer: () => undefined });
+    syncs.push(this.sync);
+    this.pages = new StoredPages({ account: this.key, mailboxes: () => this.server.mailboxes(), copy, covered: (walk) => this.sync.covered(walk), network: this.network });
   }
 
   private async openCopy(): Promise<MailRows> {
@@ -58,39 +62,93 @@ class Bench {
     return openCopy({ openMail: async () => ({ account: {} as never, writer: await connect(), reader: await connect() }), eraseMail: () => Promise.resolve() }, "s", "a");
   }
 
-  private answer(position: number, count: number): Promise<Page> {
-    if (this.refuses !== undefined) return Promise.reject(this.refuses);
-    const all = [...this.server.values()].filter(({ mailboxIds }) => mailboxIds?.inbox === true).sort((a, b) => ((a.receivedAt ?? "") < (b.receivedAt ?? "") ? 1 : -1));
-    const rows = all.slice(position, position + count).map((email) => makeRow(this.key, email, []));
-    return Promise.resolve({ rows, position: position + rows.length, more: position + rows.length < all.length });
+  readonly network: Pages = {
+    page: (view, after, count) => {
+      if (this.refuses !== undefined) return Promise.reject(this.refuses);
+      const position = after?.position ?? 0;
+      this.asked.push(position);
+      const folder = view.kind === "mailbox" ? view.mailboxId : this.server.data.folders.find(({ role }) => role === "inbox")?.id;
+      const latest = new Map<string, Message>();
+      for (const message of this.server.live().filter((one) => one.folder === folder).sort((a, b) => a.second - b.second || a.n - b.n)) latest.set(message.thread, message);
+      const all = [...latest.values()].sort((a, b) => b.second - a.second || b.n - a.n);
+      const rows = all.slice(position, position + count).map((message) => makeRow(this.key, emailOf(message), []));
+      return Promise.resolve({ rows, position: position + rows.length, more: position + rows.length < all.length });
+    },
+  };
+
+  /** The rounds have done all there was to do. */
+  async equal(): Promise<void> {
+    this.sync.setFront(true);
+    await this.sync.hear();
+    while (this.sync.status.phase !== "equal") await new Promise((resolve) => setImmediate(resolve));
   }
 
-  put(...emails: Email[]): void {
-    for (const email of emails) this.server.set(email.id, email);
-  }
-
-  /** Asks for a page, and waits until it is kept. */
-  async page(count = 3, after?: Page): Promise<Page> {
+  page(count = 3, after?: Page, view: View = INBOX): Promise<Page> {
     const last = after?.rows.at(-1);
-    const page = await this.pages.page(INBOX, after === undefined || last === undefined ? undefined : { row: last, position: after.position }, count);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    return page;
+    return this.pages.page(view, after === undefined || last === undefined ? undefined : { row: last, position: after.position }, count);
+  }
+
+  /** As the list asks for them: whatever comes twice is passed over. */
+  async all(view: View): Promise<readonly string[]> {
+    const rows = new Map<string, Row>();
+    let page = await this.page(7, undefined, view);
+    for (let turns = 0; ; turns += 1) {
+      for (const row of page.rows) rows.set(row.key, row);
+      if (!page.more) return [...rows.values()].map(({ latest }) => latest.id);
+      if (turns > 99) throw new Error("It does not end");
+      page = await this.page(7, page, view);
+    }
   }
 }
 
-const OFFLINE = new ApiError("network", "offline");
-const subjects = ({ rows }: Pick<Page, "rows">): readonly unknown[] => rows.map(({ latest }) => latest.id);
+const ids = ({ rows }: Pick<Page, "rows">): readonly string[] => rows.map(({ latest }) => latest.id);
 
-it("without an answer, the list is what had come, page after page", async () => {
+it("comes from the phone, page after page, and the server is not asked", async () => {
   const bench = new Bench("a");
-  bench.put(...[1, 2, 3, 4, 5].map((n) => mail(`m${n}`, n)));
-  await bench.page(3, await bench.page());
-  bench.refuses = OFFLINE;
+  const made = [1, 2, 3, 4, 5].map((n) => bench.server.add(bench.inbox, NOW / 1000 + n).id).reverse();
+  await bench.equal();
   const first = await bench.page();
-  expect(subjects(first)).toEqual(["m5", "m4", "m3"]);
-  expect(first.more).toBe(true);
+  expect([ids(first), first.more]).toEqual([made.slice(0, 3), true]);
   const second = await bench.page(3, first);
-  expect([subjects(second), second.more, second.position]).toEqual([["m2", "m1"], false, 5]);
+  expect([ids(second), second.more, second.position]).toEqual([made.slice(3), false, 5]);
+  bench.refuses = OFFLINE;
+  await bench.sync.hear();
+  expect(ids(await bench.page())).toEqual(made.slice(0, 3));
+  expect(bench.asked).toEqual([]);
+});
+
+it("goes on with the server past what is kept, and leaves nothing out", async () => {
+  const bench = new Bench("a");
+  const seconds = [...Array.from({ length: 20 }, (_none, n) => n * DAY), ...Array.from({ length: 20 }, (_none, n) => (91 + n) * DAY)];
+  const made = seconds.map((ago) => bench.server.add(bench.archive, NOW / 1000 - ago));
+  // One that is there because of its conversation is not a sign that the ones above it are.
+  bench.server.add(bench.inbox, NOW / 1000, { thread: made[30]!.thread });
+  await bench.equal();
+  const view: View = { kind: "mailbox", mailboxId: bench.archive };
+  expect(await bench.all(view)).toEqual(made.map(({ id }) => id));
+  expect(bench.asked.length).toBeGreaterThan(0);
+  // Some of the ones above left, and no round heard of it yet.
+  for (const message of made.slice(0, 5)) message.isDead = true;
+  expect(await bench.all(view)).toEqual(made.map(({ id }) => id));
+  // Without the server, what there is.
+  bench.refuses = OFFLINE;
+  expect(await bench.all(view)).toEqual([...made.slice(0, 20), made[30]!].map(({ id }) => id));
+});
+
+it("while it looks at everything again the server is asked, and without it the list stays", async () => {
+  const bench = new Bench("a");
+  const { id } = bench.server.add(bench.inbox, NOW / 1000);
+  await bench.equal();
+  bench.server.refill();
+  bench.server.between = (name) => {
+    if (name === "Email/query") bench.sync.setFront(false);
+  };
+  expect(await bench.sync.hear()).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(bench.sync.status.phase).toBe("checking");
+  expect(ids(await bench.page())).toEqual([bench.server.live()[0]!.id]);
+  bench.refuses = OFFLINE;
+  expect(ids(await bench.page())).toEqual([id]);
 });
 
 it("an account that has nothing kept says why it has no list, and a session that ended shows none", async () => {
@@ -98,47 +156,55 @@ it("an account that has nothing kept says why it has no list, and a session that
   bench.refuses = OFFLINE;
   await expect(bench.page()).rejects.toBe(OFFLINE);
   bench.refuses = undefined;
-  bench.put(mail("m1", 1));
-  await bench.page();
-  bench.refuses = new ApiError("invalid-credentials", "over", { status: 401 });
-  await expect(bench.page()).rejects.toBe(bench.refuses);
+  bench.server.add(bench.inbox, NOW / 1000);
+  await bench.equal();
+  const over = new ApiError("invalid-credentials", "over", { status: 401 });
+  bench.server.call = () => Promise.reject(over);
+  await bench.sync.hear();
+  bench.refuses = over;
+  await expect(bench.page()).rejects.toBe(over);
 });
 
-it("what a page did not bring is asked for: moved or gone, it leaves the folder, and nothing goes for not having come", async () => {
+it("does not stop at a page of which nothing is shown", async () => {
   const bench = new Bench("a");
-  bench.put(...[1, 2, 3, 4].map((n) => mail(`m${n}`, n)));
-  await bench.page(9);
-  bench.put(mail("m3", 3, { mailboxIds: { archive: true } }));
-  bench.server.delete("m2");
-  await bench.page(9);
-  expect(bench.asked.map((ids) => [...ids].sort())).toEqual([["m2", "m3"]]);
-  bench.refuses = OFFLINE;
-  expect(subjects(await bench.page(9))).toEqual(["m4", "m1"]);
-  const archive = await bench.pages.stored({ kind: "mailbox", mailboxId: "archive" }, undefined, 9);
-  expect(subjects(archive!)).toEqual(["m3"]);
+  const made = [1, 2, 3, 4, 5].map((n) => bench.server.add(bench.inbox, NOW / 1000 - n));
+  await bench.equal();
+  const pages = new StoredPages({ ...(bench.pages as unknown as { options: ConstructorParameters<typeof StoredPages>[0] }).options, shown: (_view, row) => (row.latest.id === made[4]!.id ? row : undefined) });
+  expect(await pages.page(INBOX, undefined, 2)).toMatchObject({ rows: [{ latest: { id: made[4]!.id } }], position: 5, more: false });
 });
 
 it("the inboxes of several accounts come together by date, each from its own copy, and one that fails leaves the others", async () => {
   const [ana, eva] = [new Bench("ana"), new Bench("eva")];
-  ana.put(mail("m1", 1), mail("m2", 4));
   // The same ids at another server are other messages.
-  eva.put(mail("m1", 2, { subject: "of Eva" }), mail("m2", 3));
-  for (const bench of [ana, eva]) {
-    await bench.page();
-    bench.refuses = OFFLINE;
-  }
+  for (const [bench, seconds] of [[ana, [1, 4]], [eva, [2, 3]]] as const) for (const second of seconds) bench.server.add(bench.inbox, NOW / 1000 + second);
+  for (const bench of [ana, eva]) await bench.equal();
   const rows = mergePages(await Promise.all([ana.page(), eva.page()]));
-  expect(rows.map(({ account, latest }) => `${account} ${latest.id}`)).toEqual(["ana m2", "eva m2", "eva m1", "ana m1"]);
+  expect(rows.map(({ account, latest }) => `${account} ${latest.id}`)).toEqual(["ana m5", "eva m5", "eva m4", "ana m4"]);
 });
 
 it("goes on with the network alone while the copy cannot be used", async () => {
   const bench = new Bench("a");
-  bench.put(mail("m1", 1));
-  const pages = new StoredPages({
-    account: bench.key, mailboxes: () => MAILBOXES, copy: () => Promise.reject(new StoreError("closed")), network: bench.pages,
-    ask: () => Promise.reject(new Error("nobody asks")),
-  });
-  expect(subjects(await pages.page(INBOX, undefined, 3))).toEqual(["m1"]);
+  const { id } = bench.server.add(bench.inbox, NOW / 1000);
+  const pages = new StoredPages({ account: bench.key, mailboxes: () => bench.server.mailboxes(), copy: () => Promise.reject(new StoreError("closed")), network: bench.network, covered: () => null });
+  expect(ids(await pages.page(INBOX, undefined, 3))).toEqual([id]);
+});
+
+it("only the pages of a source are other ones", async () => {
+  class Source implements Pages {
+    private done = 0;
+    page = (): Promise<Page> => Promise.reject(new Error("the network"));
+    act(): number {
+      return (this.done += 1);
+    }
+  }
+  const bench = new Bench("a");
+  bench.server.add(bench.inbox, NOW / 1000);
+  await bench.equal();
+  const [source, before] = [new Source(), new Source()];
+  before.act();
+  const reading = readingFrom(bench.pages, source);
+  expect([reading.act(), reading.act(), source.act()]).toEqual([1, 2, 3]);
+  expect((await reading.page(...([INBOX, undefined, 3] as unknown as []))).rows).toHaveLength(1);
 });
 
 it("a copy of another version, or damaged, begins again once, and any other error erases nothing", async () => {
