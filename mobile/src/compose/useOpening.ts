@@ -13,7 +13,7 @@ import { contentOf } from "../reader/content";
 import type { Account, AccountKey } from "../state/accounts";
 import type { MailStore } from "../state/mailStore";
 import { signatureOf, type SignatureText } from "./draft";
-import type { DraftFiles } from "./draftFiles";
+import type { DraftFolder } from "./draftFiles";
 import { answer, forward, newMessage, resume, type Beginning, type QuoteWords } from "./quote";
 import type { Writing } from "./writing";
 
@@ -50,7 +50,7 @@ export const quoteWords = ({ t, format, region }: Translator): QuoteWords => ({
 /** The one of this phone when the person set one, or else the account's, as on the web. */
 export async function signatureFor(
   store: MailStore,
-  files: DraftFiles,
+  files: DraftFolder,
   { key, ref }: Account,
   intent: ComposeIntent,
 ): Promise<SignatureText | undefined> {
@@ -68,7 +68,7 @@ async function open(
   { account: key, email: emailId, intent = "new" }: OpeningParams,
   store: MailStore,
   writing: Writing,
-  files: DraftFiles,
+  files: DraftFolder,
   strings: Translator,
 ): Promise<Opening> {
   const account = store.account((key as AccountKey | undefined) ?? store.getState().active);

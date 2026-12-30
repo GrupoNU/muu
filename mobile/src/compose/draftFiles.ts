@@ -36,19 +36,50 @@ export interface WritingSettings {
 
 export type FolderEvent =
   | { readonly kind: "erased"; readonly signInId: string }
+  /** It is on the phone, and closed: it cannot be shown nor sent now. */
+  | { readonly kind: "closed"; readonly signInId: string; readonly accountId?: string | undefined }
+  /** These can be read now, or came back. */
+  | { readonly kind: "opened"; readonly drafts: readonly LocalDraft[] }
   | { readonly kind: "moved"; readonly from: string; readonly to: string };
+
+type DraftName = Pick<LocalDraft, "account" | "id">;
+
+/** Where the engine keeps what somebody is writing ({@link DraftFiles}, {@link OwnDrafts}). */
+export interface DraftFolder {
+  readonly subscribe: (listener: (event: FolderEvent) => void) => () => void;
+  /** Whoever has something only in memory, for before an account is closed. */
+  readonly beforeClosing?: (flush: (account: Pick<LocalDraft["account"], "signInId" | "accountId">) => Promise<void>) => void;
+  /** Resolves when it is on the disk: the promise of not sending twice rests on that. */
+  save(draft: LocalDraft): Promise<void>;
+  saveQuote(draft: DraftName, quote: Quote): Promise<void>;
+  quote(draft: DraftName): Promise<Quote | undefined>;
+  /** Throws when the account has no place here now. */
+  copyPath(draft: DraftName, fileId: string): string;
+  cameraPath(fileId: string): string;
+  size(path: string): Promise<number>;
+  move(from: string, to: string): Promise<void>;
+  eraseCopy(path: string): Promise<void>;
+  remove(draft: DraftName): Promise<void>;
+  /** What can be read now. More may come as an event. */
+  load(signInIds: readonly string[]): Promise<readonly LocalDraft[]>;
+  loadOf(signInId: string): Promise<readonly LocalDraft[]>;
+  settings(signInId: string): Promise<WritingSettings>;
+  setSignature(signInId: string, accountId: string, text: string | undefined): Promise<void>;
+  /** False for an account whose writing here is of another address (§4.1). */
+  readonly isOf?: (account: LocalDraft["account"], address: string) => boolean;
+}
 
 /**
  * The drafts of every sign-in, stored. When a sign-in is erased nothing can be
  * written in its name any more: a save that was on its way would bring back what
  * was just erased.
  */
-export class DraftFiles {
+export class DraftFiles implements DraftFolder {
   private readonly gone = new Set<string>();
   private setting: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<(event: FolderEvent) => void>();
 
-  constructor(private readonly files: WritingFiles) {}
+  constructor(readonly files: WritingFiles) {}
 
   readonly subscribe = (listener: (event: FolderEvent) => void): (() => void) => {
     this.listeners.add(listener);
@@ -202,7 +233,33 @@ export class DraftFiles {
     return this.setting;
   }
 
-  private saveSettings(signInId: string, settings: WritingSettings): Promise<void> {
+  /** Undefined when there is none, and rejects when it cannot be read. */
+  async storedSettings(signInId: string): Promise<WritingSettings | undefined> {
+    const text = await this.files.unseal(`${safe(signInId)}/${SETTINGS}`);
+    return text === null ? undefined : { signatures: { ...(JSON.parse(text) as Partial<WritingSettings>).signatures } };
+  }
+
+  /** The folder of a sign-in, when nothing is left in it. With it goes its key. */
+  async eraseIfEmpty(signInId: string): Promise<void> {
+    if ((await this.files.list(safe(signInId))).length === 0) await this.files.erase(safe(signInId));
+  }
+
+  /** How many drafts of a sign-in are there and cannot be read. */
+  async unreadable(signInId: string): Promise<number> {
+    const names = (await this.files.list(safe(signInId))).filter((name) => name.endsWith(DRAFT));
+    let count = 0;
+    for (const name of names) {
+      const text = await this.files.unseal(`${safe(signInId)}/${name}`).catch(() => null);
+      if (text === null) count += 1;
+    }
+    return count;
+  }
+
+  async forgetSettings(signInId: string): Promise<void> {
+    await this.files.erase(`${safe(signInId)}/${SETTINGS}`);
+  }
+
+  saveSettings(signInId: string, settings: WritingSettings): Promise<void> {
     if (this.gone.has(signInId)) return Promise.resolve();
     return this.files.seal(`${safe(signInId)}/${SETTINGS}`, JSON.stringify(settings));
   }

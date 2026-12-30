@@ -30,7 +30,7 @@ import {
   type ServerCopy,
   type SignatureText,
 } from "./draft";
-import type { DraftFiles, FolderEvent } from "./draftFiles";
+import type { DraftFolder, FolderEvent } from "./draftFiles";
 import type { FileUpload } from "./fileBody";
 
 /** An hour that is not the same here and there, each as it is told. */
@@ -52,7 +52,7 @@ export interface Reach {
 
 /** What the phone offers to it. */
 export interface Desk {
-  readonly files: DraftFiles;
+  readonly files: DraftFolder;
   /** Undefined while the account cannot be used: no network yet, session over, mailbox suspended. */
   readonly reach: (account: AccountRef) => Reach | undefined;
   readonly random: () => string;
@@ -169,6 +169,9 @@ export class Writing {
     desk.files.subscribe((event) => {
       this.follow(event);
     });
+    desk.files.beforeClosing?.(({ signInId, accountId }) =>
+      this.flush(({ account }) => account.signInId === signInId && account.accountId === accountId),
+    );
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -331,12 +334,17 @@ export class Writing {
 
   /** Reads what was being written, and goes on with it. */
   async load(signInIds: readonly string[]): Promise<void> {
-    const found = await this.desk.files.load(signInIds);
-    const drafts = new Map(this.state.drafts);
+    await this.take(await this.desk.files.load(signInIds));
+    this.patch({ loaded: true });
+  }
+
+  /** What was found on the phone, now that it can be read, goes on from where it was. */
+  private async take(found: readonly LocalDraft[]): Promise<void> {
+    const drafts = new Map<string, LocalDraft>();
     for (const draft of found) {
-      if (drafts.has(draft.id)) continue;
+      if (this.state.drafts.has(draft.id)) continue;
       if (this.isSpent(draft)) {
-        await this.desk.files.remove(draft).catch(() => undefined);
+        void this.desk.files.remove(draft).catch(() => undefined);
         continue;
       }
       drafts.set(draft.id, {
@@ -347,7 +355,8 @@ export class Writing {
         ),
       });
     }
-    this.patch({ drafts, loaded: true });
+    // In one step: whatever happens meanwhile happens to what is here.
+    this.patch({ drafts: new Map([...this.state.drafts, ...drafts]) });
     for (const { id, files } of drafts.values()) {
       const awaited = files.find((file) => file.awaited !== undefined)?.awaited;
       if (awaited === undefined) continue;
@@ -391,8 +400,15 @@ export class Writing {
   }
 
   private follow(event: FolderEvent): void {
-    const gone = event.kind === "erased" ? event.signInId : event.from;
-    const mine = [...this.state.drafts.values()].filter(({ account }) => account.signInId === gone);
+    if (event.kind === "opened") {
+      void this.take(event.drafts);
+      return;
+    }
+    const gone = event.kind === "moved" ? event.from : event.signInId;
+    const only = event.kind === "closed" ? event.accountId : undefined;
+    const mine = [...this.state.drafts.values()].filter(
+      ({ account }) => account.signInId === gone && (only === undefined || account.accountId === only),
+    );
     const drafts = new Map(this.state.drafts);
     for (const { id, files } of mine) {
       if (this.uploading?.id === id) this.uploading.stop.abort();
@@ -448,9 +464,9 @@ export class Writing {
   }
 
   /** Writes on the phone what is not there yet: the app is leaving the screen. */
-  async flush(): Promise<void> {
+  async flush(which: (draft: LocalDraft) => boolean = () => true): Promise<void> {
     await Promise.all(
-      [...this.state.drafts.keys()].map(async (id) => {
+      [...this.state.drafts.values()].filter(which).map(async ({ id }) => {
         const write = this.timers.has(`store ${id}`) || this.state.unstored.has(id) ? this.store(id) : this.disk.get(id);
         await write?.catch(() => undefined);
       }),
@@ -756,9 +772,10 @@ export class Writing {
       files: [...one.files, { id: fileId, ...file, type, size: Math.max(0, file.size), ...(known === undefined ? {} : { problem: known }) }],
     }));
     if (known !== undefined) return;
-    const path = this.desk.files.copyPath(draft, fileId);
+    let path = "";
     let end: Partial<DraftFile>;
     try {
+      path = this.desk.files.copyPath(draft, fileId);
       const size = await copy(path, Math.min(each, together));
       const problem = problemOf(size);
       end = problem === undefined ? { copy: path, size, ...(await this.forgetPlace(path, type)) } : { problem, size };
@@ -766,7 +783,7 @@ export class Writing {
       const { code } = error as { readonly code?: unknown };
       end = { problem: code === "ERR_TOO_LARGE" ? "tooLarge" : code === "ERR_NO_ROOM" ? "noRoom" : "unreadable" };
     }
-    if (end.copy === undefined) await this.desk.files.eraseCopy(path);
+    if (end.copy === undefined && path !== "") await this.desk.files.eraseCopy(path);
     // Taken off, or the whole draft gone, while it was copied.
     if (this.find(id)?.files.some((one) => one.id === fileId) !== true) {
       await this.desk.files.eraseCopy(path);
@@ -808,7 +825,13 @@ export class Writing {
     if (draft === undefined || photo?.awaited === undefined) return;
     const { awaited, ...rest } = photo;
     // Out of the folder that the camera could write to.
-    const path = this.desk.files.copyPath(draft, photo.id);
+    let path: string;
+    try {
+      path = this.desk.files.copyPath(draft, photo.id);
+    } catch {
+      // Its account closed behind the camera. The picture waits where it is, for when it opens.
+      return;
+    }
     if (size > 0) await this.desk.files.move(awaited, path);
     // The app was closed just after doing that.
     else size = Math.max(size, await this.desk.files.size(path));

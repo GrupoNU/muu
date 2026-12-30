@@ -131,6 +131,24 @@ export interface LocalDraft {
   readonly updatedAt: number;
 }
 
+/**
+ * The same message with nothing of it on its way: it leaves when somebody presses Send
+ * again, and not before. What it may have left on the server is looked for first, so that
+ * one that had been sent says "sent, changed or thrown away on another device".
+ */
+export function asDraft(draft: LocalDraft): LocalDraft {
+  const { sending } = draft;
+  // One that left only has earlier copies to take away, and one that was refused waits for the person.
+  if (sending === undefined || sending.stage === "gone" || sending.stage === "refused") return draft;
+  const { sending: _sending, saved, ...rest } = draft;
+  const old = [...(draft.old ?? []), ...(saved === undefined ? [] : [{ emailId: saved.emailId, ours: saved.ours, ...(saved.messageId === undefined ? {} : { messageId: saved.messageId }) }])];
+  if (sending.stage === "queued" || sending.stage === "creating") {
+    return { ...rest, ...(saved === undefined ? {} : { saved }), creating: sending.messageId };
+  }
+  const { emailId, messageId } = sending;
+  return { ...rest, saved: { emailId, messageId, ours: true, edits: draft.edits }, ...(old.length === 0 ? {} : { old }) };
+}
+
 export interface Quote {
   readonly html: string;
   readonly text: string;
