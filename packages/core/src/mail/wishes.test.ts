@@ -18,6 +18,10 @@ class Server {
   readonly mail = new Map<string, Stored>();
   readonly snoozes = new Map<string, string>();
   readonly muted = new Set<string>();
+  /** Folders another device has erased. */
+  readonly erased = new Set<string>();
+  /** As a server up to 1.0, that refuses to snooze what is snoozed. */
+  strict = false;
   readonly calls: JmapInvocation[] = [];
   /** Loses the answer (after) or the request (before) of the next writes. */
   lose: ("before" | "after" | undefined)[] = [];
@@ -60,7 +64,10 @@ class Server {
             if (value === true) set.add(one);
             else set.delete(one);
           }
-          if (where.size === 1 && MAILBOXES.some((mailbox) => where.has(mailbox.id))) email.folder = [...where][0]!;
+          const [to] = [...where].filter((folder) => folder !== email.folder);
+          // The same answer as for a message that is not there.
+          if (to !== undefined && (this.erased.has(to) || !MAILBOXES.some((mailbox) => mailbox.id === to))) notUpdated[id] = { type: "notFound" };
+          else if (where.size === 1) email.folder = [...where][0]!;
           else notUpdated[id] = { type: "invalidProperties", properties: ["mailboxIds"] };
         }
         for (const id of (args.destroy ?? []) as string[]) {
@@ -77,7 +84,7 @@ class Server {
         for (const [key, { emailId, until }] of Object.entries((args.create ?? {}) as Record<string, { emailId: string; until: string }>)) {
           const email = this.mail.get(emailId);
           if (email === undefined) notCreated[key] = { type: "notFound" };
-          else if (email.folder === "snoozed") notCreated[key] = { type: "forbidden", description: "the message is already snoozed" };
+          else if (email.folder === "snoozed" && this.strict) notCreated[key] = { type: "forbidden", description: "the message is already snoozed" };
           else {
             email.folder = "snoozed";
             this.snoozes.set(emailId, until);
@@ -95,10 +102,14 @@ class Server {
         return { notCreated, notDestroyed };
       }
       case "Mute/set": {
-        for (const { threadId } of Object.values((args.create ?? {}) as Record<string, { threadId: string }>)) this.muted.add(threadId);
+        const notCreated: Args = {};
+        for (const [key, { threadId }] of Object.entries((args.create ?? {}) as Record<string, { threadId: string }>)) {
+          if (threadId === "t") this.muted.add(threadId);
+          else notCreated[key] = { type: "notFound" };
+        }
         const notDestroyed: Args = {};
         for (const id of (args.destroy ?? []) as string[]) if (!this.muted.delete(id)) notDestroyed[id] = { type: "notFound" };
-        return { notDestroyed };
+        return { notCreated, notDestroyed };
       }
       default:
         throw new Error(name);
@@ -233,7 +244,7 @@ describe("asking for it", () => {
       const outcomes = await insist(rough, wishes);
       expect(rough.now).toEqual(calm.now);
       expect([rough.muted, rough.snoozes]).toEqual([calm.muted, calm.snoozes]);
-      for (const outcome of outcomes) expect(outcome).toEqual({ refused: {}, elsewhere: [] });
+      for (const outcome of outcomes) expect(outcome).toEqual({ refused: {}, elsewhere: [], gone: [] });
     },
   );
 
@@ -242,8 +253,18 @@ describe("asking for it", () => {
     const wishes = wishesFor({ kind: "archive" }, server.conversation("a", "b", "c"), folders("inbox"));
     server.mail.get("a")!.folder = "works";
     server.mail.delete("b");
-    expect(await insist(server, wishes)).toEqual([{ refused: {}, elsewhere: ["a"] }]);
+    expect(await insist(server, wishes)).toEqual([{ refused: {}, elsewhere: ["a"], gone: ["b"] }]);
     expect(server.now).toEqual({ a: "works", c: "archive" });
+  });
+
+  it("does not take a folder that is gone for a message that is gone", async () => {
+    const server = serverWith({ a: "inbox", b: "inbox", c: "inbox" });
+    server.erased.add("works");
+    server.mail.delete("b");
+    server.mail.get("c")!.folder = "sent";
+    const [outcome] = await insist(server, [{ kind: "move", ids: ["a", "b", "c"], from: "inbox", to: "works" }]);
+    expect(outcome).toEqual({ refused: { a: { type: "notFound" } }, elsewhere: ["c"], gone: ["b"] });
+    expect(server.now).toEqual({ a: "inbox", c: "sent" });
   });
 
   it("says what the server really refuses", async () => {
@@ -253,6 +274,7 @@ describe("asking for it", () => {
     const [snoozed] = await insist(server, [{ kind: "snooze", ids: ["a"], from: "inbox", until: LATER }]);
     expect(snoozed!.refused).toEqual({});
     // Another hour, to a server that does not take a second one.
+    server.strict = true;
     const [again] = await insist(server, [{ kind: "snooze", ids: ["a"], from: "snoozed", until: "2026-12-31T11:00:00Z" }]);
     expect(Object.keys(again!.refused)).toEqual(["a"]);
   });

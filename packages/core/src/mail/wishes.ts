@@ -238,12 +238,17 @@ export function inverseOf(
   return gathered(out);
 }
 
-/** How a wish ended for the messages it did not reach. What is gone is in neither: there is nothing left to do. */
+/** How a wish ended for the messages it did not reach. */
 export interface Outcome {
   readonly refused: Readonly<Record<string, SetError>>;
   /** Another device moved them meanwhile, and there they stay. */
   readonly elsewhere: readonly string[];
+  /** They are not anywhere any more. */
+  readonly gone: readonly string[];
 }
+
+/** Refused because what is not there is the folder, and not the messages. */
+export const isFolderGone = ({ refused }: Pick<Outcome, "refused">): boolean => Object.values(refused).some(({ type }) => type === "notFound");
 
 export const isRepeatable = (wish: Wish): boolean => wish.kind !== "erase";
 
@@ -257,35 +262,44 @@ const MOST = 250;
 export async function carryOut(client: JmapClient, accountId: string, wish: Wish, options: { readonly again?: boolean } = {}): Promise<Outcome> {
   const refused: Record<string, SetError> = {};
   const elsewhere: string[] = [];
+  const gone: string[] = [];
   const names = wish.kind === "mute" ? wish.threadIds : wish.ids;
   for (let at = 0; at < names.length; at += MOST) {
     const part = await carryOutPart(client, accountId, wish, names.slice(at, at + MOST), options.again === true);
     Object.assign(refused, part.refused);
     elsewhere.push(...part.elsewhere);
+    gone.push(...part.gone);
   }
-  return { refused, elsewhere };
+  return { refused, elsewhere, gone };
 }
 
 async function carryOutPart(client: JmapClient, accountId: string, wish: Wish, names: readonly string[], again: boolean): Promise<Outcome> {
   switch (wish.kind) {
     case "keywords":
-      return { refused: present((await setKeywords(client, accountId, names, wish.set)).failed), elsewhere: [] };
+      return outcomeOf((await setKeywords(client, accountId, names, wish.set)).failed);
     case "move":
       return move(client, accountId, names, wish);
     case "snooze":
       return snooze(client, accountId, names, wish.until, again);
     case "wake":
-      return { refused: present((await unsnoozeMessages(client, accountId, names)).failed), elsewhere: [] };
+      return outcomeOf((await unsnoozeMessages(client, accountId, names)).failed);
     case "mute":
-      return { refused: present(byName((await setThreadsMuted(client, accountId, names, wish.muted)).failed, names, "m")), elsewhere: [] };
+      {
+      const outcome = outcomeOf(byName((await setThreadsMuted(client, accountId, names, wish.muted)).failed, names, "m"));
+      // What is not muted is as it was wanted.
+      return wish.muted ? outcome : { ...outcome, gone: [] };
+    }
     case "erase":
-      return { refused: present((await destroyMessages(client, accountId, names)).failed), elsewhere: [] };
+      return outcomeOf((await destroyMessages(client, accountId, names)).failed);
   }
 }
 
-/** The errors of what is still there. */
-const present = (failed: Readonly<Record<string, SetError>>): Record<string, SetError> =>
-  Object.fromEntries(Object.entries(failed).filter(([, { type }]) => type !== "notFound"));
+/** Of what names no folder: there, "not found" is the message. */
+const outcomeOf = (failed: Readonly<Record<string, SetError>>): Outcome => ({
+  refused: Object.fromEntries(Object.entries(failed).filter(([, { type }]) => type !== "notFound")),
+  elsewhere: [],
+  gone: Object.keys(failed).filter((id) => failed[id]?.type === "notFound"),
+});
 
 /** A create is refused by the name it had in the request: its place in the list. */
 const byName = (failed: Readonly<Record<string, SetError>>, names: readonly string[], prefix: string): Record<string, SetError> =>
@@ -313,20 +327,22 @@ async function move(client: JmapClient, accountId: string, ids: readonly string[
     [["Email/set", { accountId, update: Object.fromEntries(ids.map((id) => [id, patch])) }, "s"]],
     MAIL_CAPS,
   );
-  const refused = present(readSetResponse(answerOf(methodResponses, "s")).failed);
-  const unsure = Object.keys(refused);
-  if (unsure.length === 0) return { refused, elsewhere: [] };
-  // Why is only in words. Where they are says it better.
+  const { failed } = readSetResponse(answerOf(methodResponses, "s"));
+  const unsure = Object.keys(failed);
+  if (unsure.length === 0) return outcomeOf(failed);
+  // Why is only in words, and "not found" is the message or the folder it had to go
+  // to. Where they are says it better.
   const found = await client.call([["Email/get", { accountId, ids: unsure, properties: ["id", "mailboxIds"] }, "g"]], MAIL_CAPS);
   const list = (answerOf(found.methodResponses, "g").list ?? []) as readonly Email[];
   const elsewhere: string[] = [];
   const still: Record<string, SetError> = {};
   for (const email of list) {
-    const error = refused[email.id];
+    const error = failed[email.id];
     if (isIn(email, from) && error !== undefined) still[email.id] = error;
     else if (!isIn(email, to)) elsewhere.push(email.id);
   }
-  return { refused: still, elsewhere };
+  const there = new Set(list.map(({ id }) => id));
+  return { refused: still, elsewhere, gone: unsure.filter((id) => !there.has(id)) };
 }
 
 /** Told twice, a server may answer that it is snoozed already as if it were an error. */
@@ -340,9 +356,8 @@ async function snooze(client: JmapClient, accountId: string, ids: readonly strin
     const there = await done();
     left = ids.filter((id) => !there.has(id));
   }
-  if (left.length === 0) return { refused: {}, elsewhere: [] };
-  const refused = present(byName((await snoozeMessages(client, accountId, left, until)).failed, left, "s"));
-  if (Object.keys(refused).length === 0) return { refused, elsewhere: [] };
+  const outcome = outcomeOf(left.length === 0 ? {} : byName((await snoozeMessages(client, accountId, left, until)).failed, left, "s"));
+  if (Object.keys(outcome.refused).length === 0) return outcome;
   const there = await done();
-  return { refused: Object.fromEntries(Object.entries(refused).filter(([id]) => !there.has(id))), elsewhere: [] };
+  return { ...outcome, refused: Object.fromEntries(Object.entries(outcome.refused).filter(([id]) => !there.has(id))) };
 }
