@@ -73,8 +73,8 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const folders = mail?.mailboxes ?? reading?.folders ?? [];
   const signInId = owner?.ref.signInId;
   // A server that does not answer takes nothing away. With anything else, what is open is not to be read any more.
-  const trouble = useMail((state) => (signInId === undefined ? undefined : state.trouble[signInId]?.kind));
-  const isShut = trouble !== undefined && trouble !== "unreachable";
+  const trouble = useMail((state) => state.trouble[state.accounts.find(({ key }) => key === account)?.ref.signInId ?? ""]?.kind);
+  const isShut = owner === undefined || (trouble !== undefined && trouble !== "unreachable");
   const accountId = owner?.ref.accountId;
   const source = useMemo(
     () =>
@@ -109,7 +109,7 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
     router.back();
   };
 
-  if (isShut || status !== "ready" || latest === undefined || newest === undefined || owner === undefined) {
+  if (isShut || status !== "ready" || latest === undefined || newest === undefined) {
     return (
       <View style={[styles.fill, { backgroundColor: colors.background, paddingTop: insets.top }]}>
         <ScreenHeader onBack={back} />
