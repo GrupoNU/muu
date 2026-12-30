@@ -26,6 +26,12 @@ export interface MailListProps {
   readonly onVerb: Triage["run"];
 }
 
+/**
+ * What is being read stays where it is when mail arrives above it. At the top, what
+ * arrives is seen, and so is the first row when somebody undoes what they did to it.
+ */
+const STAY = { autoscrollToTopThreshold: 24 } as const;
+
 const keyOf = (row: Row): string => row.key;
 
 export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps) {
@@ -135,6 +141,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps)
         ) : null
       }
       contentContainerStyle={{ paddingBottom: bottomSpace }}
+      maintainVisibleContentPosition={STAY}
       onEndReached={() => void store.loadMore()}
       onEndReachedThreshold={1}
       refreshControl={
