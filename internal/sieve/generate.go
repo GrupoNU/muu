@@ -5,10 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/GrupoNU/muu/internal/store"
+	"github.com/GrupoNU/muu/internal/label"
 )
 
 // The script generator: model -> Sieve, deterministically. Determinism is a
@@ -199,13 +200,18 @@ func writeRuleActions(b *strings.Builder, a Actions, env GenerateEnv) {
 	if a.Star {
 		flags = append(flags, `\Flagged`)
 	}
-	var labels []string
+	// The metadata keeps the names as they were typed; this is what a message carries.
 	for _, l := range a.Labels {
-		labels = append(labels, "$label:"+l)
+		keyword := label.Keyword(l)
+		switch {
+		case env.typedLabels:
+			flags = append(flags, label.Prefix+l)
+		case len(keyword) > label.MaxKeyword:
+			// Pigeonhole would put none of the flags of the message for it.
+		case !slices.Contains(flags, keyword):
+			flags = append(flags, keyword)
+		}
 	}
-	// In the spelling every other write of a keyword has. The metadata keeps the name as
-	// it was typed.
-	flags = append(flags, store.FoldKeywords(labels)...)
 	if len(flags) > 0 {
 		// quoteSieve escapes the flags' backslashes into the "\\Seen" the
 		// script needs, and whatever a label carries along the way.

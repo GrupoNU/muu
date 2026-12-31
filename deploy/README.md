@@ -1864,9 +1864,22 @@ docker compose logs -f muud                  # "database migrations applied", th
   `NonJunk` comes over JMAP as `nonjunk`, `$Forwarded` as `$forwarded` and
   `$label:Clients` as `$label:clients`. Nothing changes in Dovecot, for which they are
   the same. A client of yours that compares them has to do it without regard to
-  capitals. The filters of an account that name a label with capitals go on working,
-  and their script gets the new spelling the next time that somebody saves a filter or
-  the vacation reply; the one before stays beside it as `muu-backup-muu`.
+  capitals.
+- **Labels can have any name.** Those with accents, spaces or an emoji never got to a
+  message: IMAP has no such keywords. Now "Facturación" is `$label:facturaci^c3^b3n` on
+  the server, and that is what another mail program shows; Muu shows the name. Labels
+  that worked keep their keyword, and nobody has to do anything:
+  - The label that a person had made is right as soon as they put it on a message.
+  - A filter with such a label is corrected once, when muud starts (`the filters of an
+    account put their labels now` in the log), and any other script at the next save of a
+    filter or of the vacation reply. The one before stays beside it as
+    `muu-backup-muu-labels`. A script that somebody edited by hand is not touched at the
+    start.
+  - What those filters let through before has no label, and is not looked for. A name
+    with a space may have left pieces: "Clientes nuevos" put `$label:clientes` and
+    `nuevos`.
+  - Dovecot keeps keywords of 50 characters (`mail_max_keyword_length`): 43 plain
+    letters, of which an accent takes six and a space three. A longer name is refused.
 - **Downtime**: compose recreates muud and web. muud drains in-flight
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes

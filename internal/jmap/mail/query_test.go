@@ -285,6 +285,15 @@ func TestQueryNullFilterEnumeratesTheAccount(t *testing.T) {
 	}
 }
 
+// No message can have it, and an empty list would say that nobody labeled anything.
+func TestQueryRefusesWhatCannotBeAKeyword(t *testing.T) {
+	merr := queryError(t, newFakeReaders(), fmt.Sprintf(
+		`{"accountId":%q,"filter":{"hasKeyword":"$label:Órdenes"}}`, testAccountJMAPID()))
+	if merr.Code != jmap.CodeInvalidArguments {
+		t.Errorf("code = %q, want invalidArguments", merr.Code)
+	}
+}
+
 // The account-wide path must not become a hole through which unservable
 // conditions pass unapplied. A filter that names a condition the account-wide
 // listing has no parameter for is still refused, rather than answered with the

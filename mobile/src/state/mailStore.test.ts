@@ -339,6 +339,7 @@ describe("every verb, and back", () => {
   it.each([
     [{ kind: "move", to: "proveedores" } as const],
     [{ kind: "label", set: { [LABEL]: true } } as const],
+    [{ kind: "label", set: { "$label:Facturación": true, "$label:Clientes nuevos": true } } as const],
     [{ kind: "snooze", until: "2100-01-01T11:00:00Z" } as const],
     [{ kind: "mute" } as const],
     [{ kind: "spam" } as const],

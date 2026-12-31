@@ -146,7 +146,7 @@ type Actions struct {
 	// MoveTo files the message into a folder (IMAP name, "/" hierarchy).
 	MoveTo string `json:"moveTo,omitempty"`
 
-	// Labels adds keywords using E8's $label:<name> convention.
+	// Labels are the names of the labels to put (internal/label has their keywords).
 	Labels []string `json:"labels,omitempty"`
 
 	// MarkRead adds \Seen; Star adds \Flagged.
@@ -247,6 +247,10 @@ type GenerateEnv struct {
 	// lowercased address. Anything else is refused at validate AND generate
 	// time.
 	VerifiedForward map[string]bool
+
+	// typedLabels writes labels as Muu did before their names were escaped, to tell a
+	// script of then from one that somebody edited.
+	typedLabels bool
 }
 
 // DefaultSpamHeader / DefaultSpamValue name Rspamd's verdict on tagged-but-

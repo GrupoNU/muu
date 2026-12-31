@@ -248,37 +248,71 @@ func names(m *memClient) []string {
 	return out
 }
 
-// A script that an earlier Muu wrote, with a label as it was typed, is corrected by the
-// next change to a filter or to the vacation reply, and kept as it was beside it.
+// A script that an earlier Muu wrote, with labels as they were typed, is corrected by the
+// next change to a filter or to the vacation reply, and kept as it was beside it. What a
+// person had edited before keeps its own copy.
 func TestTheNextSaveCorrectsTheLabelsOfAnEarlierScript(t *testing.T) {
-	model := &Script{Version: MetadataVersion, Rules: []Rule{{
-		ID: "r1", Type: RuleFilter, Enabled: true,
-		Criteria: Criteria{From: []string{"shop@sender.example"}},
-		Actions:  Actions{Labels: []string{"Órdenes"}},
-	}}}
-	content, err := Generate(model, testEnv(), nil)
-	if err != nil {
-		t.Fatal(err)
+	earlier := func(labels ...string) (*Script, string) {
+		model := &Script{Version: MetadataVersion, Rules: []Rule{{
+			ID: "r1", Type: RuleFilter, Enabled: true,
+			Criteria: Criteria{From: []string{"shop@sender.example"}},
+			Actions:  Actions{MarkRead: true, Labels: labels},
+		}}}
+		content, err := Generate(model, testEnv(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(content), "\r\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "    addflag ") {
+				lines[i] = `    addflag ["\\Seen", "$label:` + strings.Join(labels, `", "$label:`) + `"];`
+			}
+		}
+		return model, strings.Join(lines, "\r\n")
 	}
-	earlier := strings.Replace(string(content), `"$label:órdenes"`, `"$label:Órdenes"`, 1)
-	c := newMemClient()
-	c.scripts[ManagedScriptName], c.active = []byte(earlier), ManagedScriptName
+	for _, one := range []struct {
+		labels []string
+		lost   bool
+	}{{[]string{"Órdenes", "Clients"}, true}, {[]string{"Obras nuevas"}, true}, {[]string{"Clients"}, false}} {
+		model, before := earlier(one.labels...)
+		c := newMemClient()
+		c.scripts[ManagedScriptName], c.active = []byte(before), ManagedScriptName
+		c.scripts[BackupPrefix+ManagedScriptName] = []byte("by hand")
 
-	m := NewManager(c, testLogger(t))
-	state, err := m.Read(testCtx(t), testEnv())
-	if err != nil {
-		t.Fatal(err)
+		m := NewManager(c, testLogger(t))
+		state, err := m.Read(testCtx(t), testEnv())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.Outdated || state.Drifted || state.LabelsLost() != one.lost {
+			t.Errorf("%v: outdated %v, drifted %v, lost %v; want true, false, %v", one.labels, state.Outdated, state.Drifted, state.LabelsLost(), one.lost)
+		}
+		if _, err := m.Push(testCtx(t), state.Model, testEnv()); err != nil {
+			t.Fatal(err)
+		}
+		want, err := Generate(model, testEnv(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.scripts[ManagedScriptName]; string(got) != string(want) {
+			t.Errorf("the script after a save is\n%s", got)
+		}
+		if got := c.scripts[BackupPrefix+ManagedScriptName+"-labels"]; string(got) != before {
+			t.Errorf("the copy of the earlier one is\n%s", got)
+		}
+		if got := c.scripts[BackupPrefix+ManagedScriptName]; string(got) != "by hand" {
+			t.Errorf("the copy of what a person edited is now\n%s", got)
+		}
+		if state, err = m.Read(testCtx(t), testEnv()); err != nil || state.Outdated || state.Drifted {
+			t.Errorf("after it: outdated %v, drifted %v, %v", state.Outdated, state.Drifted, err)
+		}
 	}
-	if len(state.Model.Rules) != 1 {
-		t.Fatalf("%d rules were read, want the one there is", len(state.Model.Rules))
-	}
-	if _, err := m.Push(testCtx(t), state.Model, testEnv()); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(c.scripts[ManagedScriptName]); got != string(content) {
-		t.Errorf("the script after a save is\n%s", got)
-	}
-	if got := string(c.scripts[BackupPrefix+ManagedScriptName]); got != earlier {
-		t.Errorf("the copy of the earlier one is\n%s", got)
+	// Edited afterwards: it is not what Muu wrote, and nobody corrects it alone.
+	_, before := earlier("Órdenes")
+	c := newMemClient()
+	c.scripts[ManagedScriptName], c.active = []byte(before+"keep;\r\n"), ManagedScriptName
+	state, err := NewManager(c, testLogger(t)).Read(testCtx(t), testEnv())
+	if err != nil || state.Outdated || !state.Drifted || state.LabelsLost() {
+		t.Errorf("edited: outdated %v, drifted %v, %v", state.Outdated, state.Drifted, err)
 	}
 }

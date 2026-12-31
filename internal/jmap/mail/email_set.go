@@ -530,14 +530,13 @@ func interpretEmailPatch(patch map[string]json.RawMessage) (*emailUpdate, *setEr
 					return nil, invalidPrefixPatch("keywords")
 				}
 				upd.sawKeywords = true
-				if !validKeyword(sub) {
-					badProps = append(badProps, key)
-					continue
-				}
 				add, remove, valid := boolPatchValue(raw)
 				if !valid {
 					badProps = append(badProps, key)
 					continue
+				}
+				if why := keywordProblem(sub, add); why != "" {
+					return nil, &setError{Type: setErrInvalidProperties, Properties: []string{key}, Description: why}
 				}
 				name := imapNameForKeyword(sub)
 				if add {
@@ -613,16 +612,19 @@ func parseKeywordSet(raw json.RawMessage) ([]string, *setError) {
 	var bad []string
 	for k, v := range set {
 		add, _, valid := boolPatchValue(v)
-		if !valid || !add || !validKeyword(k) {
+		if !valid || !add {
 			bad = append(bad, "keywords/"+k)
 			continue
+		}
+		if why := keywordProblem(k, true); why != "" {
+			return nil, &setError{Type: setErrInvalidProperties, Properties: []string{"keywords/" + escapePointerToken(k)}, Description: why}
 		}
 		out = append(out, imapNameForKeyword(k))
 	}
 	if len(bad) > 0 {
 		sort.Strings(bad)
 		return nil, &setError{Type: setErrInvalidProperties, Properties: bad,
-			Description: "every keyword value must be true and every keyword must satisfy the RFC 8621 §4.1.1 grammar"}
+			Description: "every keyword value must be true (RFC 8621 §4.1.1)"}
 	}
 	sort.Strings(out)
 	return out, nil

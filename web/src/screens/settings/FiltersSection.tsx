@@ -21,7 +21,7 @@ import {
   type ForwardingAddress,
   type ImportProblem,
 } from "@muu/core/mail/filters";
-import { sameKeyword } from "@muu/core/mail/labels";
+import { sameLabelName } from "@muu/core/mail/labels";
 import type { Label } from "@muu/core/mail/labelStore";
 import type { Mailbox } from "@muu/core/mail/types";
 import type { PlainStringKey } from "./registry";
@@ -828,12 +828,12 @@ function FilterBuilder({
               <label key={label.keyword} className={styles.check}>
                 <input
                   type="checkbox"
-                  checked={state.labels.some((name) => sameKeyword(name, label.name))}
+                  checked={state.labels.some((name) => sameLabelName(name, label.name))}
                   onChange={(event) => {
                     patch({
                       labels: event.target.checked
                         ? [...state.labels, label.name]
-                        : state.labels.filter((name) => !sameKeyword(name, label.name)),
+                        : state.labels.filter((name) => !sameLabelName(name, label.name)),
                     });
                   }}
                 />

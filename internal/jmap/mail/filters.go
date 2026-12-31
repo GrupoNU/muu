@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/label"
 )
 
 // The vendor filter surface (jmap.CapFilters, GC-4): the server-side rule
@@ -335,6 +336,13 @@ func decodeFilterRule(raw json.RawMessage, base *FilterRuleValue) (*FilterRuleVa
 		out.MoveTo = *in.MoveTo
 	}
 	if in.Labels != nil {
+		for _, name := range in.Labels {
+			if len(label.Keyword(name)) > label.MaxKeyword {
+				return nil, &setError{Type: setErrInvalidProperties, Properties: []string{"labels"},
+					Description: fmt.Sprintf("the label %q is too long: written as a keyword it takes %d characters, "+
+						"and the mail server keeps %d", name, len(label.Keyword(name)), label.MaxKeyword)}
+			}
+		}
 		out.Labels = in.Labels
 	}
 	if in.MarkRead != nil {

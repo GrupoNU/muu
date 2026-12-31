@@ -1,11 +1,14 @@
 package sieve
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+
+	"github.com/GrupoNU/muu/internal/label"
 )
 
 // The manager: the takeover-safe orchestration of the ONE Muu-managed
@@ -42,6 +45,11 @@ type ManagedState struct {
 	// Drifted reports that the stored managed script was edited outside
 	// Muu (parse.go's byte comparison).
 	Drifted bool
+
+	// Outdated reports that the stored script is, to the byte, the one that an earlier
+	// Muu wrote from this same model, with the labels as they were typed. Nobody edited
+	// it, and Push writes it again.
+	Outdated bool
 
 	// ActiveScript is the name of the currently active script, "" when none.
 	ActiveScript string
@@ -108,8 +116,31 @@ func (m *Manager) Read(ctx context.Context, env GenerateEnv) (*ManagedState, err
 	default:
 		state.Model = model
 		state.Drifted = drifted
+		if drifted {
+			earlier := env
+			earlier.typedLabels = true
+			if then, gerr := Generate(model, earlier, nil); gerr == nil && bytes.Equal(then, raw) {
+				state.Drifted, state.Outdated = false, true
+			}
+		}
 	}
 	return state, nil
+}
+
+// LabelsLost reports that a filter of an outdated script names a label that never got to
+// a message: its name could not be a keyword.
+func (s *ManagedState) LabelsLost() bool {
+	if !s.Outdated {
+		return false
+	}
+	for _, r := range s.Model.Rules {
+		for _, l := range r.Actions.Labels {
+			if r.Enabled && label.Escaped(l) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Push regenerates and stores the managed script from model, then makes it
@@ -144,6 +175,14 @@ func (m *Manager) Push(ctx context.Context, model *Script, env GenerateEnv) (war
 		}
 		if _, _, perr := ParseManaged(state.Raw, env); errors.Is(perr, ErrNotManaged) {
 			ImportForeign(model, ManagedScriptName, state.Raw)
+		}
+	}
+
+	// Written by an earlier Muu. Its copy has a name of its own: the other one may be
+	// something that a person edited.
+	if state.Outdated {
+		if err := m.backup(ctx, ManagedScriptName+"-labels", state.Raw); err != nil {
+			return "", err
 		}
 	}
 

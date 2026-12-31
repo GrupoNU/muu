@@ -1,9 +1,11 @@
 package mail
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/GrupoNU/muu/internal/label"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -195,28 +197,21 @@ func imapNameForKeyword(k string) string {
 	return store.FoldKeyword(k)
 }
 
-// validKeyword enforces the RFC 8621 §4.1.1 keyword grammar: "The IANA
-// 'IMAP and JMAP Keywords' registry... keywords... MUST be at least 1
-// character in length and MUST NOT be larger than 255 octets", and "MUST NOT
-// contain any of the following characters: ( ) { ] % * \" \\" nor control
-// characters — the IMAP atom-specials a flag can never carry (RFC 3501
-// §9). A keyword this refuses could never reach Dovecot as a flag, so
-// refusing it here with invalidProperties beats a protocol error later.
-func validKeyword(k string) bool {
-	if len(k) == 0 || len(k) > 255 {
-		return false
-	}
-	for i := 0; i < len(k); i++ {
-		c := k[i]
-		if c <= 0x1f || c == 0x7f || c == ' ' {
-			return false
+// keywordProblem says why a client's keyword cannot be put on a message, "" when it can.
+// Dovecot would refuse it too, with a BAD for the whole command or a NO that names
+// nothing; this is the sentence for whoever wrote the client.
+func keywordProblem(k string, add bool) string {
+	if !label.Valid(k) {
+		why := fmt.Sprintf("%q cannot be a keyword: 1 to 255 ASCII characters, without spaces nor any of ( ) { ] %% * \" \\ (RFC 8621 §4.1.1)", k)
+		if name, ok := label.Name(k); ok {
+			why += fmt.Sprintf("; a label with that name is %q", label.Keyword(name))
 		}
-		switch c {
-		case '(', ')', '{', ']', '%', '*', '"', '\\':
-			return false
-		}
+		return why
 	}
-	return true
+	if add && len(k) > label.MaxKeyword {
+		return fmt.Sprintf("%q is too long: the mail server keeps keywords of %d characters", k, label.MaxKeyword)
+	}
+	return ""
 }
 
 // KeywordSet is the Email "keywords" object (RFC 8621 §4.1.1) of a stored

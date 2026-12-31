@@ -28,11 +28,12 @@ const ACCOUNT = "a";
 function scriptedClient(
   pages: readonly (readonly string[])[],
   options: { readonly confirm?: (ids: readonly string[]) => readonly string[] } = {},
-): { client: JmapClient; queries: number; sets: string[][] } {
-  const state = { queries: 0, sets: [] as string[][] };
+): { client: JmapClient; queries: number; sets: string[][]; sent: unknown[] } {
+  const state = { queries: 0, sets: [] as string[][], sent: [] as unknown[] };
   const client = new JmapClient({ username: "u", password: "p" });
   vi.spyOn(client, "call").mockImplementation((invocations) => {
     const calls = invocations as [string, Record<string, unknown>, string][];
+    state.sent.push(calls);
     const responses = calls.map(([name, args, id]) => {
       if (name === "Email/query") {
         const ids = pages[state.queries] ?? [];
@@ -62,6 +63,9 @@ function scriptedClient(
     },
     get sets() {
       return state.sets;
+    },
+    get sent() {
+      return state.sent;
     },
   };
 }
@@ -342,5 +346,21 @@ describe("a label with capital letters", () => {
     await act(async () => { await result.current.rename(result.current.labels[0]!, "Clientes"); });
     expect(script.sets).toEqual([]);
     expect(result.current.labels.map(({ name }) => name)).toEqual(["Clientes"]);
+  });
+});
+
+describe("a label with accents and spaces", () => {
+  it("is created with its name, and its keyword is what goes to the messages", async () => {
+    const script = scriptedClient([["e1"]]);
+    const { result } = setup(script.client, [{ id: "e1", keywords: { "$label:facturaci^c3^b3n": true } }]);
+    expect(result.current.labels.map(({ name }) => name)).toEqual(["facturación"]);
+    act(() => { result.current.create("Facturación", "blue"); });
+    expect(result.current.labels).toMatchObject([{ name: "Facturación", colorId: "blue" }]);
+
+    await act(async () => { await result.current.rename(result.current.labels[0]!, "Clientes nuevos"); });
+    const sent = JSON.stringify(script.sent);
+    expect(sent).toContain('{"hasKeyword":"$label:facturaci^c3^b3n"}');
+    expect(sent).toContain('{"keywords/$label:facturaci^c3^b3n":null,"keywords/$label:clientes^20nuevos":true}');
+    expect(result.current.labels.map(({ name }) => name)).toContain("Clientes nuevos");
   });
 });

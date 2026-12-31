@@ -1563,7 +1563,7 @@ export const en = {
 
   // Validation, one sentence per refusal.
   "label.error.empty": "Give the label a name.",
-  "label.error.tooLong": "That name is too long.",
+  "label.error.tooLong": "That name is too long. Accents, spaces and emoji take up more room than plain letters: try a shorter one.",
   "label.error.reserved": "That name is reserved by the mail system.",
   "label.error.duplicate": "A label with that name already exists.",
   "label.error.control": "That name contains characters a mail server cannot store.",
@@ -3124,7 +3124,7 @@ export const es: Strings = {
   "label.createFolderInstead": "Crear una carpeta en su lugar",
 
   "label.error.empty": "Poné un nombre para la etiqueta.",
-  "label.error.tooLong": "Ese nombre es demasiado largo.",
+  "label.error.tooLong": "Ese nombre es demasiado largo. Los acentos, los espacios y los emojis ocupan más lugar que una letra común: probá con uno más corto.",
   "label.error.reserved": "Ese nombre está reservado por el sistema de correo.",
   "label.error.duplicate": "Ya existe una etiqueta con ese nombre.",
   "label.error.control": "Ese nombre tiene caracteres que un servidor de correo no puede guardar.",

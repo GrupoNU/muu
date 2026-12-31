@@ -115,7 +115,9 @@ it. Your Mailcow is never modified.
 - Server-side filters, vacation responder and verified forwarding, compiled to
   Sieve on your own Dovecot. Scripts Muu did not write are preserved byte for
   byte.
-- Labels stored as IMAP keywords, so other mail clients see them.
+- Labels stored as IMAP keywords, so other mail clients see them. A name can have
+  accents, spaces or an emoji: what a keyword cannot carry is written as `^` and the
+  bytes in hexadecimal, `$label:facturaci^c3^b3n`.
 - The full Gmail keyboard map, matched by physical key position
   (`KeyboardEvent.code`) rather than by the character a layout produces.
 - Installable PWA with real offline use: read and search what you have seen,

@@ -278,6 +278,13 @@ describe("labels", () => {
     expect(plan("label:Clientes").filter).toEqual({ hasKeyword: "$label:clientes" });
   });
 
+  it.each([
+    ["label:Facturación", "$label:facturaci^c3^b3n"],
+    ['label:"Clientes nuevos"', "$label:clientes^20nuevos"],
+  ])("%s asks for the keyword that messages carry", (query, hasKeyword) => {
+    expect(plan(query).filter).toEqual({ hasKeyword });
+  });
+
   it("a label with text is the AND the server serves on the text path", () => {
     expect(plan("label:Clientes informe").filter).toEqual({
       operator: "AND",
