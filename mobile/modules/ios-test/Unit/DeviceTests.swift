@@ -75,6 +75,39 @@ final class DeviceTests: XCTestCase {
     XCTAssertEqual(SecItemDelete(theirs as CFDictionary), errSecSuccess)
   }
 
+  /// A server, or a machine in front of it, that says to keep everything.
+  func testNothingOfWhatAServerSaysIsKept() throws {
+    let canary = try Canary()
+    defer { canary.stop() }
+    canary.answer { _ in
+      Canary.Answer(status: "200 OK", headers: ["Cache-Control: public, max-age=86400", "Set-Cookie: seen=1; Max-Age=86400"], body: Data("Dear Luis".utf8))
+    }
+    let url = try XCTUnwrap(URL(string: "\(canary.url)/mail"))
+    URLCache.shared.removeAllCachedResponses()
+    /// How many times two requests get to the server.
+    func arrivals(_ settings: URLSessionConfiguration) -> Int {
+      canary.forget()
+      let session = URLSession(configuration: settings)
+      defer { session.invalidateAndCancel() }
+      for _ in 0..<2 {
+        let answered = expectation(description: "answered")
+        session.dataTask(with: url) { _, _, _ in answered.fulfill() }.resume()
+        wait(for: [answered], timeout: 20)
+        // The system keeps it a moment later.
+        Thread.sleep(forTimeInterval: 1)
+      }
+      return canary.asked.count
+    }
+    XCTAssertEqual(arrivals(PrivateNetwork.settings()), 2)
+    XCTAssertNil(URLCache.shared.cachedResponse(for: URLRequest(url: url)))
+    XCTAssertEqual(HTTPCookieStorage.shared.cookies(for: url), [])
+    // The system's own way does keep it: this would have seen it.
+    XCTAssertEqual(arrivals(.default), 1)
+    XCTAssertEqual(HTTPCookieStorage.shared.cookies(for: url)?.count, 1)
+    URLCache.shared.removeAllCachedResponses()
+    HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+  }
+
   /// Against the real resolver. A machine without a network says nothing about this code.
   func testTheSystemAnswersForAName() throws {
     let result = try ask("_imaps._tcp.gmail.com")

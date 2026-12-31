@@ -153,12 +153,7 @@ private final class PictureDownload: NSObject, URLSessionDataDelegate {
 
   /// Blocks the thread it is called on.
   func run() -> Result<Data, Error> {
-    let settings = URLSessionConfiguration.ephemeral
-    settings.httpShouldSetCookies = false
-    settings.httpCookieAcceptPolicy = .never
-    settings.httpCookieStorage = nil
-    settings.urlCache = nil
-    settings.urlCredentialStorage = nil
+    let settings = PrivateNetwork.settings()
     settings.timeoutIntervalForRequest = 20
     settings.timeoutIntervalForResource = 60
     settings.httpAdditionalHeaders = ["User-Agent": "Muu"]

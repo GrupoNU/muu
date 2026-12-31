@@ -10,6 +10,7 @@ Pod::Spec.new do |s|
   s.source         = { git: 'https://github.com/GrupoNU/muu.git' }
   s.static_framework = true
 
+  s.dependency 'Expo'
   s.dependency 'ExpoModulesCore'
 
   s.source_files = '**/*.swift'

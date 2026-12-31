@@ -1,5 +1,9 @@
 import UIKit
 
+#if canImport(MuuDevice)
+  import MuuDevice
+#endif
+
 /// Sends a file as it is read, never the whole of it in memory. It keeps no cookie and no cache, and
 /// goes nowhere the server may send it.
 final class Uploads: NSObject, URLSessionDataDelegate {
@@ -30,12 +34,7 @@ final class Uploads: NSObject, URLSessionDataDelegate {
   private let lock = NSLock()
   private var running: [Int: One] = [:]
   private lazy var session: URLSession = {
-    let settings = URLSessionConfiguration.ephemeral
-    settings.httpShouldSetCookies = false
-    settings.httpCookieAcceptPolicy = .never
-    settings.httpCookieStorage = nil
-    settings.urlCache = nil
-    settings.urlCredentialStorage = nil
+    let settings = PrivateNetwork.settings()
     settings.timeoutIntervalForRequest = 60
     return URLSession(configuration: settings, delegate: self, delegateQueue: nil)
   }()

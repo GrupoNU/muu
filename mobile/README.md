@@ -425,6 +425,8 @@ sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be i
   begins, the keys a former one left (`StoreStart`, `WritingStart`).
 - **Nothing goes into a backup**: keys are of this phone only, and the folders are marked. What is in them
   is closed until the phone is unlocked for the first time after it starts.
+- **The network leaves nothing on the disk**: `PrivateNetwork.settings()` is for every session, and
+  `NetworkStart` gives it to Expo's `fetch`, that would keep answers and cookies. CI answers with both.
 - SQLCipher encrypts with Apple's CommonCrypto (`tools/patch-native.mjs`), and not with OpenSSL. `db.ts`
   opens nothing where it says another thing, and CI looks for the invented mail in everything that the app
   left on the disk (`tools/clearOnDisk.js`), after putting there a database in clear that it has to find.
