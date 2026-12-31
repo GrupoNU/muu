@@ -71,6 +71,8 @@ export class MailServer implements Server {
   /** Gives its answer although the client cut the request. */
   isDeaf = false;
   sessions = 0;
+  /** Requests for the text of messages. */
+  reads = 0;
   /** Bytes of the answers, more or less. */
   bytes = 0;
   /** An answer, changed before it leaves. */
@@ -235,6 +237,7 @@ export class MailServer implements Server {
     if (ids !== null && ids !== undefined && ids.length > this.limits.get) return ["error", { type: "requestTooLarge" }];
     switch (name) {
       case "Email/get": {
+        if (properties.includes("bodyValues")) this.reads += 1;
         const state = this.state();
         const found = (ids ?? []).map((id) => this.data.messages.get(id));
         const list = found.flatMap((message) => (message === undefined || message.isDead ? [] : [Object.fromEntries(Object.entries({ ...emailOf(message), ...bodyOf(message, this.policy), ...this.texts.get(message.blob) }).filter(([key]) => properties.includes(key)))]));

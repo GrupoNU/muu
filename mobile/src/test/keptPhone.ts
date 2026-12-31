@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { AccountKey } from "../state/accounts";
 import { KeptMails, type KeptMailsOptions } from "../state/keptMail";
 import { Keeper, type Owner } from "../store/keeper";
-import type { MailSync } from "../store/sync";
+import { POLICY_WAIT_MS, type MailSync } from "../store/sync";
 import { Databases } from "./ownDatabases";
 import { DiskSealed } from "./sealed";
 import { MemoryStores } from "./stores";
@@ -68,7 +68,9 @@ export class KeptPhone {
         return Promise.resolve();
       },
     });
-    this.mails = new KeptMails({ keeper: this.keeper, now, timer: () => undefined, sealed: { files: this.sealed, random: () => this.name("file") }, ...options });
+    // What rests goes on when the test says. Who waits for an answer that nobody asks for does end.
+    const timer = (work: () => void, ms: number): unknown => (ms === POLICY_WAIT_MS ? setTimeout(work, 1) : undefined);
+    this.mails = new KeptMails({ keeper: this.keeper, now, timer, sealed: { files: this.sealed, random: () => this.name("file") }, ...options });
   }
 
   private name = (kind: string): string => `${kind}${(this.names += 1)}`;

@@ -25,13 +25,15 @@ interface Bench {
   readonly store: MailStore;
   readonly servers: Record<string, MailServer>;
   readonly inbox: Record<string, string>;
+  /** A server with some mail, and how to sign in there. */
+  readonly link: (id: string) => Connection;
 }
 
 async function start(...signIns: string[]): Promise<Bench> {
   const phone = await new KeptPhone(signIns, () => START, { onHeard: (key) => void store.reread(key) }).start();
   const store: MailStore = new MailStore(() => Promise.resolve(), phone.mails);
   const [servers, inbox]: [Bench["servers"], Bench["inbox"]] = [{}, {}];
-  const links = signIns.map((id): Connection => {
+  const link = (id: string): Connection => {
     const server = new MailServer();
     server.now = () => START;
     const folder = server.folder("Inbox", "inbox");
@@ -40,14 +42,14 @@ async function start(...signIns: string[]): Promise<Bench> {
     for (let n = 1; n <= 3; n += 1) server.add(folder, NOW - n * DAY, { blob: `${id}${n}` });
     [servers[id], inbox[id]] = [server, folder];
     return { signIn: { id, server: SERVER, status: "active" }, fetchImpl: fetchOf(server, `${id}@example.com`, () => "nine byte") };
-  });
+  };
   ends.push(async () => {
     store.close();
     await phone.end();
   });
-  await store.start(links);
+  await store.start(signIns.map(link));
   for (const id of signIns) await phone.still(keyOf(id));
-  return { phone, store, servers, inbox };
+  return { phone, store, servers, inbox, link };
 }
 const shown = (store: MailStore): readonly string[] => store.getState().list.rows.map(({ latest }) => latest.blobId ?? "");
 const textOf = (email: Email | undefined): string | undefined => email?.bodyValues?.["1"]?.value;
@@ -130,18 +132,42 @@ it("a file that was opened opens later without a server, until its session ends"
   await expect(download(part!, { ...source, client: undefined, files: new MemoryFiles() })).rejects.toMatchObject({ kind: "network" });
 });
 
+it("a file goes with its message, as soon as the phone hears that it went", async () => {
+  const { store, servers, phone } = await start("ana");
+  const server = servers.ana!;
+  const key = keyOf("ana");
+  const message = server.live().find(({ blob }) => blob === "ana3")!;
+  const reading = store.reading(key)!;
+  const [part] = (await reading.read((await reading.conversation(message.id))!)).texts.get(message.id)?.attachments ?? [];
+  await download(part!, { client: store.client(key), files: new MemoryFiles(), signInId: "ana", accountId: "a1", kept: reading.files, message: message.blob });
+  const [{ folder } = { folder: "" }] = [...phone.stores.held.values()].flatMap(({ accounts }) => accounts);
+  expect(await phone.sealed.sealedNames(folder)).toHaveLength(1);
+  server.change((touch) => {
+    message.isDead = true;
+    touch(message);
+  });
+  await store.hear(key);
+  await phone.still(key);
+  expect(await phone.sealed.sealedNames(folder)).toEqual([]);
+});
+
 it("nothing is brought while somebody moves the list, also of an account that opens meanwhile", async () => {
-  const { store, servers, phone, inbox } = await start("ana");
+  const { store, servers, phone, inbox, link } = await start("ana");
   const server = servers.ana!;
   const key = keyOf("ana");
   store.setScrolling(true);
+  await phone.enter("eva");
+  await store.add(link("eva"));
+  await phone.still(keyOf("eva"));
+  expect([phone.mails.status(keyOf("eva"))?.phase, servers.eva!.reads]).toEqual(["equal", 0]);
+  await store.switchAccount(key);
   server.change(() => server.add(inbox.ana!, NOW, { blob: "new" }));
   await store.hear(key);
   await phone.still(key);
-  const texts = (): number => server.requests.filter((names) => names.length === 1 && names[0] === "Email/get").length;
-  server.requests = [];
+  const { reads } = server;
   store.setScrolling(false);
   await phone.still(key);
-  expect(texts()).toBe(1);
+  await phone.still(keyOf("eva"));
+  expect([server.reads - reads, servers.eva!.reads]).toEqual([1, 1]);
   expect(shown(store)[0]).toBe("new");
 });

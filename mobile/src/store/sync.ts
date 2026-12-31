@@ -121,7 +121,7 @@ const SMALL_BATCH = 25;
 const OVERLAP_MS = 2 * MINUTE;
 const CURSOR_EVERY_MS = 10 * SECOND;
 /** What somebody who opens a message waits, at most, for the server to say how it cleans today. */
-const POLICY_WAIT_MS = 3 * SECOND;
+export const POLICY_WAIT_MS = 3 * SECOND;
 
 // ---------------------------------------------------------------------------
 // what is remembered, next to the mail and in the same transactions

@@ -180,7 +180,6 @@ async function story(seed: number): Promise<{ readonly wrong: readonly string[];
   const has = new Set(bodies.map(({ blob }) => blob));
   for (const { blob, second } of wanted.values()) if (second > now / 1000 - BODY_DAYS * DAY && !has.has(blob)) wrong.push(`no text for ${blob}`);
   const files = phone.mails.reading(KEY)?.files;
-  await files?.tidy();
   const rows = await writer.all("SELECT blob, owner, name FROM file ORDER BY name");
   const [account] = [...phone.stores.held.values()].flatMap(({ accounts }) => accounts);
   const names = (await phone.sealed.sealedNames(account?.folder ?? "")).sort();
@@ -196,10 +195,17 @@ async function story(seed: number): Promise<{ readonly wrong: readonly string[];
   return { wrong, did };
 }
 
+/** One that waits for nobody is told by its number. */
+const inTime = <T,>(work: Promise<T>): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const alarm = setTimeout(() => { reject(new Error("It waits for ever")); }, 60_000);
+    work.then(resolve, reject).finally(() => { clearTimeout(alarm); });
+  });
+
 it(`${SEEDS} stories end with the mail, the text and the files of the server, and with nothing of what was erased`, async () => {
   const did = new Set<string>();
   for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed += 1) {
-    const { wrong, did: these } = await story(seed).catch((error: unknown) => ({ wrong: [String(error)], did: new Set<string>() }));
+    const { wrong, did: these } = await inTime(story(seed)).catch((error: unknown) => ({ wrong: [String(error)], did: new Set<string>() }));
     if (wrong.length > 0) throw new Error(`Seed ${seed}:\n${[...new Set(wrong)].slice(0, 12).join("\n")}`);
     for (const one of these) did.add(one);
   }
