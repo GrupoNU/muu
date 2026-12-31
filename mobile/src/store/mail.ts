@@ -312,6 +312,12 @@ export class MailRows {
     return Number(row?.n ?? 0);
   }
 
+  /** The second of the oldest message of each folder. */
+  async oldest(): Promise<ReadonlyMap<string, number>> {
+    const rows = await this.writer.all("SELECT b.id, (SELECT min(p.pk) FROM place p WHERE p.mailbox = b.n) AS pk FROM mailbox b");
+    return new Map(rows.flatMap(({ id, pk }) => (pk === null ? [] : [[String(id), Math.floor(Number(pk) / PER_SECOND)] as const])));
+  }
+
   /** Whole conversations with nothing in the `whole` folder, nor newer than `floor` in any other. */
   async outside(whole: string | undefined, floor: number, count: number): Promise<readonly (readonly string[])[]> {
     const rows = await this.writer.all(

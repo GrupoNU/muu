@@ -21,8 +21,10 @@ export interface Message {
   readonly blob: string;
   thread: string;
   folder: string;
+  /** Other folders it is in, as JMAP allows. */
+  also: readonly string[];
   keywords: Record<string, true>;
-  /** When it arrived, in seconds. */
+  /** When it arrived, in seconds, and not always a whole one. */
   readonly second: number;
   /** What its sender wrote as a date, by which an old server sorts. */
   readonly written: number;
@@ -62,6 +64,12 @@ export class MailServer implements Server {
   /** Of an old server: how long ago the transaction of a change began. */
   lag: () => number = () => 0;
   requests: string[][] = [];
+  /** A client that asks more than this is one that does not end. */
+  most = 6000;
+  /** Awaited before each request, while the client waits and nothing moves. */
+  before: () => Promise<void> = () => Promise.resolve();
+  /** Gives its answer although the client cut the request. */
+  isDeaf = false;
   sessions = 0;
   /** Bytes of the answers, more or less. */
   bytes = 0;
@@ -91,10 +99,10 @@ export class MailServer implements Server {
     return id;
   }
 
-  add(folder: string, second: number, { thread, blob, written = second, keywords = {} }: { thread?: string; blob?: string; written?: number; keywords?: Record<string, true> } = {}): Message {
+  add(folder: string, second: number, { thread, blob, written = second, keywords = {}, also = [] }: { thread?: string; blob?: string; written?: number; keywords?: Record<string, true>; also?: readonly string[] } = {}): Message {
     const n = (this.next += 1);
     const at = this.stamp();
-    const message = { id: `m${n}`, n, blob: blob ?? `b${n}-${this.epochs}`, thread: thread ?? `t${n}`, folder, keywords, second, written, created: at, changed: at, isDead: false };
+    const message = { id: `m${n}`, n, blob: blob ?? `b${n}-${this.epochs}`, thread: thread ?? `t${n}`, folder, also, keywords, second, written, created: at, changed: at, isDead: false };
     this.data.messages.set(message.id, message);
     return message;
   }
@@ -102,8 +110,11 @@ export class MailServer implements Server {
   deleteFolder(id: string): void {
     this.change((touch) => {
       for (const message of this.live()) {
-        if (message.folder !== id) continue;
-        message.isDead = true;
+        const left = placesOf(message).filter((place) => place !== id);
+        if (left.length === placesOf(message).length) continue;
+        const [folder, ...also] = left;
+        if (folder === undefined) message.isDead = true;
+        else Object.assign(message, { folder, also });
         touch(message);
       }
       this.data.folders = this.data.folders.filter((folder) => folder.id !== id);
@@ -141,8 +152,8 @@ export class MailServer implements Server {
     this.data = { messages: new Map(), folders: [], seq: 1 };
     const ids = new Map(folders.map(({ id, name, role }) => [id, this.folder(name, role)]));
     const threads = new Map<string, string>();
-    for (const { folder, second, thread, blob, written, keywords } of live) {
-      const made = this.add(ids.get(folder) ?? "", second, { blob, written, keywords: { ...keywords }, ...(threads.has(thread) ? { thread: threads.get(thread) } : {}) } as never);
+    for (const { folder, also, second, thread, blob, written, keywords } of live) {
+      const made = this.add(ids.get(folder) ?? "", second, { blob, written, also: also.map((id) => ids.get(id) ?? ""), keywords: { ...keywords }, ...(threads.has(thread) ? { thread: threads.get(thread) } : {}) } as never);
       threads.set(thread, made.thread);
     }
   }
@@ -166,12 +177,15 @@ export class MailServer implements Server {
   }
 
   async call(calls: readonly JmapInvocation[], signal: AbortSignal): Promise<JmapResponse> {
-    await Promise.resolve();
+    // As a network does, it lets others work. Without it, a client that asks for ever would stop the test and its clock.
+    await new Promise((resolve) => setImmediate(resolve));
+    await this.before();
     const abort = (): void => {
-      if (signal.aborted) throw new ApiError("aborted", "aborted");
+      if (signal.aborted && !this.isDeaf) throw new ApiError("aborted", "aborted");
     };
     abort();
     this.requests.push(calls.map(([name]) => name));
+    if (this.requests.length > this.most) throw new Error("It asks for ever");
     const fault = this.fault();
     if (fault === "before") throw new ApiError("network", "offline");
     const { sessionState } = this;
@@ -237,11 +251,30 @@ export class MailServer implements Server {
         const before = filter.before === undefined ? Infinity : Date.parse(filter.before) / 1000;
         const dateOf = ({ second, written }: Message): number => (this.kind === "muu" ? second : written);
         const all = this.live()
-          .filter((message) => message.folder === filter.inMailbox && dateOf(message) < before)
+          .filter((message) => placesOf(message).includes(filter.inMailbox) && dateOf(message) < before)
           .sort((a, b) => dateOf(b) - dateOf(a) || b.n - a.n);
         const most = Math.min(limit, this.limits.query);
         // An old one gives fewer, and says nothing.
         return [name, { accountId, queryState: "x", position, ids: all.slice(position, position + most).map(({ id }) => id), ...(most < limit && this.kind === "muu" ? { limit: most } : {}) }];
+      }
+      case "Email/set": {
+        const { update = {} } = args as unknown as { update?: Record<string, Record<string, unknown>> };
+        const live = Object.keys(update).filter((id) => this.data.messages.get(id)?.isDead === false);
+        this.change((touch) => {
+          for (const id of live) {
+            const message = this.data.messages.get(id);
+            if (message === undefined) continue;
+            for (const [path, value] of Object.entries(update[id] ?? {})) {
+              const [what, which = ""] = path.split("/");
+              if (what === "keywords" && value === true) message.keywords = { ...message.keywords, [which]: true };
+              else if (what === "keywords") message.keywords = Object.fromEntries(Object.entries(message.keywords).filter(([one]) => one !== which));
+              else if (what === "mailboxIds" && value === true) message.folder = which;
+            }
+            touch(message);
+          }
+        });
+        const gone = Object.keys(update).filter((id) => !live.includes(id));
+        return [name, { accountId, oldState: "x", newState: this.state(), updated: Object.fromEntries(live.map((id) => [id, null])), notUpdated: Object.fromEntries(gone.map((id) => [id, { type: "notFound" }])) }];
       }
       case "Email/changes":
         return this.changes(sinceState, Math.min(maxChanges, this.limits.changes));
@@ -281,13 +314,16 @@ export class MailServer implements Server {
 
   mailboxes(): readonly Mailbox[] {
     const live = this.live();
-    return this.data.folders.map(({ id, name, role }) => ({ id, name, role, parentId: null, totalEmails: live.filter(({ folder }) => folder === id).length }) as unknown as Mailbox);
+    return this.data.folders.map(({ id, name, role }) => ({ id, name, role, parentId: null, totalEmails: live.filter((message) => placesOf(message).includes(id)).length }) as unknown as Mailbox);
   }
 }
 
-export function emailOf({ id, blob, thread, folder, keywords, second }: Message): Email {
+export const placesOf = ({ folder, also }: Message): readonly string[] => [...new Set([folder, ...also])];
+
+export function emailOf(message: Message): Email {
+  const { id, blob, thread, keywords, second } = message;
   return {
-    id, blobId: blob, threadId: thread, mailboxIds: { [folder]: true }, keywords: { ...keywords },
+    id, blobId: blob, threadId: thread, mailboxIds: Object.fromEntries(placesOf(message).map((folder) => [folder, true])), keywords: { ...keywords },
     receivedAt: new Date(second * 1000).toISOString().replace(".000Z", "Z"),
     from: [{ name: `From ${blob}`, email: `${blob}@example.org` }], to: [{ name: null, email: "ana@example.com" }],
     subject: `About ${blob}`, preview: `Text of ${blob}`, hasAttachment: blob.endsWith("3"), size: blob.length,

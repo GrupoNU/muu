@@ -266,6 +266,22 @@ describe("before somebody opens them", () => {
   });
 });
 
+it("a copy that is erased and begins again keeps the text of its messages too, under the policy of today", async () => {
+  const one = server.add(inbox, NOW - DAY);
+  let copy = rows;
+  const sync = begin({ copy: () => Promise.resolve(copy) });
+  await quiet(sync);
+  const other = await openDatabase(nodeDriver(), { folder: mkdtempSync(join(tmpdir(), "muu-again-")), key: "ab".repeat(32), kind: "mail" });
+  await prepareMail(other);
+  copy = new MailRows(other);
+  sync.reset();
+  await quiet(sync);
+  expect(await other.all("SELECT blob, policy FROM body")).toEqual([{ blob: one.blob, policy: "1" }]);
+  sync.close();
+  await settled();
+  await other.close();
+});
+
 describe("a message that somebody opens", () => {
   it("is read from the phone without asking anybody", async () => {
     const one = server.add(inbox, NOW - DAY);
@@ -328,8 +344,7 @@ describe("a message that somebody opens", () => {
 });
 
 describe("when the server cleans in another way", () => {
-  // It is as the rest once the rounds look at whose session an answer is of (sync.ts, ask).
-  it.failing("with two servers behind one name, what the old one cleaned is not kept as if the new one had", async () => {
+  it("with two servers behind one name, what the old one cleaned is not kept as if the new one had", async () => {
     const one = server.add(inbox, NOW - DAY);
     const inner = server.call.bind(server);
     let old = 0;

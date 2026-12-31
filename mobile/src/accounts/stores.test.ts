@@ -35,8 +35,16 @@ async function enter(): Promise<void> {
   expect(await signIns.signIn(found.server, ANA)).toMatchObject({ kind: "done" });
 }
 
+/** One left open asks again for ever, and Jest would not end by itself. */
+const opened: MailStore[] = [];
+afterEach(() => {
+  for (const store of opened.splice(0)) store.close();
+});
+
 const openMail = async (): Promise<void> => {
-  await new MailStore().start(signIns.getState().signIns.map((item) => signIns.connection(item, quiet)));
+  const store = new MailStore();
+  opened.push(store);
+  await store.start(signIns.getState().signIns.map((item) => signIns.connection(item, quiet)));
   // The keeper does one thing at a time: this waits for what the session told it.
   await signIns.keeper?.asides();
 };

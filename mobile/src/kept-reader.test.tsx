@@ -11,7 +11,7 @@ import { Dimensions } from "react-native";
 import type { MailWebViewProps } from "../modules/muu-mail";
 import ConversationScreen from "./app/conversation";
 import { accountKey, type Account } from "./state/accounts";
-import { keepMail, type KeptMail } from "./state/keptMail";
+import { KeptMails } from "./state/keptMail";
 import { MailStore } from "./state/mailStore";
 import { openDatabase, type Connection } from "./store/db";
 import { nodeDriver } from "./test/database";
@@ -19,7 +19,9 @@ import { MemoryFiles } from "./test/files";
 import { MailServer, type Message } from "./test/mailServer";
 import { renderWith } from "./test/render";
 import { DiskSealed } from "./test/sealed";
-import type { Pages } from "./state/storedPages";
+import type { Reading } from "./state/reading";
+import type { MailSource } from "./state/source";
+import type { MailSync } from "./store/sync";
 
 /** The reader over what the phone keeps, with a server that can stop answering. */
 let mockParams: Record<string, string> = {};
@@ -51,7 +53,7 @@ let connection: Connection;
 let server: MailServer;
 let inbox: string;
 let isDown: boolean;
-let kept: KeptMail<Pages>;
+let kept: { readonly sync: MailSync; readonly reading: Reading };
 let store: MailStore;
 let files: MemoryFiles;
 let downloads: number;
@@ -70,6 +72,7 @@ beforeEach(async () => {
   files = new MemoryFiles();
   const reach = <T,>(work: () => Promise<T>): Promise<T> => (isDown ? Promise.reject(new ApiError("network", "offline")) : work());
   const client = {
+    currentSession: await server.session(),
     call: (calls: never, _using: never, signal = new AbortController().signal) => reach(() => server.call(calls, signal)),
     fetchSession: () => reach(() => server.session()),
     download: () => reach(() => { downloads += 1; return Promise.resolve(new Response("nine byte")); }),
@@ -77,15 +80,17 @@ beforeEach(async () => {
   } as unknown as JmapClient;
   const account = { folder, files: "11".repeat(32) } as never;
   let names = 0;
-  kept = keepMail({
-    keeper: { openMail: () => Promise.resolve({ account, writer: connection, reader: connection }), eraseMail: () => Promise.resolve() },
-    account: ACCOUNT, client, source: { page: () => Promise.reject(new Error("no")) }, mailboxes: () => [],
+  const mails = new KeptMails({
+    keeper: { openMail: () => Promise.resolve({ account, writer: connection, reader: connection }), eraseMail: () => Promise.resolve(), watchCopies: () => undefined },
     sealed: { files: new DiskSealed(), random: () => `f${(names += 1)}` },
   });
-  store = new MailStore();
+  store = new MailStore(undefined, mails);
   // Its server did not answer since the app started: only the phone knows it.
   await store.start([{ signIn: { id: "s1", server: ref.server, status: "active" }, known: [ACCOUNT], fetchImpl: () => Promise.reject(new TypeError("offline")) }]);
-  store.keep(kept.reading);
+  // As when it had answered: its store would do it then.
+  mails.keep({ account: ACCOUNT, client, source: {} as MailSource, mailboxes: () => [] });
+  const { sync } = (mails as unknown as { all: Map<string, { sync: MailSync }> }).all.get(KEY)!;
+  kept = { sync, reading: mails.reading(KEY)! };
 });
 afterEach(async () => {
   store.close();

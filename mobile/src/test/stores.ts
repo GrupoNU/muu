@@ -28,6 +28,7 @@ export class MemoryStores implements Stores {
   /** What is in the folders and is not here goes with them. */
   onMove: (from: string, to: string) => void = () => undefined;
   onDelete: (folder: string) => void = () => undefined;
+  onEraseCopy: (folder: string) => void = () => undefined;
   private count = 0;
 
   /** What somebody was writing, wherever it is: "store/account/file" or "aside:name/account/file". */
@@ -96,6 +97,7 @@ export class MemoryStores implements Stores {
   eraseCopy = async (name: string, id: string | null): Promise<void> => {
     this.step("eraseCopy");
     for (const [account, files] of this.held.get(name)?.files ?? []) if (id === null || id === account) files.delete("mail.db");
+    for (const { id: account, folder } of this.held.get(name)?.accounts ?? []) if (id === null || id === account) this.onEraseCopy(folder);
     return Promise.resolve();
   };
 

@@ -862,11 +862,25 @@ The rounds are `mobile/src/store/sync.ts`. `docs/specs/L2-exact-changes.md` is w
 | What is said to be here | `covered(walk)`: from which second a folder is complete. A message is let in down to there, also when it is older than the window by then, and `trim` raises it before anything leaves. With a clock that was wrong, the walk goes on from it |
 | Headers after a refill | Are taken from the row with the same bytes. Nothing is downloaded but the ids |
 | How many times it looks at everything | Three in a day, with 10 minutes and an hour between them, and then once a day. Without it, a server that always answers `cannotCalculateChanges` would make the phone download its list for ever. Meanwhile the list asks the server |
-| The count of the Inbox | Compared after a round without news, twice in a row. If looking at everything did not make them equal, not again for a week |
+| The count of a folder | Of each one that is said to be all here, and not only of the Inbox: compared after a round without news, twice in a row. If looking at everything did not make them equal, not again for a week. A folder with nothing older than the window goes on being all here, and counted |
+| A server with the contract | Is looked at whole once a month, with data that costs nothing. It is the only net against a defect of the contract that no count sees |
+| An answer and its session | It counts only if its `sessionState` is the one of the session read after it. With two stores behind one name, the epoch of the session said nothing of who had given the answer |
+| A round | Has a ceiling: 250 pages, or five in a row that say that there is more and bring nothing. What was heard stays, and the rest goes on after a pause |
+| More than anybody can walk | A second with more than 100,000 messages ends the walk of its folder there, and the list goes on with the server under it. The same for any folder at 100,000, and for a walk of 2,000 pages |
+| The seam of the list | The page of the server has to begin at the last row of the phone, or above it. If it does not, it is asked for from higher up: another device may have archived hundreds |
+| Metered data | The look at what no walk saw counts too, and looking at everything again does not begin the count again |
 | A server without the contract | Only a folder that was walked to its end is said to be complete, because its order may be by another date (SV-7). In practice, the Inbox; the others ask it for their list while there is a network |
 | What a server says and makes no sense | An answer of another account, an id that nobody says anything of, more changes from the same place: nothing of it is written, and it is asked less each time |
 
-**Not done here:** bodies (S6); actions and drafts after another epoch, which are the person's (S5); the limits by free disk (S8); the setting "Days of mail to sync", that has its number in one place; and connecting it to the app, which `keepMail` (`mobile/src/state/keptMail.ts`) does in one call when the stores are switched on. An Inbox of more than 100,000 stops there, and what arrives afterwards is added to it.
+**Not done here:** bodies (S6); actions and drafts after another epoch, which are the person's (S5); the limits by free disk (S8); the setting "Days of mail to sync", that has its number in one place; and the limits by size of an answer (S8). An Inbox of more than 100,000 stops there, and what arrives afterwards is added to it.
+
+**Switching it on.** `KeptMails` (`mobile/src/state/keptMail.ts`) is the only place that makes the rounds of an account and that closes them: one for each account, and until the keeper says that something leaves, before it closes or erases anything. `MailStore` takes one, and **nobody hands it yet**. What is missing is one line in `MailProvider`: to make it with the keeper of the sign-ins, `onHeard` to `MailStore.reread`, and to tell it when the app comes to the screen and when the network changes. Until S5:
+
+- What is done here, or announced by the server, asks for a round, and no page is read from the phone before it ends. If it could not be, the page is the server's.
+- Nothing is kept of a server without the contract. An action goes with ids that may be of days ago, and nobody checks them first (§7.1).
+- The app still opens its accounts by asking the server: the list of the phone comes after the session, and not without a network.
+
+S5 takes the place of `act`, `undo` and that wait in `KeptSource`, in the same file.
 
 ### What building S2 changed
 

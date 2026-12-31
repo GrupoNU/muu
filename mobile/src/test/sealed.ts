@@ -11,7 +11,14 @@ export class DiskSealed implements SealedFiles {
   /** Fails when that many blocks were written. */
   most = Infinity;
 
-  private at = (folder: string, name: string): string => join(folder, "files", name);
+  /** Where a folder is on this disk. Tests with folders in memory have another place for them. */
+  protected place(folder: string): string {
+    return folder;
+  }
+
+  private at(folder: string, name: string): string {
+    return join(this.place(folder), "files", name);
+  }
 
   async sealBlock(folder: string, name: string, key: string, about: string, number: number, bytes: Uint8Array, last: boolean): Promise<void> {
     await Promise.resolve();
@@ -19,8 +26,8 @@ export class DiskSealed implements SealedFiles {
     if (bytes.length > BLOCK || (!last && bytes.length !== BLOCK)) throw new Error("Not a block");
     const file = this.at(folder, name);
     if (number === 0) {
-      if (!existsSync(folder)) throw new Error("The account is not here");
-      if (!existsSync(join(folder, "files"))) mkdirSync(join(folder, "files"));
+      if (!existsSync(this.place(folder))) throw new Error("The account is not here");
+      if (!existsSync(join(this.place(folder), "files"))) mkdirSync(join(this.place(folder), "files"));
       writeFileSync(file, randomBytes(32), { flag: "wx" });
     }
     const held = readFileSync(file);
@@ -59,7 +66,7 @@ export class DiskSealed implements SealedFiles {
   }
 
   sealedNames(folder: string): Promise<string[]> {
-    return Promise.resolve(existsSync(join(folder, "files")) ? readdirSync(join(folder, "files")) : []);
+    return Promise.resolve(existsSync(join(this.place(folder), "files")) ? readdirSync(join(this.place(folder), "files")) : []);
   }
 
   conditions = (): Promise<Conditions> => Promise.resolve(this.phone);
