@@ -85,9 +85,9 @@ interface One {
   /** It outlives a session that is opened again: what it was sending goes on. */
   readonly wishes: Wishes;
   readonly reading: Reading;
-  /** What was said last of its trouble, and when it last had everything. */
+  /** What was said last of its trouble, and the last damage that it got over. */
   told?: CopyTrouble | undefined;
-  equalAt?: number;
+  mended?: number | undefined;
 }
 
 /**
@@ -223,14 +223,18 @@ export class KeptMails {
     if (trouble === "full" || trouble === "failing") return trouble;
     if (phase === "equal") return undefined;
     // It goes by itself when everything is here again. Later it may be missing something for other reasons.
-    const last = this.options.keeper.damages(one.signInId, one.accountId).at(-1);
-    return last !== undefined && last >= (one.equalAt ?? 0) ? "refilling" : undefined;
+    const last = this.damageOf(one);
+    return last !== undefined && last !== one.mended ? "refilling" : undefined;
+  }
+
+  private damageOf({ signInId, accountId }: One): number | undefined {
+    return this.options.keeper.damages(signInId, accountId).at(-1);
   }
 
   private tellTrouble(key: AccountKey): void {
     const one = this.all.get(key);
     const now = this.trouble(key);
-    if (one?.sync.status.phase === "equal") one.equalAt = (this.options.now ?? Date.now)();
+    if (one?.sync.status.phase === "equal") one.mended = this.damageOf(one);
     if (one === undefined || one.told === now) return;
     one.told = now;
     this.options.onTrouble?.(key);
