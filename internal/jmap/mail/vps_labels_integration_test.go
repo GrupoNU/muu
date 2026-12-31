@@ -160,7 +160,7 @@ func TestVPSIntegrationLabelNames(t *testing.T) {
 		return slices.Compact(out)
 	}
 
-	names := []string{"Facturación", "Órdenes", "Ordenes", "Clientes nuevos", "Ñandú", "Pingüino", "💡 Ideas", "work/clients", `50% (viejo)`}
+	names := []string{"Facturación", "Órdenes", "Ordenes", "Obras nuevas", "Ñandú", "Pingüino", "💡 Ideas", "work/clients", `50% (viejo)`}
 
 	// By hand, all of them, and seen by the other client.
 	id, uid := deliver()
@@ -184,7 +184,7 @@ func TestVPSIntegrationLabelNames(t *testing.T) {
 		t.Error("a search does not say what the message has")
 	}
 	// What cannot be a keyword is refused here, and says what is wrong.
-	for _, bad := range []string{"$label:Facturación", "$label:Clientes nuevos", label.Keyword("Contrataciones de años añejísimos")} {
+	for _, bad := range []string{"$label:Facturación", "$label:Obras nuevas", label.Keyword("Contrataciones de años añejísimos")} {
 		out := set(id, fmt.Sprintf(`{%q:true}`, "keywords/"+bad))
 		raw, _ := json.Marshal(out["notUpdated"])
 		if !strings.Contains(string(raw), "invalidProperties") || !strings.Contains(string(raw), "keyword") {
@@ -203,7 +203,7 @@ func TestVPSIntegrationLabelNames(t *testing.T) {
 	// A script that Muu wrote before names were escaped puts nothing.
 	adapter, err := mail.NewSieveAdapter(mail.SieveAdapterConfig{Store: f.store, Blobs: f.blobs, Connect: connect})
 	check("sieve adapter", err)
-	labels := []string{"Órdenes", "Ordenes", "Clientes nuevos", "💡 Ideas", "Clients", "ÓRDENES"}
+	labels := []string{"Órdenes", "Ordenes", "Obras nuevas", "💡 Ideas", "Clients", "ÓRDENES"}
 	rule := mail.FilterRuleValue{ID: "r1", Type: "filter", Enabled: true, Subject: []string{"labels"}, Labels: labels}
 	check("saving a filter", adapter.PutFilters(ctx, account.ID, []mail.FilterRuleValue{rule}, mail.ForwardAllValue{}))
 	script, err := c.GetScript(ctx, sieve.ManagedScriptName)
@@ -261,7 +261,7 @@ func TestVPSIntegrationLabelNames(t *testing.T) {
 		t.Errorf("after starting again the server has %q, want %q", got, want)
 	}
 	waitFor(t, "a write after starting again", time.Minute, func() bool {
-		return set(id, `{"keywords/`+label.Keyword("Clientes nuevos")+`":null}`)["notUpdated"] == nil
+		return set(id, `{"keywords/`+label.Keyword("Obras nuevas")+`":null}`)["notUpdated"] == nil
 	})
 	if got, want := onServer(uid), keywordsOf("Órdenes", "Ordenes", "💡 Ideas", "Clients"); !slices.Equal(got, want) {
 		t.Errorf("then one is taken off, and it has %q, want %q", got, want)

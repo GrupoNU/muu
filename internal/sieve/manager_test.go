@@ -273,7 +273,7 @@ func TestTheNextSaveCorrectsTheLabelsOfAnEarlierScript(t *testing.T) {
 	for _, one := range []struct {
 		labels []string
 		lost   bool
-	}{{[]string{"Órdenes", "Clients"}, true}, {[]string{"Clientes nuevos"}, true}, {[]string{"Clients"}, false}} {
+	}{{[]string{"Órdenes", "Clients"}, true}, {[]string{"Obras nuevas"}, true}, {[]string{"Clients"}, false}} {
 		model, before := earlier(one.labels...)
 		c := newMemClient()
 		c.scripts[ManagedScriptName], c.active = []byte(before), ManagedScriptName

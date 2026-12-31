@@ -399,14 +399,14 @@ func TestAFilterPutsTheKeywordsOfItsLabels(t *testing.T) {
 	model := &Script{Version: MetadataVersion, Rules: []Rule{{
 		ID: "r1", Name: "labels", Type: RuleFilter, Enabled: true,
 		Criteria: Criteria{From: []string{"shop@sender.example"}},
-		Actions:  Actions{Labels: []string{"Órdenes", "Clients", "clients", "Clientes nuevos", long}},
+		Actions:  Actions{Labels: []string{"Órdenes", "Clients", "clients", "Obras nuevas", long}},
 	}}}
 	content, err := Generate(model, testEnv(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// One that is too long is left out: Pigeonhole puts none of them for it.
-	if want := `addflag ["$label:^c3^b3rdenes", "$label:clients", "$label:clientes^20nuevos"];`; !strings.Contains(string(content), want) {
+	if want := `addflag ["$label:^c3^b3rdenes", "$label:clients", "$label:obras^20nuevas"];`; !strings.Contains(string(content), want) {
 		t.Errorf("the script does not say %s:\n%s", want, content)
 	}
 	back, drifted, err := ParseManaged(content, testEnv())

@@ -6,7 +6,7 @@
 //
 // A keyword is an IMAP atom: no spaces, none of ( ) { ] % * " \, and nothing outside
 // ASCII (RFC 3501 §9, RFC 8621 §4.1.1). Dovecot refuses "$label:Facturación" with BAD,
-// its Sieve drops it without a word, and "$label:Clientes nuevos" becomes two keywords.
+// its Sieve drops it without a word, and "$label:Obras nuevas" becomes two keywords.
 //
 // # How
 //

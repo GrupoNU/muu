@@ -140,10 +140,10 @@ func TestEmailSetInvalidKeywordGrammarIsRejected(t *testing.T) {
 func TestEmailSetSaysWhyAKeywordCannotBe(t *testing.T) {
 	long := "$label:" + strings.Repeat("a", 44)
 	for keyword, why := range map[string]string{
-		"$label:Facturación":     `"$label:facturaci^c3^b3n"`,
-		"$label:Clientes nuevos": `"$label:clientes^20nuevos"`,
-		"año":                    "cannot be a keyword",
-		long:                     "too long",
+		"$label:Facturación":  `"$label:facturaci^c3^b3n"`,
+		"$label:Obras nuevas": `"$label:obras^20nuevas"`,
+		"año":                 "cannot be a keyword",
+		long:                  "too long",
 	} {
 		for _, patch := range []string{`{"keywords/` + keyword + `":true}`, `{"keywords":{"` + keyword + `":true}}`} {
 			f, d := setFixture()
