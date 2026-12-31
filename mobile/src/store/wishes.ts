@@ -106,7 +106,7 @@ const withNames = (wish: Wish, names: readonly string[]): Wish => (wish.kind ===
 /** The same wish, whoever it is about. */
 const kindOf = (wish: Wish): string => JSON.stringify(withNames(wish, []));
 const foldersOf = (wish: Wish): readonly string[] => (wish.kind === "move" ? [wish.from, wish.to] : wish.kind === "snooze" ? [wish.from] : []);
-const isBusy = (type: string | undefined): boolean => type === undefined || type.startsWith("server") || type === "rateLimit";
+const isBusy = (type: string | undefined): boolean => type === undefined || type.startsWith("server") || type === "rateLimit" || type === "stateMismatch";
 
 export class Wishes {
   private actions: readonly Action[] = [];

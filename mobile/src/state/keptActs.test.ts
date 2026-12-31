@@ -295,6 +295,19 @@ it("a wish waits for the look at everything of another epoch, and then finds its
   expect([...desk.server.muted]).toEqual([starred[0]!.thread]);
 });
 
+it("while the copy is not whole again, not having found a message says nothing of it", async () => {
+  const desk = await Desk.open(400);
+  const row = (await desk.source.page(INBOX, undefined, 999)).rows.at(-1)!;
+  desk.offline();
+  await desk.act({ kind: "archive" }, row).settled;
+  // The copy was damaged, and the server filled again.
+  await desk.phone.keeper.eraseMail("ana", "a1");
+  desk.server.refill();
+  desk.online();
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), desk.phone.reports]).toEqual([[row.latest.blobId], []]);
+});
+
 it("in another epoch, what is not there any more is let go and said, and nothing is done to another message", async () => {
   const desk = await Desk.open(5);
   const { server } = desk;
