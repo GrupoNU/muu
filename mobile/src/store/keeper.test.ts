@@ -69,7 +69,7 @@ it("nothing outside of the keeper opens a database", () => {
   expect(withWords(/\bopSqlite\b/).filter((name) => !["store/opSqlite.ts", "store/db.ts", "accounts/phone.ts"].includes(name))).toEqual([]);
   // Inside of it, only what runs in its line does.
   const source = readFileSync(join(root, "store", "keeper.ts"), "utf8");
-  expect(source.match(/openDatabase\(/g)).toHaveLength(2);
+  expect(source.match(/openDatabase\(/g)).toHaveLength(3);
 });
 
 describe("each sign-in has a store", () => {

@@ -82,7 +82,7 @@ beforeEach(async () => {
   let names = 0;
   const mails = new KeptMails({
     // Nothing is done here to the mail.
-    keeper: { open: () => Promise.reject(new Error("There is none")), isWritten: () => Promise.resolve(false), openMail: () => Promise.resolve({ account, writer: connection, reader: connection }), eraseMail: () => Promise.resolve(), watchCopies: () => undefined },
+    keeper: { open: () => Promise.reject(new Error("There is none")), isWritten: () => Promise.resolve(false), openMail: () => Promise.resolve({ account, writer: connection, reader: connection }), eraseMail: () => Promise.resolve(), refillMail: () => Promise.resolve(), closeMail: () => Promise.resolve(), keepAgain: () => Promise.resolve(), damages: () => [], watchCopies: () => undefined },
     sealed: { files: new DiskSealed(), random: () => `f${(names += 1)}` },
   });
   store = new MailStore(undefined, mails);

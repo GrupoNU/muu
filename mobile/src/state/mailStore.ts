@@ -45,7 +45,7 @@ import {
 } from "./accounts";
 import { NetworkReading, type Reading } from "./reading";
 import { compareRows, type Row } from "./rows";
-import type { KeptMails } from "./keptMail";
+import type { CopyTrouble, KeptMails } from "./keptMail";
 import { PhoneFailed, together, type OnPhone } from "./foundHere";
 import type { SearchView } from "./search";
 import { NetworkSource, type ActionId, type Known, type MailSource, type Outcome, type Page } from "./source";
@@ -175,6 +175,8 @@ export interface MailState {
   readonly acts: readonly Act[];
   /** What was done here and is not on its server yet, and why. Without an entry, or with zero, nothing that has to be said. */
   readonly waiting: Readonly<Record<AccountKey, WishesStatus>>;
+  /** What the person has to know of the copy that the phone keeps of an account. Without an entry, nothing. */
+  readonly copies: Readonly<Record<AccountKey, CopyTrouble>>;
   /** How many actions did not go well: a screen with mail of its own reads it again. */
   readonly failedAction: number;
 }
@@ -252,6 +254,7 @@ export class MailStore {
     marks: NO_MARKS,
     acts: [],
     waiting: {},
+    copies: {},
     failedAction: 0,
   };
   private readonly listeners = new Set<() => void>();
@@ -276,11 +279,11 @@ export class MailStore {
 
   /**
    * `wait`: how to let time go by before asking again. `kept`: the mail kept on the phone, for
-   * the list to read from there. Nobody hands one yet.
+   * the list to read from there. MailProvider hands it, on a phone that can.
    */
   constructor(
     private readonly wait: Pause = pause,
-    private readonly kept?: Pick<KeptMails, "keep" | "close" | "reading" | "setScrolling" | "recall" | "remember" | "waiting" | "settleHeld" | "saw">,
+    private readonly kept?: Pick<KeptMails, "keep" | "close" | "reading" | "setScrolling" | "recall" | "remember" | "waiting" | "settleHeld" | "saw" | "trouble" | "keepAgain">,
   ) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -319,6 +322,7 @@ export class MailStore {
       undo: undefined,
       acts: [],
       waiting: {},
+      copies: {},
     });
     if (known.length > 0) {
       await Promise.all(connections.flatMap((connection) => [this.showKept(connection), this.open([connection])]));
@@ -340,7 +344,7 @@ export class MailStore {
     this.way = undefined;
     this.behind = undefined;
     this.listRequest += 1;
-    this.patch({ behind: undefined, marks: NO_MARKS, view: INBOX, ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, failure: undefined, acts: [], waiting: {}, selection: NO_SELECTION });
+    this.patch({ behind: undefined, marks: NO_MARKS, view: INBOX, ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, failure: undefined, acts: [], waiting: {}, copies: {}, selection: NO_SELECTION });
   }
 
   /** Adds one sign-in to the others, and shows its inbox. */
@@ -382,11 +386,11 @@ export class MailStore {
       this.news.delete(key);
       gone.add(key);
     }
-    const [mail, waiting] = [this.state.mail, this.state.waiting].map((all) => Object.fromEntries(Object.entries(all).filter(([key]) => !gone.has(key)))) as [MailState["mail"], MailState["waiting"]];
+    const [mail, waiting, copies] = [this.state.mail, this.state.waiting, this.state.copies].map((all) => Object.fromEntries(Object.entries(all).filter(([key]) => !gone.has(key)))) as [MailState["mail"], MailState["waiting"], MailState["copies"]];
     // An undo may hold rows of this mail. The offer goes with it.
     this.way = undefined;
     this.listRequest += 1;
-    this.patch({ mail, waiting, undo: undefined, selection: NO_SELECTION });
+    this.patch({ mail, waiting, copies, undo: undefined, selection: NO_SELECTION });
     if (this.pages.size > 0) this.publish();
     else this.patch({ list: LOADING });
   }
@@ -581,7 +585,13 @@ export class MailStore {
     this.news = new Set();
     const heard = [...news].flatMap((one) => this.runtimes.get(one) ?? []);
     // What is on the phone is read once a round brought the news to it (reread).
-    await Promise.all([this.readTops(heard.filter(({ source }) => source.isKept !== true)), ...heard.map(async ({ source }) => await source.heed?.())]);
+    await Promise.all([
+      this.readTops(heard.filter(({ source }) => source.isKept !== true)),
+      ...heard.map(async (runtime) => {
+        await runtime.source.heed?.();
+        if (runtime.source.isStuck === true) await this.readTops([runtime]);
+      }),
+    ]);
   }
 
   /** The mail kept on the phone has news, that it already heard: what is on the screen was read before. */
@@ -601,6 +611,23 @@ export class MailStore {
     if (waiting !== this.state.waiting[key]) this.patch({ waiting: { ...this.state.waiting, [key]: waiting } });
     const mail = this.state.mail[key];
     if (mail !== undefined) this.patchMail(key, { ...this.runtimes.get(key)?.source.triage?.({ muted: mail.muted, snoozes: mail.snoozes }) });
+  }
+
+  /** The copy of an account has another trouble, or none, as {@link KeptMails} says. */
+  copyChanged(key: AccountKey): void {
+    const { [key]: _before, ...others } = this.state.copies;
+    const trouble = this.kept?.trouble(key);
+    this.patch({ copies: trouble === undefined ? others : { ...others, [key]: trouble } });
+  }
+
+  /** The person asks for the mail to be kept again, although its copy was damaged so many times. */
+  async keepAgain(key: AccountKey): Promise<void> {
+    await this.kept?.keepAgain(key);
+  }
+
+  /** The accounts whose mail is on the screen, or under it. */
+  shownAccounts(): ReadonlySet<AccountKey> {
+    return new Set([this.state.view, ...(this.state.behind === undefined ? [] : [this.state.behind.view])].flatMap((view) => this.activeRuntimes(view).map(({ account }) => account.key)));
   }
 
   /** Something that was stored did not go well, maybe another day. */

@@ -1,0 +1,365 @@
+import type { Conditions } from "../store/bodies";
+import { ActingPhone, keyOf, START, turn } from "../test/actingPhone";
+import { ActingServer } from "../test/actingServer";
+import { DiskSealed } from "../test/sealed";
+import { wishesFor, type Verb } from "@muu/core/mail/wishes";
+
+import type { CopyTrouble, KeptMailsOptions } from "./keptMail";
+import type { MailSource, Outcome } from "./source";
+import { INBOX } from "./view";
+
+/** docs/specs/L2-mobile-store.md §10: a full disk, a damaged database and a phone that asks for memory. */
+
+const ANA = keyOf("ana");
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const [FULL, DAMAGED] = [13, 11];
+
+const phones: ActingPhone[] = [];
+afterEach(async () => {
+  for (const phone of phones.splice(0)) await phone.close();
+});
+
+class Desk {
+  source!: MailSource;
+  readonly phone = new ActingPhone(["ana"]);
+  readonly server = new ActingServer();
+  readonly told: (CopyTrouble | undefined)[] = [];
+  room: Conditions = { free: 10_000_000_000, saving: true };
+
+  static open(count = 3, extra: Partial<KeptMailsOptions> = {}): Desk {
+    const desk = new Desk();
+    const { phone, server } = desk;
+    phones.push(phone);
+    server.now = () => phone.now;
+    const inbox = server.folder("Inbox", "inbox");
+    server.folder("Archive", "archive");
+    for (let n = 0; n < count; n += 1) server.add(inbox, START / 1000 - n);
+    phone.stores.onEraseCopy = () => {
+      for (const { mail } of [...phone.stores.held.values()].flatMap(({ accounts }) => accounts)) phone.databases.forgetMail(mail);
+    };
+    const files = new DiskSealed();
+    files.conditions = () => Promise.resolve(desk.room);
+    let names = 0;
+    phone.extra = {
+      sealed: { files, random: () => `f${(names += 1)}` },
+      onTrouble: () => desk.told.push(phone.mails.trouble(ANA)),
+      ...extra,
+    };
+    return desk;
+  }
+
+  async begin(): Promise<this> {
+    await this.phone.start();
+    this.source = await this.phone.keep("ana", this.server);
+    await this.phone.equal("ana");
+    return this;
+  }
+
+  async list(): Promise<readonly (string | undefined)[]> {
+    return (await this.source.page(INBOX, undefined, 99)).rows.map(({ latest }) => this.server.data.messages.get(latest.id)?.blob);
+  }
+
+  async act(verb: Verb): Promise<Outcome> {
+    const [row] = (await this.source.page(INBOX, undefined, 99)).rows;
+    const mailboxes = this.server.mailboxes();
+    return this.source.act(wishesFor(verb, row!, { mailboxes, shown: mailboxes[0]?.id }), row!.messages).settled;
+  }
+
+  arrives(): string {
+    let blob = "";
+    this.server.change(() => {
+      ({ blob } = this.server.add(this.server.data.folders[0]!.id, Math.floor(this.phone.now / 1000)));
+    });
+    return blob;
+  }
+
+  offline(): void {
+    this.server.fault = () => "before";
+  }
+
+  /** Until the keeper has nothing to do. */
+  async calm(): Promise<void> {
+    for (let n = 0; n < 3; n += 1) {
+      await this.phone.keeper.asides();
+      await turn();
+    }
+  }
+}
+const DONE: Outcome = { refused: [], missed: [], folderGone: false, lost: false };
+
+describe("a full disk", () => {
+  it("stores what somebody does thanks to the reserve, and once", async () => {
+    const desk = await Desk.open().begin();
+    desk.offline();
+    const { stores, databases } = desk.phone;
+    // Something was written before, so there is a file, and its reserve next to it.
+    await desk.act({ kind: "star" });
+    await desk.calm();
+    expect(stores.reserves.size).toBe(1);
+    databases.fails = (_file, sql) => (/^(INSERT|DELETE)/.test(sql) && stores.reserves.size > 0 ? FULL : undefined);
+    expect(await desk.act({ kind: "archive" })).toEqual(DONE);
+    expect(desk.phone.actions("ana").map(({ kind }) => kind)).toEqual(["keywords", "move"]);
+    expect(stores.reserves.size).toBe(0);
+    expect(desk.server.did).toEqual([]);
+  });
+
+  it("does not touch the reserve for the copy", async () => {
+    const desk = await Desk.open().begin();
+    await desk.act({ kind: "star" });
+    await desk.phone.equal("ana");
+    let asked = 0;
+    desk.phone.stores.onMakeRoom = () => { asked += 1; };
+    desk.phone.databases.fails = (file, sql) => (file === "mail.db" && sql.startsWith("INSERT") ? FULL : undefined);
+    desk.arrives();
+    await desk.source.heed?.();
+    expect(asked).toBeGreaterThan(0);
+    expect(desk.phone.stores.reserves.size).toBe(1);
+  });
+
+  it("goes on with the server when there is no room for the copy, says so, and goes back to it by itself", async () => {
+    const desk = await Desk.open().begin();
+    const { databases } = desk.phone;
+    databases.fails = (file, sql) => (file === "mail.db" && sql.startsWith("INSERT") ? FULL : undefined);
+    const blob = desk.arrives();
+    expect(await desk.source.heed?.()).toBe(false);
+    expect([desk.source.isStuck, desk.phone.mails.trouble(ANA)]).toEqual([true, "full"]);
+    expect((await desk.list())[0]).toBe(blob);
+    // What there was is not lost: without a server it is there.
+    desk.offline();
+    expect(await desk.list()).toHaveLength(3);
+    desk.server.fault = () => undefined;
+    databases.fails = () => undefined;
+    await desk.phone.pass(2 * HOUR);
+    expect(await desk.source.heed?.()).toBe(true);
+    expect(desk.told).toEqual(["full", undefined]);
+    desk.offline();
+    expect((await desk.list())[0]).toBe(blob);
+  });
+
+  it("lets go of the text that nobody opened, and keeps the one that somebody did", async () => {
+    const desk = Desk.open();
+    desk.room = { free: 10_000_000_000, saving: false };
+    await desk.begin();
+    const { mails, databases } = desk.phone;
+    const messages = (await desk.source.page(INBOX, undefined, 99)).rows.map(({ latest }) => latest);
+    await turn(() => desk.server.reads > 0);
+    await desk.phone.pass(1000);
+    await mails.reading(ANA)!.read(messages.slice(0, 1));
+    await desk.calm();
+    let isFull = true;
+    databases.fails = (file, sql) => {
+      if (file !== "mail.db") return undefined;
+      if (sql.startsWith("DELETE FROM body")) isFull = false;
+      return isFull && sql.startsWith("INSERT INTO message") ? FULL : undefined;
+    };
+    desk.arrives();
+    expect(await desk.source.heed?.()).toBe(true);
+    expect(isFull).toBe(false);
+    desk.offline();
+    const { texts } = await mails.reading(ANA)!.read(messages);
+    expect([...texts.keys()]).toEqual([messages[0]!.id]);
+  });
+
+  it("with little room left, keeps up with what changes and brings nothing else", async () => {
+    const desk = Desk.open(400);
+    desk.room = { free: 150_000_000, saving: false };
+    await desk.phone.start();
+    desk.source = await desk.phone.keep("ana", desk.server);
+    await turn(() => desk.phone.mails.status(ANA)?.lastSync !== undefined);
+    await desk.source.heed?.();
+    const queries = (): number => desk.server.requests.filter((names) => names.includes("Email/query")).length;
+    expect([queries(), desk.server.reads]).toEqual([0, 0]);
+    // The list asks its server.
+    expect(await desk.list()).toHaveLength(99);
+    desk.room = { free: 10_000_000_000, saving: false };
+    await desk.phone.equal("ana");
+    expect(queries()).toBeGreaterThan(1);
+  });
+});
+
+describe("a copy that is damaged", () => {
+  /** What the library says of the pages of a file, until there is another in its place. */
+  const spoil = ({ phone: { databases, stores } }: Desk, isReallySo = true): void => {
+    let isGone = false;
+    const before = stores.onEraseCopy;
+    stores.onEraseCopy = (folder) => {
+      isGone = true;
+      before(folder);
+    };
+    databases.fails = (file, sql) => {
+      if (file !== "mail.db" || isGone) return undefined;
+      return /FROM (message|convo)/.test(sql) || (isReallySo && sql.startsWith("PRAGMA quick_check")) ? DAMAGED : undefined;
+    };
+  };
+
+  it("is found while it is used, looked at once more, and downloaded again", async () => {
+    const desk = await Desk.open().begin();
+    spoil(desk);
+    // Meanwhile there is the server.
+    expect(await desk.list()).toHaveLength(3);
+    await desk.calm();
+    await desk.phone.equal("ana");
+    expect(desk.told).toEqual(["refilling", undefined]);
+    // Looking at everything again for another reason is not that.
+    await desk.phone.pass(HOUR);
+    desk.server.refill();
+    await desk.source.heed?.();
+    await desk.phone.equal("ana");
+    expect(desk.told).toHaveLength(2);
+    desk.offline();
+    expect(await desk.list()).toHaveLength(3);
+  });
+
+  it("is not erased when the second look finds nothing wrong", async () => {
+    const desk = await Desk.open().begin();
+    let erased = 0;
+    desk.phone.stores.onEraseCopy = () => { erased += 1; };
+    spoil(desk, false);
+    erased = 0;
+    desk.phone.stores.onEraseCopy = () => { erased += 1; };
+    await desk.list();
+    await desk.calm();
+    desk.phone.databases.fails = () => undefined;
+    await desk.phone.equal("ana");
+    expect([erased, desk.told]).toEqual([0, []]);
+    desk.offline();
+    expect(await desk.list()).toHaveLength(3);
+  });
+
+  it.each([7, 8, 10, 14, 15, undefined])("is not one that fails with %s: nothing is erased", async (code) => {
+    const desk = await Desk.open().begin();
+    let erased = 0;
+    desk.phone.stores.onEraseCopy = () => { erased += 1; };
+    desk.phone.databases.fails = (file, sql) => (file === "mail.db" && !sql.startsWith("PRAGMA") ? (code ?? -1) : undefined);
+    expect(await desk.list()).toHaveLength(3);
+    await desk.source.heed?.();
+    await desk.calm();
+    expect(erased).toBe(0);
+  });
+
+  it("the third time in a week is not filled again until the person asks, or the week is over", async () => {
+    const desk = await Desk.open().begin();
+    for (let n = 0; n < 3; n += 1) {
+      spoil(desk);
+      await desk.list();
+      await desk.calm();
+      if (n < 2) await desk.phone.equal("ana");
+      await desk.phone.pass(DAY);
+      await desk.source.heed?.();
+    }
+    const { mails } = desk.phone;
+    expect(mails.trouble(ANA)).toBe("failing");
+    const queries = (): number => desk.server.requests.filter((names) => names.includes("Email/changes")).length;
+    const before = queries();
+    expect(await desk.list()).toHaveLength(3);
+    await desk.phone.pass(DAY);
+    await desk.source.heed?.();
+    expect([queries(), mails.trouble(ANA)]).toEqual([before, "failing"]);
+    await mails.keepAgain(ANA);
+    await turn(() => mails.trouble(ANA) === undefined);
+    await desk.phone.equal("ana");
+    desk.offline();
+    expect(await desk.list()).toHaveLength(3);
+  });
+
+  it("starts again by itself when the week is over", async () => {
+    const desk = await Desk.open().begin();
+    desk.phone.owners = desk.phone.owners.map((owner) => ({ ...owner, damaged: { a1: [1, 2, 3].map((n) => desk.phone.now - n) } }));
+    await desk.phone.restart();
+    desk.source = await desk.phone.keep("ana", desk.server);
+    await desk.source.heed?.();
+    expect(desk.phone.mails.trouble(ANA)).toBe("failing");
+    await desk.phone.pass(7 * DAY);
+    await desk.source.heed?.();
+    await desk.phone.equal("ana");
+    expect(desk.phone.mails.trouble(ANA)).toBeUndefined();
+  });
+});
+
+it("what waits outlives the damage of its database, and is sent once", async () => {
+  const desk = await Desk.open().begin();
+  desk.offline();
+  const [first] = await desk.list();
+  await desk.act({ kind: "archive" });
+  const { databases, stores } = desk.phone;
+  const own = [...stores.held.values()][0]!.accounts[0]!.own;
+  databases.fails = (_file, sql, _params, key) => (key === own && !/^PRAGMA (?!quick_check)|sqlite_schema|load_extension/.test(sql) ? DAMAGED : undefined);
+  await desk.act({ kind: "star" });
+  await desk.calm();
+  await turn(() => desk.phone.actions("ana").length > 0);
+  expect([...stores.aside.values()].map(({ about }) => about.reason)).toEqual(["damaged"]);
+  desk.server.fault = () => undefined;
+  desk.phone.mails.networkChanged();
+  await desk.phone.equal("ana");
+  expect(desk.server.did.filter(({ blob }) => blob === first)).toEqual([{ blob: first, what: "Inbox to Archive" }]);
+});
+
+describe("a phone that asks for memory", () => {
+  it("closes what nobody looks at, and opens it with its news or with who looks", async () => {
+    const desk = await Desk.open().begin();
+    const { mails, databases } = desk.phone;
+    const open = databases.open;
+    mails.letGo(new Set([ANA]));
+    await desk.calm();
+    expect(databases.open).toBe(open);
+    mails.letGo(new Set());
+    await desk.calm();
+    expect(databases.open).toBe(open - 2);
+    const asked = desk.server.requests.length;
+    mails.networkChanged();
+    await desk.calm();
+    expect([databases.open, desk.server.requests.length]).toEqual([open - 2, asked]);
+    const blob = desk.arrives();
+    await desk.source.heed?.();
+    await desk.phone.equal("ana");
+    expect(databases.open).toBe(open);
+    mails.letGo(new Set());
+    await desk.calm();
+    desk.offline();
+    expect((await desk.list())[0]).toBe(blob);
+  });
+});
+
+it("a second look that finds nothing wrong brings nothing back that was done already", async () => {
+  const desk = await Desk.open().begin();
+  desk.offline();
+  const [first] = await desk.list();
+  await desk.act({ kind: "archive" });
+  const { databases, keeper } = desk.phone;
+  let isOnce = true;
+  databases.fails = (file, sql) => {
+    if (file !== "own.db" || !sql.startsWith("INSERT") || !isOnce) return undefined;
+    isOnce = false;
+    return DAMAGED;
+  };
+  desk.server.fault = () => undefined;
+  desk.phone.mails.networkChanged();
+  await desk.phone.equal("ana");
+  await keeper.asides();
+  await desk.phone.restart();
+  desk.source = await desk.phone.keep("ana", desk.server);
+  await desk.phone.equal("ana");
+  expect(desk.server.did).toEqual([{ blob: first, what: "Inbox to Archive" }]);
+  expect(desk.phone.stores.aside.size).toBe(0);
+});
+
+it("taking back something from before its database was damaged takes nothing else with it", async () => {
+  const desk = await Desk.open().begin();
+  const [row, other] = (await desk.source.page(INBOX, undefined, 99)).rows;
+  const mailboxes = desk.server.mailboxes();
+  const shown = mailboxes[0]?.id;
+  const star = desk.source.act(wishesFor({ kind: "star" }, row!, { mailboxes, shown }), row!.messages);
+  await star.settled;
+  await desk.phone.equal("ana");
+  const { databases, stores } = desk.phone;
+  const own = [...stores.held.values()][0]!.accounts[0]!.own;
+  databases.fails = (_file, sql, _params, key) => (key === own && !/^PRAGMA (?!quick_check)|sqlite_schema|load_extension/.test(sql) ? DAMAGED : undefined);
+  desk.offline();
+  await desk.act({ kind: "star" });
+  await desk.calm();
+  expect(stores.aside.size).toBe(1);
+  await desk.source.act(wishesFor({ kind: "archive" }, other!, { mailboxes, shown }), other!.messages).settled;
+  await desk.source.undo(star.id);
+  expect(desk.phone.actions("ana").map(({ kind }) => kind)).toContain("move");
+});

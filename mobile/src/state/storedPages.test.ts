@@ -59,7 +59,7 @@ class Bench {
       open.push(one);
       return one;
     };
-    return openCopy({ openMail: async () => ({ account: {} as never, writer: await connect(), reader: await connect() }), eraseMail: () => Promise.resolve() }, "s", "a");
+    return openCopy({ openMail: async () => ({ account: {} as never, writer: await connect(), reader: await connect() }), eraseMail: () => Promise.resolve(), refillMail: () => Promise.resolve() }, "s", "a");
   }
 
   readonly network: Pages = {
@@ -228,13 +228,15 @@ it("goes on with the network alone while the copy cannot be used", async () => {
 it("a copy of another version, or damaged, begins again once, and any other error erases nothing", async () => {
   for (const [trouble, erased] of [["newer", 1], ["damaged", 1], ["unknown", 0], ["full", 0]] as const) {
     let count = 0;
-    const keeper = {
-      openMail: () => Promise.reject(new StoreError(trouble)),
-      eraseMail: () => {
-        count += 1;
-        return Promise.resolve();
-      },
+    const erase = (): Promise<void> => {
+      count += 1;
+      return Promise.resolve();
     };
+    // Only the damaged one is counted.
+    const no = (): never => {
+      throw new Error("not this one");
+    };
+    const keeper = { openMail: () => Promise.reject(new StoreError(trouble)), eraseMail: trouble === "damaged" ? no : erase, refillMail: trouble === "damaged" ? erase : no };
     await expect(openCopy(keeper, "s", "a")).rejects.toMatchObject({ trouble });
     expect([trouble, count]).toEqual([trouble, erased]);
   }

@@ -151,6 +151,8 @@ export class Wishes {
   private untold: readonly Untold[] = [];
   private sending: Promise<void> | undefined;
   private isWanted = false;
+  /** From a database that was damaged, on its way to the one in its place. */
+  private carried: ActionChange | undefined;
   private until = 0;
   /** In a row: without an answer, and with one that says that it cannot now. A network that is not there says nothing of the server. */
   private readonly tries = { network: 0, busy: 0 };
@@ -192,6 +194,18 @@ export class Wishes {
     void this.ready().then(() => {
       this.options.onChange();
     });
+  }
+
+  /**
+   * `own.db` was closed. `isNew`: there is another in its place, that is empty, because that one
+   * was damaged. What waits is known here too, and is written there before anything else.
+   */
+  reopened(isNew: boolean): void {
+    if (isNew && this.rows !== undefined) this.carried = { put: this.actions, untold: this.untold };
+    this.rows = undefined;
+    this.loading = undefined;
+    if (this.isClosed || this.carried === undefined) return;
+    this.inLine(() => this.open()).catch(() => undefined);
   }
 
   /** What is on the disk is known. */
@@ -269,6 +283,10 @@ export class Wishes {
   private async open(): Promise<ActionRows> {
     if (this.rows !== undefined) return this.rows;
     const rows = await this.options.rows();
+    if (this.carried !== undefined) {
+      await rows.change(this.carried);
+      this.carried = undefined;
+    }
     const [actions, next, unreadable] = [await rows.all(), await rows.next(), await rows.unreadable()];
     let untold = await rows.untold();
     this.stillHere();
@@ -278,7 +296,8 @@ export class Wishes {
       this.stillHere();
     }
     this.actions = actions;
-    this.next = next;
+    // Never one that was used here: an offer to undo names them.
+    this.next = Math.max(this.next, next);
     this.untold = untold;
     this.rows = rows;
     if (actions.length + untold.length > 0) this.options.onChange();
@@ -589,6 +608,16 @@ export class Wishes {
       if (this.trouble !== undefined || this.waiting.length === before) return this.waiting.length === 0;
     }
     return true;
+  }
+
+  /** Whether something that waits is of these messages too. */
+  isAbout(messages: readonly Email[]): boolean {
+    const these = messages.map(({ id, blobId = "", receivedAt }) => ({ id, blob: blobId, second: secondOf(receivedAt) }));
+    return this.actions.some((action) => action.answered === undefined && action.targets.some((target) => these.some((one) => isSame(one, target))));
+  }
+
+  get isOver(): boolean {
+    return this.isClosed;
   }
 
   /** Its server did these, that were never stored: on the screen, until the copy has them. */

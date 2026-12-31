@@ -173,6 +173,11 @@ export class MailContents {
     return rows.map(({ blob }) => String(blob));
   }
 
+  /** Some that nobody opened, the oldest first. */
+  async unopened(count: number): Promise<readonly string[]> {
+    return (await this.writer.all("SELECT blob FROM body WHERE used = 0 ORDER BY received LIMIT ?", [count])).map(({ blob }) => String(blob));
+  }
+
   /** Which of these are here, also as too large to be kept. */
   async here(blobs: readonly string[]): Promise<ReadonlySet<string>> {
     const rows = await this.writer.all(`SELECT blob FROM body WHERE blob IN ${LISTED} AND policy = ${CURRENT}`, [JSON.stringify(blobs)]);

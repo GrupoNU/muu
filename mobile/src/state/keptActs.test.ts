@@ -673,13 +673,37 @@ it.each([
   expect(desk.phone.stores.held.has(store!)).toBe(name === "the session ends");
 });
 
-it("a full disk: it is said that nothing was done, and nothing is", async () => {
+it("a full disk: without a connection it is said that nothing was done, and nothing is", async () => {
   const desk = await Desk.open();
   const [a] = await desk.rows("Inbox");
+  desk.offline();
   desk.phone.databases.before = () => Promise.reject(new ApiError("unknown", "no room"));
   expect((await desk.act({ kind: "archive" }, a!).settled).refused).toEqual([a!.latest.id]);
   desk.phone.databases.before = () => Promise.resolve();
+  desk.online();
+  await desk.phone.equal("ana");
   expect([await desk.list("Inbox"), desk.server.did]).toEqual([desk.there("Inbox"), []]);
+});
+
+it("a full disk: with one it is asked for at once, taken back too, and never before what waits of the same message", async () => {
+  const desk = await Desk.open();
+  const [a, b] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "archive" }, b!).settled;
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.trouble === "network");
+  desk.server.fault = () => undefined;
+  desk.phone.databases.before = () => Promise.reject(new ApiError("unknown", "no room"));
+  const { id, settled } = desk.act({ kind: "star" }, a!);
+  expect(await settled).toEqual(STORED);
+  expect(await desk.source.undo(id)).toEqual(STORED);
+  // What waits of this one cannot leave: it would come after, and win.
+  expect((await desk.act({ kind: "delete" }, b!).settled).refused).toEqual([b!.latest.id]);
+  expect(desk.server.did).toEqual([{ blob: a!.latest.blobId, what: "+$flagged" }, { blob: a!.latest.blobId, what: "-$flagged" }]);
+  desk.phone.databases.before = () => Promise.resolve();
+  desk.online();
+  await desk.phone.equal("ana");
+  expect(desk.server.did.at(-1)).toEqual({ blob: b!.latest.blobId, what: "Inbox to Archive" });
+  expect(desk.server.did).toHaveLength(3);
 });
 
 it("what goes together is one request, and what was done in between keeps its place", async () => {

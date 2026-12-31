@@ -16,6 +16,13 @@ export interface Stores {
   isWritten(name: string, id: string): Promise<boolean>;
   /** The downloaded copy, of one account or of all of them. */
   eraseCopy(name: string, id: string | null): Promise<void>;
+  /** A file of 4 MB next to `own.db`, that is there only to be deleted when the disk is full (§10.2). */
+  keepReserve(name: string, id: string): Promise<void>;
+  /**
+   * Deletes the files that messages brought, of every account, and with an account its reserve.
+   * True when something went.
+   */
+  makeRoom(name: string | null, id: string | null): Promise<boolean>;
 
   /** A store, or one account of it. Its name there, or null when there was nothing to keep. */
   setAside(name: string, id: string | null, reason: AsideReason): Promise<string | null>;

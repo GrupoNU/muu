@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { MemoryWriting } from "../compose/memoryWriting";
-import type { Command, Connection, Driver } from "../store/db";
+import type { Command, Connection, Driver, Value } from "../store/db";
 import { nodeDriver } from "./database";
 import type { MemoryStores } from "./stores";
 
@@ -25,6 +25,8 @@ export class Databases {
   readonly strays: string[] = [];
   /** What happens before each transaction. Rejecting, it is not made. */
   before: (commands: readonly Command[]) => Promise<void> = () => Promise.resolve();
+  /** What the library says instead of doing it, by its code. `file`: "own.db" or "mail.db". */
+  fails: (file: string, sql: string, params: readonly Value[], key: string) => number | undefined = () => undefined;
   /** Opening never ends. */
   hangs = false;
   /** Transactions that were made. */
@@ -46,10 +48,19 @@ export class Databases {
     const connection = await nodeDriver()(this.root, `${key}.${file}`, key);
     left.add(connection);
     this.open += 1;
+    const seen = (sql: string, params: readonly Value[] = []): void => {
+      const code = this.fails(file, sql, params, key);
+      if (code !== undefined) throw Object.assign(new Error("the library's own words"), { code });
+    };
     return {
       ...connection,
+      all: async (sql, params) => {
+        seen(sql, params);
+        return connection.all(sql, params);
+      },
       batch: async (commands) => {
         await this.before(commands);
+        for (const [sql, params] of commands) seen(sql, params);
         await connection.batch(commands);
         this.written += 1;
       },

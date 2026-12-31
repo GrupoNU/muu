@@ -72,8 +72,11 @@ export interface SyncStatus {
   readonly oldServer: boolean;
   readonly trouble: SyncTrouble | undefined;
 }
-/** `answers`: what the server says makes no sense. `resting`: it made the phone look at everything too many times. */
-export type SyncTrouble = "network" | "session" | "answers" | "resting" | "store" | "oldServer";
+/**
+ * `answers`: what the server says makes no sense. `resting`: it made the phone look at everything
+ * too many times. `full`: there is no room. `failing`: the copy was damaged again and again.
+ */
+export type SyncTrouble = "network" | "session" | "answers" | "resting" | "store" | "full" | "failing" | "oldServer";
 
 /** What there is to read of some messages. Those that are not in `texts` could not be had, and `error` says why. */
 export interface Texts {
@@ -206,6 +209,8 @@ interface Heard {
 export class MailSync {
   private front = false;
   private closed = false;
+  /** Nothing of it is in memory, until somebody asks. */
+  private asleep = false;
   private running = false;
   private wanted = false;
   private again = false;
@@ -289,9 +294,10 @@ export class MailSync {
   /** The server has news, or the person asks. True when the phone heard everything after this was called. */
   hear(): Promise<boolean> {
     this.wanted = true;
+    this.asleep = false;
     if (!this.front || this.closed) return Promise.resolve(false);
     // A pause for a network that did not answer ends when somebody has a reason to try.
-    if (this.trouble === "network" || this.trouble === "session" || this.trouble === "store") this.until = { round: 0, fill: 0 };
+    if (this.trouble === "network" || this.trouble === "session" || this.trouble === "store" || this.trouble === "failing") this.until = { round: 0, fill: 0 };
     const heard = new Promise<boolean>((resolve) => this.waiters.push(resolve));
     void this.run();
     return heard;
@@ -299,7 +305,20 @@ export class MailSync {
 
   /** What is on the disk is known, and {@link covered} can answer for it. No server is asked. */
   ready(): Promise<void> {
+    this.asleep = false;
     return this.load().catch(() => undefined);
+  }
+
+  /** The phone asks for memory, and nobody looks at this account. {@link hear} and {@link ready} wake it. */
+  sleep(): void {
+    this.asleep = true;
+    this.wanted = true;
+    this.abort.abort();
+    this.abort = new AbortController();
+    this.loading = undefined;
+    this.rows = undefined;
+    this.state = undefined;
+    this.tellHearers();
   }
 
   /** The folders as the phone has them. */
@@ -341,8 +360,9 @@ export class MailSync {
     void this.run();
   }
 
-  /** The kind of network changed. */
+  /** The kind of network changed. A pause for one that did not answer is over. */
   networkChanged(): void {
+    if (this.trouble === "network") this.until = { round: 0, fill: 0 };
     this.bodies.news();
     void this.run();
   }
@@ -402,6 +422,11 @@ export class MailSync {
   onRenewed(listener: () => void): () => void {
     this.renewed.add(listener);
     return () => this.renewed.delete(listener);
+  }
+
+  /** It cannot follow its server for now, and not because of the network: whoever has news asks the server itself. */
+  get isStuck(): boolean {
+    return this.trouble !== undefined && this.trouble !== "network" && this.trouble !== "session";
   }
 
   /** Whether a conversation of the phone is what there is, as far as anybody can know now. */
@@ -496,6 +521,7 @@ export class MailSync {
           // Cut because the app was not on the screen, and it is again.
           if (this.goesOn() && signal.aborted) continue;
           if (!this.goesOn()) break;
+          if (await this.makesRoom(thrown)) continue;
           if (this.failed(kind, thrown)) continue;
           if (this.trouble === "network") {
             this.wakeLater();
@@ -521,7 +547,14 @@ export class MailSync {
   }
 
   private goesOn(): boolean {
-    return this.front && !this.closed;
+    return this.front && !this.closed && !this.asleep;
+  }
+
+  /** The disk is full, and there was something to let go of. The files went already (keeper.ts). */
+  private async makesRoom(thrown: unknown): Promise<boolean> {
+    const { rows } = this;
+    if (!(thrown instanceof StoreError) || thrown.trouble !== "full" || rows === undefined) return false;
+    return await this.bodies.giveRoom(rows).catch(() => false);
   }
 
   private settle(equal: boolean): void {
@@ -578,12 +611,17 @@ export class MailSync {
       this.wanted = true;
       return false;
     }
+    if (thrown instanceof StoreError && thrown.trouble === "full") {
+      // The transaction left nothing, and what is here is as it was. The list asks the server meanwhile.
+      fail("full", MINUTE * Math.min(2 ** this.tries[kind], 60), ["round", "fill"]);
+      return false;
+    }
     if (thrown instanceof StoreError) {
       // Whoever opens it decides what to do with one that is damaged (copy.ts).
       this.loading = undefined;
       this.rows = undefined;
       this.state = undefined;
-      fail("store", HOUR, ["round", "fill"]);
+      fail(thrown.trouble === "failing" ? "failing" : "store", HOUR, ["round", "fill"]);
       return false;
     }
     // Text that is no JSON is the page of a Wi-Fi that wants somebody to sign in, and not the server.
@@ -1071,7 +1109,8 @@ export class MailSync {
     // First the list of what is recent, then its text, and then the rest of the Inbox.
     if (!state.checking && (this.isWaiting || walk === undefined || walk.floor === null) && (await this.ahead())) return true;
     if (this.isWaiting) return this.words(true);
-    if (walk !== undefined) await this.page(walk.id, walk.floor);
+    // What is here is looked at again also with little room: until then nothing that waits can leave (§7.5).
+    if (walk !== undefined && (state.checking || !(await this.bodies.isShort()))) await this.page(walk.id, walk.floor);
     else if (state.checking) await this.lookAtTheRest();
     else {
       this.evenIfMetered = false;

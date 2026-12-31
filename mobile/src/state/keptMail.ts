@@ -5,8 +5,10 @@ import { refetchEmails } from "@muu/core/mail/write";
 
 import { ActionRows } from "../store/actions";
 import { openCopy } from "../store/copy";
+import { StoreError } from "../store/db";
 import { KeptFiles, type SealedFiles } from "../store/files";
 import type { Keeper } from "../store/keeper";
+import { within, type Timer } from "../store/limit";
 import { secondOf } from "../store/mail";
 import { prepareOwn } from "../store/own";
 import { epochOf, Gate, MailSync, type SyncOptions, type SyncStatus } from "../store/sync";
@@ -19,7 +21,7 @@ import { StoredPages, type Page } from "./storedPages";
 import { shownIn, type View } from "./view";
 
 export interface KeptMailsOptions extends Pick<SyncOptions, "isMetered" | "small" | "now" | "timer"> {
-  readonly keeper: Pick<Keeper, "open" | "openMail" | "eraseMail" | "isWritten" | "watchCopies">;
+  readonly keeper: Pick<Keeper, "open" | "openMail" | "closeMail" | "eraseMail" | "refillMail" | "keepAgain" | "damages" | "isWritten" | "watchCopies">;
   /**
    * Where the files of messages are kept, and names for them that nobody can guess. Without it,
    * neither they are, nor the text of any message before somebody opens it.
@@ -31,7 +33,15 @@ export interface KeptMailsOptions extends Pick<SyncOptions, "isMetered" | "small
   readonly onReport?: (key: AccountKey, report: Report) => void;
   /** What waits for its server is not the same any more. */
   readonly onWaiting?: (key: AccountKey) => void;
+  /** {@link KeptMails.trouble} is not the same any more. */
+  readonly onTrouble?: (key: AccountKey) => void;
 }
+
+/**
+ * What the person has to know of the copy of an account. `full`: there is no room to keep more.
+ * `refilling`: it was damaged, and is downloaded again. `failing`: that happened too many times.
+ */
+export type CopyTrouble = "full" | "refilling" | "failing";
 
 export interface KeepOptions {
   readonly account: Pick<Account, "key" | "ref">;
@@ -41,6 +51,27 @@ export interface KeepOptions {
   readonly source: MailSource;
   /** What the server said last. Without folders, the ones on the phone. */
   readonly known: () => Known;
+}
+
+/**
+ * What the phone takes to open a store, at the most. A Keystore can hang, and then the app goes
+ * on without it: the first who asks waits this long, and nobody else until it answers.
+ */
+const PATIENCE_MS = 5_000;
+
+function patiently<T>(work: () => Promise<T>, timer?: Timer): () => Promise<T> {
+  let late: Promise<unknown> | undefined;
+  return async () => {
+    if (late !== undefined) throw new StoreError("unknown");
+    const asked = work();
+    const said = await within(asked.then((value) => ({ value })), PATIENCE_MS, undefined, timer);
+    if (said !== undefined) return said.value;
+    const over = (): void => {
+      late = undefined;
+    };
+    late = asked.then(over, over);
+    throw new StoreError("unknown");
+  };
 }
 
 /** In `meta` of the copy: it goes with it. */
@@ -54,6 +85,9 @@ interface One {
   /** It outlives a session that is opened again: what it was sending goes on. */
   readonly wishes: Wishes;
   readonly reading: Reading;
+  /** What was said last of its trouble, and when it last had everything. */
+  told?: CopyTrouble | undefined;
+  equalAt?: number;
 }
 
 /**
@@ -63,8 +97,6 @@ interface One {
  * account, because two over one copy would bring back what the other took away; and it ends
  * with what its {@link Keeper} says: a session that is over, an account that is not listed,
  * an order to erase, a person who enters again.
- *
- * **Not in use yet.** A {@link MailStore} is handed one when the stores are switched on.
  */
 export class KeptMails {
   private readonly all = new Map<AccountKey, One>();
@@ -81,6 +113,9 @@ export class KeptMails {
       },
       erasing: (signInId, accountId) => {
         for (const one of this.all.values()) if (one.signInId === signInId && one.accountId === accountId) one.sync.reset();
+      },
+      reopened: (signInId, accountId, isNew) => {
+        for (const one of [...this.all.values(), ...this.idle.values()]) if (one.signInId === signInId && one.accountId === accountId) one.wishes.reopened(isNew);
       },
     });
   }
@@ -102,8 +137,8 @@ export class KeptMails {
       return source;
     }
     this.idle.delete(key);
-    const { keeper, sealed, onHeard: _onHeard, onReport: _onReport, onWaiting: _onWaiting, ...options } = this.options;
-    const copy: SyncOptions["copy"] = () => openCopy(keeper, ref.signInId, ref.accountId);
+    const { keeper, sealed, onHeard: _onHeard, onReport: _onReport, onWaiting: _onWaiting, onTrouble: _onTrouble, ...options } = this.options;
+    const copy = patiently(() => openCopy(keeper, ref.signInId, ref.accountId), options.timer);
     const files =
       sealed === undefined
         ? undefined
@@ -124,6 +159,7 @@ export class KeptMails {
       server: { call: (calls, signal) => client.call(calls, undefined, signal), session: (signal) => client.fetchSession(signal) },
       onChange: () => {
         if (this.all.get(key)?.sync !== sync) return;
+        this.tellTrouble(key);
         const isNews = sync.rounds > rounds;
         rounds = sync.rounds;
         // What the copy has now is not painted on it any more, and then it is read.
@@ -166,17 +202,53 @@ export class KeptMails {
     const { keeper, now, timer, onReport, onWaiting } = this.options;
     return new Wishes({
       signInId,
-      exists: () => keeper.isWritten(signInId, accountId),
-      rows: async () => {
+      exists: patiently(() => keeper.isWritten(signInId, accountId), timer),
+      rows: patiently(async () => {
         const { own } = await keeper.open(signInId, accountId);
         await prepareOwn(own);
         return new ActionRows(own);
-      },
+      }, timer),
       now,
       timer,
       onChange: () => onWaiting?.(key),
       onReport: (report) => onReport?.(key, report),
     });
+  }
+
+  /** What there is to tell of the copy of an account, if anything. */
+  trouble(key: AccountKey): CopyTrouble | undefined {
+    const one = this.all.get(key);
+    if (one === undefined) return undefined;
+    const { trouble, phase } = one.sync.status;
+    if (trouble === "full" || trouble === "failing") return trouble;
+    if (phase === "equal") return undefined;
+    // It goes by itself when everything is here again. Later it may be missing something for other reasons.
+    const last = this.options.keeper.damages(one.signInId, one.accountId).at(-1);
+    return last !== undefined && last >= (one.equalAt ?? 0) ? "refilling" : undefined;
+  }
+
+  private tellTrouble(key: AccountKey): void {
+    const one = this.all.get(key);
+    const now = this.trouble(key);
+    if (one?.sync.status.phase === "equal") one.equalAt = (this.options.now ?? Date.now)();
+    if (one === undefined || one.told === now) return;
+    one.told = now;
+    this.options.onTrouble?.(key);
+  }
+
+  /** The person asks for the mail to be kept again, although its copy was damaged too many times. */
+  async keepAgain(key: AccountKey): Promise<void> {
+    const one = this.all.get(key);
+    if (one !== undefined) await this.options.keeper.keepAgain(one.signInId, one.accountId);
+  }
+
+  /** The phone asks for memory: what nobody is looking at closes, and opens again when somebody does or when it has news. */
+  letGo(shown: ReadonlySet<AccountKey>): void {
+    for (const [key, { sync, signInId, accountId }] of this.all) {
+      if (shown.has(key)) continue;
+      sync.sleep();
+      this.options.keeper.closeMail(signInId, accountId).catch(() => undefined);
+    }
   }
 
   /** The app is on the screen, or not any more. */
@@ -280,6 +352,8 @@ const STORED: Outcome = { refused: [], missed: [], folderGone: false, lost: fals
  */
 class KeptSource implements MailSource {
   readonly isKept = true;
+  /** What was asked for without storing it: its number for the network, to take it back. */
+  private readonly unstored = new Map<ActionId, Promise<ActionId | undefined>>();
 
   constructor(
     private readonly network: MailSource,
@@ -289,8 +363,12 @@ class KeptSource implements MailSource {
     private readonly placesOf: (ids: readonly string[]) => Promise<readonly Email[]>,
   ) {}
 
-  heed(): Promise<unknown> {
+  heed(): Promise<boolean> {
     return this.sync.hear();
+  }
+
+  get isStuck(): boolean {
+    return this.sync.isStuck;
   }
 
   page(...asked: Parameters<MailSource["page"]>): Promise<Page> {
@@ -300,12 +378,25 @@ class KeptSource implements MailSource {
   act(wishes: readonly Wish[], before: readonly Email[]): Acted {
     if (!wishes.every(isRepeatable)) return { id: 0, reversible: false, settled: this.actOnce(wishes, before).catch(() => nothingDone(wishes)) };
     const { id, reversible, stored } = this.wishes.act(wishes, before);
-    return { id, reversible, settled: stored.then(() => STORED, () => nothingDone(wishes)) };
+    return { id, reversible, settled: stored.then(() => STORED, () => this.actUnstored(id, wishes, before)) };
   }
 
-  private async actOnce(all: readonly Wish[], before: readonly Email[]): Promise<Outcome> {
-    // Something that was done before to the same mail did not get there.
-    if (!(await this.wishes.drained(before))) return nothingDone(all);
+  /** The phone could not store it: it is asked for now, as on a phone that keeps nothing. Without a connection nothing is done. */
+  private actUnstored(id: ActionId, wishes: readonly Wish[], before: readonly Email[]): Promise<Outcome> {
+    let action: ActionId | undefined;
+    const settled = this.wishes.isOver
+      ? Promise.resolve(nothingDone(wishes))
+      : this.actOnce(wishes, before, (acted) => {
+          action = acted;
+        }).catch(() => nothingDone(wishes));
+    this.unstored.set(id, settled.then(() => action, () => undefined));
+    return settled;
+  }
+
+  private async actOnce(all: readonly Wish[], before: readonly Email[], onAct?: (id: ActionId) => void): Promise<Outcome> {
+    // Something that was done before to the same mail did not get there. What cannot even be read holds up nothing.
+    const isDrained = await this.wishes.drained(before).catch(() => onAct !== undefined);
+    if (!isDrained && (onAct === undefined || this.wishes.isAbout(before))) return nothingDone(all);
     // Another device may have taken them out of there, and nobody told the phone yet: not those.
     const saw = new Map(before.map((email) => [email.id, email]));
     const now = await this.placesOf(before.map(({ id }) => id));
@@ -315,14 +406,24 @@ class KeptSource implements MailSource {
     }).map(({ id }) => id));
     const missed = before.map(({ id }) => id).filter((id) => !same.has(id));
     const wishes = withoutNames(all, new Set(missed));
-    const outcome = wishes.length === 0 ? STORED : await this.network.act(wishes, before).settled;
+    let outcome = STORED;
+    if (wishes.length > 0) {
+      const { id, settled } = this.network.act(wishes, before);
+      onAct?.(id);
+      outcome = await settled;
+    }
     if (outcome.lost) void this.sync.hear();
     else this.wishes.sawDone(withoutNames(wishes, new Set(outcome.refused)));
     return { ...outcome, missed: [...missed, ...outcome.missed] };
   }
 
   undo(id: ActionId): Promise<Outcome> | undefined {
-    return this.wishes.undo(id)?.then(() => STORED, () => ({ ...STORED, refused: [""] }));
+    return this.wishes.undo(id)?.then(() => STORED, async () => {
+      const action = await this.unstored.get(id);
+      const undone = action === undefined ? undefined : await this.network.undo(action);
+      if (undone !== undefined) void this.sync.hear();
+      return undone ?? { ...STORED, refused: [""] };
+    });
   }
 
   /** What could not be done: as the server has it now, with what waits here. */

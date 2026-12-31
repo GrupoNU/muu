@@ -66,6 +66,8 @@ export interface MailSource {
   readonly isKept?: boolean;
   /** There is news on the server, or the person asks: what is read once this resolves has it, if it answered. */
   heed?(): Promise<unknown>;
+  /** The phone cannot follow its server now: whoever has news asks the server for them. */
+  readonly isStuck?: boolean;
   /** Messages that came from somewhere else, with what was done here and their server does not have. */
   painted?(emails: readonly Email[]): Promise<readonly Email[]>;
   /** The same for what a server says of the whole account. */

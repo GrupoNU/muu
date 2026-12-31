@@ -3,6 +3,7 @@ import type { MuuServer } from "@muu/core/signin/discovery";
 
 import { readJson, type Vault } from "../device/vault";
 import type { Account } from "../state/accounts";
+import type { Damages } from "../store/keeper";
 
 /**
  * What the phone keeps of each sign-in, and where:
@@ -45,6 +46,8 @@ export interface SignInRecord {
   readonly store?: string;
   /** The last time its server answered that the session was valid. */
   readonly validAt?: number;
+  /** When the copy of each account was found damaged, this week (store/keeper.ts). */
+  readonly damaged?: Damages;
   /** It had another store, that was lost. A sealed draft that goes into this one may be an old state of one that went on there. */
   readonly again?: true;
   /** Earlier sign-ins of the same person whose sealed drafts may still be here (compose/ownDrafts.ts). */

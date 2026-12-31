@@ -11,6 +11,9 @@ export const COPY_DAYS = 90;
 const TOLD_DAYS = 30;
 const USED_DAYS = 3;
 export const MOST_DAYS = 90;
+const WEEK_MS = 7 * DAY_MS;
+/** A copy that is damaged is filled again so many times in a week. One more is a memory that is dying. */
+const REFILLS = 2;
 /** What a connection has to end what it is doing, and whoever writes in it to say the last of it. */
 const CLOSE_MS = 2_000;
 
@@ -28,9 +31,13 @@ export interface Owner {
   readonly ended: boolean;
   /** The accounts that its session listed last. */
   readonly accounts?: readonly ListedAccount[] | undefined;
+  /** When the copy of each account was found damaged, by its id. */
+  readonly damaged?: Damages | undefined;
   /** An order to erase could still come: its server knows the session, and is asked. */
   readonly canHear: boolean;
 }
+
+export type Damages = Readonly<Record<string, readonly number[]>>;
 
 export interface ListedAccount {
   readonly id: string;
@@ -66,6 +73,8 @@ export interface CopiesListener {
   readonly leaving?: (signInId: string, accountId?: string) => void;
   /** It goes, and may begin again from nothing. */
   readonly erasing?: (signInId: string, accountId: string) => void;
+  /** `own.db` was closed, to look at it. `isNew`: it was damaged, and there is another one, that is empty. */
+  readonly reopened?: (signInId: string, accountId: string, isNew: boolean) => void;
 }
 
 /** An order on its way. */
@@ -80,13 +89,15 @@ export interface KeeperOptions {
   readonly stores: Stores;
   /** How a database is opened. Without one there is only room for folders and keys. */
   readonly driver?: Driver | undefined;
+  /** A phone with little memory: what the databases remember is less. */
+  readonly small?: boolean;
   readonly random: () => string;
   readonly now: () => number;
   readonly setTimer?: Timer | undefined;
   /** The sign-ins there are now. */
   readonly owners: () => readonly Owner[];
   /** Resolves when the record of the sign-in says so. `again`: it had another store before. */
-  readonly remember: (signInId: string, change: { readonly store?: string; readonly validAt?: number; readonly again?: true }) => Promise<void>;
+  readonly remember: (signInId: string, change: { readonly store?: string; readonly validAt?: number; readonly again?: true; readonly damaged?: Damages }) => Promise<void>;
 }
 
 /**
@@ -140,6 +151,8 @@ export class Keeper {
   private readonly released = new Set<string>();
   private listener: KeeperListener = {};
   private copies: CopiesListener = {};
+  /** Being looked at, because something in them was not what was written. */
+  private readonly doubts = new Set<string>();
   /** Something set aside came to its end without its key: what was written in it is lost. */
   lostForGood = false;
   /** One thing at a time. */
@@ -278,16 +291,138 @@ export class Keeper {
 
   /** The copy of one account goes, to be downloaded again. What somebody was writing stays, and stays open. */
   eraseMail(signInId: string, accountId: string): Promise<void> {
+    return this.inLine(() => this.eraseMailNow(signInId, accountId));
+  }
+
+  private async eraseMailNow(signInId: string, accountId: string): Promise<void> {
+    await this.shutOne(signInId, accountId, "mail");
+    const { store } = this.active(signInId) ?? {};
+    if (store === undefined) return;
+    await this.stores.eraseCopy(store, accountId);
+    // The reserve goes with everything that is not writing.
+    if (this.openNow(signInId, accountId) !== undefined) await attempt(() => this.stores.keepReserve(store, accountId));
+  }
+
+  /** From inside the line. Whoever has it is told first: nothing that was on its way is of the next one. */
+  private async shutOne(signInId: string, accountId: string, kind: Kind): Promise<void> {
+    if (kind === "mail") this.copies.erasing?.(signInId, accountId);
+    const key = `${signInId} ${accountId} ${kind}`;
+    const held = this.held.get(key);
+    // One that did not close is still there for whoever asks: a second one over the same file is worse.
+    if (held !== undefined && !(await this.shut(held.connections))) throw new Closed();
+    this.held.delete(key);
+  }
+
+  /** Nobody is looking at this account, and the phone asks for memory. It opens again when somebody asks. */
+  closeMail(signInId: string, accountId: string): Promise<void> {
     return this.inLine(async () => {
-      this.copies.erasing?.(signInId, accountId);
       const key = `${signInId} ${accountId} mail`;
       const held = this.held.get(key);
-      // One that did not close is still there for whoever asks: a second one over the same file is worse.
-      if (held !== undefined && !(await this.shut(held.connections))) throw new Closed();
-      this.held.delete(key);
-      const { store } = this.active(signInId) ?? {};
-      if (store !== undefined) await this.stores.eraseCopy(store, accountId);
+      if (held !== undefined && (await this.shut(held.connections))) this.held.delete(key);
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // a bad day (docs/specs/L2-mobile-store.md §10)
+  // -------------------------------------------------------------------------
+
+  /** The copy is damaged. It goes, and is downloaded again; but not for ever on a memory that is dying (§10.3). */
+  refillMail(signInId: string, accountId: string): Promise<void> {
+    return this.inLine(() => this.refillNow(signInId, accountId));
+  }
+
+  private async refillNow(signInId: string, accountId: string): Promise<void> {
+    await this.eraseMailNow(signInId, accountId);
+    const { damaged } = this.active(signInId) ?? {};
+    await attempt(() => this.options.remember(signInId, { damaged: { ...damaged, [accountId]: [...this.damages(signInId, accountId), this.now(signInId)] } }));
+  }
+
+  /** The times of this week. */
+  damages(signInId: string, accountId: string): readonly number[] {
+    const now = this.now(signInId);
+    return (this.active(signInId)?.damaged?.[accountId] ?? []).filter((at) => Math.abs(now - at) < WEEK_MS);
+  }
+
+  /** The person asks for the mail to be kept again, although its copy was damaged so many times. */
+  async keepAgain(signInId: string, accountId: string): Promise<void> {
+    await this.inLine(async () => {
+      await this.options.remember(signInId, { damaged: { ...this.active(signInId)?.damaged, [accountId]: [] } });
+      await this.shutOne(signInId, accountId, "mail");
+    });
+  }
+
+  /**
+   * What everybody works with. When there is no room, some is made and it is done again, once.
+   * When what is read is not what was written, the whole of it is looked at.
+   */
+  private careful(connection: Connection, signInId: string, accountId: string, kind: Kind): Connection {
+    const seen = (error: unknown): never => {
+      if (error instanceof StoreError && error.trouble === "damaged") this.doubt(signInId, accountId, kind);
+      throw error;
+    };
+    return {
+      all: (sql, params) => connection.all(sql, params).catch(seen),
+      batch: async (commands) => {
+        try {
+          await connection.batch(commands);
+        } catch (error) {
+          if (!(error instanceof StoreError) || error.trouble !== "full" || !(await this.makeRoom(signInId, accountId, kind))) seen(error);
+          await connection.batch(commands).catch(seen);
+        }
+      },
+      interrupt: () => {
+        connection.interrupt();
+      },
+      close: () => connection.close(),
+    };
+  }
+
+  /** Not in the line: whoever writes may be in it already, saying the last before it is closed. */
+  private async makeRoom(signInId: string, accountId: string, kind: Kind): Promise<boolean> {
+    const { store } = this.active(signInId) ?? {};
+    // The reserve is only for what is nowhere else.
+    const [name, id] = kind === "own" && store !== undefined ? [store, accountId] : [null, null];
+    return await this.stores.makeRoom(name, id).catch(() => false);
+  }
+
+  /** It is damage only when it is seen twice, the second time after closing it and opening it again. */
+  private doubt(signInId: string, accountId: string, kind: Kind): void {
+    const key = `${signInId} ${accountId} ${kind}`;
+    if (this.doubts.has(key) || !this.held.has(key)) return;
+    this.doubts.add(key);
+    void this.inLine(async () => {
+      const owner = this.active(signInId);
+      const account = this.held.get(key)?.account;
+      const { driver } = this.options;
+      if (owner?.store === undefined || account === undefined || driver === undefined) return;
+      if (kind === "own") await this.sayClosing(signInId, accountId);
+      await this.shutOne(signInId, accountId, kind);
+      const isWhole = await looksWhole(driver, account, kind);
+      if (isWhole) {
+        if (kind === "own") this.copies.reopened?.(signInId, accountId, false);
+      } else if (kind === "mail") await this.refillNow(signInId, accountId);
+      else await this.setDamagedAside(signInId, owner.store, accountId);
+    })
+      .catch(() => {
+        // Nobody knows, so nothing goes. The next start tries again.
+      })
+      .finally(() => {
+        this.doubts.delete(key);
+        if (kind === "own") this.listener.settled?.(signInId);
+      });
+  }
+
+  /** From inside the line, with `own.db` closed. What can be read of it comes back by itself (ownDrafts.ts), and the rest waits there. */
+  private async setDamagedAside(signInId: string, store: string, accountId: string): Promise<void> {
+    await this.shutOne(signInId, accountId, "mail");
+    await this.stores.setAside(store, accountId, "damaged");
+    this.copies.reopened?.(signInId, accountId, true);
+  }
+
+  /** Whoever writes says the last of it, and forgets the connection. */
+  private async sayClosing(signInId: string, accountId: string): Promise<void> {
+    await this.limited((this.listener.closing?.(signInId, accountId) ?? Promise.resolve()).catch(() => undefined));
+    this.listener.closed?.(signInId, accountId, false);
   }
 
   private async heldOf(signInId: string, accountId: string, kind: Kind): Promise<Held> {
@@ -302,11 +437,12 @@ export class Keeper {
     );
   }
 
-  private async openOne(signInId: string, accountId: string, kind: Kind): Promise<Held> {
+  private async openOne(signInId: string, accountId: string, kind: Kind, isAgain = false): Promise<Held> {
     const owner = this.active(signInId);
     const { driver } = this.options;
     if (owner?.store === undefined || driver === undefined || this.isLocked(owner)) throw new Closed();
     const { store } = owner;
+    if (kind === "mail" && this.damages(signInId, accountId).length > REFILLS) throw new StoreError("failing");
     const opened = await this.stores.open(store);
     const listed = owner.accounts?.find(({ id }) => id === accountId);
     const known = opened.status === "open" ? opened.accounts.find(({ id }) => id === accountId) : undefined;
@@ -317,8 +453,20 @@ export class Keeper {
     if (known === undefined && listed === undefined) throw new Closed();
     const account = known ?? (await this.stores.account(store, accountId, listed?.address ?? ""));
     if (!this.has(signInId, store)) throw new Closed();
-    const one = (): Promise<Connection> => openDatabase(driver, { folder: account.folder, key: account[kind], kind });
-    const first = await one();
+    const one = async (): Promise<Connection> => this.careful(await openDatabase(driver, { folder: account.folder, key: account[kind], kind, small: this.options.small === true }), signInId, accountId, kind);
+    let first: Connection;
+    try {
+      first = await one();
+    } catch (error) {
+      if (kind !== "own" || !(error instanceof StoreError) || error.trouble !== "damaged") throw error;
+      // It was opened twice (db.ts). There is another after this one, unless that is damaged too.
+      if (isAgain) throw error;
+      await this.setDamagedAside(signInId, store, accountId);
+      const held = await this.openOne(signInId, accountId, kind, true);
+      this.listener.settled?.(signInId);
+      return held;
+    }
+    if (kind === "own") void this.inLine(() => attempt(() => (this.has(signInId, store) ? this.stores.keepReserve(store, accountId) : Promise.resolve())));
     try {
       const connections: Held["connections"] = kind === "own" ? [first] : [first, await one()];
       if (this.has(signInId, store)) return { signInId, account, connections };
@@ -682,6 +830,21 @@ export class Keeper {
 export function comesBackAs(aside: Pick<Aside, "since">, now: number, asked: boolean): "itWas" | "draft" {
   const waited = now - aside.since;
   return asked && waited >= 0 && waited <= DAY_MS ? "itWas" : "draft";
+}
+
+/** Reads the whole file. Rejects when nobody knows. */
+async function looksWhole(driver: Driver, account: AccountStore, kind: Kind): Promise<boolean> {
+  let connection: Connection | undefined;
+  try {
+    connection = await openDatabase(driver, { folder: account.folder, key: account[kind], kind });
+    const rows = await connection.all("PRAGMA quick_check(1)");
+    return Object.values(rows[0] ?? {})[0] === "ok";
+  } catch (error) {
+    if (error instanceof StoreError && error.trouble === "damaged") return false;
+    throw error;
+  } finally {
+    await connection?.close().catch(() => undefined);
+  }
 }
 
 /** As the folders have them (StoreFolders.kt). */

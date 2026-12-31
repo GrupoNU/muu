@@ -33,6 +33,8 @@ export type Trouble =
   | "newer"
   /** It is not to be opened now: its session ended, or nobody confirmed it for too long. */
   | "closed"
+  /** The copy was damaged again and again: it is not filled any more until somebody asks for it. */
+  | "failing"
   /** Anything else. Nobody knows, so nothing is erased nor moved. */
   | "unknown";
 

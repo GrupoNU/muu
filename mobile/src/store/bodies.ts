@@ -36,6 +36,8 @@ const METERED_DAYS = 7;
 export const MOST_BYTES = { small: 50 * MB, other: 150 * MB } as const;
 /** With less room than this in the phone, nothing is brought before it is asked for (§10.2). */
 export const ENOUGH_ROOM = 500 * MB;
+/** And with less than this, only what changed. */
+export const LEAST_ROOM = 200 * MB;
 /** One request: so many, or as soon as they may be this large. The answer is parsed in one go. */
 const AT_ONCE = { small: 5, other: 10 } as const;
 const BYTES_AT_ONCE = { small: 256 * 1024, other: 512 * 1024 } as const;
@@ -153,6 +155,22 @@ export class Bodies {
     this.tidiedAt = now;
     await this.options.tidyFiles?.();
     return false;
+  }
+
+  /** So little room is left in the phone that nothing more is to be kept. Not knowing it is no reason to stop. */
+  async isShort(): Promise<boolean> {
+    const { free } = (await this.options.conditions?.().catch(() => undefined)) ?? { free: Infinity };
+    return free < LEAST_ROOM;
+  }
+
+  /** There is no room for what the rounds bring: some of what nobody opened goes, with its words. False when there is none. */
+  async giveRoom(rows: MailRows): Promise<boolean> {
+    this.until = this.options.now() + HOUR_MS;
+    const unopened = await rows.contents.unopened(TIDIED_AT_ONCE);
+    if (unopened.length === 0) return false;
+    await rows.contents.drop(unopened);
+    await rows.shrink();
+    return true;
   }
 
   /** The words of what left leave the file. False when there are none, or not now. */

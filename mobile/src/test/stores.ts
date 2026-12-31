@@ -101,6 +101,27 @@ export class MemoryStores implements Stores {
     return Promise.resolve();
   };
 
+  /** Accounts with their reserve, by store and id. */
+  readonly reserves = new Set<string>();
+  /** Making room does not help. */
+  isPacked = false;
+
+  keepReserve = async (name: string, id: string): Promise<void> => {
+    this.step("keepReserve");
+    if (this.held.get(name)?.accounts.some((account) => account.id === id) === true) this.reserves.add(`${name} ${id}`);
+    return Promise.resolve();
+  };
+
+  makeRoom = async (name: string | null, id: string | null): Promise<boolean> => {
+    this.step("makeRoom");
+    if (this.isPacked) return Promise.resolve(false);
+    this.onMakeRoom();
+    const had = name !== null && this.reserves.delete(`${name} ${id ?? ""}`);
+    return Promise.resolve(had || name === null);
+  };
+  /** The files of messages go. */
+  onMakeRoom: () => void = () => undefined;
+
   openAside = async (name: string): Promise<OpenedStore> => {
     this.step("openAside");
     const held = this.aside.get(name);

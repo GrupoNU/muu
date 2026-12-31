@@ -1055,12 +1055,13 @@ export class SignIns {
 const isSamePerson = (one: SignInRecord, other: SignInRecord): boolean =>
   one.server.issuer === other.server.issuer && one.login.toLowerCase() === other.login.toLowerCase();
 
-const ownerOf = ({ id, store, server, login, validAt, ended, accounts }: SignInRecord): Owner => ({
+const ownerOf = ({ id, store, server, login, validAt, ended, accounts, damaged }: SignInRecord): Owner => ({
   id,
   store,
   server: server.issuer,
   address: login,
   validAt,
+  damaged,
   ended: ended !== undefined,
   accounts: accounts.map(({ ref, address }) => ({ id: ref.accountId, address })),
   canHear: ended === undefined || (ended.forgotten !== true && !ended.erased),

@@ -13,6 +13,7 @@ import { useSendBar } from "../compose/SendBar";
 import { useStrings } from "../i18n/useStrings";
 import { AccountSwitcher } from "../mail/AccountSwitcher";
 import { ComposeButton } from "../mail/ComposeButton";
+import { CopyBanner } from "../mail/CopyBanner";
 import { MailList, SectionTitle } from "../mail/MailList";
 import {
   useActiveAccount,
@@ -199,6 +200,7 @@ function ListScreen() {
                     onPress={() => void store.switchAccount(key)}
                   />
                 ))}
+                <CopyBanner account={together ? undefined : account.key} />
                 <WaitingBanner account={together ? undefined : account.key} />
                 <OutgoingBanners />
                 <UnsentBanners />
