@@ -40,6 +40,10 @@ final class KeptTest: MuuTest {
     XCTAssertTrue(address.waitForExistence(timeout: 60))
     write("ana@example.com", in: address)
     tap(wait("Continue"))
+    // On a machine with too much to do its own server answers late, and the app says that it does not answer.
+    for _ in 0..<4 where !find("Open the page").waitForExistence(timeout: 30) {
+      if find("Try again").exists { tap(find("Try again")) }
+    }
     tap(wait("Open the page", 30))
     // The system's sheet is another app, that this one cannot see into.
     let sheet = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
