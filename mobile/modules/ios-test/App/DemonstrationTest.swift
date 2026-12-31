@@ -100,6 +100,7 @@ final class DemonstrationTest: MuuTest {
     let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
     XCTAssertTrue(photo.waitForExistence(timeout: 30), app.debugDescription)
     XCTAssertFalse(springboard.alerts.firstMatch.exists)
+    XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard stayed over the photos")
     tap(photo)
     picture("photos")
     app.buttons["Add"].tap()

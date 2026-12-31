@@ -13,6 +13,8 @@ public enum TopScreen {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return false }
     let before = scene.windows.first { $0.isKeyWindow }
+    // The keyboard would stay over it.
+    before?.endEditing(true)
     let window = UIWindow(windowScene: scene)
     let floor = UIViewController()
     floor.view.backgroundColor = .clear
