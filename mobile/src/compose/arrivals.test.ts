@@ -1,3 +1,5 @@
+import { OUTSIDE_MOST } from "@muu/core/mail/mailto";
+
 import { FakeDoor } from "../test/door";
 import { ANA, rest, SendingBench } from "../test/writing";
 import { Arrivals, messageOf, type Arrival } from "./arrivals";
@@ -196,6 +198,12 @@ it("keeps a link of a message in memory, with the account that reads it", () => 
   arrivals.close(next!.id);
   expect(arrivals.getState()).toEqual([]);
   expect(door.closed).toEqual([]);
+});
+
+it("keeps of a link no more than is read of it", () => {
+  arrivals.begin(`mailto:a@example.com?body=${"x".repeat(5_000_000)}`, "key" as never);
+  expect(arrivals.next()!.link.length).toBe(OUTSIDE_MOST.link + 1);
+  expect(messageOf(arrivals.next()!)).toMatchObject({ to: ["a@example.com"], cut: true });
 });
 
 it("counts how many are on the screen, from the moment they are asked to be", async () => {

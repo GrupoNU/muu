@@ -44,6 +44,18 @@ describe("a mailto: link", () => {
     ).toEqual({ ...EMPTY, to: ["a@example.com"], body: "x" });
   });
 
+  it("is read up to a length and a number of fields, whatever comes", () => {
+    const long = parseMailto(`mailto:a@example.com?subject=S&body=${"%C3%A1 ".repeat(1_000_000)}`)!;
+    expect([long.subject, long.body.slice(0, 3), long.cut]).toEqual(["S", "á á", true]);
+    // The cut may fall in the middle of a letter. The rest is still read.
+    for (let more = 0; more < 6; more += 1) {
+      expect(parseMailto(`mailto:?body=${"x".repeat(more)}${"%C3%A1".repeat(100_000)}`)!.body.replace(/^x*/, "").slice(0, 2)).toBe("áá");
+    }
+    const many = parseMailto(`mailto:a@example.com?${"x=1&".repeat(OUTSIDE_MOST.fields)}cc=late@example.com`)!;
+    expect([many.cc, many.cut]).toEqual([[], true]);
+    expect(parseMailto(`mailto:?${"x=1&".repeat(OUTSIDE_MOST.fields - 1)}subject=S`)).toMatchObject({ subject: "S", cut: false });
+  });
+
   it("survives what is not encoded as it should", () => {
     expect(parseMailto("mailto:a@example.com?subject=100%25%zz&&=&body")).toMatchObject({ to: ["a@example.com"], subject: "100%25%zz", body: "" });
   });

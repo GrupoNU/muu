@@ -1,4 +1,4 @@
-import { outsideMessage, parseMailto, type OutsideMessage } from "@muu/core/mail/mailto";
+import { OUTSIDE_MOST, outsideMessage, parseMailto, type OutsideMessage } from "@muu/core/mail/mailto";
 
 import type { MuuWriteModule } from "../../modules/muu-write";
 import { newName } from "../device/random";
@@ -102,7 +102,9 @@ export class Arrivals {
 
   /** A link that writes a mail, touched in a message. */
   begin(link: string, account: AccountKey): void {
-    this.own = [...this.own, { id: newName(), link, to: [], cc: [], bcc: [], subject: "", text: "", files: [], refused: 0, cut: false, account }];
+    // One more than is read: then it is known that there was more.
+    const read = link.slice(0, OUTSIDE_MOST.link + 1);
+    this.own = [...this.own, { id: newName(), link: read, to: [], cc: [], bcc: [], subject: "", text: "", files: [], refused: 0, cut: false, account }];
     this.tell();
   }
 

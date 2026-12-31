@@ -27,17 +27,17 @@ export interface OutsideMessage {
  * What a stranger can put in a message, at most. The body has to be drawn in a field of the
  * phone: with a hundred thousand letters in one word, it stopped answering.
  */
-export const OUTSIDE_MOST = { people: 100, address: 320, subject: 1_000, body: 20_000, word: 2_000 } as const;
+export const OUTSIDE_MOST = { people: 100, address: 320, subject: 1_000, body: 20_000, word: 2_000, link: 200_000, fields: 100 } as const;
 
-/** The two halves of a link: who it is for, and its fields, still encoded. */
-export function splitMailto(uri: string): { readonly path: string; readonly fields: readonly (readonly [string, string])[] } | undefined {
+/** The two halves of a link: who it is for, and its fields, still encoded. `most`: no more of them are looked at. */
+export function splitMailto(uri: string, most?: number): { readonly path: string; readonly fields: readonly (readonly [string, string])[] } | undefined {
   if (!/^mailto:/i.test(uri)) return undefined;
   const rest = uri.slice("mailto:".length);
   const at = rest.indexOf("?");
   if (at < 0) return { path: rest, fields: [] };
   const fields = rest
     .slice(at + 1)
-    .split("&")
+    .split("&", most)
     .flatMap((pair) => {
       const equals = pair.indexOf("=");
       return equals < 0 ? [] : [[pair.slice(0, equals).toLowerCase(), pair.slice(equals + 1)] as const];
@@ -57,18 +57,26 @@ export function safeDecode(value: string): string {
 /** In an address "+" is itself. In words it is a space, as in the links that forms make. */
 const words = (value: string): string => safeDecode(value.replace(/\+/g, " "));
 
+/** The end of a letter that is written with several numbers, and lost some. One that is left whole costs nothing. */
+const HALF = /(?:%[c-f][0-9a-f](?:%[89ab][0-9a-f])*)?(?:%[0-9a-f]?)?$/i;
+
 /** The message a link begins, or undefined when it is not a `mailto:`. One without anybody is good: the person says who. */
 export function parseMailto(uri: string): OutsideMessage | undefined {
-  const parts = splitMailto(uri);
-  if (parts === undefined) return undefined;
+  const isLong = uri.length > OUTSIDE_MOST.link;
+  // Before anything reads it: whoever wrote the link chose its length.
+  const read = isLong ? uri.slice(0, OUTSIDE_MOST.link).replace(HALF, "") : uri;
+  const known = splitMailto(read, OUTSIDE_MOST.fields + 1);
+  if (known === undefined) return undefined;
+  const parts = { path: known.path, fields: known.fields.slice(0, OUTSIDE_MOST.fields) };
   const all = (name: string): readonly string[] => parts.fields.flatMap(([key, value]) => (key === name ? [value] : []));
-  return outsideMessage({
+  const message = outsideMessage({
     to: [parts.path, ...all("to")].map(safeDecode),
     cc: all("cc").map(safeDecode),
     bcc: all("bcc").map(safeDecode),
     subject: words(all("subject")[0] ?? ""),
     body: all("body").map(words).join("\n"),
   });
+  return isLong || known.fields.length > parts.fields.length ? { ...message, cut: true } : message;
 }
 
 export interface OutsideFields {
