@@ -33,7 +33,7 @@ jest.mock("@shopify/flash-list", () => {
   const { FlatList } = jest.requireActual<typeof ReactNative>("react-native");
   const { useImperativeHandle, createElement } = jest.requireActual<typeof React>("react");
   return {
-    FlashList: ({ ref, ...props }: React.ComponentProps<typeof FlatList>) => {
+    FlashList: ({ ref, ...props }: ReactNative.FlatListProps<unknown> & { readonly ref: unknown }) => {
       useImperativeHandle(ref as never, () => ({ computeVisibleIndices: () => ({ startIndex: 0, endIndex: 3 }), scrollToIndex: mockScroll }));
       return createElement(FlatList, props);
     },

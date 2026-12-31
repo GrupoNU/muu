@@ -17,6 +17,7 @@ jest.mock("expo-router", () => ({
   useIsFocused: () => true,
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), dismissAll: jest.fn() }),
   useLocalSearchParams: () => mockParams,
+  useFocusEffect: () => undefined,
 }));
 jest.mock("expo-network", () => ({ useNetworkState: () => ({ isConnected: true }) }));
 jest.mock("expo-localization", () => ({
