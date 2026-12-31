@@ -10,6 +10,9 @@ private const val ABOUT = "about"
 private const val ASIDE = ".aside"
 private const val ERASE = ".erase"
 private const val SALT = 16
+private const val RESERVE = "reserve"
+/** Room for a draft and for what SQLite writes besides. */
+private const val RESERVE_SIZE = 4 * 1024 * 1024
 
 /** What is found on opening a store. */
 sealed interface Opened {
@@ -171,6 +174,49 @@ class StoreFolders(
    */
   private fun holdsWriting(folder: String): Boolean =
     disk.exists(folder) && disk.list(folder).any { !isCopy(it) && !(it == OUTGOING && disk.list("$folder/$it").isEmpty()) }
+
+  // -------------------------------------------------------------------------
+  // a full disk
+  // -------------------------------------------------------------------------
+
+  /**
+   * A file next to `own.db` that is there only to be deleted when there is no room for what
+   * somebody writes. It never makes the folder of an account. It has bytes, and not zeros,
+   * that some disks would not give a place to.
+   */
+  fun keepReserve(name: String, id: String) {
+    check(name)
+    val folder = "$name/${folderOf(id)}"
+    if (!disk.exists(folder) || disk.exists("$folder/$RESERVE")) return
+    try {
+      disk.write("$folder/$RESERVE", random(RESERVE_SIZE))
+    } catch (error: IOException) {
+      // Half of one would take the last room there is, and give none back.
+      attempt { disk.delete("$folder/$RESERVE.new") }
+      throw error
+    }
+  }
+
+  /**
+   * Room for what somebody writes, with nothing that is theirs: first the files that messages
+   * brought, that can be downloaded again and whose deletion needs no room, of every store that
+   * is in use. With an account, its reserve too. It goes as far as it can. True when something went.
+   */
+  fun makeRoom(name: String?, id: String?): Boolean {
+    var isMore = false
+    fun give(path: String) = attempt {
+      if (disk.exists(path)) {
+        disk.delete(path)
+        isMore = true
+      }
+    }
+    attempt { for (store in stores()) for (account in accountsIn(store)) give("$store/$account/$FILES") }
+    if (name != null && id != null) {
+      check(name)
+      give("$name/${folderOf(id)}/$RESERVE")
+    }
+    return isMore
+  }
 
   /** Whether somebody wrote anything with an account, by what its folder has. */
   fun isWritten(name: String, id: String): Boolean {
@@ -450,7 +496,10 @@ class StoreFolders(
     private val NAME = Regex("[A-Za-z0-9_-]{1,64}")
     private val PLAIN = Regex("[a-z0-9_-]{1,64}")
 
-    private fun isCopy(file: String) = file == "files" || file == "mail.db" || file.startsWith("mail.db-")
+    private const val FILES = "files"
+
+    /** What can go without anybody losing anything. */
+    private fun isCopy(file: String) = file == FILES || file == RESERVE || file == "$RESERVE.new" || file == "mail.db" || file.startsWith("mail.db-")
 
     /** Where something set aside is, from the folder of all of them. */
     fun asideAt(name: String) = "$ASIDE/$name"

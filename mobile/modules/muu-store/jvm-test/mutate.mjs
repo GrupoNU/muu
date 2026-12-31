@@ -57,6 +57,10 @@ const MUTATIONS = {
   "orders all done, without what could not be found": ["&& it.whole", ""],
   "an order that reaches what came after it": [`.filter { long(about(it), "since") <= made }`, ""],
   "orders that wait for somebody to ask": ["orders().map { carryOut(it.targets) && it.whole }.all { it }", "true"],
+  "a reserve that counts as writing": ["file == RESERVE || ", ""],
+  "a reserve that brings an account back": [`if (!disk.exists(folder) || disk.exists("$folder/$RESERVE")) return`, `disk.makeFolder(folder)`],
+  "room for the copy out of the reserve of what somebody writes": ["if (name != null && id != null) {", "for (id in accountsIn(\"one\")) { val name = \"one\""],
+  "room made of what somebody attached": [`give("$store/$account/$FILES")`, `give("$store/$account/$OUTGOING")`],
 };
 /** The same, of the files that messages bring: opened by whoever should not, or changed without anybody knowing. */
 const SEALED = {

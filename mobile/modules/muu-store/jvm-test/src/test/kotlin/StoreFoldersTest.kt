@@ -512,6 +512,54 @@ class StoreFoldersTest {
     },
   )
 
+  // ---- a full disk
+
+  @Test
+  fun `the reserve is of an account that is there, and is nobody's writing`() {
+    val phone = FakePhone()
+    phone.folders.create("one", SERVER, ANA)
+    phone.folders.keepReserve("one", "a1")
+    assertFalse("it brings no account back", phone.disk.exists("one/a1"))
+    phone.folders.account("one", "a1", ANA)
+    phone.folders.keepReserve("one", "a1")
+    assertEquals(4 * 1024 * 1024, phone.disk.read("one/a1/reserve")!!.size)
+    assertFalse(phone.folders.isWritten("one", "a1"))
+    val steps = phone.disk.steps
+    phone.folders.keepReserve("one", "a1")
+    assertEquals("once", steps, phone.disk.steps)
+    assertNull(phone.folders.setAside("one", "noRecord"))
+    assertFalse(phone.disk.exists("one"))
+  }
+
+  @Test
+  fun `making room takes what can be downloaded again, and the reserve of who needs it`() {
+    val phone = phoneWithWriting()
+    phone.folders.account("one", "a2", "help@example.com")
+    phone.disk.plant("one/a2/files/y", "another attachment")
+    phone.folders.keepReserve("one", "a1")
+    phone.folders.keepReserve("one", "a2")
+    val before = phone.disk.files().filterKeys { "/files/" !in it && it != "one/a1/reserve" }
+    assertTrue(phone.folders.makeRoom("one", "a1"))
+    assertEquals(before, phone.disk.files())
+    assertFalse("there is nothing more to give", phone.folders.makeRoom("one", "a1"))
+    // For the copy alone: a reserve is for what somebody writes.
+    phone.folders.makeRoom(null, null)
+    assertTrue(phone.disk.exists("one/a2/reserve"))
+  }
+
+  @Test
+  fun `making room goes on past what cannot be deleted, nor listed`() {
+    val phone = phoneWithWriting()
+    phone.folders.keepReserve("one", "a1")
+    phone.disk.stuck += "one/a1/files"
+    assertTrue(phone.folders.makeRoom("one", "a1"))
+    assertFalse(phone.disk.exists("one/a1/reserve"))
+    phone.folders.keepReserve("one", "a1")
+    phone.disk.unreadable += ""
+    assertTrue(phone.folders.makeRoom("one", "a1"))
+    assertEquals("Dear Luis", phone.disk.read("one/a1/own.db")!!.toString(Charsets.UTF_8))
+  }
+
   private fun assertThrows(work: () -> Unit) {
     try {
       work()

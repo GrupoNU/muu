@@ -1,6 +1,10 @@
 package expo.modules.muustore
 
+import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
+import android.net.ConnectivityManager
 import android.os.PowerManager
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
@@ -19,8 +23,21 @@ class MuuStoreModule : Module() {
   private val folders by lazy { storeFolders(context) }
   private val files by lazy { SealedFiles(storeRoot(context)) { ByteArray(it).also(SecureRandom()::nextBytes) } }
 
+  /** Android asks for memory: when the app leaves the screen, and when there is little. */
+  private val memory = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) = sendEvent("onTrimMemory")
+
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+    @Deprecated("Android calls onTrimMemory since API 14")
+    override fun onLowMemory() = Unit
+  }
+
   override fun definition() = ModuleDefinition {
     Name("MuuStore")
+    Events("onTrimMemory")
+    OnStartObserving { context.applicationContext.registerComponentCallbacks(memory) }
+    OnStopObserving { context.applicationContext.unregisterComponentCallbacks(memory) }
 
     // One queue for all of them, which is that of the module: one at a time.
     AsyncFunction("stores") { folders.stores() }
@@ -32,6 +49,12 @@ class MuuStoreModule : Module() {
     AsyncFunction("eraseCopy") { name: String, id: String? ->
       if (id == null) folders.eraseCopies(name) else folders.eraseCopy(name, id)
     }
+
+    // Not with the last room there is.
+    AsyncFunction("keepReserve") { name: String, id: String ->
+      if (context.noBackupFilesDir.usableSpace > 64L * 1024 * 1024) folders.keepReserve(name, id)
+    }
+    AsyncFunction("makeRoom") { name: String?, id: String? -> folders.makeRoom(name, id) }
 
     AsyncFunction("setAside") { name: String, id: String?, reason: String ->
       if (id == null) folders.setAside(name, reason) else folders.setAsideAccount(name, id, reason)
@@ -75,6 +98,14 @@ class MuuStoreModule : Module() {
     AsyncFunction("conditions") {
       val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
       mapOf("free" to context.noBackupFilesDir.usableSpace.toDouble(), "saving" to power.isPowerSaveMode)
+    }
+    // Asked at each step of the rounds, that do not wait for it.
+    Function("isMetered") {
+      (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+    }
+    Function("isSmall") {
+      val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+      memory.isLowRamDevice || ActivityManager.MemoryInfo().also(memory::getMemoryInfo).totalMem < 3L * 1024 * 1024 * 1024
     }
   }
 
