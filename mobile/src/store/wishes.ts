@@ -908,12 +908,14 @@ export class Wishes {
   }
 
   /** Its folders of now, by the ids of before. Undefined: the one of what is snoozed is not there. */
-  private async foldersNow({ folders, epoch: from }: Action, link: Link, epoch: string): Promise<ReadonlyMap<string, string> | undefined> {
+  private async foldersNow({ wish, folders, epoch: from }: Action, link: Link, epoch: string): Promise<ReadonlyMap<string, string> | undefined> {
     const all = link.sync.folders;
     const now = new Map<string, string>();
     for (const [id, key] of Object.entries(folders)) {
       const same = all.find((folder) => folder.id === id);
       if (id === SNOOZED) {
+        // Only where one of these was, and not where it goes or comes from.
+        if (!foldersOf(wish).includes(id)) continue;
         const name = link.snoozedName();
         const made = this.snoozed() ?? (await fetchMailboxes(link.client, link.accountId)).find((folder) => folder.role === null && folder.name === name)?.id;
         if (made === undefined) return undefined;

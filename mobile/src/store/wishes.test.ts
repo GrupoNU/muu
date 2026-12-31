@@ -187,3 +187,16 @@ it("a row that nobody can read is let go once, and said", async () => {
     again.close();
   }
 });
+
+it("a mark on two messages is not let go because one was put where there is no folder yet", async () => {
+  const bench = await new Bench().open(email(1), email(2));
+  bench.sync.copyEpoch = undefined;
+  bench.epoch = "e2";
+  // The second was snoozed here a moment before, and nobody made that folder.
+  const both: Wish = { kind: "keywords", ids: ["m1", "m2"], set: { $seen: true } };
+  await bench.wishes.act([both], [email(1), email(2, " snoozed")]).stored;
+  bench.sync.copyEpoch = "e2";
+  await bench.wishes.heard();
+  await calm();
+  expect([bench.moved, bench.wishes.status.wrong]).toEqual([[{ m1: { "keywords/$seen": true }, m2: { "keywords/$seen": true } }], []]);
+});
