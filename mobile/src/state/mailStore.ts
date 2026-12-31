@@ -358,7 +358,15 @@ export class MailStore {
     if (replacing !== undefined) this.forget(replacing);
     this.connections = new Map(before.map((item) => [item.signIn.id, item]));
     await this.open([connection]);
-    const mine = this.state.accounts.find((account) => account.ref.signInId === connection.signIn.id);
+    const isMine = (account: Account): boolean => account.ref.signInId === connection.signIn.id;
+    // Its server did not answer. The account is there all the same, as when the app starts, and says so until it opens.
+    if (!this.state.accounts.some(isMine) && this.connections.get(connection.signIn.id) === connection) {
+      const accounts = [...this.connections.values()].flatMap(({ signIn, known = [] }) =>
+        signIn.id === connection.signIn.id ? known : this.state.accounts.filter(({ ref }) => ref.signInId === signIn.id),
+      );
+      this.patch({ ready: accounts.length > 0, accounts });
+    }
+    const mine = this.state.accounts.find(isMine);
     if (mine !== undefined) await this.switchAccount(mine.key);
   }
 
@@ -1086,15 +1094,35 @@ export class MailStore {
     await this.perform({ kind: "markRead" }, [{ account, wishes: [{ kind: "keywords", ids, set: { $seen: true } }], before: emails }], true);
   }
 
+  /**
+   * What somebody did from a notice, to the messages that it named. True when it is done, or on
+   * the phone until it is; false when nobody could say so. There is no offer to undo it: nobody
+   * may be looking.
+   */
+  async actFromNotice(account: AccountKey, verb: Verb, emails: readonly Email[]): Promise<boolean> {
+    if (!this.runtimes.has(account)) return false;
+    const mailboxes = this.mailboxes(account);
+    const jobs = emails.map((email): Job => {
+      const threadId = email.threadId ?? email.id;
+      // Out of the folder that it was told of, whatever is on the screen.
+      const shown = mailboxes.find(({ id }) => email.mailboxIds?.[id] === true)?.id;
+      const wishes = wishesFor(verb, { threadId, messages: [email], latest: email }, { ...this.folders(account), shown });
+      // Nothing is erased for good by somebody who cannot see what.
+      return { account, wishes: wishes.filter(({ kind }) => kind !== "erase"), before: [email] };
+    });
+    return this.perform(verb, jobs, true);
+  }
+
   /** The number of the last action before which every one has its answer: what is read from now on has them. */
   answeredActs(): number {
     const waiting = this.state.acts.find(({ pending }) => pending);
     return waiting === undefined ? this.actCount : waiting.id - 1;
   }
 
-  private async perform(verb: Verb, all: readonly Job[], quiet = false): Promise<void> {
+  /** False when some of it did not go well. */
+  private async perform(verb: Verb, all: readonly Job[], quiet = false): Promise<boolean> {
     const jobs = all.filter(({ account, wishes }) => wishes.length > 0 && this.runtimes.has(account));
-    if (jobs.length === 0) return;
+    if (jobs.length === 0) return true;
     const id = (this.actCount += 1);
     const { view, active } = this.state;
     const place = { view, active };
@@ -1147,6 +1175,7 @@ export class MailStore {
       }
     }
     await this.settled(accounts);
+    return !wrong;
   }
 
   private say(outcomes: readonly Outcome[], done: number, readAgain: boolean, undoing = false): void {

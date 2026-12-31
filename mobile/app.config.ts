@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import type { ExpoConfig } from "expo/config";
 
 import { resolveBuildInfo } from "./src/build/buildInfo.ts";
+import { resolvePush } from "./src/build/pushInfo.ts";
 
 /**
  * The native projects are generated from this file (`npm run prebuild`).
@@ -14,6 +17,12 @@ import { resolveBuildInfo } from "./src/build/buildInfo.ts";
 const { appId, appName, clientName, commit, sourceUrl, isOpen } = resolveBuildInfo(process.env, () =>
   execFileSync("git", ["rev-parse", "HEAD"], { cwd: __dirname, encoding: "utf8" }),
 );
+
+/** Who brings notices to this build, if anybody does. */
+const push = resolvePush(process.env, appId, (path) => {
+  const file = resolve(__dirname, path);
+  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+});
 
 const INK = "#111418";
 const DARK_BACKGROUND = "#0f1118";
@@ -92,6 +101,7 @@ const config: ExpoConfig = {
     "expo-web-browser",
     "./tools/withNoBackup.js",
     "./tools/withCheckedOpenssl.js",
+    ["./tools/withPush.js", { firebase: push.firebase, hasDoor: push.hasDoor }],
     // Test builds only: tools/test-tunnel/wire.ts.
     ...(process.env.EXPO_PUBLIC_MUU_TEST_TUNNEL ? ["./tools/test-tunnel/withTunnel.js"] : []),
     "expo-status-bar",
@@ -106,7 +116,7 @@ const config: ExpoConfig = {
       },
     ],
   ],
-  extra: { appId, clientName, commit, sourceUrl, isOpen },
+  extra: { appId, clientName, commit, sourceUrl, isOpen, pushRelay: push.relay },
   primaryColor: INK,
 };
 

@@ -447,6 +447,12 @@ export class Writing {
     void this.store(id).catch(() => undefined);
   }
 
+  /** What its notice says now. Undefined: it has nothing more to say. On the phone when it resolves. */
+  async told(id: string, how: string | undefined): Promise<void> {
+    this.change(id, (draft) => (draft.notice === undefined ? draft : how === undefined ? without(draft, "notice") : { ...draft, notice: { ...draft.notice, told: how } }));
+    await this.store(id).catch(() => undefined);
+  }
+
   /** The person changed something. Nothing changes once it is on its way. */
   edit(id: string, change: Change): void {
     const draft = this.find(id);
@@ -1012,9 +1018,10 @@ export class Writing {
 
   /**
    * The person pressed Send. What it returns is what is missing; nothing, when
-   * it is on its way. A second press finds it on its way.
+   * it is on its way. A second press finds it on its way. `seed`: what the message is known by
+   * outside of here. The same one, sent again, is the same message. `until`: when it is too late for it to leave.
    */
-  send(id: string, options: { readonly sendAt?: string; readonly anyway?: boolean } = {}): SendAnswer {
+  send(id: string, options: { readonly sendAt?: string; readonly anyway?: boolean; readonly seed?: string; readonly until?: number } = {}): SendAnswer {
     const draft = this.find(id);
     if (draft === undefined || draft.discarded === true) return "sending";
     if (draft.sending !== undefined && draft.sending.stage !== "refused") return "sending";
@@ -1022,14 +1029,17 @@ export class Writing {
     if (obstacle !== undefined) return obstacle;
     if (draft.changedElsewhere === true && options.anyway !== true) return "changedElsewhere";
     this.stopTimer(`save ${id}`);
-    const { sendAt } = options;
+    const { sendAt, seed, until } = options;
     // Chosen now, and the same in every try. Should this phone ever go back to
     // here, it finds by it that the message was sent, or the server does.
-    const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, this.desk.reach(draft.account)?.identities ?? []));
-    this.fresh.add(messageId);
+    const messageId = seed === undefined
+      ? newMessageId(this.desk.random(), draft, this.identityOf(draft, this.desk.reach(draft.account)?.identities ?? []))
+      : newMessageId(seed, draft, undefined);
+    // One with a seed may have been sent already, before the phone forgot that it was: it is looked for first.
+    if (seed === undefined) this.fresh.add(messageId);
     this.change(id, (one) => ({
       ...without(one, "changedElsewhere", "onScreen", "cameBack"),
-      sending: { stage: "queued", messageId, ...(sendAt === undefined ? {} : { sendAt }) },
+      sending: { stage: "queued", messageId, ...(sendAt === undefined ? {} : { sendAt }), ...(until === undefined ? {} : { until }) },
       updatedAt: this.now(),
     }));
     this.mark("open", id, false);
@@ -1071,6 +1081,11 @@ export class Writing {
       // The step before could not be written down. Nothing more is asked until it
       // is: closed here, the app would go back to an older one, and repeat this.
       if (this.state.unstored.has(id)) await this.store(id);
+      if (this.isTooLate(sending)) {
+        // As if the person had called it back, and they are told.
+        await this.keep(id, (one) => (one.sending === undefined ? one : { ...one, cameBack: "late", sending: { ...one.sending, stop: true } }));
+        continue;
+      }
       switch (sending.stage) {
         case "refused":
           return;
@@ -1091,6 +1106,11 @@ export class Writing {
           return;
       }
     }
+  }
+
+  /** The server may have it in the last of these steps, and then it says so. */
+  private isTooLate({ stage, until, stop }: Sending): boolean {
+    return until !== undefined && stop === undefined && this.now() > until && (stage === "queued" || stage === "creating" || stage === "submitting");
   }
 
   /**
@@ -1135,10 +1155,10 @@ export class Writing {
   /** Everything it needs is there, and it can be made. */
   private async begun(draft: LocalDraft, sending: Sending & { readonly stage: "queued" }): Promise<boolean> {
     const { id } = draft;
-    // Nothing was asked of the server yet.
     if (sending.stop === true) {
-      this.fresh.delete(sending.messageId);
-      return this.giveBack(id);
+      // One with a seed may have been asked for by an app that forgot it: it is looked for.
+      const asked = !this.fresh.delete(sending.messageId) && sending.until !== undefined;
+      return this.giveBack(id, (one) => (asked ? { ...one, creating: sending.messageId } : one));
     }
     if (draft.files.some(({ problem }) => problem !== undefined)) {
       await this.refuse(id, "files");
@@ -1305,9 +1325,11 @@ export class Writing {
     }
     if (submissionId === undefined) return this.giveBack(id);
     const found = submissionId;
+    // Late is not a reason to call back one that the server has: it left in time, and only its answer did not arrive.
+    const isLate = this.find(id)?.cameBack === "late";
     await this.keep(id, (one) => ({
-      ...one,
-      sending: { ...common(one.sending ?? sending), stage: "submitted", messageId, emailId, submissionId: found },
+      ...(isLate ? without(one, "cameBack") : one),
+      sending: { ...(isLate ? {} : common(one.sending ?? sending)), stage: "submitted", messageId, emailId, submissionId: found },
     }));
     return true;
   }
@@ -1436,8 +1458,9 @@ const plainType = (type: string): string =>
   /^[\w!#$&^.+-]{1,127}\/[\w!#$&^.+-]{1,127}$/.test(type) ? type : "application/octet-stream";
 
 /** What goes with it from one stage to the next. */
-const common = ({ sendAt, stop }: Sending): Pick<Sending, "sendAt" | "stop"> => ({
+const common = ({ sendAt, stop, until }: Sending): Pick<Sending, "sendAt" | "stop" | "until"> => ({
   ...(sendAt === undefined ? {} : { sendAt }),
+  ...(until === undefined ? {} : { until }),
   ...(stop === undefined ? {} : { stop }),
 });
 

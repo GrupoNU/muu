@@ -1,0 +1,35 @@
+<resources>
+  <string name="muu_push_new">Correo nuevo</string>
+  <plurals name="muu_push_new_count">
+    <item quantity="one">%d correo nuevo</item>
+    <item quantity="many">%d de correos nuevos</item>
+    <item quantity="other">%d correos nuevos</item>
+  </plurals>
+  <plurals name="muu_push_more">
+    <item quantity="one">%d correo más</item>
+    <item quantity="many">%d de correos más</item>
+    <item quantity="other">%d correos más</item>
+  </plurals>
+  <string name="muu_push_no_subject">(sin asunto)</string>
+  <string name="muu_push_returned">Volvió a Recibidos</string>
+  <string name="muu_push_mail">Correo nuevo</string>
+  <string name="muu_push_account">Sobre la cuenta</string>
+  <string name="muu_push_reply">Responder</string>
+  <string name="muu_push_archive">Archivar</string>
+  <string name="muu_push_delete">Eliminar</string>
+  <string name="muu_push_read">Marcar como leído</string>
+  <string name="muu_push_sending">Tu respuesta está saliendo…</string>
+  <string name="muu_push_waiting">Tu respuesta se va a enviar cuando haya conexión</string>
+  <string name="muu_push_reply_failed">Tu respuesta no se envió. Abrí la app para verla</string>
+  <string name="muu_push_kept">Tu respuesta no se envió</string>
+  <string name="muu_push_kept_late">No pudo salir a tiempo y quedó como borrador</string>
+  <string name="muu_push_kept_check">Iría a otra dirección que la de quien escribió, o a varias. Tocá para ver a quién va, y enviala desde ahí</string>
+  <string name="muu_push_kept_failed">Quedó como borrador. Tocá para verla</string>
+  <string name="muu_push_act_failed">No se pudo hacer. Abrí la app para ver el mensaje</string>
+  <string name="muu_push_locked">Desbloqueá el teléfono para hacer eso</string>
+  <string name="muu_push_send_failed">Un mensaje no se envió</string>
+  <string name="muu_push_device_added">Nuevo inicio de sesión</string>
+  <string name="muu_push_device_added_body">Alguien entró a %s en otro dispositivo. Si no fuiste vos, cambiá tu contraseña.</string>
+  <string name="muu_push_revoked">Sesión cerrada</string>
+  <string name="muu_push_revoked_body">Se cerró la sesión en este teléfono</string>
+</resources>

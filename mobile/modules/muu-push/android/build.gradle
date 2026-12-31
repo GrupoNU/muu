@@ -1,0 +1,47 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.muupush'
+version = '0.1.0'
+
+// tools/withPush.js writes it, when the build was given a Firebase project. Without one there
+// is nothing of Google's in the app, and nothing arrives when it is closed.
+def hasFirebase = rootProject.findProperty('muu.push.firebase') == 'true'
+// A way in for tests. tools/withPush.js only lets a build have it that says it is not for real mail.
+def hasDoor = rootProject.findProperty('muu.push.door') == 'true'
+// Every build passes through here, whoever makes it. An app with the door is one that can be
+// debugged (tools/cxx.init.gradle), and no store takes that one; any other is not made.
+if (hasDoor && !gradle.startParameter.projectProperties.containsKey('muuStoreCheck')) {
+  throw new GradleException('MUU_PUSH_DOOR leaves a way in for tests, and this build is not one of those: npm run apk makes them. Without it, generate android/ again.')
+}
+
+android {
+  namespace "expo.modules.muupush"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+  sourceSets {
+    main.java.srcDirs += [hasFirebase ? 'src/fcm/java' : hasDoor ? 'src/doorfake/java' : 'src/nofcm/java']
+    if (hasDoor) main.java.srcDirs += ['src/door/java']
+  }
+}
+
+dependencies {
+  implementation 'androidx.core:core-ktx:1.13.1'
+  // The headless half of React Native: the same engine as the screens.
+  compileOnly 'com.facebook.react:react-android'
+  if (hasFirebase) {
+    // It brings this one by itself, and does not let it be named: whether the phone has what brings the notices.
+    compileOnly 'com.google.android.gms:play-services-base:18.9.0'
+    implementation('com.google.firebase:firebase-messaging:26.0.3') {
+      // Only an interface, for apps that also measure their people. It works without it.
+      exclude group: 'com.google.firebase', module: 'firebase-measurement-connector'
+      // What would tell Google how each message was delivered (`datatransport`) cannot be left out:
+      // Firebase names it when it starts. tools/withPush.js keeps it off.
+    }
+  }
+}

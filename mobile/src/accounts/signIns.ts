@@ -26,6 +26,7 @@ import { OwnDrafts } from "../compose/ownDrafts";
 import type { HeldKey, KeyRing } from "../device/keys";
 import type { Vault } from "../device/vault";
 import { addressOf } from "../net/fetchAdapter";
+import { Pusher, type NoticesPhone } from "../push/pusher";
 import { safe, type MailFiles } from "../reader/files";
 import { accountKey, type Account } from "../state/accounts";
 import { KeptMails, type KeptMailsOptions } from "../state/keptMail";
@@ -53,6 +54,8 @@ export interface Phone {
   readonly driver?: Driver | undefined;
   /** What keeping the mail needs besides. Without it, none is. */
   readonly keeping?: Keeping | undefined;
+  /** Notices with the app closed. Undefined in a build, or on a phone, that has none. */
+  readonly notices?: NoticesPhone | undefined;
   readonly setTimer?: Timer | undefined;
   /** The system's browser sheet. Resolves to the address it came back with, or undefined when it was closed. */
   readonly openPage: (url: string, redirectUri: string) => Promise<string | undefined>;
@@ -161,6 +164,8 @@ export class SignIns {
   readonly own: OwnDrafts | undefined;
   /** The same, wherever this phone keeps it. */
   readonly drafts: DraftFolder | undefined;
+  /** What tells the servers where this phone is. */
+  readonly pusher: Pusher | undefined;
   private former: readonly FormerRecord[] = [];
   private askingFormer: Promise<void> | undefined;
   private endingUnclaimed: Promise<void> | undefined;
@@ -208,6 +213,15 @@ export class SignIns {
             },
           });
     this.drafts = this.own ?? phone.drafts;
+    this.pusher =
+      phone.notices === undefined
+        ? undefined
+        : new Pusher({ ...phone.notices, vault: phone.vault, fetchImpl: phone.fetchImpl, sha256: (text) => phone.crypto.sha256(text), now: () => this.now(), timer: phone.setTimer });
+  }
+
+  /** The native half of the notices. Undefined with {@link pusher}. */
+  get notices(): NoticesPhone["native"] | undefined {
+    return this.phone.notices?.native;
   }
 
   /** The mail of every sign-in, kept on the phone. Undefined on one that cannot. There is one: two would write over each other. */
@@ -901,6 +915,23 @@ export class SignIns {
     return verdict;
   }
 
+  /**
+   * A notice said that a session is over, which proves nothing: its server is asked, by renewing
+   * it as always. `silent`: nobody answered. What an answer means for the session is done apart.
+   */
+  async check(id: string): Promise<"open" | "over" | "silent"> {
+    const item = this.find(id);
+    if (item === undefined || item.ended !== undefined) return "over";
+    try {
+      await this.renew(id, await this.held(id));
+      return "open";
+    } catch (error) {
+      // A mailbox that cannot be used is no end of its session.
+      if (!(error instanceof ApiError)) return "silent";
+      return error.kind === "invalid-credentials" ? "over" : error.kind === "not-provisioned" ? "open" : "silent";
+    }
+  }
+
   /** `strict`: rejects, and changes nothing, when it cannot be stored. */
   private async change(id: string, change: Partial<SignInRecord>, strict = false): Promise<void> {
     const item = this.find(id);
@@ -942,6 +973,8 @@ export class SignIns {
     if (!over.wipe) {
       const closed = this.keeper?.ended(id) ?? Promise.resolve();
       await publish({ reason: over.reason, wipe: false, erased: false });
+      // Its server sends no more to it, and what is on the screen is not to be read.
+      void this.pusher?.erase(id);
       await this.limited(closed, undefined);
       void this.own?.lookApart();
       return;
@@ -995,6 +1028,8 @@ export class SignIns {
       const erased = await this.limited(
         Promise.all([
           ...ids.flatMap((one) => [this.phone.keys.erase(one), this.records.eraseTokens(one), this.phone.files?.erase(safe(one))]),
+          // Before anything else of it can be shown. What was done from a notice goes with it.
+          ...ids.map((one) => this.pusher?.erase(one)),
           ...(isWritingKept ? [] : [this.own?.erase(id) ?? this.phone.drafts?.erase(id), ...former.map(({ record }) => this.phone.drafts?.erase(record.id))]),
         ]),
         [false],

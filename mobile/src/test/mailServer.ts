@@ -174,7 +174,7 @@ export class MailServer implements Server {
     return Promise.resolve({ capabilities, accounts: { [accountId]: {} }, state: this.sessionState } as unknown as JmapSession);
   }
 
-  private get sessionState(): string {
+  protected get sessionState(): string {
     return this.kind === "muu" ? `s-${this.epoch}-${this.policy}` : "s";
   }
 

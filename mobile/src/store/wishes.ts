@@ -448,7 +448,7 @@ export class Wishes {
       const target = { id, blob: blobId === "" ? (row?.blob ?? "") : blobId, second: secondOf(receivedAt), folders: Object.keys(mailboxIds).filter((folder) => mailboxIds[folder] === true), thread: threadId };
       // What is on the screen is from before what is on the phone, or was never there. "Not found"
       // would say nothing of that message: it is looked for.
-      if (known !== undefined && (row === undefined || (row.blob !== "" && row.blob !== target.blob))) epoch = null;
+      if (known !== undefined && (row?.second !== target.second || (row.blob !== "" && row.blob !== target.blob))) epoch = null;
       targets.set(id, target);
       // The newest one speaks for its conversation.
       if (wishes.some((wish) => wish.kind === "mute" && wish.threadIds.includes(threadId))) targets.set(threadId, target);
@@ -637,6 +637,14 @@ export class Wishes {
       if (this.trouble !== undefined || this.waiting.length === before) return this.waiting.length === 0;
     }
     return true;
+  }
+
+  /** What was done is sent now, with the app behind too. True when nothing is left to send. */
+  async flush(): Promise<boolean> {
+    await this.ready();
+    this.until = 0;
+    await this.send(true);
+    return this.waiting.length === 0;
   }
 
   /** Whether something that waits is of these messages too. */

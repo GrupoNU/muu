@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.9. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.12. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -298,7 +298,7 @@ El modelo de amenazas de §4 depende de esto. Cada punto es un criterio de acept
 
 1. **Un par `p256dh` y un `auth` nuevos por suscripción**, nunca reutilizados entre servidores ni entre ingresos. Si se reutilizaran, un operador malicioso podría fabricar un aviso que parezca de otra cuenta.
 2. **Aceptar solo lo que descifra** con una clave propia; lo demás no produce contenido (en iOS queda el relleno).
-3. **Descartar repeticiones:** por suscripción, guardar los últimos 64 `muu:seq` vistos; un valor ya visto se ignora. Aceptar desorden (APNs puede desordenar). Un hueco dispara una sincronización, no un error.
+3. **Descartar repeticiones:** por suscripción, guardar los últimos 64 `muu:seq` vistos; un valor ya visto no se muestra. **Tres seguidos que no son nuevos**: el servidor puede estar contando desde antes (una restauración), y la app hace otra suscripción (§6.10). Aceptar desorden (APNs puede desordenar). Un hueco dispara una sincronización, no un error.
 4. **`EmailCount`:** ignorar el que no sea más nuevo que el último procesado.
 5. **Crear y renovar la suscripción solo con la app en primer plano**, y no presentar el `PushVerification`.
 6. **Renovar el endpoint a los 30 días** (vence a los 90) creando una suscripción nueva y destruyendo la vieja. Quien solo lee avisos y **no abre la app en 90 días deja de recibirlos**, igual que su sesión de dispositivo vence a los 90 días sin uso: se declara, y la app lo avisa al volver a abrirse. En Android, M11 puede renovar desde el servicio en segundo plano.
@@ -308,6 +308,34 @@ El modelo de amenazas de §4 depende de esto. Cada punto es un criterio de acept
 10. **Nunca mostrar texto del cuerpo en un aviso**, ni pedirlo para mostrarlo ahí; con contenido oculto, solo la cantidad (§6.8).
 11. **Mostrar siempre algo** ante un aviso de clase visible (FCM baja la prioridad de quien no lo hace).
 12. **Dar a cada ingreso su propio `slot`** (0 a 3) al registrarse en el relay (§10.3): el menor libre; el mismo al renovar; se libera al quitar la cuenta. Con cinco ingresos o más, el quinto comparte el menos usado. El `slot` es un número de orden dentro del teléfono: no se deriva de la cuenta ni del servidor. Dos ingresos con el mismo `slot` se pisan las actualizaciones silenciosas en Android.
+
+### 6.10 Cómo quedó la mitad de Android (M11)
+
+`mobile/modules/muu-push` (Kotlin) muestra; `mobile/src/push` (TypeScript) suscribe y hace. Cada punto de §6.9 tiene su test.
+
+| Pieza | Regla |
+|---|---|
+| Claves | Un par P-256 y un `auth` por suscripción, hechos en el módulo nativo. La mitad privada no pasa por JavaScript y está en un archivo sellado (AES-256-GCM) con una clave del Keystore propia de esa suscripción. **No es una clave P-256 del chip:** Android recién sabe hacer ECDH dentro del Keystore desde la versión 12, y la app corre desde la 7. En memoria está lo que tarda en abrirse un aviso. |
+| Mostrar | Sin la app: ni JavaScript, ni bases, ni red. Lo que no se puede abrir, de una versión o un tipo desconocidos, o de una cuenta que no es de esa suscripción: "Correo nuevo" y nada más. Con una orden de borrado sin terminar, también. |
+| Qué queda guardado | De cada suscripción, los 64 `muu:seq` más altos y el último `updated`. **Ningún remitente ni asunto va al disco:** lo que hay en la pantalla se lee del sistema cuando hace falta. Un `muu:seq` menor que los 64 recordados se trata como repetido. |
+| Un servidor que cuenta desde antes | Restaurado de una copia, sus números ya se vieron, y nada los distingue de un aviso viejo que alguien guardó y repite. Por eso **lo que no es nuevo no se muestra nunca con contenido**. Al tercero seguido, si la suscripción tiene un día o más, los visibles dicen "Correo nuevo" y nada más, y la app hace otra suscripción: otras claves y nada visto. Con las claves viejas se va lo que alguien haya guardado. Un relay hostil también puede provocarlo: consigue un "Correo nuevo", que ya podía mostrar con bytes cualesquiera, y una suscripción nueva por día como mucho. |
+| Algo que falla | Lo que falla al mostrarse cae en "Correo nuevo", no se anota como visto y no cierra el proceso (`core/Taking.kt`). |
+| Una cuenta que se va | Llegar, tocar y borrar van de a uno (`Push.turn`): nada de una cuenta aparece después de que se fue. Sus canales, que llevan la dirección, se borran, igual que los de toda cuenta a la que ya no le puede llegar nada. Si el sistema no dice qué hay en la pantalla, se saca todo. |
+| Pantalla bloqueada | Todo aviso es privado y lleva una versión pública que dice "N correos nuevos". Android muestra una u otra según lo que la persona eligió, también por cuenta. |
+| Agrupación | Un aviso por conversación, juntos por cuenta. Dos canales por cuenta (correo nuevo; sobre la cuenta), con un nombre interno que no es la dirección y que es el mismo al volver a ingresar. Lo que llega junto suena una vez; con la app en pantalla, no suena. |
+| Insignia | Android no tiene un número propio: cada lanzador suma los de los avisos. El de la línea de la cuenta es `emailCount`. |
+| Acciones | Responder, Archivar o Eliminar (el ajuste "Al quitar correos") y Marcar como leído. Todas escriben, así que todas piden desbloquear: desde Android 12 con `setAuthenticationRequired`; antes, porque abren una actividad invisible. El receptor lo vuelve a mirar, y espera hasta 3 segundos: Android sigue diciendo que está bloqueado un momento después de que la persona lo desbloquea. |
+| Un toque | No es una dirección: pasa por una actividad que solo el sistema puede abrir y espera en la memoria del proceso. Otra app no puede hacer que Muu abra un correo. |
+| Una acción, una vez | Va a una caja sellada en el disco antes de que el aviso diga nada, y sale cuando está en `own.db`. La toma **el mismo motor de JavaScript y el mismo `PhoneMail`** que usan las pantallas (L2-mobile-store §12.2). Tomada dos veces es la misma: los deseos se repiten sin efecto, y una respuesta lleva el mismo borrador y el mismo Message-ID, que el servidor acepta una vez. |
+| Sin conexión | La acción espera en `own.db`, la respuesta en la caja, y un trabajo del sistema (`JobScheduler`, con red como única condición) despierta a la app una vez. Un reinicio del teléfono borra ese trabajo, y el siguiente aviso que llega, sea cual sea, lo vuelve a pedir: no hace falta un permiso más. **Una respuesta que esperó más de 12 horas no sale:** queda como borrador, un aviso propio lo dice y lo abre, y la lista también lo dice hasta que alguien la abre. Vale también si ya estaba en la fila de envío de la app. |
+| A quién responde | A quien respondería el botón Responder de la app (es el mismo código, y mira `Reply-To`), **pero solo sale si es la dirección de quien escribió**, sin distinguir mayúsculas, y nadie más. El aviso no muestra otra cosa, así que si iría a otra dirección o a varias, o si contesta un correo propio, queda como borrador, y un aviso lo abre para que la persona vea a quién va. |
+| Qué se dice después | El borrador lleva el aviso del que salió. Cuando se sabe cómo terminó, aunque sea horas después o en otro arranque, el aviso que decía "se va a enviar" se va, y si no salió aparece el que abre el borrador. Una vez cada uno. |
+| Suscribir | Nunca antes de que la persona diga que sí. La nueva se prueba antes de soltar la anterior. Se renueva a los 30 días, o cuando cambian el token, la clave VAPID, o faltan las claves; con la app cerrada, desde el mismo trabajo. Al irse una cuenta, primero las claves. |
+| `session.revoked` | Saca de la pantalla lo de esa sesión y hace que la app renueve su token como siempre. Solo la respuesta del servidor cierra o borra. Si dice que la sesión sigue, el aviso de "Sesión cerrada" se saca. |
+
+**Lo que la app no hace todavía:** la ronda de sincronización después de un aviso (`L2-mobile-store.md` §12.2 la permite y no la exige): se hace al abrir. UnifiedPush: `Transport.kt` es el lugar.
+
+**La mitad de iPhone necesita:** la extensión de avisos en Swift con las reglas de `core/` (abrir, repetir, contar, limpiar el texto) y los mismos vectores; las claves en el llavero compartido con la extensión, accesibles después del primer desbloqueo; un grupo de app para `muu:seq` y la política; `apns-expiration` y la medición 0 de §19; categorías con `UNNotificationAction` y `authenticationRequired`, y `UNTextInputNotificationAction`; el texto de reemplazo de la categoría para el contenido oculto; el permiso `aps-environment` y, para agrupar, `threadIdentifier`. Las acciones llegan al proceso de la app: la caja y `src/push` sirven igual.
 
 ## 7. Qué dispara un aviso y qué no
 
@@ -1257,3 +1285,31 @@ Vale el código. Ninguna se corrige aquí.
 | `muuctl push test` | Respeta la sesión y sus alcances; no pasa por la cola, el presupuesto ni el interruptor, y su resultado no cuenta en contra de la suscripción. Usa un número de aviso, así que el teléfono lo muestra | §18 |
 | Direcciones en la auditoría | `push.vapid.rotate` es de toda la instalación: su línea no tiene dirección. Cada suscripción que destruye tiene la suya | §15 |
 | Un reloj que salta | Con el reloj en duda (`internal/clockguard`, el mismo guardián que las sesiones) push no descarta, no vence y no destruye nada: no hay "viejo", no corre el barrido, y un 404 o un 410 no se anota ni se cree. Se sigue avisando lo que se puede. Lo que pide la persona (cerrar la sesión, destruir la suscripción) vale igual. Al volver el reloj, las esperas que quedaron en el futuro se deshacen | §8.1, §8.3 |
+
+### De la v2.11 a la v2.12 (respuestas desde un aviso)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| A quién va | Nunca en silencio a una dirección que la persona no vio: es un borrador, y un aviso lo abre | §6.10 |
+| Cómo terminó | El aviso lo dice también cuando la respuesta sale más tarde | §6.10 |
+
+### De la v2.10 a la v2.11 (la revisión de seguridad de la mitad de Android)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| Un contador que vuelve atrás | Otra suscripción al tercer aviso seguido que no es nuevo, una por día como mucho | §6.9, punto 3; §6.10 |
+| Respuestas que esperan | A las 12 horas son un borrador. Lo que espera sale también después de reiniciar el teléfono, con el siguiente aviso | §6.10 |
+| Lo que queda de una cuenta | Ni sus canales, ni un aviso que llegaba en ese momento. Una sesión que terminó a medias se termina de limpiar al abrir la app | §6.10 |
+| Firebase | Tampoco arranca para olvidar un teléfono que nunca pidió avisos | §10.8 |
+| La puerta de pruebas | No hace nada en una app que no se puede depurar, y Gradle no compila una app con ella que no sea de esas: ninguna tienda acepta las que sí | `modules/muu-push/android/build.gradle` |
+
+### De la v2.9 a la v2.10 (lo que mostró construir la mitad de Android)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| Cómo quedó | Sección nueva | §6.10 |
+| La clave privada en Android | Sellada por el Keystore, y no dentro de él: antes de Android 12 no sabe usarla | §6.9, §6.10 |
+| `PushVerification` | No se muestra nunca, tampoco si la app pasó a segundo plano: es una por suscripción y no alcanza para que Google baje la prioridad | §6.9, puntos 5 y 11 |
+| Renovar en segundo plano | Se hace cuando Google cambia el token, y al llegar un aviso pasados los 30 días | §6.9, punto 6 |
+| Dependencias de Google | `firebase-messaging` trae bibliotecas `play-services-*` que no son libres. Un build sin proyecto de Firebase no las tiene ni las baja. `firebase-datatransport` (informes de entrega a Google) no se puede sacar, porque Firebase la nombra al arrancar: queda apagada en el manifiesto | §10.8 |
+| `token` o `fid` | Firebase recomienda registrar por instalación (`fid`) y marca `getToken` como obsoleto; sigue funcionando y es lo que el relay acepta. Pasarse pide un cambio en el relay | §10.5, §23 |

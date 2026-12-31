@@ -44,6 +44,8 @@ export interface SignatureText {
 export type Sending = {
   /** UTC, for a message with a date. */
   readonly sendAt?: string;
+  /** Not asked for by then, it does not leave: it is a draft again. By this phone's clock. */
+  readonly until?: number;
   /** The person wants it back. What has not left does not leave. */
   readonly stop?: true;
 } & (
@@ -128,8 +130,14 @@ export interface LocalDraft {
    * app in the middle, and the person has to find it again without looking for it.
    */
   readonly onScreen?: true;
-  /** It was on its way out, and came back as a draft without anybody asking. Until somebody opens it, it is told. */
-  readonly cameBack?: true;
+  /**
+   * It was to go out, and is a draft without anybody asking. Until somebody opens it, it is told.
+   * `true`: this phone lost where it was. `late`: it could not leave in time. `check`: written on a
+   * notice, it would go to somebody whom the notice did not show.
+   */
+  readonly cameBack?: true | "late" | "check";
+  /** Written on a notice: what is told there of it (src/push/acts.ts). `told`: the last. */
+  readonly notice?: { readonly act: string; readonly told?: string };
   /** Thrown away by the person. It is here until its copy on the server is too. */
   readonly discarded?: true;
   readonly updatedAt: number;

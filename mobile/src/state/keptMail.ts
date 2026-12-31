@@ -319,6 +319,11 @@ export class KeptMails {
     return (this.all.get(key) ?? this.idle.get(key))?.wishes.status;
   }
 
+  /** Sends what waits, with the app behind too. True when nothing is left. */
+  flush(key: AccountKey): Promise<boolean> {
+    return this.all.get(key)?.wishes.flush() ?? Promise.resolve(true);
+  }
+
   /** The person had this in front of them, and says so. */
   saw(key: AccountKey, one: WishesStatus["wrong"][number]): Promise<void> {
     return (this.all.get(key) ?? this.idle.get(key))?.wishes.saw(one) ?? Promise.resolve();

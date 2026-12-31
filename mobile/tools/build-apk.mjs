@@ -19,6 +19,8 @@
  *   MUU_GRADLE_HEAP          Gradle's heap; default 2g.
  *   MUU_OPEN_BUILD           Its files can be looked at with `run-as`. For an emulator
  *                            and invented mail: tools/kept-check.
+ *   MUU_PUSH_RELAY, MUU_GOOGLE_SERVICES, MUU_PUSH_DOOR
+ *                            notices: see "Notifications" in README.md.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -127,7 +129,7 @@ run(
     `"${join(root, "tools", "cxx.init.gradle")}"`,
     ...values.exclude.flatMap((task) => ["-x", `"${task}"`]),
     // Their files have to be looked at from outside. Never one that somebody uses.
-    ...(process.env.EXPO_PUBLIC_MUU_STORE_CHECK || process.env.MUU_OPEN_BUILD ? ["-PmuuStoreCheck=1"] : []),
+    ...(process.env.EXPO_PUBLIC_MUU_STORE_CHECK || process.env.MUU_OPEN_BUILD || process.env.MUU_PUSH_DOOR ? ["-PmuuStoreCheck=1"] : []),
     ...(compileSdk ? [`-Pandroid.compileSdkVersion=${compileSdk}`] : []),
   ],
   android,

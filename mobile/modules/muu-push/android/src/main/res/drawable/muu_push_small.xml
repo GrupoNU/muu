@@ -1,0 +1,11 @@
+<!-- docs/assets/brand/symbol.svg in one colour, as Android asks: only its shape is seen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="24dp"
+  android:height="24dp"
+  android:viewportWidth="280"
+  android:viewportHeight="280">
+  <group android:translateX="12" android:translateY="12">
+    <path android:fillColor="#ffffffff" android:pathData="M118 33V113A40 40 0 0 1 78 153V113A64 64 0 0 1 8 83A64 64 0 0 1 78 53V33ZM138 33V113A40 40 0 0 0 178 153V113A64 64 0 0 0 248 83A64 64 0 0 0 178 53V33Z" />
+    <path android:fillColor="#ffffffff" android:fillType="evenOdd" android:pathData="M98 163H158A30 30 0 0 1 158 223H98A30 30 0 0 1 98 163ZM94 193A9 9 0 1 0 112 193A9 9 0 1 0 94 193ZM144 193A9 9 0 1 0 162 193A9 9 0 1 0 144 193Z" />
+  </group>
+</vector>

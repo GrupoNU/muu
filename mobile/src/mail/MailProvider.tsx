@@ -29,10 +29,13 @@ import type { PhoneSettings, PhoneSettingsStore } from "../settings/phoneSetting
 import { inMemory, RecentSearches } from "../settings/recentSearches";
 import { thisPhonesSearches, thisPhonesSettings } from "../settings/thisPhone";
 import { accountKey, type Account, type Trouble } from "../state/accounts";
+import type { Notices } from "../push/notices";
+import { useNoticesLife } from "../push/useNoticesLife";
 import type { KeptMails } from "../state/keptMail";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
 import { BarClock } from "./BarClock";
+import { phoneMailOf, type PhoneMail } from "./phoneMail";
 
 export interface Demo {
   /** The invented mail is on the screen, and no real account is. */
@@ -57,6 +60,7 @@ interface MailContextValue {
   readonly book: AddressBook;
   readonly settings: PhoneSettingsStore;
   readonly searches: RecentSearches;
+  readonly notices: Notices | undefined;
   readonly stage: Stage;
   readonly demo: Demo;
   /** How a sign-in that went on after the app was closed ended, if it failed. */
@@ -84,38 +88,27 @@ export interface MailProviderProps {
 const NO_SIGN_INS = { loaded: true, signIns: [] } as const;
 const never = (): (() => void) => () => undefined;
 
-/** The mail of every account, with what the phone keeps of it when it can. Each one tells the other. */
-function openStore(signIns: SignIns | undefined): { readonly store: MailStore; readonly kept?: KeptMails | undefined } {
-  const kept = signIns?.keepMail({
-    onHeard: (key) => void store.reread(key),
-    onReport: (key, report) => void store.report(key, report),
-    onWaiting: (key) => {
-      store.waitingChanged(key);
-    },
-    onTrouble: (key) => {
-      store.copyChanged(key);
-    },
-  });
-  const store = new MailStore(undefined, kept);
-  return { store, kept };
-}
-
 /** Holds the mail of every account, real or invented. */
-export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = signIns?.drafts ?? drafts, settings = thisPhonesSettings, searches: keptSearches }: MailProviderProps) {
-  const [{ store, kept: keptMail }] = useState(() => (given === undefined ? openStore(signIns) : { store: given }));
+export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: ownDrafts, settings = thisPhonesSettings, searches: keptSearches }: MailProviderProps) {
+  // One for the life of the app: what is done from a notice, without these screens, goes through it too.
+  const [phone] = useState(() => (given === undefined && signIns !== undefined ? phoneMailOf(signIns) : undefined));
+  const [store] = useState(() => given ?? phone?.store ?? new MailStore());
+  const kept = ownDrafts ?? signIns?.drafts ?? drafts;
   const [demoOn, setDemoOn] = useState(signIns === undefined);
   const [offline, setOffline] = useState(false);
   const [failed, setFailed] = useState(false);
   const [resumed, setResumed] = useState<SignInOutcome>();
   const known = useSyncExternalStore(signIns?.subscribe ?? never, signIns?.getState ?? (() => NO_SIGN_INS));
-  const [mailroom] = useState(() => (signIns === undefined ? undefined : new Mailroom(signIns, store)));
+  const [mailroom] = useState(() => (signIns === undefined ? undefined : (phone?.mailroom ?? new Mailroom(signIns, store))));
   const reset = useCallback(() => void store.start(demoConnections(Date.now())), [store]);
 
   // The accounts on this phone, and the answer of a page the system closed the
   // app behind.
   useEffect(() => {
     if (signIns === undefined) return undefined;
-    const loaded = signIns.load();
+    const loaded = phone?.load() ?? signIns.load();
+    let release: (() => void) | undefined;
+    let isOver = false;
     const answer = (url: string | null): void => {
       if (url === null) return;
       // Not before knowing which accounts there are.
@@ -131,7 +124,9 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
     });
     loaded.then(
       () => {
-        mailroom?.open();
+        if (isOver) return;
+        if (phone === undefined) mailroom?.open();
+        else release = phone.use();
         // Not getInitialURL: when Android closed the app behind the browser, it
         // opens it again as it was first opened, and the answer comes after.
         answer(Linking.getLinkingURL());
@@ -143,22 +138,24 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
     );
     return () => {
       subscription.remove();
-      mailroom?.leave();
+      isOver = true;
+      if (phone === undefined) mailroom?.leave();
+      release?.();
     };
-  }, [signIns, mailroom]);
+  }, [signIns, mailroom, phone]);
 
   useEffect(() => {
     if (signIns === undefined && given === undefined) reset();
   }, [signIns, given, reset]);
 
-  useLive(store, signIns, signIns !== undefined && !demoOn, keptMail);
+  useLive(store, signIns, signIns !== undefined && !demoOn, phone?.kept);
   useClearFiles(files);
   const [book] = useState(() => new AddressBook(store));
   // The demonstration writes in memory, apart from the real drafts, and leaves nothing.
   const [desks] = useState(() => {
     const invented = new DraftFiles(new MemoryWriting());
     return {
-      real: { folder: kept, writing: new Writing(deskFor(store, kept)) },
+      real: { folder: kept, writing: phone !== undefined && ownDrafts === undefined ? phone.writing : new Writing(deskFor(store, kept)) },
       demo: { folder: invented, writing: new Writing(deskFor(store, invented)) },
     };
   });
@@ -171,19 +168,25 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
     if (signIns === undefined || !known.loaded) return;
     realSearches.keepOnly(known.signIns.flatMap((item) => ("ended" in item && item.ended?.wipe ? [] : [item.id])));
   }, [signIns, known, realSearches]);
-  useWritingLife(writing, store, demoOn ? DEMO_SIGN_INS : known.loaded ? known.signIns : undefined);
+  useWritingLife(writing, store, demoOn ? DEMO_SIGN_INS : known.loaded ? known.signIns : undefined, writing === phone?.writing ? phone : undefined);
+  const notices = useNoticesLife(phone, settings, known.loaded && !demoOn);
 
   const enter = useCallback(() => {
-    mailroom?.leave();
+    if (phone === undefined) mailroom?.leave();
+    else phone.lend();
     setDemoOn(true);
     reset();
-  }, [mailroom, reset]);
+  }, [mailroom, phone, reset]);
   const leave = useCallback(() => {
     setDemoOn(false);
     setOffline(false);
+    if (phone !== undefined) {
+      phone.takeBack();
+      return;
+    }
     store.close();
     mailroom?.open();
-  }, [mailroom, store]);
+  }, [mailroom, phone, store]);
 
   const stage: Stage =
     demoOn || known.signIns.length > 0 ? "mail" : failed ? "storageFailed" : known.loaded ? "welcome" : "starting";
@@ -197,11 +200,12 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
       book,
       settings,
       searches,
+      notices,
       stage,
       resumed,
       demo: { on: demoOn, enter, leave, offline: demoOn && offline, setOffline, reset },
     }),
-    [store, signIns, files, writing, folder, book, settings, searches, stage, resumed, demoOn, enter, leave, offline, reset],
+    [store, signIns, files, writing, folder, book, settings, searches, notices, stage, resumed, demoOn, enter, leave, offline, reset],
   );
   return (
     <MailContext value={value}>
@@ -277,12 +281,12 @@ const DEMO_SIGN_INS: readonly { readonly id: string }[] = [];
  * whenever there may be a way again: the app comes to the front, the network or
  * an account comes back. When the app leaves the screen, everything is stored.
  */
-function useWritingLife(writing: Writing, store: MailStore, signIns: readonly { readonly id: string }[] | undefined): void {
+function useWritingLife(writing: Writing, store: MailStore, signIns: readonly { readonly id: string }[] | undefined, phone: PhoneMail | undefined): void {
   const { isConnected } = useNetworkState();
   const ready = signIns !== undefined;
   useEffect(() => {
     if (!ready) return undefined;
-    void writing.load(signIns.map(({ id }) => id));
+    void (phone?.write() ?? writing.load(signIns.map(({ id }) => id)));
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") writing.resume();
       else void writing.leaveScreen();
@@ -321,7 +325,7 @@ function useWritingLife(writing: Writing, store: MailStore, signIns: readonly { 
     };
     // The list of accounts changes; what they were writing is read once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [writing, store, ready]);
+  }, [writing, store, ready, phone]);
   useEffect(() => {
     if (ready && isConnected === true) writing.resume();
   }, [writing, ready, isConnected]);
@@ -365,6 +369,8 @@ export function useRecentSearches(accounts: readonly Account[]): { readonly rece
   const recent = useMemo(() => searches.of(accounts.map(({ ref }) => ref)), [searches, state, accounts]);
   return { recent, store: searches };
 }
+/** Undefined in an app, or on a phone, that has none with the app closed. */
+export const useNotices = (): Notices | undefined => useMailContext().notices;
 export const useDemo = (): Demo => useMailContext().demo;
 export const useStage = (): Stage => useMailContext().stage;
 export const useResumed = (): SignInOutcome | undefined => useMailContext().resumed;

@@ -16,7 +16,7 @@ import { useOpenRow } from "../mail/useOpenRow";
 import { useTriage } from "../mail/useTriage";
 import { IncludeEverything, NoResults, SearchNotes } from "../search/Explained";
 import { Filters } from "../search/Filters";
-import { withEverything } from "../search/filters";
+import { withEverything } from "../search/searchFilters";
 import { Suggestions } from "../search/Suggestions";
 import { usePeople } from "../search/usePeople";
 import { canIncludeEverything, canSearch, planOf, type SearchView } from "../state/search";

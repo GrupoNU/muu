@@ -11,5 +11,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["jest", "node"]
   },
-  "include": ["src", "modules", "tools/test-tunnel", "tools/engine-check", "tools/store-check", "tools/kept-check", "tools/loadedDigest*.ts", "tools/apkFile*.ts", "tools/clearOnDisk*.ts", "tools/nativeConfig.test.ts", "app.config.ts", ".expo/types/**/*.ts", "expo-env.d.ts"]
+  "include": ["index.ts", "src", "modules", "tools/test-tunnel", "tools/engine-check", "tools/store-check", "tools/kept-check", "tools/push-check", "tools/loadedDigest*.ts", "tools/apkFile*.ts", "tools/withPush*.ts", "tools/clearOnDisk*.ts", "tools/nativeConfig.test.ts", "app.config.ts", ".expo/types/**/*.ts", "expo-env.d.ts"]
 }

@@ -1,0 +1,19 @@
+// What a notice is and what is done with it, without a phone: `gradle -p modules/muu-push/jvm-test test`
+plugins {
+  id 'org.jetbrains.kotlin.jvm' version '2.2.0'
+}
+
+repositories { mavenCentral() }
+
+// Another folder of sources, for mutate.mjs.
+sourceSets.main.kotlin.srcDirs = [providers.gradleProperty('sources').getOrElse('../android/src/main/java/expo/modules/muupush/core')]
+
+dependencies {
+  // Android brings it.
+  implementation 'org.json:json:20250517'
+  testImplementation 'junit:junit:4.13.2'
+}
+
+tasks.withType(Test).configureEach {
+  testLogging { events 'failed'; exceptionFormat 'full'; showStandardStreams = true }
+}
