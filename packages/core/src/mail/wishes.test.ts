@@ -315,6 +315,13 @@ describe("asking for it", () => {
     expect(outcome).toEqual({ refused: { b: { type: "notSnoozed" } }, elsewhere: [], gone: [] });
   });
 
+  it("does not snooze what somebody took out of there meanwhile, nor what is not anywhere", async () => {
+    const server = serverWith({ a: "inbox", b: "archive" });
+    const [outcome] = await insist(server, [{ kind: "snooze", ids: ["a", "b", "c"], from: "inbox", until: LATER }]);
+    expect(outcome).toEqual({ refused: {}, elsewhere: ["b"], gone: ["c"] });
+    expect(server.now).toEqual({ a: "snoozed", b: "archive" });
+  });
+
   it("does not put a crowd in one request", async () => {
     const ids = Array.from({ length: 600 }, (_, index) => `m${String(index)}`);
     const server = serverWith(Object.fromEntries(ids.map((id) => [id, "inbox"])));
