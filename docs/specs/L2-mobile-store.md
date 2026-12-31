@@ -843,6 +843,7 @@ What is done to the mail waits in `mobile/src/store/wishes.ts`, one line for eac
 
 - An action whose answer was lost is asked for again. If another device had put the message back in between, it moves twice: the last to arrive stays, as the table of §8.1 says.
 - Between asking where a message is and snoozing it, or erasing it, there is an instant in which another device can move it. Only the server could close it: a snooze that says from where.
+- What is older than what the phone keeps (§7.7) is not found by its bytes: if its server gives everything another id before the action leaves, it is let go, and said. And taking back what left the copy meanwhile shows it when the server has it.
 - Of a message that was only in a page of the server, and never on the phone, nobody knows the bytes. If its server gives everything another id before the action leaves, it is let go, and said.
 - The same with the Undo of this phone in the place of the other device: a request that arrives after its own Undo does it again. Only a name for each request, that the server remembers, could close it.
 - A snooze taken back when the server has no folder for them is nothing to take back, and is not said. When this phone does not know what that folder is called, it is said that nobody knows.

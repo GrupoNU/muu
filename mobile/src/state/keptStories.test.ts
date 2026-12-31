@@ -51,6 +51,7 @@ class Story {
   private readonly busy = new Map<string, number>();
   private isBusy = false;
   private wasRefused = false;
+  private months = 0;
   /** Something may have been let go, or refused. If not, nothing has to be said. */
   private mayComplain = false;
   /** The sign-in. Another one takes the store of the one before. */
@@ -440,7 +441,8 @@ class Story {
         void this.source.heed?.();
         return "hours go by";
       case 13:
-        if (random(3) > 0) return "nothing";
+        // With three, all of it is older than what is kept outside of the Inbox (§7.7).
+        if (random(3) > 0 || (this.months += 1) > 2) return "nothing";
         await this.arrived();
         await this.phone.pass(31 * 86_400_000);
         this.hold();
