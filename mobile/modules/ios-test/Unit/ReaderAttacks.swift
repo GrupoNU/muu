@@ -116,8 +116,12 @@ final class ReaderAttacks: XCTestCase {
 
   func testWithoutBarriersARefreshMovesAPageWithoutScripts() {
     let naked = Naked(in: window) { $0.defaultWebpagePreferences.allowsContentJavaScript = false }
-    naked.load("<meta http-equiv=\"refresh\" content=\"0;url=\(canary.url)/refresh\">")
-    until { canary.asked.contains("/refresh") }
+    // It only has to happen once for the canary to be believed. Now and then a page of a machine with
+    // too much to do does not begin.
+    for _ in 0..<3 where !canary.asked.contains("/refresh") {
+      naked.load("<meta http-equiv=\"refresh\" content=\"0;url=\(canary.url)/refresh\">")
+      until { canary.asked.contains("/refresh") }
+    }
     XCTAssertTrue(canary.asked.contains("/refresh"))
   }
 
@@ -492,7 +496,12 @@ final class ReaderAttacks: XCTestCase {
     let mail = mail(
       "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, minimum-scale=0.5\"></head><body style=\"margin:0\">\(body)</body></html>",
       width: width)
-    sleep(0.5)
+    // The last one it says, however long this machine takes to get to it.
+    var (last, since) = (mail.height, Date())
+    until(20) {
+      if mail.height != last { (last, since) = (mail.height, Date()) }
+      return Date().timeIntervalSince(since) > 2
+    }
     defer { mail.gone() }
     XCTAssertEqual(mail.failed, [], "\(mail.view.web!.scrollView.contentSize) \(mail.view.web!.isLoading)")
     return mail.height

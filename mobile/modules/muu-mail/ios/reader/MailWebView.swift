@@ -43,6 +43,8 @@ final class MailWebView: UIView {
   private var isShown = false
   private var wasBroughtBack = false
   private var tall: CGFloat = 1
+  /// How small the page could be made when it was measured.
+  private var least: CGFloat = 1
   private var across: CGFloat = 0
   /// How many times more it may ask for a taller view: a document as tall as its window would never end.
   private var growths = 0
@@ -199,10 +201,17 @@ final class MailWebView: UIView {
     let scroll = web.scrollView
     // Enlarged by the person, it is as tall as before, and scrolls.
     guard scroll.zoomScale <= scroll.minimumZoomScale + 0.01 else { return }
+    // WebKit makes a wide page smaller a moment after it is there. What was measured before is of a
+    // larger one, and a page does not get shorter than its window by itself.
+    if tall > 1, scroll.minimumZoomScale < least - 0.01 {
+      least = scroll.minimumZoomScale
+      return restart()
+    }
     let wanted = min(scroll.contentSize.height.rounded(.up), Self.mostHeight)
     guard wanted > tall, growths > 0 else { return }
     growths -= 1
     tall = wanted
+    least = scroll.minimumZoomScale
     web.frame = CGRect(x: 0, y: 0, width: across, height: tall)
     onHeight(tall)
   }
