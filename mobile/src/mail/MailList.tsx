@@ -3,6 +3,7 @@ import { useCallback, useMemo, type ReactElement } from "react";
 import { ActivityIndicator, RefreshControl, StyleSheet, View } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
+import { useCursorInSight } from "../keyboard/cursor";
 import { swipeOf } from "../settings/phoneSettings";
 import { markKey, snoozedFolder } from "../state/mailStore";
 import type { Row } from "../state/rows";
@@ -44,6 +45,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
   // Under a search it goes on as it was, and draws nothing again.
   const { list, view, accounts, mail, selection, marks } = useMail((state) => (search === undefined ? (state.behind ?? state) : state));
   const selecting = selection.size > 0;
+  const { cursor, place } = useCursorInSight(list.rows);
 
   // The handlers never change, so that a row redraws only when its own mail does.
   const handleSelect = useCallback(
@@ -87,6 +89,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
           role={shown?.role}
           selected={selection.has(item.key)}
           selecting={selecting}
+          isCurrent={item.key === cursor}
           verbs={verbs.join()}
           right={right}
           left={left}
@@ -102,7 +105,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
         />
       );
     },
-    [accounts, mail, view, marks, selection, selecting, strings, onOpen, handleSelect, handleAction, offers, settings],
+    [accounts, mail, view, marks, selection, selecting, cursor, strings, onOpen, handleSelect, handleAction, offers, settings],
   );
 
   if (list.status !== "ready" || list.rows.length === 0) {
@@ -131,6 +134,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
 
   return (
     <FlashList
+      ref={place}
       testID="mail-list"
       accessibilityLabel={t("list.label")}
       data={list.rows}

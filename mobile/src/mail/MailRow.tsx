@@ -36,6 +36,8 @@ export interface MailRowProps {
   readonly selected: boolean;
   /** Other rows are selected: a tap selects instead of opening. */
   readonly selecting: boolean;
+  /** The keys of an external keyboard are here. */
+  readonly isCurrent: boolean;
   /** What can be done to it here, joined by commas: a row draws again only when one of its properties changes. */
   readonly verbs: string;
   /** What each gesture does, and whether the row leaves with it. */
@@ -63,6 +65,7 @@ export const MailRow = memo(function MailRow({
   role,
   selected,
   selecting,
+  isCurrent,
   verbs,
   right,
   left,
@@ -143,6 +146,7 @@ export const MailRow = memo(function MailRow({
         }}
         style={[styles.row, isShort && styles.short, selected && { backgroundColor: colors.pill }]}
       >
+        {isCurrent && <View testID="mail-row-current" style={[styles.current, { backgroundColor: colors.accent }]} />}
         <Pressable
           testID="mail-row-avatar"
           // The row says and does all of this for a screen reader.
@@ -248,6 +252,7 @@ export function FileIcon({ type, size }: { readonly type: string; readonly size:
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", gap: 14, paddingVertical: 10, paddingLeft: MARGIN },
+  current: { position: "absolute", left: 0, top: 0, bottom: 0, width: 4 },
   short: { paddingVertical: 4 },
   avatar: { marginTop: 4, alignSelf: "flex-start" },
   badge: { position: "absolute", right: -8, bottom: -7, padding: 2, borderRadius: 11 },

@@ -10,6 +10,7 @@ import { OutgoingBanners } from "../compose/OutgoingBanners";
 import { UnsentBanners } from "../compose/UnsentBanners";
 import { useSendBar } from "../compose/SendBar";
 import { useStrings } from "../i18n/useStrings";
+import { useListKeys } from "../keyboard/listKeys";
 import { AccountSwitcher } from "../mail/AccountSwitcher";
 import { ComposeButton } from "../mail/ComposeButton";
 import { MailList, SectionTitle } from "../mail/MailList";
@@ -77,6 +78,7 @@ function ListScreen() {
   const sendBar = useSendBar();
   const selected = selection.size > 0;
   const open = useOpenRow();
+  useListKeys(triage, open);
 
   useBack(selected, () => {
     store.clearSelection();

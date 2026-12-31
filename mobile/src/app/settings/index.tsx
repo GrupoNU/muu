@@ -171,6 +171,14 @@ export default function SettingsScreen() {
           title={t("phone.set.advance")}
           {...(advance === undefined ? {} : { value: t(`settings.autoAdvance.${advance}`), onPress: () => { setChoosing("advance"); } })}
         />
+        <SettingRow
+          icon="keyboard"
+          title={t("settings.keyboard.label")}
+          end={arrow}
+          onPress={() => {
+            router.push("/settings/keyboard");
+          }}
+        />
         <SettingRow icon="devices" title={t("phone.set.devices")} body={later} />
       </Card>
       {failed && <GroupNote>{t("phone.set.failed")}</GroupNote>}

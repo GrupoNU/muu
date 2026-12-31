@@ -6,9 +6,14 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, useWindowDimensio
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useStrings } from "../i18n/useStrings";
+import { setCursor } from "../keyboard/cursor";
+import type { Doing } from "../keyboard/keys";
+import { KeysOf } from "../keyboard/KeysOf";
+import { useGoing, verbKeys } from "../keyboard/listKeys";
 import { useMail, useMailFiles, useMailStore, useOffline } from "../mail/MailProvider";
 import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import { UndoBar } from "../mail/UndoBar";
+import { useOpenRow } from "../mail/useOpenRow";
 import { useTriage } from "../mail/useTriage";
 import { VERBS, verbsFor, type RowVerb } from "../mail/verbs";
 import { Drawn } from "../reader/drawn";
@@ -17,7 +22,7 @@ import { MessageSheet } from "../reader/MessageSheet";
 import { Nearness, NearnessProvider } from "../reader/nearness";
 import { useConversation } from "../reader/useConversation";
 import type { AccountKey } from "../state/accounts";
-import { isRowStarred, makeRow } from "../state/rows";
+import { isRowStarred, makeRow, type Row } from "../state/rows";
 import { byRole } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
@@ -100,10 +105,13 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const back = (): void => {
     router.back();
   };
+  const going = useGoing();
+  const open = useOpenRow();
 
   if (status !== "ready" || latest === undefined || newest === undefined || owner === undefined) {
     return (
       <View style={[styles.fill, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+        <KeysOf doing={{ ...going, back }} />
         <ScreenHeader onBack={back} />
         <View style={[styles.fill, styles.centre]}>
           {status === "loading" ? (
@@ -143,6 +151,17 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const verbs = verbsFor(store, [row]);
   // The draft of an answer is in its conversation too: that one is gone on with, not answered.
   const answered = messages.filter((email) => email.keywords?.$draft !== true).at(-1) ?? newest;
+  const near = (by: number): Row | undefined => {
+    const { rows } = store.getState().list;
+    const at = rows.findIndex(({ key }) => key === row.key);
+    return at < 0 ? undefined : rows[at + by];
+  };
+  /** The conversation above or below this one on its list. */
+  const walk = (next: Row | undefined): void => {
+    if (next === undefined) return;
+    setCursor({ key: next.key, at: store.getState().list.rows.indexOf(next) });
+    open(next, true);
+  };
   const reply = (intent: "reply" | "replyAll" | "forward" | "draft", id = answered.id): void => {
     setMore(undefined);
     router.push({ pathname: "/compose", params: { account, email: id, intent } });
@@ -154,6 +173,23 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const gather = !showAll && folded.length > (largeText ? 0 : LISTED);
   const listed = gather ? messages.filter((email) => expanded.has(email.id)) : messages;
 
+  const doing: Doing = {
+    ...going,
+    ...verbKeys(store, triage, () => [row], leave),
+    back,
+    next: () => { walk(near(1)); },
+    previous: () => { walk(near(-1)); },
+    archiveAndAdvance: ({ direction }) => {
+      const next = near(direction === "next" ? 1 : -1);
+      if (verbs.includes("archive")) triage.run("archive", [row], () => { if (next === undefined) back(); else walk(next); });
+    },
+    expandConversation: ({ expand }) => {
+      setShowAll(expand);
+      for (const { id } of messages) if (expanded.has(id) !== (expand || id === newest.id)) toggle(id);
+    },
+    ...(owner.readOnly ? {} : { reply: () => { reply("reply"); }, replyAll: () => { reply("replyAll"); }, forward: () => { reply("forward"); } }),
+  };
+
   return (
     <View
       style={[
@@ -162,6 +198,7 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
         { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
       ]}
     >
+      <KeysOf doing={doing} />
       <ScreenHeader onBack={back}>
         {verbs
           .filter((verb) => IN_BAR.includes(verb))

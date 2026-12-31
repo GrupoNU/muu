@@ -6,6 +6,7 @@ import { AccessibilityInfo, Alert, Keyboard, KeyboardAvoidingView, Pressable, Sc
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useStrings } from "../i18n/useStrings";
+import { KeysOf } from "../keyboard/KeysOf";
 import { useAddressBook, useDraftFiles, useMail, useMailFiles, useMailStore, useOffline, useWriting, useWritten } from "../mail/MailProvider";
 import { MailHtml } from "../reader/MailHtml";
 import { QuotedToggle } from "../reader/QuotedToggle";
@@ -71,6 +72,8 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   const isComing = useSyncExternalStore(arrivals.subscribe, () => arrivals.isComing(id));
   const missing = useSyncExternalStore(arrivals.subscribe, arrivals.getMissing)[id];
   const [copies, setCopies] = useState(draft.cc.length + draft.bcc.length > 0);
+  /** Where a key asked to write. */
+  const [aimed, setAimed] = useState<{ readonly field: "cc" | "bcc"; readonly times: number }>();
   const [sheet, setSheet] = useState<"attach" | "more" | "schedule" | "from">();
   const [styled, setStyled] = useState(NO_STYLES);
   const [inBody, setInBody] = useState(false);
@@ -148,6 +151,11 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
     }
   };
 
+  const goTo = (field: "cc" | "bcc") => (): void => {
+    setCopies(true);
+    setAimed((before) => ({ field, times: (before?.times ?? 0) + 1 }));
+  };
+
   const toggle: BodyEditorRef["toggle"] = (style, value) => editor.current?.toggle(style, value);
 
   const discard = (): void => {
@@ -172,6 +180,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
         { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
       ]}
     >
+      <KeysOf doing={{}} writing={{ send: () => { send(); }, cc: goTo("cc"), bcc: goTo("bcc") }} />
       <ScreenHeader
         close
         title={t("phone.compose")}
@@ -216,6 +225,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
             onChange={setPeople(field)}
             suggest={suggest}
             strangers={strangers}
+            aimed={aimed?.field === field ? aimed.times : 0}
             autoFocus={field === "to" && draft.to.length === 0 && draft.edits === 0}
             onFocus={() => { setInBody(false); }}
             end={

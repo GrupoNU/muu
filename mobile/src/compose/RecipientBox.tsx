@@ -1,6 +1,6 @@
 import { isValidEmail, parseAddressList } from "@muu/core/mail/addresses";
 import type { IndexedAddress } from "@muu/core/mail/addressIndex";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
@@ -24,6 +24,8 @@ export interface RecipientBoxProps {
   readonly strangers?: readonly string[];
   readonly end?: ReactNode;
   readonly autoFocus?: boolean;
+  /** One more each time that a key asks to write here. */
+  readonly aimed?: number;
   readonly onFocus?: () => void;
 }
 
@@ -36,11 +38,15 @@ export function withAddresses(people: readonly Person[], text: string): readonly
 }
 
 /** The people of To, Cc or Bcc, and the box where another one is written. */
-export function RecipientBox({ label, people, typed, onChange, suggest, strangers = [], end, autoFocus = false, onFocus }: RecipientBoxProps) {
+export function RecipientBox({ label, people, typed, onChange, suggest, strangers = [], end, autoFocus = false, aimed = 0, onFocus }: RecipientBoxProps) {
   const { colors } = useTheme();
   const { t, format } = useStrings();
   const [chosen, setChosen] = useState<Person>();
   const [focused, setFocused] = useState(false);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  useEffect(() => {
+    if (aimed > 0) input.current?.focus();
+  }, [aimed]);
   const write = (text: string): void => {
     // A comma ends an address, and so does a space after one that is whole. A
     // pasted list comes with several.
@@ -65,6 +71,7 @@ export function RecipientBox({ label, people, typed, onChange, suggest, stranger
             <Chip key={person.email} person={person} whole={strangers.includes(person.email) || people.some((one) => one !== person && firstName(one) === firstName(person))} onPress={() => { setChosen(person); }} />
           ))}
           <TextInput
+            ref={input}
             accessibilityLabel={label}
             autoFocus={autoFocus}
             autoCapitalize="none"
