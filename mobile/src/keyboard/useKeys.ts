@@ -1,5 +1,5 @@
-import { useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef } from "react";
+import { useIsFocused } from "expo-router";
+import { useEffect, useRef } from "react";
 
 import { nativeKeys } from "../../modules/muu-keys";
 import { useMail } from "../mail/MailProvider";
@@ -14,24 +14,22 @@ nativeKeys?.addListener("onKey", (key) => {
 /** Answers the keys while this screen is in front. */
 export function useKeys(doing: Doing, writing?: Listener["writing"]): void {
   const enabled = useMail(({ active, mail }) => (active === undefined ? undefined : mail[active]?.shortcuts)) ?? true;
+  const isInFront = useIsFocused();
   const now = useRef({ doing, writing });
   useEffect(() => {
     now.current = { doing, writing };
   });
-  useFocusEffect(
-    useCallback(
-      () =>
-        keys.listen({
-          // As they are when the key is pressed.
-          get doing() {
-            return now.current.doing;
-          },
-          get writing() {
-            return now.current.writing;
-          },
-          enabled,
-        }),
-      [enabled],
-    ),
-  );
+  useEffect(() => {
+    if (!isInFront) return undefined;
+    return keys.listen({
+      // As they are when the key is pressed.
+      get doing() {
+        return now.current.doing;
+      },
+      get writing() {
+        return now.current.writing;
+      },
+      enabled,
+    });
+  }, [isInFront, enabled]);
 }

@@ -44,6 +44,12 @@ class MuuKeysModule : Module() {
 private class Keys(private val next: Window.Callback, private val window: Window) : Window.Callback by next {
   var onKey: (KeyEvent, String) -> Unit = { _, _ -> }
 
+  /**
+   * The last thing that a key moved was ours, and not the system's focus. With the first key
+   * Android puts that on some button, that nobody chose, and Enter would press it.
+   */
+  private var isOurs = false
+
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val code = codeOf(event)
     val isDown = event.action == KeyEvent.ACTION_DOWN
@@ -52,12 +58,18 @@ private class Keys(private val next: Window.Callback, private val window: Window
       if (isDown && event.repeatCount == 0) onKey(event, code)
       return true
     }
-    if (next.dispatchKeyEvent(event)) return true
-    if (code == null || !isDown || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return false
+    val isPlain = code != null && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
+    val isWriting = window.currentFocus?.onCheckIsTextEditor() == true
+    if (event.keyCode in MOVES_FOCUS || isWriting) isOurs = false
+    val isTaken = isPlain && code == "Enter" && isOurs
+    if (!isTaken && next.dispatchKeyEvent(event)) return true
     // A field that did not want it is a field all the same.
-    if (window.currentFocus?.onCheckIsTextEditor() == true) return false
-    onKey(event, code)
-    return true
+    if (!isPlain || isWriting) return false
+    if (isDown) {
+      isOurs = true
+      onKey(event, code!!)
+    }
+    return isDown || isTaken
   }
 
   private fun isOfWriting(event: KeyEvent, code: String): Boolean =
@@ -73,6 +85,10 @@ private class Keys(private val next: Window.Callback, private val window: Window
     if (android.os.Build.VERSION.SDK_INT >= 26) next.onPointerCaptureChanged(hasCapture)
   }
 }
+
+private val MOVES_FOCUS = setOf(
+  KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+)
 
 /**
  * The keys that the table has (@muu/core/keyboard/shortcuts), by where they are. Arrows, Tab
