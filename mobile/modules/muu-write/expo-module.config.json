@@ -1,5 +1,9 @@
 {
-  "platforms": ["android"],
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["MuuWriteModule"],
+    "appDelegateSubscribers": ["WritingStart"]
+  },
   "android": {
     "modules": ["expo.modules.muuwrite.MuuWriteModule"]
   }
