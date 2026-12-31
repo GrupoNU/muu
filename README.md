@@ -13,12 +13,12 @@ Company GmbH.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
-**Status: 1.0.** Signed, multi-architecture container images, a supported
-release line, and a Gmail-class feature set that has run its maintainers' own
-mail in production since before the release. It has been validated against one
+**Status: preparing 1.0, which is not released yet.** There are no version tags
+and no published container images so far. The Gmail-class feature set runs its
+maintainers' own mail in production. It has been validated against one
 Mailcow/Dovecot stack, and two of its APIs are experimental. See
 [Status, honestly](#status-honestly) for exactly what that means, and the
-[CHANGELOG](CHANGELOG.md) for what is in the release.
+[CHANGELOG](CHANGELOG.md) for what the release will bring.
 
 ---
 
@@ -264,8 +264,10 @@ Muu runs as three containers on the same host as an existing Mailcow, joined
 to its Docker network, with its own public address for the web front. The
 **[operator guide](deploy/README.md)** covers requirements, installation,
 optional features, backups, upgrades and troubleshooting; read it completely
-first — this is software touching your mail. In short, as root on the Mailcow
-host:
+first — this is software touching your mail.
+
+**These steps are those of 1.0 and do not work until it is released**: the tag
+`v1.0.0` and its images do not exist yet. In short, as root on the Mailcow host:
 
 ```bash
 git clone --depth 1 --branch v1.0.0 https://github.com/GrupoNU/muu.git /srv/muu
@@ -287,7 +289,8 @@ There is no Helm chart and no one-line installer.
 
 ## Status, honestly
 
-Muu is **1.0: feature-complete against a verified Gmail canon, and released.**
+Muu is **feature-complete for 1.0 against a verified Gmail canon, and not released
+yet.**
 
 | | |
 |---|---|
@@ -298,11 +301,11 @@ Muu is **1.0: feature-complete against a verified Gmail canon, and released.**
 | ✅ **Branding** | Per-domain branding end to end, and the brand admin panel. [L2 spec](docs/specs/L2-brand-admin.md). |
 | ✅ **Credential lifecycle** | Muu-minted app passwords, registry, two-step retirement, diagnosis. [L2 spec](docs/specs/L2-credential-lifecycle.md). |
 | 🧪 **Accounts API, delegated sign-in** | Built and tested, **experimental**, off by default. [Contract](docs/specs/L2-accounts-api-contract.md). |
-| ✅ **Released** | Signed `linux/amd64` + `linux/arm64` images on GHCR, a [CHANGELOG](CHANGELOG.md), a [support policy](SECURITY.md#supported-versions). |
+| ⏳ **Release** | Pending. It will bring signed `linux/amd64` + `linux/arm64` images on GHCR, a [CHANGELOG](CHANGELOG.md), a [support policy](SECURITY.md#supported-versions). |
 
 What that means in practice, stated plainly.
 
-**What 1.0 guarantees.** Semantic versioning from here on: within 1.x, a minor
+**What 1.0 will guarantee.** Semantic versioning from the release on: within 1.x, a minor
 release does not break the JMAP surface, the configuration, the `muuctl`
 commands or the stored data of the previous one, and migrations run forward on
 their own at startup. Security fixes ship as patch releases on the latest minor
