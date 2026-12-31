@@ -82,6 +82,9 @@ it. Your Mailcow is never modified.
   copy of the disk. State strings of earlier builds get `cannotCalculateChanges`
   once. Migrations 0021 and
   0022 take five seconds for a million messages.
+- **Keywords in lower case**, as RFC 8621 §4.1.1 has servers return them, whoever
+  wrote them: `NonJunk` comes as `nonjunk`. A client must not compare them by their
+  capitals.
 - **One date for a message.** Lists, `before`, `after` and conversations go by the
   date a message arrived (`receivedAt`), the one that is shown. They went by the
   one its sender wrote, and mail from a computer with the wrong year stayed on top.

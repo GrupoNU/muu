@@ -1860,6 +1860,13 @@ docker compose logs -f muud                  # "database migrations applied", th
   they are removed, with `a folder was deleted by another program` in the log for
   each one. Nothing changes on the mail server, which is asked about each folder
   first.
+- **From migration 0027 on, keywords are said in lower case**, as RFC 8621 §4.1.1 asks:
+  `NonJunk` comes over JMAP as `nonjunk`, `$Forwarded` as `$forwarded` and
+  `$label:Clients` as `$label:clients`. Nothing changes in Dovecot, for which they are
+  the same. A client of yours that compares them has to do it without regard to
+  capitals. The filters of an account that name a label with capitals go on working,
+  and their script gets the new spelling the next time that somebody saves a filter or
+  the vacation reply; the one before stays beside it as `muu-backup-muu`.
 - **Downtime**: compose recreates muud and web. muud drains in-flight
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes
@@ -1943,6 +1950,20 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   Then set `MUU_VERSION` back, `git checkout` the old tag and `docker compose
   up -d`. Portal sessions stay open; phones have to sign in again.
+
+- **If an older muud did run against the migrated database**, by changing nothing but
+  the image, it stored again the keywords of the messages whose flags changed as Dovecot
+  spells them, and views of a label do not find those. Migration 0027 does not run a
+  second time by itself. Back on the newer release, repeat it by hand; it touches only
+  what needs it, and a second time does nothing:
+
+  ```bash
+  docker compose stop muud
+  sed -n '/^-- +goose Up/,/^-- +goose Down/p' ../internal/store/migrations/0027_keyword_case.sql |
+    docker compose exec -T postgres sh -c \
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 -f -'
+  docker compose start muud
+  ```
 
 To see whether a release added migrations, compare
 `internal/store/migrations/` between the two tags, or the schema version in the
