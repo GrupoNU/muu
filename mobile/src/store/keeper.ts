@@ -120,6 +120,16 @@ interface Held {
   readonly connections: readonly [Connection, ...Connection[]];
 }
 
+/** A database on its way out. Nobody gets it any more. */
+interface Closing {
+  readonly signInId: string;
+  readonly accountId: string;
+  /** Resolves when it is over: whether it closed. */
+  readonly over: Promise<boolean>;
+  /** Somebody waited for it already, for as long as anybody does. */
+  isLate: boolean;
+}
+
 /** It is not to be opened now, and nothing is wrong with it. */
 class Closed extends StoreError {
   constructor() {
@@ -151,6 +161,11 @@ export class Keeper {
   private readonly released = new Set<string>();
   private listener: KeeperListener = {};
   private copies: CopiesListener = {};
+  /**
+   * Those that were asked to close and did not end yet, by the same names. Until they do, nothing
+   * is opened over their files nor deleted: when one closes, SQLite writes there and deletes there.
+   */
+  private readonly closing = new Map<string, Closing>();
   /** Being looked at, because something in them was not what was written. */
   private readonly doubts = new Set<string>();
   /** Something set aside came to its end without its key: what was written in it is lost. */
@@ -306,19 +321,29 @@ export class Keeper {
   /** From inside the line. Whoever has it is told first: nothing that was on its way is of the next one. */
   private async shutOne(signInId: string, accountId: string, kind: Kind): Promise<void> {
     if (kind === "mail") this.copies.erasing?.(signInId, accountId);
-    const key = `${signInId} ${accountId} ${kind}`;
+    if (!(await this.shutHeld(`${signInId} ${accountId} ${kind}`))) throw new Closed();
+  }
+
+  /** From here on nobody gets it. True when it closed, and what is there can be touched. */
+  private async shutHeld(key: string): Promise<boolean> {
     const held = this.held.get(key);
-    // One that did not close is still there for whoever asks: a second one over the same file is worse.
-    if (held !== undefined && !(await this.shut(held.connections))) throw new Closed();
-    this.held.delete(key);
+    if (held !== undefined) {
+      this.held.delete(key);
+      const over = Promise.all(held.connections.map((one) => one.close().then(() => true, () => false))).then((all) => all.every(Boolean));
+      const closing: Closing = { signInId: held.signInId, accountId: held.account.id, over, isLate: false };
+      this.closing.set(key, closing);
+      void over.then(() => {
+        this.closing.delete(key);
+      });
+    }
+    const closing = this.closing.get(key);
+    return closing === undefined || (await this.limited(closing.over)) === true;
   }
 
   /** Nobody is looking at this account, and the phone asks for memory. It opens again when somebody asks. */
   closeMail(signInId: string, accountId: string): Promise<void> {
     return this.inLine(async () => {
-      const key = `${signInId} ${accountId} mail`;
-      const held = this.held.get(key);
-      if (held !== undefined && (await this.shut(held.connections))) this.held.delete(key);
+      await this.shutHeld(`${signInId} ${accountId} mail`);
     });
   }
 
@@ -427,20 +452,34 @@ export class Keeper {
 
   private async heldOf(signInId: string, accountId: string, kind: Kind): Promise<Held> {
     const key = `${signInId} ${accountId} ${kind}`;
-    return (
-      this.held.get(key) ??
-      this.inLine(async () => {
-        const held = this.held.get(key) ?? (await this.openOne(signInId, accountId, kind));
-        this.held.set(key, held);
-        return held;
-      })
-    );
+    const held = this.held.get(key);
+    if (held !== undefined) return held;
+    await this.closed(key);
+    return this.inLine(async () => {
+      const held = this.held.get(key) ?? (await this.openOne(signInId, accountId, kind));
+      this.held.set(key, held);
+      return held;
+    });
+  }
+
+  /**
+   * One that is closing ended. Not in the line, that others need. The first who asks waits as long as
+   * anybody does, and until it ends nobody else waits: it may never, and there is a server to ask.
+   */
+  private async closed(key: string): Promise<void> {
+    const closing = this.closing.get(key);
+    if (closing === undefined) return;
+    if (!closing.isLate && (await this.limited(closing.over)) !== undefined) return;
+    closing.isLate = true;
+    throw new StoreError("busy");
   }
 
   private async openOne(signInId: string, accountId: string, kind: Kind, isAgain = false): Promise<Held> {
     const owner = this.active(signInId);
     const { driver } = this.options;
     if (owner?.store === undefined || driver === undefined || this.isLocked(owner)) throw new Closed();
+    // It was asked to close while this waited for its turn.
+    if (this.closing.has(`${signInId} ${accountId} ${kind}`)) throw new StoreError("busy");
     const { store } = owner;
     if (kind === "mail" && this.damages(signInId, accountId).length > REFILLS) throw new StoreError("failing");
     const opened = await this.stores.open(store);
@@ -521,12 +560,12 @@ export class Keeper {
     if (!erasing) {
       await this.limited(Promise.all([...new Set(these.map(([, { account }]) => account.id))].map((id) => (this.listener.closing?.(signInId, id) ?? Promise.resolve()).catch(() => undefined))));
     }
-    for (const [key, { connections }] of these) {
-      this.held.delete(key);
-      if (erasing) for (const one of connections) one.interrupt();
-    }
+    if (erasing) for (const [, { connections }] of these) for (const one of connections) one.interrupt();
+    // Also those that were asked before.
+    const before = [...this.closing].flatMap(([key, one]) => (one.signInId === signInId && (accountId === undefined || one.accountId === accountId) ? [key] : []));
+    const closed = Promise.all([...these.map(([key]) => key), ...before].map((key) => this.shutHeld(key)));
     this.listener.closed?.(signInId, accountId, erasing);
-    return this.shut(these.flatMap(([, { connections }]) => connections));
+    return (await closed).every(Boolean);
   }
 
   private async shut(connections: readonly Connection[]): Promise<boolean> {

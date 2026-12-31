@@ -27,6 +27,8 @@ export class Databases {
   before: (commands: readonly Command[]) => Promise<void> = () => Promise.resolve();
   /** What the library says instead of doing it, by its code. `file`: "own.db" or "mail.db". */
   fails: (file: string, sql: string, params: readonly Value[], key: string) => number | undefined = () => undefined;
+  /** What a close waits for. */
+  beforeClose: (file: string) => Promise<void> = () => Promise.resolve();
   /** Opening never ends. */
   hangs = false;
   /** Transactions that were made. */
@@ -65,6 +67,7 @@ export class Databases {
         this.written += 1;
       },
       close: async () => {
+        await this.beforeClose(file);
         this.open -= 1;
         left.delete(connection);
         return connection.close();

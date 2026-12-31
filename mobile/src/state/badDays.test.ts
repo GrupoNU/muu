@@ -363,3 +363,57 @@ it("taking back something from before its database was damaged takes nothing els
   await desk.source.undo(star.id);
   expect(desk.phone.actions("ana").map(({ kind }) => kind)).toContain("move");
 });
+
+describe("a database that takes long to close", () => {
+  const ends: (() => void)[] = [];
+  // Before the phone is closed, that waits for them.
+  afterEach(() => {
+    for (const end of ends.splice(0)) end();
+  });
+  /** Closes of that file end when it is said. The keeper waits two seconds, and here it is said when they are over. */
+  const slow = ({ phone: { databases } }: Desk, wanted: string): (() => void) => {
+    let end: () => void = () => undefined;
+    const over = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    ends.push(end);
+    databases.beforeClose = (file) => (file === wanted ? over : Promise.resolve());
+    return end;
+  };
+
+  it("is waited for, and never given to anybody closed", async () => {
+    const desk = await Desk.open().begin();
+    const end = slow(desk, "mail.db");
+    desk.phone.mails.letGo(new Set());
+    await new Promise((resolve) => setTimeout(resolve, 2_200));
+    desk.phone.databases.beforeClose = () => Promise.resolve();
+    desk.offline();
+    const asked = desk.list();
+    end();
+    expect(await asked).toHaveLength(3);
+    desk.server.fault = () => undefined;
+    const blob = desk.arrives();
+    await desk.source.heed?.();
+    await desk.phone.equal("ana");
+    expect((await desk.list())[0]).toBe(blob);
+  }, 20_000);
+
+  it("that never closes holds up nobody: with a connection it is the app of before", async () => {
+    const desk = await Desk.open().begin();
+    slow(desk, "mail.db");
+    desk.phone.mails.letGo(new Set());
+    await new Promise((resolve) => setTimeout(resolve, 2_200));
+    const blob = desk.arrives();
+    expect((await desk.list())[0]).toBe(blob);
+    const begun = Date.now();
+    for (let n = 0; n < 5; n += 1) expect(await desk.list()).toHaveLength(4);
+    expect(Date.now() - begun).toBeLessThan(1_000);
+    // Nor is another one made over the same files.
+    expect(desk.phone.databases.open).toBe(2);
+    // What is not of that file goes on.
+    expect(await desk.act({ kind: "star" })).toEqual(DONE);
+    // Nor deleted under it: whatever it writes when it ends would be over the next one.
+    await expect(desk.phone.keeper.eraseMail("ana", "a1")).rejects.toMatchObject({ trouble: "closed" });
+  }, 20_000);
+
+});
