@@ -7,8 +7,9 @@ server.
 
 **In development.** It adds real accounts, reads their mail and puts it in
 order, with undo, live while the app is open, with its design, images and attachments,
-searches it, and writes, answers, passes on and schedules it. On Android it keeps
-the mail on the phone, encrypted, and works without a connection. Notifications come next, following
+searches it, and writes, answers, passes on and schedules it. It keeps
+the mail on the phone, encrypted, and works without a connection. The iPhone has only
+been tried in a simulator so far. Notifications come next, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
 in Settings.
@@ -81,8 +82,9 @@ take in.
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |
 | `src/search/`, `src/state/search.ts` | Suggestions, filters, marks, and what a search says when it finds nothing; what a search asks a server for |
 | `src/settings/` | What is set on this phone, for every account, and the last searches of each one |
-| `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin only, so far |
-| `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads and the encrypted drafts. In Kotlin only, so far |
+| `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin and Swift |
+| `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads and the encrypted drafts. In Kotlin and Swift |
+| `modules/ios-test/` | An Xcode project that tries the Swift of the modules without React Native, and uses the app in a simulator |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
 | `src/demo/` | The invented mail, and the JMAP server in memory that serves it |
 | `src/net/` | The platform's `fetch`, adapted to what `@muu/core` expects |
@@ -106,8 +108,8 @@ the protocol is in `@muu/core` (`signin/`). In the app:
 ### What is kept, and what erases it
 
 [L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design.
-`SignIns.keepMail` makes what keeps the mail, and `MailProvider` puts it in front of the servers. On iOS
-nothing is kept yet, and with a server that does not say exactly what changes neither is the mail.
+`SignIns.keepMail` makes what keeps the mail, and `MailProvider` puts it in front of the servers. With a server that
+does not say exactly what changes the mail is not kept.
 
 - **What somebody was writing is erased by an order and by nothing else**: `wipe: true` from
   its server, the person, or the terms the person was told. A key, a record or an account that
@@ -284,8 +286,21 @@ MUU_ENGINE_LOG=$PWD/engine.log npx jest tools/engine-check
 **A very long message** arrives cut at 512 KB for each part, and the reader shows
 its beginning, and says so before it.
 
-**On iOS** none of the native half exists yet. Messages are shown as text and
-attachments are not opened.
+**On iOS** it is `MailWebView.swift`, with the same rules and WebKit's own ways to say them:
+
+| | |
+|---|---|
+| JavaScript | Off in the settings and again for each page, and `sandbox` in the policy header |
+| Network | None. The document and its images go under a scheme that only the app answers (`muu-mail://`), a list of rules inside WebKit blocks every other address, and the policy says it a third time. Without the list nothing is loaded |
+| Cookies, storage | A store in memory for each view, that takes no cookie |
+| Links | The delegate cancels every step out of the document. Holding or dragging a link does nothing |
+| Under iOS 16.6.1 there is only text | The same fault of WebP, in Apple's decoder (CVE-2023-41064) |
+
+The document is the same text for both systems: `MailWebView.swift` puts the app's scheme where it
+says `https://image.invalid/`, because WebKit never hands over the requests of `https`. iOS takes the
+renderer away from an app that is behind when memory is short, so the first time it dies the
+message is drawn again, and the second it is shown as text. Files are opened by the system's viewer,
+inside the app, and shared with its sheet.
 
 ### How a message is sent
 
@@ -352,9 +367,10 @@ is not changed. What this does not look for is the name of a place that somebody
 wrote in the photo, a city or a country, as photo editors let them do. The files of
 a message that is passed on go as they came.
 
-**On iOS** there is no native half yet: the text has no styles, nothing can be
-attached, a date can only be one of the suggested ones, and what is being written
-is in Drafts on the server but not on the phone.
+**On iOS** the field is `WritingField.swift`, over the system's own text view. Two things are not as on
+Android. The camera does ask for permission, because there is no camera app to ask for a photo: iOS
+shows our reason the first time. And an upload gets about half a minute more when the app leaves the
+screen, and not as long as it takes: then it waits and begins again.
 
 ### Against a real server
 
@@ -387,6 +403,46 @@ adb reverse tcp:8443 tcp:8443   # and an edge listening there, on plain HTTP
   it readable. `src/theme/tokens.test.ts` measures every pair.
 - **Words live in `@muu/core`**: `i18n/strings.ts` when both clients say them,
   `i18n/mobileStrings.ts` when only the phone does.
+
+### On an iPhone
+
+`.github/workflows/ios.yml` builds the app for the simulator and uses it there, on GitHub's own
+Macs, that are free for a public repository. It leaves pictures, logs and the app itself for a few
+days. On a Mac of yours, with a simulator open:
+
+```sh
+xcodebuild test -project modules/ios-test/MuuTests.xcodeproj -scheme Unit \
+  -destination "platform=iOS Simulator,name=iPhone 17"
+sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be installed in it
+```
+
+- **What does something has no Expo in it**: `device/`, `reader/`, `writing/` and `folder/` inside each
+  module's `ios/`. The files around them only hand things to JavaScript. That is what `Unit` compiles.
+- **`StoreFolders.swift` is `StoreFolders.kt`, step by step**, and so are its tests. A change in one is a
+  change in both: the order of the steps is what loses nothing when a phone stops halfway.
+- **The Keychain outlives the app.** Each module erases, as the first start of a new installation
+  begins, the keys a former one left (`StoreStart`, `WritingStart`).
+- **Nothing goes into a backup**: keys are of this phone only, and the folders are marked. What is in them
+  is closed until the phone is unlocked for the first time after it starts.
+- SQLCipher encrypts with Apple's CommonCrypto (`tools/patch-native.mjs`), and not with OpenSSL.
+- A simulator has no Secure Enclave, takes no photo, and closes no file when it is locked. Those need an iPhone.
+
+**What it does not have yet.** Each of these is another program inside the app, with an identifier, a
+provisioning profile and an entitlement of its own, so none can be finished without an Apple account.
+
+- *Notifications.* A Notification Service Extension that opens the sealed notice with the keys of its
+  subscription and writes who and what (docs/specs/L2-push.md §6.9), in some 24 MB and 30 seconds. It is
+  the Kotlin of `modules/muu-push` again: the decryption, what was already seen, the words. Its keys and
+  its counters go in a Keychain group and an App Group that it shares with the app, and **nothing of the mail
+  does**: the databases stay in the app's own container. The app registers the token, declares the
+  categories with their actions, and takes notices away in the background when iOS lets it.
+- *Share.* An extension that shows our sheet in other apps. It copies what is shared to the App Group and
+  the app makes the draft from there, through the same door as Android (`arrivals()` and `closeArrival()` of
+  `MuuWrite`, that do not exist in Swift yet).
+- *`mailto:`.* The scheme in `CFBundleURLTypes`, and the same door. To be the mail app of the phone Apple
+  has to grant `com.apple.developer.mail-client`, on request.
+
+`eas.json` has the profiles for signed builds. It names no account: whoever publishes adds theirs.
 
 ## Build settings
 

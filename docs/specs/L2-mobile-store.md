@@ -24,7 +24,7 @@ The app keeps a copy of the mail so that it opens at once, scrolls without waiti
 | New version of the schema | May start from nothing | Never |
 | `wipe: true`, or the person takes the account off | Erased | Erased |
 
-Outside of it: triage screens (M7), search screens (M10), notifications (M11). §12 says what they get from here. On iOS nothing native exists yet; §12.3 says what changes there.
+Outside of it: triage screens (M7), search screens (M10), notifications (M11). §12 says what they get from here. §12.3 says what changes on iOS.
 
 ## 2. Decisions
 
@@ -651,6 +651,16 @@ status(account): { lastSync, filling?, pending, offline, trouble }
 
 The folder and the native half of §5 and §6, in Swift. Two differences: the hardware key is an item of the Keychain ("after first unlock, this device only"), which **outlives the app**, so the start of a new installation erases what it finds, as today with the tokens: whoever deleted the app deleted its files, and there is no writing left that the key could open; and the databases stay in the app's own container, not in the group shared with the extension. The encryption is §3.3, condition 3.
 
+*What building it changed.* The Swift half is `modules/muu-store/ios`, and `folder/` is the Kotlin one step by step, with the same tests on a disk that stops at each of them.
+
+- The key is 32 random bytes in an item of the Keychain, and the app reads them to seal and open `keys`. **It is not in the chip**, as the TEE's is on Android: what T1 rests on is the Keychain, that the Enclave protects, and "this device only". A key of the Enclave that wraps the other is possible, and is left for a decision.
+- A new installation is told by a setting that iOS deletes with the app, **and** by the folder not being there. With only one of the two no key goes: a phone that nobody has unlocked yet does not read its settings.
+- A file is on the disk after `F_FULLFSYNC`, and not after `fsync`. SQLite does the same for `own.db` (`fullfsync = ON`).
+- "Metered" is what iOS calls expensive or constrained. Before the system says, it is metered.
+- iOS stops an app a few seconds after it leaves the screen. The module asks for ten more, for what is halfway.
+- `onTrimMemory` is sent when iOS warns of memory and when the app leaves the screen.
+- SQLCipher is over CommonCrypto, by a patch of two lines to the podspec. The pod of OpenSSL is not in the app.
+
 ## 13. Threats
 
 | # | Threat | Answer |
@@ -775,7 +785,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 ## 17. What was not verified
 
 - **The app itself on a real phone.** §3.2 has the library on the A01, and not the app around it. The emulator has had all of it (§19, S8).
-- **iOS**, all of it. Nothing was compiled.
+- **iOS on a real iPhone.** It was compiled and tried in a simulator (§12.3), where files are not closed when the phone is locked.
 - That a database written by one library opens with the other. It is the same format, and it was not tried.
 - The real size and compression of headers. 569 bytes each, 140 with gzip, is from the invented ones.
 - How often the Keystore fails and comes back on cheap phones. §5.3 does not depend on the number any more.
@@ -1035,4 +1045,4 @@ The rounds are `mobile/src/store/sync.ts`. `docs/specs/L2-exact-changes.md` is w
 | An empty store | One with nothing written in it is not set aside: it is deleted, key and all. It is what a cut while making it leaves |
 | The key of something set aside | It may be the one of a store that is in use. An order that erases one leaves the key while anything else needs it, and says that it is done by looking |
 | **The library makes the folder of a database that is not there** | Seen on the emulator, when the keeper set a folder aside under an open database: the next opening made another in its place. An opening that arrives after an order would bring back an account's folder. So S2 opens databases only in the keeper's line, after `open` said that the store is there, and an order closes them first. With a test |
-| The three conditions of the library | Extensions off by a patch of two lines (`tools/patch-native.mjs`); OpenSSL by checksum, in Gradle and in the build script (`tools/openssl.json`); iOS has no native half, and nothing to fix yet |
+| The three conditions of the library | Extensions off by a patch of two lines (`tools/patch-native.mjs`); OpenSSL by checksum, in Gradle and in the build script (`tools/openssl.json`); on iOS there is no OpenSSL: CommonCrypto, by a patch of the podspec |

@@ -40,6 +40,19 @@ class MuuTest: XCTestCase {
     return element
   }
 
+  /// Letter by letter, as a person does. In a field of React Native a robot is faster than the answer
+  /// of JavaScript to each letter, and some end up out of their place.
+  func write(_ text: String, in field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    field.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), file: file, line: line)
+    sleep(1)
+    for letter in text {
+      field.typeText(String(letter))
+      usleep(100_000)
+    }
+    XCTAssertEqual(field.value as? String, text, file: file, line: line)
+  }
+
   func picture(_ name: String) {
     let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     shot.name = name

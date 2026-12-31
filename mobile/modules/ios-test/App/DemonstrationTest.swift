@@ -41,7 +41,8 @@ final class DemonstrationTest: MuuTest {
     openDemonstration()
     tap(wait("Search in mail"))
     wait("Unread")
-    app.textFields.firstMatch.typeText("contrato\n")
+    write("contrato", in: app.textFields.firstMatch)
+    app.textFields.firstMatch.typeText("\n")
     wait("Contrato firmado")
     picture("search")
   }
@@ -59,12 +60,7 @@ final class DemonstrationTest: MuuTest {
     openDemonstration()
     tap(wait("Compose"))
     let subject = app.textFields["Subject"].exists ? app.textFields["Subject"] : wait("Subject")
-    subject.tap()
-    // Until the keyboard is there, letters go nowhere.
-    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-    sleep(1)
-    subject.typeText("From an iPhone")
-    XCTAssertEqual(subject.value as? String, "From an iPhone")
+    write("From an iPhone", in: subject)
     let body = app.textViews["Write your message"]
     XCTAssertTrue(body.waitForExistence(timeout: 10), app.debugDescription)
     body.tap()

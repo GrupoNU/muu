@@ -38,8 +38,7 @@ final class KeptTest: MuuTest {
     }
     let address = app.textFields.firstMatch
     XCTAssertTrue(address.waitForExistence(timeout: 60))
-    address.tap()
-    address.typeText("ana@example.com")
+    write("ana@example.com", in: address)
     tap(wait("Continue"))
     tap(wait("Open the page", 30))
     // The system's sheet is another app, that this one cannot see into.

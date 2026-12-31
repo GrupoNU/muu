@@ -52,8 +52,10 @@ final class MailWebView: UIView {
   /// How many times more it may ask for a taller view: a document as tall as its window would never end.
   private var growths = 0
 
-  /// Only for modules/ios-test: opens a door, to see that nothing is shown then.
-  var openForTests: (WKWebViewConfiguration) -> Void = { _ in }
+  #if DEBUG
+    /// Only for modules/ios-test: opens a door, to see that nothing is shown then. No release has it.
+    var openForTests: (WKWebViewConfiguration) -> Void = { _ in }
+  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -132,7 +134,9 @@ final class MailWebView: UIView {
       self.takeDown()
       let (web, desk) = self.made(page.ground)
       desk.install(rules, in: web.configuration.userContentController)
-      self.openForTests(web.configuration)
+      #if DEBUG
+        self.openForTests(web.configuration)
+      #endif
       let open = self.openDoors(web, desk)
       guard open.isEmpty else { return self.fail("open: \(open)") }
       (self.web, self.desk) = (web, desk)

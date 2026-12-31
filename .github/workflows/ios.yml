@@ -72,7 +72,7 @@ jobs:
   app:
     name: The app in the simulator
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
     defaults:

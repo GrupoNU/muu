@@ -25,10 +25,13 @@ public enum TopScreen {
       balloon.sourceRect = CGRect(x: floor.view.bounds.midX, y: floor.view.bounds.midY, width: 0, height: 0)
       balloon.permittedArrowDirections = []
     }
-    floor.present(screen, animated: true)
+    // Those of another process take a while to be there, and until then nothing is presented.
+    var isThere = false
+    let patience = Date(timeIntervalSinceNow: 15)
+    floor.present(screen, animated: true) { isThere = true }
     // Looked at, because there are more ways to leave than ones to be told of it.
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { timer in
-      guard floor.presentedViewController == nil else { return }
+      guard floor.presentedViewController == nil, isThere || Date() > patience else { return }
       timer.invalidate()
       window.isHidden = true
       window.windowScene = nil
