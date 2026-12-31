@@ -139,8 +139,6 @@ export class ActingServer extends MailServer {
   private patch(id: string, patch: Record<string, true | null>): Refusal | undefined {
     const message = this.find(id);
     if (message === undefined) return { type: "notFound" };
-    const refusal = this.refuses(message);
-    if (refusal !== undefined) return refusal;
     const places = new Set(placesOf(message));
     const kept = new Set(Object.keys(message.keywords));
     const said: string[] = [];
@@ -159,6 +157,9 @@ export class ActingServer extends MailServer {
     if (!this.data.folders.some((one) => one.id === folder)) return { type: "notFound" };
     if (folder !== message.folder) said.push(`${this.nameOf(message.folder)} to ${this.nameOf(folder)}`);
     if (folder === message.folder && JSON.stringify(Object.keys(keywords).sort()) === JSON.stringify(Object.keys(message.keywords).sort())) return undefined;
+    // Of what is so already, or is somewhere else, there is nothing to refuse.
+    const refusal = this.refuses(message);
+    if (refusal !== undefined) return refusal;
     for (const what of said) this.did.push({ blob: message.blob, what });
     const snoozed = this.data.folders.find(({ name }) => name === SNOOZED)?.id;
     if (message.folder === snoozed && folder !== snoozed) this.snoozes.delete(id);
