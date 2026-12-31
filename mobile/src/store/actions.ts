@@ -78,7 +78,7 @@ export class ActionRows {
   /** The number after every one that there was, also of those that are gone. */
   async next(): Promise<number> {
     const [row] = await this.connection.all("SELECT max(seq) AS n FROM (SELECT seq FROM sqlite_sequence WHERE name = 'action' UNION ALL SELECT max(seq) FROM action)");
-    return Number(row?.n ?? 0) + 1;
+    return Math.max(Number(row?.n ?? 0), 0) + 1;
   }
 
   async untold(): Promise<readonly Untold[]> {

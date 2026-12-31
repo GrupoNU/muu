@@ -81,7 +81,7 @@ class Desk {
   /** Until the keeper has nothing to do. */
   async calm(): Promise<void> {
     for (let n = 0; n < 3; n += 1) {
-      await this.phone.keeper.asides();
+      await this.phone.keeper.asides().catch(() => undefined);
       await turn();
     }
   }
@@ -670,5 +670,179 @@ describe("what waits in a database that is damaged before anybody read it", () =
     await online(desk);
     expect(desk.phone.stores.aside.size).toBe(2);
     expect(desk.server.did).toHaveLength(3);
+  });
+});
+
+describe("what waited in databases that were damaged one after another", () => {
+  const ownOf = (desk: Desk): string => [...desk.phone.stores.held.values()][0]!.accounts[0]!.own;
+  const spoiled = new Set<string>();
+  beforeEach(() => {
+    spoiled.clear();
+  });
+  /** Damaged, and every row can be read by itself. */
+  const spoil = (desk: Desk): void => {
+    spoiled.add(ownOf(desk));
+    desk.phone.databases.fails = (_file, sql, _params, key) => (spoiled.has(key) && (sql.startsWith("PRAGMA quick_check") || sql.startsWith("SELECT * FROM action ORDER")) ? DAMAGED : undefined);
+  };
+  const again = async (desk: Desk, isOpen = false): Promise<void> => {
+    await desk.phone.pass(1_000);
+    await desk.phone.restart();
+    desk.source = await desk.phone.keep("ana", desk.server, isOpen);
+    await desk.calm();
+  };
+  const online = async (desk: Desk): Promise<void> => {
+    desk.server.fault = () => undefined;
+    desk.phone.mails.networkChanged();
+    await desk.phone.equal("ana");
+  };
+  const kinds = (desk: Desk): readonly unknown[] => desk.phone.actions("ana").map(({ kind }) => kind);
+
+  it("is not done again when the last of them goes, although another device changed it since", async () => {
+    const desk = await Desk.open().begin();
+    desk.offline();
+    const [first] = await desk.list();
+    await desk.act({ kind: "star" });
+    spoil(desk);
+    await again(desk);
+    await online(desk);
+    desk.server.change((touch) => {
+      const message = desk.server.live().find(({ blob }) => blob === first)!;
+      message.keywords = {};
+      touch(message);
+    });
+    await desk.source.heed?.();
+    desk.offline();
+    spoil(desk);
+    await again(desk);
+    // Everything of the last one could be read, and it goes (ownDrafts.ts).
+    const [, last] = [...desk.phone.stores.aside.keys()];
+    await desk.phone.keeper.emptied(last!);
+    await again(desk);
+    await online(desk);
+    expect(desk.server.did).toEqual([{ blob: first, what: "+$flagged" }]);
+    expect(desk.server.live().find(({ blob }) => blob === first)?.keywords).toEqual({});
+  });
+
+  it.each(["asides", "openAside"] as const)("waits for %s to answer, and nothing new takes its place", async (call) => {
+    const desk = await Desk.open().begin();
+    desk.offline();
+    const [first] = await desk.list();
+    await desk.act({ kind: "star" });
+    spoil(desk);
+    // Put aside, and the app closed.
+    await desk.phone.close();
+    await desk.phone.stores.setAside(desk.phone.owners[0]!.store!, "a1", "damaged");
+    desk.phone.stores.failing.add(call);
+    desk.server.fault = () => undefined;
+    await again(desk, true);
+    // With a connection it is the app of before.
+    const { did } = desk.server;
+    expect(await desk.act({ kind: "archive" })).toEqual(DONE);
+    expect(did).toEqual([{ blob: first, what: "Inbox to Archive" }]);
+    expect(kinds(desk)).toEqual([]);
+    desk.phone.stores.failing.clear();
+    await desk.phone.pass(61_000);
+    await desk.phone.equal("ana");
+    await turn(() => did.length === 2);
+    expect(did.at(-1)).toEqual({ blob: first, what: "+$flagged" });
+    expect(desk.phone.mails.waiting(ANA)?.wrong).toEqual([]);
+  });
+
+  it("is tried again when it does not open for a moment, and told as lost only after some minutes of it", async () => {
+    for (const minutes of [2, 7]) {
+      const desk = await Desk.open().begin();
+      desk.offline();
+      await desk.act({ kind: "star" });
+      spoil(desk);
+      const own = ownOf(desk);
+      const before = desk.phone.databases.fails;
+      desk.phone.databases.fails = (file, sql, params, key) => (key === own && desk.phone.stores.aside.size > 0 && !sql.startsWith("PRAGMA c") ? 10 : before(file, sql, params, key));
+      await again(desk);
+      for (let n = 0; n < minutes; n += 1) {
+        // Asked for many times in a minute it is one.
+        for (let times = 0; times < 5; times += 1) await desk.phone.keeper.open("ana", "a1").catch(() => undefined);
+        await desk.phone.pass(61_000);
+        await desk.calm();
+      }
+      desk.phone.databases.fails = before;
+      await desk.phone.pass(61_000);
+      await desk.calm();
+      const isLost = minutes > 5;
+      expect(kinds(desk)).toEqual(isLost ? [] : ["keywords"]);
+      expect(desk.phone.mails.waiting(ANA)?.wrong.map(({ kind }) => kind)).toEqual(isLost ? ["unread"] : []);
+    }
+  });
+
+  it("is taken from the last one, whatever the clock said, and although an older one does not open", async () => {
+    const desk = await Desk.open().begin();
+    desk.offline();
+    const [first] = await desk.list();
+    await desk.act({ kind: "star" });
+    // The first one opens no more. The app was open, and nothing of it was lost.
+    const own = ownOf(desk);
+    desk.phone.databases.fails = (_file, sql, _params, key) => (key === own && !/^PRAGMA (cipher_version|compile_options)/.test(sql) ? DAMAGED : undefined);
+    await desk.act({ kind: "star" });
+    await desk.calm();
+    await turn(() => ownOf(desk) !== own);
+    desk.server.fault = () => undefined;
+    await desk.source.heed?.();
+    await desk.phone.equal("ana");
+    desk.offline();
+    await desk.act({ kind: "archive" });
+    const [next, before] = [ownOf(desk), desk.phone.databases.fails];
+    desk.phone.databases.fails = (file, sql, params, key) => (key === next && (sql.startsWith("PRAGMA quick_check") || sql.startsWith("SELECT * FROM action ORDER")) ? DAMAGED : before(file, sql, params, key));
+    // The clock of the phone was put back.
+    await desk.phone.close();
+    desk.phone.now -= HOUR;
+    await again(desk);
+    expect(kinds(desk)).toEqual(["move"]);
+    expect(desk.phone.mails.waiting(ANA)?.wrong).toEqual([]);
+    await online(desk);
+    expect(desk.server.did.at(-1)).toEqual({ blob: first, what: "Inbox to Archive" });
+  });
+
+  it("goes before what was done after it, and takes the place of nothing", async () => {
+    const desk = await Desk.open(4).begin();
+    desk.offline();
+    const blobs = await desk.list();
+    await desk.act({ kind: "archive" });
+    await desk.act({ kind: "archive" });
+    spoil(desk);
+    await desk.phone.close();
+    await desk.phone.stores.setAside(desk.phone.owners[0]!.store!, "a1", "damaged");
+    // One in its place with a row of its own, as an earlier version of the app left.
+    const kept = desk.phone.stores.aside;
+    const [[name, aside] = []] = [...kept];
+    kept.clear();
+    await desk.phone.start();
+    desk.server.fault = () => undefined;
+    desk.source = await desk.phone.keep("ana", desk.server);
+    await desk.phone.equal("ana");
+    desk.offline();
+    const { rows } = await desk.source.page(INBOX, undefined, 99);
+    const mailboxes = desk.server.mailboxes();
+    await desk.source.act(wishesFor({ kind: "star" }, rows[2]!, { mailboxes, shown: mailboxes[0]?.id }), rows[2]!.messages).settled;
+    kept.set(name!, aside!);
+    await again(desk);
+    expect(kinds(desk)).toEqual(["move", "move", "keywords"]);
+    await online(desk);
+    expect(desk.server.did).toEqual([{ blob: blobs[0], what: "Inbox to Archive" }, { blob: blobs[1], what: "Inbox to Archive" }, { blob: blobs[2], what: "+$flagged" }]);
+  });
+
+  it("is of what is known here, when the file says something older", async () => {
+    const desk = await Desk.open().begin();
+    await desk.act({ kind: "star" });
+    await desk.phone.equal("ana");
+    desk.offline();
+    await desk.act({ kind: "archive" });
+    const own = ownOf(desk);
+    // What a file has whose last changes were lost: a row that was done and went.
+    desk.phone.databases.sql(own, "INSERT INTO action (seq, kind, targets, change, made, signin) SELECT 1, kind, targets, change, made, signin FROM action");
+    spoil(desk);
+    desk.phone.databases.fails = (_file, sql, _params, key) => (key === own && (sql.startsWith("PRAGMA quick_check") || sql.includes("FROM draft")) ? DAMAGED : undefined);
+    await (await desk.phone.keeper.open("ana", "a1")).own.all("SELECT id FROM draft").catch(() => undefined);
+    await desk.calm();
+    expect(ownOf(desk)).not.toBe(own);
+    expect(desk.phone.actions("ana").map(({ seq }) => seq)).toEqual([2]);
   });
 });
