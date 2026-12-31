@@ -352,8 +352,9 @@ final class StoreFolders {
   }
 
   private static func fields(_ data: Data?) -> [(String, String)] {
-    String(decoding: data ?? Data(), as: UTF8.self).split(separator: "\n").compactMap { line in
-      line.firstIndex(of: "=").map { (String(line[..<$0]), String(line[line.index(after: $0)...])) }
+    String(decoding: data ?? Data(), as: UTF8.self).split(separator: "\n").compactMap { line -> (String, String)? in
+      let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+      return parts.count == 2 ? (parts[0], parts[1]) : nil
     }
   }
 
