@@ -40,12 +40,6 @@ export type Door = Pick<MuuWriteModule, "arrivals" | "closeArrival"> & {
   readonly addListener: (event: "onArrivals", listener: () => void) => unknown;
 };
 
-/** What the draft made from it has to say: something of it is missing. */
-export interface Missing {
-  readonly files: number;
-  readonly cut: boolean;
-}
-
 /** What it says, fit to be in a draft. */
 export function messageOf({ link, to, cc, bcc, subject, text, cut }: Arrival): OutsideMessage {
   const linked = parseMailto(link);
@@ -74,7 +68,6 @@ export class Arrivals {
   /** Links of the messages that are read here. They are in memory only: the message is still there. */
   private own: readonly Arrival[] = [];
   private state: readonly Arrival[] = [];
-  private missing: Readonly<Record<string, Missing>> = {};
   private readonly opened = new Set<string>();
   private readonly filling = new Set<string>();
   private readonly listeners = new Set<() => void>();
@@ -92,8 +85,6 @@ export class Arrivals {
   };
 
   readonly getState = (): readonly Arrival[] => this.state;
-
-  readonly getMissing = (): Readonly<Record<string, Missing>> => this.missing;
 
   private read(): void {
     try {
@@ -156,7 +147,6 @@ export class Arrivals {
     this.filling.add(id);
     try {
       const { cut, body, subject, ...people } = messageOf(arrival);
-      if (arrival.refused > 0 || cut) this.missing = { ...this.missing, [id]: { files: arrival.refused, cut } };
       if (writing.find(id)?.edits === 0) {
         const named = (list: readonly string[]): LocalDraft["to"] => list.map((email) => ({ name: null, email }));
         writing.edit(id, (draft) => ({
@@ -166,6 +156,7 @@ export class Arrivals {
           bcc: named(people.bcc),
           subject,
           body: { text: body, spans: [] },
+          outside: { refused: arrival.refused, isCut: cut },
         }));
       }
       // The words are on the disk before the first file leaves its place.

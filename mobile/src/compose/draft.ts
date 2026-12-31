@@ -104,6 +104,8 @@ export interface LocalDraft {
   readonly references?: readonly string[];
   /** Where the answer goes because the message asks for it, and the sender's address is not. */
   readonly strangers?: readonly string[];
+  /** Another app or a link began it. What of it is not here: files that were not taken, and the end of what was too long. */
+  readonly outside?: { readonly refused: number; readonly isCut: boolean };
   /** Written elsewhere with a design that the editor does not have. */
   readonly simplified?: true;
   readonly files: readonly DraftFile[];

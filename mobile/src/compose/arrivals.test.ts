@@ -91,7 +91,7 @@ describe("a message that somebody shares", () => {
     door.bring("s1", 3, { name: "d.txt" });
     await rest();
     expect(draft("s1").files.map(({ problem }) => problem)).toEqual(["tooLarge", "noRoom", "unreadable", undefined]);
-    expect(arrivals.getMissing().s1).toEqual({ files: 2, cut: false });
+    expect(draft("s1").outside).toEqual({ refused: 2, isCut: false });
     // It does not leave without the person seeing them.
     expect(bench.writing.send("s1")).toBe("noRecipients");
     bench.writing.edit("s1", (one) => ({ ...one, to: [{ name: null, email: "bea@example.org" }] }));
@@ -146,6 +146,9 @@ describe("the app is closed in the middle", () => {
     expect(bench.writing.find("s1")).toBeUndefined();
     await open("s1");
     expect(draft("s1").files.map(({ name }) => name)).toEqual(["a.txt"]);
+    // And after another end, that it was somebody else who began it.
+    await bench.kill();
+    expect(draft("s1").outside).toEqual({ refused: 0, isCut: false });
   });
 
   it("with some files still coming: the same draft, and it says which did not", async () => {

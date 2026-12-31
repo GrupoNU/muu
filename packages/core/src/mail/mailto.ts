@@ -107,7 +107,7 @@ export function outsideMessage({ to = [], cc = [], bcc = [], subject = "", body 
     to: people(to),
     cc: people(cc),
     bcc: people(bcc),
-    subject: upTo(oneLine(subject).trim(), OUTSIDE_MOST.subject),
+    subject: upTo(visible(oneLine(subject)).trim(), OUTSIDE_MOST.subject),
     body: upTo(lines(body), OUTSIDE_MOST.body),
     // Last: the ones above say it.
     cut,
@@ -117,6 +117,12 @@ export function outsideMessage({ to = [], cc = [], bcc = [], subject = "", body 
 /** A line break in a header would begin another one. */
 // eslint-disable-next-line no-control-regex -- control characters are what has to go.
 const oneLine = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+
+/** Characters that nobody sees, and those that turn the ones after them around. Between two faces, one makes them a family. */
+const visible = (text: string): string =>
+  text
+    .replace(/(?!\u200d)\p{Cf}|[\u115f\u1160\u2800\u3164\uffa0]|\u034f|\u17b4|\u17b5|[\u180b-\u180f]/gu, "")
+    .replace(/(?<![\ufe0f\u{1f000}-\u{1faff}\u2600-\u27bf])\u200d|\u200d(?![\u{1f000}-\u{1faff}\u2600-\u27bf])/gu, "");
 
 const lines = (text: string): string =>
   text

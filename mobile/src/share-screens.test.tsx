@@ -109,6 +109,7 @@ it("opens what was shared as a draft, and sends nothing", async () => {
   expect(await subject()).toBe("Fotos");
   expect(mockOpened).toEqual([{ arrival: "s1" }]);
   expect(screen.getByRole("button", { name: "bea@example.org" })).toBeTruthy();
+  expect(screen.getByText("Lo empezó otra app o un enlace. Revisalo antes de enviarlo.")).toBeTruthy();
   expect(JSON.stringify(servers[ANA]!.log)).not.toContain("EmailSubmission/set");
 });
 

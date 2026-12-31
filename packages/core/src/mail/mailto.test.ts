@@ -98,6 +98,14 @@ describe("what a stranger writes", () => {
     for (const text of ["👨\u200d👩\u200d👧\u200d👦 ❤\ufe0f 👍🏽", "Viê\u0323t", "\u0915\u094d\u0937\u093f"]) expect(outsideMessage({ body: text }).body).toBe(text);
   });
 
+  it("has a subject that is what it looks like", () => {
+    const { subject, body } = outsideMessage({ subject: "Fac\u200btura \u202egnp.exe\u2066\ufeff\u00ad\u2800 \u{e0041}\u3164ok", body: "\u200fשלום\u200e" });
+    expect(subject).toBe("Factura gnp.exe ok");
+    // In the text, languages that are written from the right need them.
+    expect(body).toBe("\u200fשלום\u200e");
+    expect(outsideMessage({ subject: "Fotos 👨\u200d👩\u200d👧 ❤\ufe0f" }).subject).toBe("Fotos 👨\u200d👩\u200d👧 ❤\ufe0f");
+  });
+
   it("does not leave half a character where it is cut, nor one that came so", () => {
     const { body } = outsideMessage({ body: `${"\n".repeat(OUTSIDE_MOST.body - 1)}😀` });
     expect(body).toBe("\n".repeat(OUTSIDE_MOST.body - 1));
