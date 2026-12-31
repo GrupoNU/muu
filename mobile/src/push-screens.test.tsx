@@ -182,6 +182,30 @@ describe("the settings", () => {
   });
 });
 
+it("what a session that ended could not take with it goes when the app is opened", async () => {
+  await open(<ListScreen />);
+  await fireEvent.press(await screen.findByRole("button", { name: "Activar" }));
+  await eventually(() => {
+    expect([...world.desk.made.values()].map(({ state }) => state)).toEqual(["active"]);
+  });
+  world.native.leaves = true;
+  world.muu.endSessions("password_changed", false);
+  await act(() => store.hear(store.getState().active!));
+  await eventually(() => {
+    expect(world.native.erased).toHaveLength(1);
+  });
+  for (const one of leave.splice(0)) await one();
+  expect(world.native.made.size).toBe(1);
+  world.native.leaves = false;
+  const signIns = new SignIns(phone);
+  const view = await render(<App signIns={signIns}><ListScreen /></App>);
+  leave.push(async () => { await view.unmount(); store.close(); });
+  await eventually(() => {
+    expect(world.native.made.size).toBe(0);
+  });
+  expect(signIns.getState().signIns[0]?.ended).toMatchObject({ wipe: false });
+});
+
 describe("a tap on a notice", () => {
   const tapped = (email: string | null): void => {
     world.native.tapped = { signIn: store.getState().accounts[0]!.ref.signInId, account: "a1", email };
