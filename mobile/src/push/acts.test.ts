@@ -1,7 +1,10 @@
+import type { Email } from "@muu/core/mail/types";
 import { fetchMessageDetail } from "@muu/core/mail/api";
 import { fetchSubmissions } from "@muu/core/mail/delivery";
 
 import { SignIns } from "../accounts/signIns";
+import { answer } from "../compose/quote";
+import { quoteWords } from "../compose/useOpening";
 import { createTranslator } from "../i18n/useStrings";
 import { PhoneMail } from "../mail/phoneMail";
 import { PhoneSettingsStore } from "../settings/phoneSettings";
@@ -239,6 +242,8 @@ describe("an answer", () => {
   let native: FakeNative;
   let address: string;
   let one: Act;
+  /** What every message that arrived says of where to answer. */
+  let replyTo: Email["replyTo"];
   const alive: Process[] = [];
   const run = (): Process => {
     const process = new Process(phone, native);
@@ -260,7 +265,11 @@ describe("an answer", () => {
   };
 
   beforeEach(async () => {
-    const muu = companyMuu(0);
+    replyTo = null;
+    const muu = companyMuu(0, (data) => ({
+      ...data,
+      accounts: data.accounts.map((account) => ({ ...account, emails: account.emails.map((email) => Object.defineProperty({ ...email }, "replyTo", { enumerable: true, get: () => replyTo })) })),
+    }));
     address = `ana@${muu.options.domains[0] ?? ""}`;
     native = new FakeNative();
     phone = new KeepingPhone(muu);
@@ -286,6 +295,24 @@ describe("an answer", () => {
     const [line, ...others] = await sent();
     expect(others).toEqual([]);
     expect(line).toMatch(/^Re: .* \| \S+@\S+ \| true \| true$/);
+  });
+
+  it.each([
+    ["to where the message asks for it", [{ name: "Turnos", email: "turnos@example.org" }]],
+    ["to all of those", [{ name: null, email: "turnos@example.org" }, { name: null, email: "guardia@example.org" }]],
+    ["to who wrote, when it asks for it to come here", undefined],
+  ] as const)("goes %s, as Reply does on the screens", async (_name, asked) => {
+    replyTo = asked ?? [{ name: null, email: address }];
+    await run().notices.work();
+    expect(native.said).toEqual(["reply1 sent"]);
+    const { mail } = await run().open();
+    const { key, ref, ownAddresses } = mail.store.getState().accounts[0]!;
+    const client = mail.store.client(key)!;
+    const { submissions } = await fetchSubmissions(client, ref.accountId, null);
+    const [there, here] = await Promise.all([submissions[0]!.emailId, one.emails[0]!.id].map(async (id) => (await fetchMessageDetail(client, ref.accountId, id)).email!));
+    const { draft } = answer(here!, false, { account: ref, id: "x", now: 0, newId: () => "x", identities: [], ownAddresses, signature: undefined }, quoteWords(createTranslator(["es-AR"], true)));
+    expect(there!.to?.map(({ email }) => email)).toEqual(draft.to.map(({ email }) => email));
+    expect(draft.to.map(({ email }) => email)).toEqual((asked ?? here!.from!).map(({ email }) => email));
   });
 
   it.each([["waited too long", -LATE_MS - 60_000], ["has an hour that nobody can believe", LATE_MS + 60_000]])("that %s does not leave: it is a draft, and it is told", async (_name, gap) => {
