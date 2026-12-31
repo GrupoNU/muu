@@ -15,6 +15,13 @@ class NoticeTest {
     assertEquals(3, notice.omitted)
   }
 
+  @Test fun `what a stranger calls themselves is looked at`() {
+    val json = mail(subjects = arrayOf("a\nb"))
+    json.getJSONArray("emails").getJSONObject(0).getJSONArray("from").getJSONObject(0).put("name", "banco@example.com").put("email", "mallory@example.net")
+    val email = (read(json) as Notice.Mail).emails[0]
+    assertEquals("mallory@example.net" to "a b", email.from to email.subject)
+  }
+
   @Test fun `a server that says nothing of it is only counted`() {
     val json = mail()
     json.getJSONArray("emails").getJSONObject(0).run { remove("from"); remove("subject"); put("muu:redacted", true) }

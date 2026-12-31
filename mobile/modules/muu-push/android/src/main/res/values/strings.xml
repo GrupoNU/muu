@@ -1,0 +1,29 @@
+<resources>
+  <string name="muu_push_new">New mail</string>
+  <plurals name="muu_push_new_count">
+    <item quantity="one">%d new message</item>
+    <item quantity="other">%d new messages</item>
+  </plurals>
+  <plurals name="muu_push_more">
+    <item quantity="one">%d more message</item>
+    <item quantity="other">%d more messages</item>
+  </plurals>
+  <string name="muu_push_no_subject">(no subject)</string>
+  <string name="muu_push_returned">Back in Inbox</string>
+  <string name="muu_push_mail">New mail</string>
+  <string name="muu_push_account">About the account</string>
+  <string name="muu_push_reply">Reply</string>
+  <string name="muu_push_archive">Archive</string>
+  <string name="muu_push_delete">Delete</string>
+  <string name="muu_push_read">Mark as read</string>
+  <string name="muu_push_sending">Your reply is on its way…</string>
+  <string name="muu_push_waiting">Your reply will be sent when there is a connection</string>
+  <string name="muu_push_reply_failed">Your reply was not sent. Open the app to see it</string>
+  <string name="muu_push_act_failed">It could not be done. Open the app to see the message</string>
+  <string name="muu_push_locked">Unlock the phone to do that</string>
+  <string name="muu_push_send_failed">A message was not sent</string>
+  <string name="muu_push_device_added">New sign-in</string>
+  <string name="muu_push_device_added_body">Somebody signed in to %s on another device. If it was not you, change your password.</string>
+  <string name="muu_push_revoked">Signed out</string>
+  <string name="muu_push_revoked_body">The session on this phone was closed</string>
+</resources>

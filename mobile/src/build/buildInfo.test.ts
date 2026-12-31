@@ -22,7 +22,7 @@ describe("the build settings", () => {
   });
 
   it("is open with any of what opens it, and with nothing else", () => {
-    for (const name of ["MUU_OPEN_BUILD", "EXPO_PUBLIC_MUU_STORE_CHECK", "EXPO_PUBLIC_MUU_ENGINE_CHECK", "EXPO_PUBLIC_MUU_TEST_TUNNEL"]) {
+    for (const name of ["MUU_OPEN_BUILD", "EXPO_PUBLIC_MUU_STORE_CHECK", "EXPO_PUBLIC_MUU_ENGINE_CHECK", "EXPO_PUBLIC_MUU_TEST_TUNNEL", "MUU_PUSH_DOOR"]) {
       expect(resolveBuildInfo({ [name]: "1" }, () => "abc1234").isOpen).toBe(true);
       expect(resolveBuildInfo({ [name]: "" }, () => "abc1234").isOpen).toBe(false);
     }

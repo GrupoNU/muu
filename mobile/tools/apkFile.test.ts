@@ -14,3 +14,9 @@ it("keeps none that is open and does not say it, as with an android/ that was le
     expect(apkFile({ abi, manifest: line(name, "false"), isSaid: false })).not.toContain("OPEN");
   }
 });
+
+it("knows the way in for tests, and keeps none that hides it", () => {
+  const door = '          A: http://schemas.android.com/apk/res/android:name(0x01010003)="expo.modules.muupush.Door"\n';
+  expect(() => apkFile({ abi, manifest: door, isSaid: false })).toThrow("a way in for tests");
+  expect(apkFile({ abi: "x86_64", manifest: door, isSaid: true })).toContain("OPEN");
+});

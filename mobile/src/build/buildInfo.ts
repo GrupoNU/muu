@@ -29,8 +29,8 @@ export interface BuildInfo {
   readonly isOpen: boolean;
 }
 
-/** Those that open a build: its files can be read, it speaks without encryption, or it has the code of a check. */
-const OPENS = ["MUU_OPEN_BUILD", "EXPO_PUBLIC_MUU_STORE_CHECK", "EXPO_PUBLIC_MUU_ENGINE_CHECK", "EXPO_PUBLIC_MUU_TEST_TUNNEL"];
+/** Those that open a build: its files can be read, it speaks without encryption, it has the code of a check, or a way in for tests. */
+const OPENS = ["MUU_OPEN_BUILD", "EXPO_PUBLIC_MUU_STORE_CHECK", "EXPO_PUBLIC_MUU_ENGINE_CHECK", "EXPO_PUBLIC_MUU_TEST_TUNNEL", "MUU_PUSH_DOOR"];
 
 export const isOpenBuild = (env: Readonly<Record<string, string | undefined>>): boolean => OPENS.some((name) => (env[name] ?? "") !== "");
 

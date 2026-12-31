@@ -1,4 +1,5 @@
 import expo.modules.muupush.core.*
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -24,6 +25,19 @@ class WebPushTest {
     assertNull(WebPush.open(sealed, WebPush.makeKeys(random)))
     // The same pair with the secret of another subscription.
     assertNull(WebPush.open(sealed, PushKeys(mine.private, mine.public, ByteArray(16))))
+  }
+
+  /** Written once by muud's own code (internal/push and internal/webpush), for a pair of keys that is of nobody. */
+  @Test fun `what muud writes is read`() {
+    val from = JSONObject(javaClass.getResource("/muud.json")!!.readText())
+    val keys = PushKeys(bytes(from.getString("private")), bytes(from.getString("public")), bytes(from.getString("auth")))
+    val (mail, revoked, added) = from.getJSONArray("bodies").map { Notice.read(WebPush.open(bytes(it as String), keys)!!) }
+    mail as Notice.Mail
+    assertEquals(41L to 2, mail.seq to mail.omitted)
+    val email = mail.emails.single()
+    assertEquals(listOf("e4f2", "t9", "Ana Pérez <estudio>", "Presupuesto & planos"), listOf(email.id, email.threadId, email.from, email.subject))
+    assertEquals(42L, (revoked as Notice.SessionRevoked).seq)
+    assertEquals(43L, (added as Notice.DeviceAdded).seq)
   }
 
   @Test fun `each phone has other keys`() {
@@ -59,6 +73,10 @@ class WebPushTest {
     val sealed = sealFor(mine, "hola".toByteArray())
     sealed.fill(0, 22, 86)
     assertNull(WebPush.open(sealed, mine))
+    // Here Java refuses it too, and not every Android does.
+    assertEquals(mine.public.copyOfRange(1, 33).toList(), WebPush.point(mine.public).affineX.toByteArray().let { ByteArray(maxOf(0, 32 - it.size)) + it.takeLast(32) }.toList())
+    val other = mine.public.copyOf().also { it[64] = (it[64].toInt() xor 1).toByte() }
+    assertThrows(java.security.GeneralSecurityException::class.java) { WebPush.point(other) }
   }
 
   @Test fun `base64url goes and comes back`() {

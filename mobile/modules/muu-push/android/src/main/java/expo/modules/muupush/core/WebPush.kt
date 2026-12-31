@@ -95,7 +95,7 @@ object WebPush {
     AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec(CURVE)) }.getParameterSpec(ECParameterSpec::class.java)
 
   /** On the curve, looked at here: not every system does, and a point outside of it gives the key away little by little. */
-  private fun point(bytes: ByteArray, spec: ECParameterSpec): ECPoint {
+  internal fun point(bytes: ByteArray, spec: ECParameterSpec = parameters()): ECPoint {
     if (bytes.size != POINT || bytes[0].toInt() != 4) throw GeneralSecurityException("Not a point")
     val x = BigInteger(1, bytes.copyOfRange(1, 33))
     val y = BigInteger(1, bytes.copyOfRange(33, 65))

@@ -3,6 +3,9 @@
 /android/
 /ios/
 
+# Of whoever publishes: the names of their Firebase project.
+/google-services.json
+
 # Bundles, coverage, local signing keys and APKs
 /dist/
 /coverage/

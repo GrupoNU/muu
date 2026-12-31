@@ -1,0 +1,41 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.muupush'
+version = '0.1.0'
+
+// tools/withPush.js writes it, when the build was given a Firebase project. Without one there
+// is nothing of Google's in the app, and nothing arrives when it is closed.
+def hasFirebase = rootProject.findProperty('muu.push.firebase') == 'true'
+// A way in for tests. tools/withPush.js only lets a build have it that says it is not for real mail.
+def hasDoor = rootProject.findProperty('muu.push.door') == 'true'
+
+android {
+  namespace "expo.modules.muupush"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+  }
+  sourceSets {
+    main.java.srcDirs += [hasFirebase ? 'src/fcm/java' : hasDoor ? 'src/doorfake/java' : 'src/nofcm/java']
+    if (hasDoor) main.java.srcDirs += ['src/door/java']
+  }
+}
+
+dependencies {
+  implementation 'androidx.core:core-ktx:1.13.1'
+  // The headless half of React Native: the same engine as the screens.
+  compileOnly 'com.facebook.react:react-android'
+  if (hasFirebase) {
+    implementation('com.google.firebase:firebase-messaging:26.0.3') {
+      // Only an interface, for apps that also measure their people.
+      exclude group: 'com.google.firebase', module: 'firebase-measurement-connector'
+      // It sends to Google how each message was delivered, when somebody turns that on.
+      exclude group: 'com.google.firebase', module: 'firebase-datatransport'
+      exclude group: 'com.google.android.datatransport', module: 'transport-backend-cct'
+      exclude group: 'com.google.android.datatransport', module: 'transport-runtime'
+    }
+  }
+}

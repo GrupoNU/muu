@@ -16,12 +16,12 @@ sealed class Verdict {
 
   class Picture(val of: Subscription, val account: AccountInfo, val picture: expo.modules.muupush.core.Picture) : Verdict()
 
-  class SendFailed(val of: Subscription, val account: AccountInfo) : Verdict()
+  class SendFailed(val of: Subscription, val account: AccountInfo, val seq: Long?) : Verdict()
 
-  class DeviceAdded(val of: Subscription, val account: AccountInfo) : Verdict()
+  class DeviceAdded(val of: Subscription, val account: AccountInfo, val seq: Long?) : Verdict()
 
   /** The session of [of] may be over. The app asks its server, and this decides nothing. */
-  class Revoked(val of: Subscription) : Verdict()
+  class Revoked(val of: Subscription, val seq: Long?) : Verdict()
 
   /** The server waits for this back. Never shown. */
   class Verify(val of: Subscription, val code: String) : Verdict()
@@ -67,10 +67,10 @@ class Incoming(private val subscriptions: Subscriptions) {
       id?.let(one::account)?.let(make) ?: if (isVisible) Verdict.Neutral else Verdict.Nothing("no such account")
     return when (notice) {
       is Notice.Verification -> Verdict.Verify(one, notice.code)
-      is Notice.SessionRevoked -> Verdict.Revoked(one)
+      is Notice.SessionRevoked -> Verdict.Revoked(one, notice.seq)
       is Notice.Mail -> of(notice.account) { Verdict.Mail(one, it, notice) }
-      is Notice.SendFailed -> of(notice.account) { Verdict.SendFailed(one, it) }
-      is Notice.DeviceAdded -> of(notice.account) { Verdict.DeviceAdded(one, it) }
+      is Notice.SendFailed -> of(notice.account) { Verdict.SendFailed(one, it, notice.seq) }
+      is Notice.DeviceAdded -> of(notice.account) { Verdict.DeviceAdded(one, it, notice.seq) }
       is Notice.Count ->
         if (one.seen.isOld(notice.picture)) Verdict.Nothing("older") else of(notice.picture.account) { Verdict.Picture(one, it, notice.picture) }
       is Notice.Unknown -> if (isVisible) Verdict.Neutral else Verdict.Nothing("unknown")

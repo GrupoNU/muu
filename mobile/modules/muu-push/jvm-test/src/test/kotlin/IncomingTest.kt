@@ -9,7 +9,7 @@ class IncomingTest {
   private var ids = 0
   private val all = Subscriptions(shelf, seal, { "s${ids++}" }, { WebPush.makeKeys(random) })
   private val incoming = Incoming(all)
-  private val info = AccountInfo("a1", "ana@example.com", "b1", true)
+  private val info = AccountInfo("a1", "https://mail.example.com", "ana@example.com", true)
 
   private fun read(of: Subscription, json: JSONObject, isVisible: Boolean = true) =
     incoming.read("1", Base64Url.encode(sealFor(of.keys, json.toString().toByteArray())), isVisible)
@@ -18,7 +18,7 @@ class IncomingTest {
 
   @Test fun `the key that opens it says whose it is`() {
     val ana = all.create("ana", listOf(info))
-    val luis = all.create("luis", listOf(AccountInfo("a1", "luis@example.net", "b1", true)))
+    val luis = all.create("luis", listOf(AccountInfo("a1", "https://mail.example.com", "luis@example.net", true)))
     // Two servers may call their accounts the same.
     assertEquals("luis@example.net", (read(luis, mail()) as Verdict.Mail).account.address)
     assertEquals("ana@example.com", (read(ana, mail()) as Verdict.Mail).account.address)
@@ -93,13 +93,12 @@ class IncomingTest {
   }
 
   @Test fun `a subscription is the same after the app is closed`() {
-    val made = all.create("ana", listOf(info, AccountInfo("a2", "soporte@example.com", null, false)))
+    val made = all.create("ana", listOf(info, AccountInfo("a2", "https://mail.example.com", "soporte@example.com", false)))
     all.change(made.id) { it.with(seen = it.seen.with(7).with(Picture("a1", 1, 99, null)), code = "c", isRevoked = true) }
     val read = Subscriptions(shelf, seal, { "" }, { throw AssertionError() }).all().single()
     assertArrayEquals(made.keys.private, read.keys.private)
     assertArrayEquals(made.keys.auth, read.keys.auth)
     assertEquals(listOf("ana", listOf(7L), mapOf("a1" to 99L), "c", true), listOf(read.signIn, read.seen.seqs, read.seen.counted, read.code, read.isRevoked))
-    assertEquals(listOf("b1", null), read.accounts.map { it.inbox })
     assertEquals(listOf(true, false), read.accounts.map { it.canWrite })
   }
 
@@ -111,6 +110,8 @@ class IncomingTest {
     assertFalse(ana.id in seal.keys)
     assertNull(all.change(ana.id) { it })
     assertEquals(1, shelf.files.size)
+    seal.isLying = true
+    assertFalse(all.eraseOf("luis"))
     shelf.isBroken = true
     assertFalse(all.eraseOf("luis"))
   }

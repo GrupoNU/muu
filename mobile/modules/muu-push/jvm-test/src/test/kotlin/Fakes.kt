@@ -32,10 +32,12 @@ class MemoryShelf : Shelf {
 class MemorySeal : Seal {
   val keys = mutableMapOf<String, Int>()
   private var made = 0
+  /** Says that it did it, and did not. */
+  var isLying = false
 
   override fun close(name: String, plain: ByteArray) = byteArrayOf(keys.getOrPut(name) { made += 1; made }.toByte()) + plain
   override fun open(name: String, sealed: ByteArray) = if (keys[name]?.toByte() == sealed[0]) sealed.copyOfRange(1, sealed.size) else null
-  override fun forget(name: String) { keys.remove(name) }
+  override fun forget(name: String) { if (!isLying) keys.remove(name) }
   override fun names() = keys.keys.toList()
 }
 

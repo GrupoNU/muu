@@ -4,8 +4,8 @@
  * One that is open and does not say it is not to be kept.
  */
 function apkFile({ abi, manifest, isSaid }) {
-  const isOpen = /:(debuggable|usesCleartextTraffic)\b[^\n]*=true/.test(manifest);
-  if (isOpen && !isSaid) throw new Error("This build can be looked into, or speaks without encryption, and does not say so. Generate android/ again: --clean.");
+  const isOpen = /:(debuggable|usesCleartextTraffic)\b[^\n]*=true/.test(manifest) || manifest.includes("expo.modules.muupush.Door");
+  if (isOpen && !isSaid) throw new Error("This build can be looked into, has a way in for tests, or speaks without encryption, and does not say so. Generate android/ again: --clean.");
   return `muu-${abi.replaceAll(",", "+")}${isSaid ? "-OPEN-not-for-real-mail" : ""}.apk`;
 }
 

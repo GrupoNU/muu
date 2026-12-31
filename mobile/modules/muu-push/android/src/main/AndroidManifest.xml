@@ -1,0 +1,30 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Asked for when the person wants notices, and not before (Android 13 and later). -->
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- What was done from a notice leaves before the phone sleeps again. -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <application>
+    <!-- Nobody outside of the app reaches any of these. What a notice opens is not an address,
+         that another app could write: it goes through here, where only the system can. -->
+    <receiver android:name="expo.modules.muupush.ActReceiver" android:exported="false" />
+    <activity
+      android:name="expo.modules.muupush.ActActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.NoDisplay" />
+    <activity
+      android:name="expo.modules.muupush.OpenActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.NoDisplay" />
+    <service android:name="expo.modules.muupush.ActService" android:exported="false" />
+    <service
+      android:name="expo.modules.muupush.LaterJob"
+      android:exported="false"
+      android:permission="android.permission.BIND_JOB_SERVICE" />
+  </application>
+</manifest>

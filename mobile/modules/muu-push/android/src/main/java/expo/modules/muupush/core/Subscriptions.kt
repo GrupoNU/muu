@@ -36,14 +36,14 @@ interface Seal {
 }
 
 /** What the notices of an account need to know of it, as the app said it last. */
-class AccountInfo(val id: String, val address: String, val inbox: String?, val canWrite: Boolean) {
-  fun toJson(): JSONObject = JSONObject().put("id", id).put("address", address).putOpt("inbox", inbox).put("canWrite", canWrite)
+class AccountInfo(val id: String, val server: String, val address: String, val canWrite: Boolean) {
+  fun toJson(): JSONObject = JSONObject().put("id", id).put("server", server).put("address", address).put("canWrite", canWrite)
 
   companion object {
     fun fromJson(json: JSONObject) = AccountInfo(
       json.getString("id"),
+      json.optString("server"),
       json.optString("address"),
-      (json.opt("inbox") as? String)?.ifEmpty { null },
       json.optBoolean("canWrite", false),
     )
 
