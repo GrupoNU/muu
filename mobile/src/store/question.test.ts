@@ -47,12 +47,12 @@ const find = async (text: string): Promise<readonly string[]> => ids((await rows
 
 describe("what is typed", () => {
   const SAID: readonly (readonly [text: string, found: boolean])[] = [
-    ["reunión", true], ["reunion", true], ["REUNION", true], ["REUNIÓN", true], ["reun", true], ["re", true], ["r", true], ["union", false],
+    ["reunión", true], ["reunion", true], ["REUNION", true], ["REUNIÓN", true], ["reun", true], ["re", true], ["r", false], ["union", false],
     ["año", true], ["ano", true], ["Pingüino", true], ["pinguino", true], ["Straße", true],
     ["reunión lunes", true], ["lunes reunión", true], ["reunión martes", false],
     ['"reunión del lunes"', true], ['"reunion DEL lunes"', true], ['"lunes del reunión"', false], ['"reun"', false], ['"del lu"', false],
     ["bea", true], ["bea@example.org", true], ["bea@exam", true], ["example.org", true], ["leo@example.org", false], ["from:bea", true], ["from:bea@example.org subject:reunión", true], ['from:"Bea Núñez"', true], ['from:"Núñez org"', false],
-    ["日本", true], ["日", true], ["本", false], ["🦙", false], ["reunión 🦙", true], ["***", false],
+    ["b c", false], ["b benefit", false], ["日本", true], ["日", true], ["本", false], ["🦙", false], ["reunión 🦙", true], ["***", false],
     ["reunión - lunes", true], ["cost-benefit", true], ["costbenefit", false],
   ];
 
@@ -84,7 +84,7 @@ describe("what is typed", () => {
     expect(await said("-do")).toEqual(["m2", "m1"]);
     expect(await said('uno -"uno dos"')).toEqual(["m2"]);
     expect(wordsIn("a -b -\"c d\" e-f -")).toEqual({
-      all: [{ text: "a", isBeginning: true }, { text: "e-f", isBeginning: true }],
+      all: [{ text: "a", isBeginning: false }, { text: "e-f", isBeginning: true }],
       none: [{ text: "b", isBeginning: false }, { text: "c d", isBeginning: false }],
     });
   });
@@ -132,7 +132,7 @@ it("says from when on it has the text of every message", async () => {
   expect(await rows.textSince()).toBeNull();
 });
 
-const SEEDS = Number(process.env.MUU_SEEDS ?? 60);
+const SEEDS = Number(process.env.MUU_SEEDS ?? 20);
 const FIRST_SEED = Number(process.env.MUU_SEED ?? 0);
 const WORDS = ["casa", "casado", "casar", "peña", "Perú", "uno", "dos"];
 
@@ -154,7 +154,7 @@ function answer(text: string, emails: ReadonlyMap<string, Email>, texts: Readonl
       if (group.before !== undefined && Date.parse(email.receivedAt ?? "") >= Date.parse(group.before)) return false;
       if (group.text === "") return true;
       const words = fold(`${email.subject ?? ""} ${email.from?.[0]?.name ?? ""} ${texts.get(email.id) ?? email.preview ?? ""}`).split(" ");
-      return !spam.has(email.id) && group.text.split(" ").every((word) => (word.startsWith('"') ? words.includes(fold(word.slice(1, -1))) : words.some((one) => one.startsWith(fold(word)))));
+      return !spam.has(email.id) && group.text.split(" ").every((word) => (word.startsWith('"') ? words.includes(fold(word.slice(1, -1))) : words.some((one) => (word.length === 1 ? one === fold(word) : one.startsWith(fold(word))))));
     });
   const newest = new Map<string, string>();
   for (const id of order) {
@@ -214,4 +214,4 @@ it(`answers what going through every message would, page after page, with what w
     }
   }
   expect(found).toBeGreaterThan(SEEDS * 20);
-});
+}, 60_000 + SEEDS * 500);

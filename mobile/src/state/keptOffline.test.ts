@@ -133,10 +133,13 @@ describe("a search", () => {
     const bench = await all(70);
     const { rows } = bench;
     bench.offline();
+    await bench.restart();
     await bench.store.search(bench.store.searchFor("abou"));
     const first = bench.rows;
     expect([first.length < 70, found(bench).more]).toEqual([true, true]);
+    // The session opens again, and with it everything on the screen is read.
     await bench.online();
+    expect([bench.rows, found(bench).onPhone === undefined]).toEqual([first, false]);
     while (found(bench).more) await bench.store.loadMore();
     expect(bench.rows).toHaveLength(70);
     expect(bench.rows.slice(0, rows.length)).toEqual(rows);
@@ -190,5 +193,8 @@ describe("a search", () => {
     expect(found(bench).onPhone).toBeUndefined();
     expect(bench.rows).toEqual(rows.slice(1));
     expect(found(bench).rows[0]?.latest.keywords?.$flagged).toBe(true);
+    // None that the server would not give.
+    await store.search(store.searchFor("abou"));
+    expect([bench.rows, found(bench).onPhone]).toEqual([[], undefined]);
   });
 });

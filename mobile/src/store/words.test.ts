@@ -176,7 +176,9 @@ describe("what left is not in the file", () => {
     await rows.write({ gone: ["m1"] });
     await rows.contents.drop(["b-m1"]);
     await forget();
+    expect(await rows.meta("wordsLeft")).toBeDefined();
     await forget(NOW + FORGET_EVERY);
+    expect(await rows.meta("wordsLeft")).toBeUndefined();
     expect([isInFile(SUBJECT), isInFile(TEXT)]).toEqual([false, false]);
   });
 });

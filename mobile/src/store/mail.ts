@@ -472,6 +472,7 @@ export class MailRows {
   }
 
   private async walk(branch: Branch, below: number, count: number, among?: readonly number[]): Promise<readonly number[]> {
+    if (among?.length === 0) return [];
     const question = walkOfBranch(branch, below, count, among);
     return question === undefined ? [] : (await this.reader.all(...question)).map(({ pk }) => Number(pk));
   }

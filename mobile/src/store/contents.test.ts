@@ -71,6 +71,17 @@ it("never gives what came under another policy of the server, and does not take 
   expect(await held("b-m1")).toEqual([]);
 });
 
+it("gives the words of what can be shown, and of nothing else", async () => {
+  await rows.write({ emails: [row("m1"), row("m2"), row("m3")] });
+  await contents.keep([whole(row("m1"), "", { textBody: [{ ...FILE, partId: "1", type: "text/html" }] }), whole(row("m2"), "<p>uno</p>", { textBody: [{ ...FILE, partId: "1", type: "text/html" }] })], "1", PLENTY);
+  expect(await contents.texts(["m1", "m2", "m3"])).toEqual(new Map([["m2", "uno"]]));
+  await contents.setPolicy("2");
+  expect(await contents.texts(["m2"])).toEqual(new Map());
+  await contents.setPolicy("1");
+  await rows.write({ light: [{ ...row("m2"), mailboxIds: { spam: true } }] });
+  expect(await contents.texts(["m2"])).toEqual(new Map());
+});
+
 it("keeps nothing of Spam, nor of a message that is not here", async () => {
   await rows.write({ emails: [row("m1", { mailboxIds: { spam: true } }), row("m2"), row("m3")] });
   await contents.keep([whole(row("m1")), whole(row("m2")), whole(row("m3")), whole(row("m9"))], "1", PLENTY);

@@ -148,6 +148,9 @@ function secondAfter(date: string): number {
 /** What `unicode61` takes for a part of a word. Anything else only separates them. */
 const LETTER = /[\p{L}\p{N}\p{Co}]/u;
 
+/** Most messages have a word that begins with any letter: alone, it is a word. In Chinese or Japanese it says something. */
+const ONE_LETTER = /^[\0-\u024f]$/;
+
 /** As the server reads them: all of these words, those between quotes in a row, and not the ones after a dash. */
 export function wordsIn(text: string): Words {
   const all: Term[] = [];
@@ -155,7 +158,7 @@ export function wordsIn(text: string): Words {
   for (const [, dash = "", quoted, word] of text.matchAll(/(?<!\S)(-?)(?:"([^"]*)"?|(\S+))/gu)) {
     const said = quoted ?? word ?? "";
     if (!LETTER.test(said)) continue;
-    if (dash === "") all.push({ text: said, isBeginning: quoted === undefined });
+    if (dash === "") all.push({ text: said, isBeginning: quoted === undefined && !ONE_LETTER.test(said) });
     else none.push({ text: said, isBeginning: false });
   }
   return { all, none };
@@ -167,10 +170,11 @@ const matching = (terms: readonly Term[], how: "AND" | "OR"): string =>
 
 /**
  * The messages of a branch, from the newest, under a number. `among`: only these, from any
- * place, to know which of them it finds.
+ * place, to know which of them it finds. Then the words are gone through once, between the
+ * first and the last of these: to ask for each one, FTS5 would look every word up again.
  */
 export function walkOfBranch({ words, from, until, source, conditions }: Branch, below: number, count: number, among?: readonly number[]): readonly [sql: string, params: readonly Value[]] | undefined {
-  const range = [from * 2 ** 20, Math.min(until * 2 ** 20, below)] as const;
+  const range = [Math.max(from * 2 ** 20, Math.min(...(among ?? [0]))), Math.min(until * 2 ** 20, below, Math.max(...(among ?? [Number.MAX_SAFE_INTEGER - 1])) + 1)] as const;
   const list = among === undefined ? undefined : JSON.stringify(among);
   // Only signs were looked for. There is no word like that.
   if (words?.all.length === 0 && words.none.length === 0) return undefined;
@@ -180,7 +184,7 @@ export function walkOfBranch({ words, from, until, source, conditions }: Branch,
     const { all, none } = words;
     const match = none.length === 0 ? matching(all, "AND") : `(${matching(all, "AND")}) NOT (${matching(none, "OR")})`;
     return [
-      `SELECT words.rowid AS pk FROM words WHERE words MATCH ? AND words.rowid >= ? AND words.rowid < ?${list === undefined ? "" : " AND words.rowid IN (SELECT value FROM json_each(?))"}
+      `SELECT words.rowid AS pk FROM words WHERE words MATCH ? AND words.rowid >= ? AND words.rowid < ?${list === undefined ? "" : " AND +words.rowid IN (SELECT value FROM json_each(?))"}
        ${tests.map(({ sql }) => `AND ${sql}`).join("\n")} ORDER BY words.rowid DESC LIMIT ?`,
       [match, ...range, ...(list === undefined ? [] : [list]), ...tests.flatMap(({ params }) => params), count],
     ];
