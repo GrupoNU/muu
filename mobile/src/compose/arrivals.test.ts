@@ -121,6 +121,16 @@ describe("a message that somebody shares", () => {
   });
 });
 
+it("goes with the account that was writing it", async () => {
+  door.ask("s1", { files: [{}] });
+  await open("s1");
+  await bench.files.erase(ANA.signInId);
+  door.bring("s1", 0, { name: "a.txt" });
+  await rest();
+  expect(door.closed).toEqual(["s1"]);
+  expect([...bench.disk.held.keys()]).toEqual([]);
+});
+
 describe("the app is closed in the middle", () => {
   const restart = async (): Promise<void> => {
     door.restart();

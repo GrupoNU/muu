@@ -177,6 +177,8 @@ export class Arrivals {
         await this.attach(id, `${id}-${at}`, file, writing, move);
       }
       await writing.flush();
+    } catch {
+      // Its account left the phone in the middle, and took the draft with it.
     } finally {
       this.filling.delete(id);
       this.close(id);
