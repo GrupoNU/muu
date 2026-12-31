@@ -119,7 +119,7 @@ it("undoing what never left leaves no trace: nothing is asked for", async () => 
   // The first one is on its way, and does not get there.
   const read = desk.act({ kind: "markRead" }, a!);
   await read.settled;
-  await turn(() => desk.phone.actions("ana").some(({ asked }) => asked !== null));
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.trouble === "network");
   const { id, settled } = desk.act({ kind: "archive" }, a!);
   await settled;
   expect(await desk.source.undo(id)).toEqual(STORED);
@@ -134,7 +134,12 @@ it("undoing what never left leaves no trace: nothing is asked for", async () => 
 
 it.each([
   ["was answered", (): void => undefined, false],
-  ["lost its answer", (desk: Desk): void => { desk.server.fault = () => "after"; }, false],
+  ["lost its answer", (desk: Desk): void => {
+    desk.server.spoil = (name, args) => {
+      if (name === "Email/set") throw new ApiError("network", "lost");
+      return [name, args];
+    };
+  }, false],
   ["was answered long ago", (): void => undefined, true],
 ])("undoing what %s puts back what the person saw", async (_name, spoil, isOver) => {
   const desk = await Desk.open();
@@ -145,6 +150,7 @@ it.each([
   if (isOver) await desk.phone.equal("ana");
   await desk.source.undo(id);
   expect(await desk.list("Inbox")).toHaveLength(3);
+  desk.server.spoil = (name, args) => [name, args];
   desk.online();
   await desk.phone.equal("ana");
   expect([desk.there("Archive"), await desk.list("Inbox"), desk.server.did.length]).toEqual([[], desk.there("Inbox"), 2]);
@@ -215,6 +221,7 @@ it("what another device moved meanwhile stays there, and what it deleted is gone
   });
   desk.online();
   await desk.phone.equal("ana");
+  await desk.source.heed?.();
   expect([await desk.list("Works"), await desk.list("Archive"), desk.phone.reports, desk.server.did]).toEqual([[a!.latest.blobId], [], [], []]);
 });
 
@@ -581,7 +588,6 @@ it("what goes together is one request, and what was done in between keeps its pl
   desk.server.requests = [];
   desk.online();
   await desk.phone.equal("ana");
-  // The first had been asked for alone, and lost.
-  expect(desk.server.requests.filter(([name]) => name === "Email/set")).toHaveLength(4);
+  expect(desk.server.requests.filter(([name]) => name === "Email/set")).toHaveLength(3);
   expect(desk.there("Archive")).toHaveLength(4);
 });

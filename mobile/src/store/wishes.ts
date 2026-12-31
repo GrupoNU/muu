@@ -139,6 +139,10 @@ export class Wishes {
   private until = 0;
   /** In a row: without an answer, and with one that says that it cannot now. A network that is not there says nothing of the server. */
   private readonly tries = { network: 0, busy: 0 };
+  /** What the session said to this, since the app came to the screen, and what the rounds knew then. */
+  private epoch: { readonly said: string | null; readonly heard: string | null | undefined } | undefined;
+  /** What was looked for and is not to be found until the copy has everything. */
+  private looked: { readonly seq: number; readonly epoch: string } | undefined;
   private trouble: WishesStatus["trouble"];
   private timeout: ReturnType<typeof setTimeout> | undefined;
   private alarm = 0;
@@ -152,6 +156,7 @@ export class Wishes {
   /** From now on it is sent there. What was on its way goes on by itself. */
   attach(link: Link): void {
     this.link = link;
+    this.epoch = undefined;
     // Its rounds are counted from the beginning.
     this.marks.clear();
     this.apart = this.apart.map(({ wish }) => ({ wish, mark: link.sync.rounds }));
@@ -173,6 +178,8 @@ export class Wishes {
 
   setFront(front: boolean): void {
     this.isFront = front;
+    // What was heard may be of hours ago.
+    if (front) this.epoch = undefined;
     this.until = 0;
     if (front) void this.send();
     else this.stopTimer();
@@ -425,6 +432,13 @@ export class Wishes {
     return (key === "" ? undefined : all.find((folder) => folderKey(all, folder) === key)?.id) ?? id;
   }
 
+  /** The folder that it was, also when its id names another one now. Undefined: it is not there. */
+  private folderIn({ folders }: Action, id: string): string | undefined {
+    const all = this.link?.sync.folders ?? [];
+    const isIt = (folder: Mailbox): boolean => folderKey(all, folder) === folders[id];
+    return (all.find((folder) => folder.id === id && isIt(folder)) ?? all.find(isIt))?.id;
+  }
+
   /** In their order, whatever its server already has of them. */
   private painted(): readonly Wish[] {
     return [...this.actions.filter((action) => !this.isHeld(action) && !this.isLate(action)).map((action) => this.asNow(action)), ...this.apart.map(({ wish }) => wish)];
@@ -555,7 +569,7 @@ export class Wishes {
     let batch: readonly Action[] = [head];
     try {
       // Nothing that changes anything leaves before knowing that it is still the same server.
-      const epoch = link.sync.heardEpoch ?? (await this.askEpoch(link));
+      const epoch = await this.epochOf(link);
       if (this.isClosed) return false;
       if (epoch === null) {
         this.wait("session", HOUR);
@@ -604,9 +618,17 @@ export class Wishes {
     }
   }
 
+  private async epochOf(link: Link): Promise<string | null> {
+    const { epoch } = this;
+    return epoch === undefined || epoch.heard !== link.sync.heardEpoch ? this.askEpoch(link) : epoch.said;
+  }
+
   private async askEpoch(link: Link): Promise<string | null> {
     try {
-      return await link.sync.askEpoch();
+      const heard = link.sync.heardEpoch;
+      const said = await link.sync.askEpoch();
+      this.epoch = { said, heard };
+      return said;
     } catch (thrown) {
       // The rounds stop with the app behind: it is asked when it is back.
       throw thrown instanceof ApiError ? thrown : new ApiError("network", "nobody answered");
@@ -757,6 +779,8 @@ export class Wishes {
     const { wish } = action;
     // While the copy has ids of before, nobody knows what they are now.
     if (action.epoch !== epoch && link.sync.copyEpoch !== epoch) return false;
+    // It was asked for already, and the rounds say something at each step.
+    if (link.sync.status.phase !== "equal" && this.looked?.seq === action.seq && this.looked.epoch === epoch) return false;
     const folders = await this.foldersNow(action, link, epoch);
     if (folders === undefined) {
       // Never made: nothing went there, and there is nothing to bring back.
@@ -770,13 +794,16 @@ export class Wishes {
     }
     const moved: Wish = wish.kind === "move" ? { ...wish, from: to(wish.from), to: to(wish.to) } : wish.kind === "snooze" ? { ...wish, from: to(wish.from) } : wish;
     const keys = Object.fromEntries(Object.entries(action.folders).map(([id, key]) => [to(id), key]));
-    const here = { ...action, wish: moved, folders: keys, targets: action.targets.map((target) => ({ ...target, folders: target.folders.map(to) })) };
+    const here = { ...action, wish: moved, folders: keys, targets: action.targets.map((target) => ({ ...target, folders: target.folders.flatMap((id) => folders.get(id) ?? []) })) };
     if (action.epoch === epoch) {
       await this.inLine(() => this.replace([[action, here]]));
       return true;
     }
     const found = await this.targetsNow(here, link);
-    if (found === undefined) return false;
+    if (found === undefined) {
+      this.looked = { seq: action.seq, epoch };
+      return false;
+    }
     const nameNow = (name: string): string | undefined => {
       if (wish.kind !== "mute") return found.get(name)?.id;
       const target = action.targets.find(({ thread }) => thread === name);
@@ -869,7 +896,7 @@ export class Wishes {
     const all = await copy.byBlob(targets.flatMap(({ blob }) => (blob === "" ? [] : [blob])));
     for (const target of targets) {
       const same = (all.get(target.blob) ?? []).map(({ email }) => email).filter((email) => secondOf(email.receivedAt) === target.second && !used.has(email.id));
-      const folders = wish.kind === "move" || wish.kind === "snooze" ? [wish.from] : target.folders.map((id) => this.folderNow(action, id));
+      const folders = wish.kind === "move" || wish.kind === "snooze" ? [wish.from] : target.folders.flatMap((id) => this.folderIn(action, id) ?? []);
       const email = same.find(({ mailboxIds = {} }) => folders.some((folder) => mailboxIds[folder] === true));
       if (email === undefined) continue;
       used.add(email.id);
