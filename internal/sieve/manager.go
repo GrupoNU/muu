@@ -143,6 +143,42 @@ func (s *ManagedState) LabelsLost() bool {
 	return false
 }
 
+// CorrectLabels writes again a script whose labels never got to a message, for muud to
+// do without anybody asking: only what an earlier Muu wrote, to the byte, and only while
+// it is the active one. written is false when there was nothing to correct, or when the
+// script changed meanwhile.
+//
+// It is not Push. It imports nothing and activates nothing: the script it replaces is
+// the active one, and if somebody activates another, that is what they want. It looks
+// again just before writing, because ManageSieve cannot write on a condition; what is
+// left is the time between that answer and the write.
+func (m *Manager) CorrectLabels(ctx context.Context, env GenerateEnv) (written bool, err error) {
+	env = env.withDefaults()
+	state, err := m.Read(ctx, env)
+	if err != nil || !state.OursActive || !state.LabelsLost() {
+		return false, err
+	}
+	caps := m.c.Capabilities()
+	content, err := Generate(state.Model, env, &caps)
+	if err != nil {
+		return false, err
+	}
+	if _, err := m.c.CheckScript(ctx, content); err != nil {
+		return false, fmt.Errorf("the corrected script failed the server's validation: %w", err)
+	}
+	if err := m.backup(ctx, ManagedScriptName+"-labels", state.Raw); err != nil {
+		return false, err
+	}
+	now, err := m.Read(ctx, env)
+	if err != nil || !now.OursActive || !bytes.Equal(now.Raw, state.Raw) {
+		return false, err
+	}
+	if _, err := m.c.PutScript(ctx, ManagedScriptName, content); err != nil {
+		return false, fmt.Errorf("storing the corrected script: %w", err)
+	}
+	return true, nil
+}
+
 // Push regenerates and stores the managed script from model, then makes it
 // active — after performing whatever preservation the current server state
 // requires. It returns the server's WARNINGS diagnostic when there is one.
