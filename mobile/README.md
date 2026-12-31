@@ -156,7 +156,8 @@ adb -s emulator-5554 reverse tcp:8099 tcp:8099
 ```
 
 Sign in with `ana@example.com`. Airplane mode does not cut `adb reverse`: take it off too
-(`adb reverse --remove tcp:8099`). That build can be looked into with `run-as`, so it is for nobody's mail.
+(`adb reverse --remove tcp:8099`). That build can be looked into with `run-as`, so it is for nobody's mail: `OPEN-not-for-real-mail` is in the
+name of its file, and it says so on the screen.
 
 The library of the databases is in `src/store/opSqlite.ts` and nowhere else. `npm ci` changes
 two places of its native code (`tools/patch-native.mjs`), so that no database can load code,

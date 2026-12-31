@@ -20,7 +20,7 @@ import { fetchOf } from "../../src/test/muuFetch";
  *
  *   GET  /check/did      what the app asked to be done, in order
  *   GET  /check/asked    how many requests there were, and how many were for the text of messages
- *   POST /check/arrive   new mail
+ *   POST /check/arrive   new mail; with ?500, so many
  *   POST /check/refuse   from now on it says no to every change; again, and it does not
  *   POST /check/wipe     orders to erase
  *   POST /check/end      it is over
@@ -83,7 +83,9 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
     });
     let count = 10_000;
     let isRefusing = false;
-    const check = (path: string): unknown => {
+    const check = (url: string): unknown => {
+      const [path = "", most] = url.split("?");
+      const many = Number(most ?? 1) || 1;
       const ana = mail.get("ana@example.com");
       if (ana === undefined) return undefined;
       switch (path) {
@@ -92,7 +94,9 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
         case "/check/asked":
           return [...mail].map(([who, { requests, reads, sessions }]) => ({ who, requests: requests.length, reads, sessions, last: requests.slice(-3) }));
         case "/check/arrive":
-          ana.change(() => { add(ana, ana.data.folders[0]?.id ?? "", Math.floor(Date.now() / 1000), (count += 1)); });
+          ana.change(() => {
+            for (let n = 0; n < many; n += 1) add(ana, ana.data.folders[0]?.id ?? "", Math.floor(Date.now() / 1000), (count += 1));
+          });
           return count;
         case "/check/refuse":
           isRefusing = !isRefusing;
