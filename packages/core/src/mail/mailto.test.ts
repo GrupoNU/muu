@@ -72,13 +72,35 @@ describe("what a stranger writes", () => {
 
   it("has a size, and says when it was cut", () => {
     const many = Array.from({ length: 5000 }, (_, n) => `p${n}@example.com`).join(",");
-    const big = outsideMessage({ to: [many], cc: [`${"x".repeat(5000)}@example.com`], subject: "s".repeat(5000), body: "b".repeat(1_000_000) });
+    const big = outsideMessage({ to: [many], cc: [`${"x".repeat(5000)}@example.com`], subject: "s".repeat(5000), body: "b ".repeat(1_000_000) });
     expect([big.to.length, big.cc.length, big.subject.length, big.body.length, big.cut]).toEqual([OUTSIDE_MOST.people, 0, OUTSIDE_MOST.subject, OUTSIDE_MOST.body, true]);
   });
 
+  it("has no word without an end, nor a letter under a heap of marks", () => {
+    const longest = (text: string): number => Math.max(...text.split(/[ \t\n]/).map(({ length }) => length));
+    for (const letter of ["x", "😀", "\u00a0", "a\u0301", "\u200b"]) {
+      const { body } = outsideMessage({ body: letter.repeat(30_000) });
+      expect(longest(body), letter).toBeLessThanOrEqual(OUTSIDE_MOST.word);
+    }
+    // Nothing of a long address is lost: it goes on in the next line.
+    const address = `https://example.com/${"x".repeat(3_000)}`;
+    const broken = outsideMessage({ body: address });
+    expect([broken.body.replace("\n", ""), broken.cut]).toEqual([address, false]);
+    // A line of a language that has no spaces is not a word.
+    const page = "\u6f22".repeat(5_000);
+    expect(outsideMessage({ body: page }).body).toBe(page);
+
+    const heap = outsideMessage({ body: `a${"\u0301".repeat(9_000)}b`, subject: `a${"\u0301".repeat(500)}` });
+    expect([heap.body.length < 40, heap.subject.length < 40, heap.cut]).toEqual([true, true, true]);
+    const chain = outsideMessage({ body: "😀\u200d".repeat(5_000) }).body;
+    expect(Math.max(...chain.split("😀😀").map(({ length }) => length))).toBeLessThan(80);
+    // What people write stays as it is.
+    for (const text of ["👨\u200d👩\u200d👧\u200d👦 ❤\ufe0f 👍🏽", "Viê\u0323t", "\u0915\u094d\u0937\u093f"]) expect(outsideMessage({ body: text }).body).toBe(text);
+  });
+
   it("does not leave half a character where it is cut, nor one that came so", () => {
-    const { body } = outsideMessage({ body: `${"b".repeat(OUTSIDE_MOST.body - 1)}😀` });
-    expect(body).toBe("b".repeat(OUTSIDE_MOST.body - 1));
+    const { body } = outsideMessage({ body: `${"\n".repeat(OUTSIDE_MOST.body - 1)}😀` });
+    expect(body).toBe("\n".repeat(OUTSIDE_MOST.body - 1));
     expect(outsideMessage({ subject: "a\ud800b\udc00c 😀" }).subject).toBe("abc 😀");
   });
 

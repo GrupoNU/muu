@@ -27,7 +27,7 @@ export interface OutsideMessage {
  * What a stranger can put in a message, at most. The body has to be drawn in a field of the
  * phone: with a hundred thousand letters in one word, it stopped answering.
  */
-export const OUTSIDE_MOST = { people: 100, address: 320, subject: 1_000, body: 20_000 } as const;
+export const OUTSIDE_MOST = { people: 100, address: 320, subject: 1_000, body: 20_000, word: 2_000 } as const;
 
 /** The two halves of a link: who it is for, and its fields, still encoded. */
 export function splitMailto(uri: string): { readonly path: string; readonly fields: readonly (readonly [string, string])[] } | undefined {
@@ -85,7 +85,9 @@ export function outsideMessage({ to = [], cc = [], bcc = [], subject = "", body 
   let cut = false;
   const upTo = (text: string, most: number): string => {
     if (text.length > most) cut = true;
-    return whole(text.slice(0, most));
+    const eased = ease(whole(text.slice(0, most)));
+    if (eased.isLess) cut = true;
+    return eased.text;
   };
   const seen = new Set<string>();
   const people = (lists: readonly string[]): readonly string[] =>
@@ -124,3 +126,40 @@ const lines = (text: string): string =>
 
 /** Without halves of a character, such as the one that a cut leaves. */
 const whole = (text: string): string => text.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "");
+
+/** What goes on the letter before it: marks, those that are not seen, and the colours of a face. */
+const ON_THE_LAST = /[\p{M}\p{Cf}\u{1f3fb}-\u{1f3ff}]/u;
+/** A line can end after these. In Chinese and Japanese, anywhere. */
+const LINE_ENDS = /[ \t\n\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
+const JOINER = "\u200d";
+/** So many on one letter. A family of four people has ten, and no language comes near. */
+const MOST_ON_ONE = 16;
+
+/**
+ * What draws a text pays for each letter with all that is on it, and for each word whole. A
+ * word that has no end goes on in another line, and nothing of it is lost. A heap of marks is.
+ */
+function ease(text: string): { readonly text: string; readonly isLess: boolean } {
+  let out = "";
+  let isLess = false;
+  let word = 0;
+  let heap = 0;
+  let isJoined = false;
+  for (const char of text) {
+    const isOnLast = char > "\u00ac" && ON_THE_LAST.test(char);
+    if (isOnLast && heap >= MOST_ON_ONE) {
+      isLess = true;
+      isJoined = false;
+      continue;
+    }
+    heap = isOnLast || (isJoined && heap < MOST_ON_ONE) ? heap + 1 : 0;
+    if (LINE_ENDS.test(char)) word = 0;
+    else if (heap === 0 && word + char.length > OUTSIDE_MOST.word - 2 * MOST_ON_ONE) {
+      out += "\n";
+      word = char.length;
+    } else word += char.length;
+    isJoined = char === JOINER;
+    out += char;
+  }
+  return { text: out, isLess };
+}
