@@ -4,6 +4,7 @@ import { BODY_TABLES, MailContents } from "./contents";
 import { secondOf } from "./dates";
 import { StoreError, type Command, type Connection, type Row, type Value } from "./db";
 import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
+import { isInBranch, QUESTION_INDEXES, walkOfBranch, wordsOnly, type Branch, type Question } from "./question";
 import { FORGET, FORGET_EVERY, forgotten, WHAT_IS_LEFT, wordsOfMessages } from "./words";
 
 export { secondOf };
@@ -27,6 +28,7 @@ const TABLES: readonly Command[] = [
   ],
   ["CREATE INDEX message_thread ON message (thread, pk)"],
   ["CREATE INDEX message_blob ON message (blob)"],
+  ...QUESTION_INDEXES.map((sql): Command => [sql]),
   ["CREATE TABLE place (mailbox INTEGER NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (mailbox, pk)) WITHOUT ROWID"],
   ["CREATE INDEX place_pk ON place (pk)"],
   ["CREATE TABLE label (keyword TEXT NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (keyword, pk)) WITHOUT ROWID"],
@@ -91,6 +93,10 @@ export interface PageOver {
   readonly read: number;
   /** Where the next one begins, for who shows none of these. */
   readonly next: number | undefined;
+}
+
+export interface Found extends PageOver {
+  readonly more: boolean;
 }
 
 export interface Change {
@@ -396,7 +402,7 @@ export class MailRows {
   /** The next conversations of a walk, newest first. */
   async page(walk: Walk, below: Below | undefined, count: number): Promise<readonly Conversation[]> {
     const from = await this.numberOf(below);
-    const [sql, params] = questionOf(walk, from, count);
+    const [sql, params] = walkQuestion(walk, from, count);
     const found = (await this.reader.all(sql, params)).map(({ pk, thread }) => ({ pk: Number(pk), thread: String(thread) }));
     return this.conversationsAt(found);
   }
@@ -409,7 +415,7 @@ export class MailRows {
     const from = await this.numberOf(below);
     // First what was touched: a change that comes in between both questions is told, and this is read again.
     const touched = await this.touched(walk, over);
-    const [sql, params] = questionOf(walk, from, count);
+    const [sql, params] = walkQuestion(walk, from, count);
     const found = (await this.reader.all(sql, params)).map(({ pk, thread }) => ({ pk: Number(pk), thread: String(thread) }));
     const last = found.length < count ? -1 : (found.at(-1)?.pk ?? -1);
     const painted = [...touched.values()].flatMap((one) => (one === undefined || one.pk >= from || one.pk < last ? [] : [one]));
@@ -432,6 +438,89 @@ export class MailRows {
         return [thread, stands === undefined ? undefined : { pk: stands.pk, conversation: { latest: stands.email, messages: all.map(({ email }) => email) } }];
       }),
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // searching (question.ts)
+  // -------------------------------------------------------------------------
+
+  /**
+   * The next conversations with a message that answers the question: the newest of those stands
+   * for each one. As in {@link pageOver}, what was done here is on them.
+   */
+  async search({ branches }: Question, below: Below | number | undefined, count: number, over?: Over): Promise<Found> {
+    const from = await this.numberOf(below);
+    const touched = await this.touchedBy(branches, over);
+    const walks = await Promise.all(branches.map((branch) => this.walk(branch, from, count)));
+    // A walk that did not get to its end says nothing of what is under its last one.
+    const last = Math.max(-1, ...walks.map((pks) => (pks.length < count ? -1 : (pks.at(-1) ?? -1))));
+    const pks = [...new Set(walks.flat())].filter((pk) => pk >= last).sort((a, b) => b - a);
+    const threads = await this.threadsAt(pks);
+    const found = new Map<string, number>();
+    for (const pk of pks) {
+      const thread = threads.get(pk);
+      if (thread !== undefined && !found.has(thread) && !touched.has(thread)) found.set(thread, pk);
+    }
+    // Those that a newer message already brought, in a page before this one.
+    if (below !== undefined) for (const thread of await this.foundAbove(branches, [...found.keys()], from)) found.delete(thread);
+    const read = await this.conversationsAt([...found].map(([thread, pk]) => ({ pk, thread })));
+    const painted = [...touched.values()].flatMap((one) => (one === undefined || one.pk >= from || one.pk < last ? [] : [one]));
+    const conversations = [...painted, ...read.map((conversation) => ({ pk: found.get(threadOf(conversation.latest)) ?? 0, conversation }))]
+      .sort((a, b) => b.pk - a.pk)
+      .map(({ conversation }) => conversation);
+    return { conversations, read: pks.length, next: last < 0 ? undefined : last, more: last >= 0 };
+  }
+
+  private async walk(branch: Branch, below: number, count: number, among?: readonly number[]): Promise<readonly number[]> {
+    const question = walkOfBranch(branch, below, count, among);
+    return question === undefined ? [] : (await this.reader.all(...question)).map(({ pk }) => Number(pk));
+  }
+
+  private async threadsAt(pks: readonly number[]): Promise<ReadonlyMap<number, string>> {
+    const rows = await this.reader.all("SELECT pk, thread FROM message WHERE pk IN (SELECT value FROM json_each(?))", [JSON.stringify(pks)]);
+    return new Map(rows.map(({ pk, thread }) => [Number(pk), String(thread)]));
+  }
+
+  /** Which of these conversations have an answer at this number or above it. */
+  private async foundAbove(branches: readonly Branch[], threads: readonly string[], from: number): Promise<ReadonlySet<string>> {
+    const rows = await this.reader.all("SELECT pk, thread FROM message WHERE thread IN (SELECT value FROM json_each(?)) AND pk >= ?", [JSON.stringify(threads), from]);
+    if (rows.length === 0) return new Set();
+    const pks = rows.map(({ pk }) => Number(pk));
+    const above = new Set((await Promise.all(branches.map((branch) => this.walk(branch, Number.MAX_SAFE_INTEGER, pks.length, pks)))).flat());
+    return new Set(rows.flatMap(({ pk, thread }) => (above.has(Number(pk)) ? [String(thread)] : [])));
+  }
+
+  /** As {@link touched}, for a search. Words do not change with what is done; where they are, and everything else, does. */
+  private async touchedBy(branches: readonly Branch[], over: Over | undefined): Promise<ReadonlyMap<string, { readonly pk: number; readonly conversation: Conversation } | undefined>> {
+    if (over === undefined || over.ids.length === 0) return new Map();
+    const conversations = await this.members(await this.threadsOf(over.ids));
+    const pks = [...conversations.values()].flatMap((members) => members.map(({ pk }) => pk));
+    const having = await Promise.all(
+      branches.map(async (branch) => ({ branch, pks: branch.words === undefined ? undefined : new Set(await this.walk(wordsOnly(branch), Number.MAX_SAFE_INTEGER, pks.length, pks)) })),
+    );
+    return new Map(
+      [...conversations].map(([thread, members]) => {
+        const all = members.map(({ pk, email }) => ({ pk, email: over.paint(email) }));
+        const stands = all.findLast(({ pk, email }) => having.some(({ branch, pks: some }) => isInBranch(branch, email, Math.floor(pk / PER_SECOND), some?.has(pk) ?? true)));
+        return [thread, stands === undefined ? undefined : { pk: stands.pk, conversation: { latest: stands.email, messages: all.map(({ email }) => email) } }];
+      }),
+    );
+  }
+
+  /** Those that answer the question with what was done here, for a list that comes from somewhere else. */
+  async broughtBy({ branches }: Question, over: Over): Promise<readonly Conversation[]> {
+    return [...(await this.touchedBy(branches, over)).values()].flatMap((one) => one?.conversation ?? []);
+  }
+
+  /**
+   * From when on the text of every message is here: null for all of them, undefined when the
+   * newest does not have it. Of the others there is the beginning.
+   */
+  async textSince(): Promise<number | null | undefined> {
+    const [missing] = await this.contents.missing(0, new Set(), 1);
+    if (missing === undefined) return null;
+    const [row] = await this.reader.all("SELECT max(pk) >> 20 AS second FROM message");
+    return Number(row?.second ?? 0) > missing.second ? missing.second + 1 : undefined;
   }
 
   /** Those that are in this walk with what was done here, for a list that comes from somewhere else. */
@@ -518,7 +607,7 @@ export function isInWalk(walk: Walk, { mailboxIds = {}, keywords = {} }: Pick<Em
   return places.length > 0 && !places.some((id) => walk.hidden.includes(id));
 }
 
-function questionOf(walk: Walk, from: number, count: number): [string, (string | number)[]] {
+function walkQuestion(walk: Walk, from: number, count: number): [string, (string | number)[]] {
   switch (walk.kind) {
     case "folder":
       return numbered(WALKS.folder, [from, walk.mailboxId, count]);

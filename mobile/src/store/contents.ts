@@ -136,6 +136,15 @@ export class MailContents {
     return found;
   }
 
+  /** The words of these messages, by their ids, to mark what was looked for. Not for showing as a message. */
+  async texts(ids: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const rows = await this.reader.all(
+      `SELECT m.id, b.text FROM message m JOIN body b ON b.blob = m.blob WHERE m.id IN ${LISTED} AND b.text <> '' AND b.policy = ${CURRENT} AND ${IN_PLACE("m.pk")}`,
+      [JSON.stringify(ids)],
+    );
+    return new Map(rows.map(({ id, text }) => [String(id), String(text)]));
+  }
+
   /** Somebody opened them. Said once a day: it is a reason to keep them, and not a diary. */
   async opened(blobs: readonly string[], now: number): Promise<void> {
     await this.writer.batch([[`UPDATE body SET used = ? WHERE blob IN ${LISTED} AND used < ?`, [now, JSON.stringify(blobs), now - DAY]]]);

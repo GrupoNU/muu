@@ -11,7 +11,7 @@ it("gives the words of a message, and none of its markup", () => {
   expect(textOfHtml("a &amp;lt; b &#241; &#xF1; &AACUTE; &Aacute; &#0; &#99999999; 2 < 3")).toBe("a &lt; b ñ ñ &AACUTE; Á 2 < 3");
   expect(plainText(body("text/plain", "a <b>  b\n\nc"))).toBe("a <b> b c");
   expect(plainText(body("text/html", "<i>a</i>"))).toBe("a");
-  expect(plainText({ id: "m1" })).toBe("");
+  expect(plainText({})).toBe("");
 });
 
 it("joins a word that has marks inside that nobody sees", () => {
