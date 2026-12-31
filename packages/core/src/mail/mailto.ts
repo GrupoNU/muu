@@ -1,0 +1,126 @@
+/**
+ * A message that somebody else begins: a `mailto:` link of a page (RFC 6068), or
+ * another program of the phone that shares something.
+ *
+ * Whoever writes it is a stranger, so it can fill five things and no more: To, Cc,
+ * Bcc, the subject and the body. A header or a file named in a link is ignored
+ * (RFC 6068 §4 and §7). It only ever becomes a draft on the screen: nothing here
+ * decides that a message is sent.
+ */
+
+import { parseAddress, splitAddressList } from "./addresses";
+
+export interface OutsideMessage {
+  /** Addresses alone. Some may not be one: they are shown, marked, for the person to correct. */
+  readonly to: readonly string[];
+  readonly cc: readonly string[];
+  readonly bcc: readonly string[];
+  /** One line. */
+  readonly subject: string;
+  /** Text, with its line breaks as \n. */
+  readonly body: string;
+  /** Something did not fit, and the person has to know. */
+  readonly cut: boolean;
+}
+
+/**
+ * What a stranger can put in a message, at most. The body has to be drawn in a field of the
+ * phone: with a hundred thousand letters in one word, it stopped answering.
+ */
+export const OUTSIDE_MOST = { people: 100, address: 320, subject: 1_000, body: 20_000 } as const;
+
+/** The two halves of a link: who it is for, and its fields, still encoded. */
+export function splitMailto(uri: string): { readonly path: string; readonly fields: readonly (readonly [string, string])[] } | undefined {
+  if (!/^mailto:/i.test(uri)) return undefined;
+  const rest = uri.slice("mailto:".length);
+  const at = rest.indexOf("?");
+  if (at < 0) return { path: rest, fields: [] };
+  const fields = rest
+    .slice(at + 1)
+    .split("&")
+    .flatMap((pair) => {
+      const equals = pair.indexOf("=");
+      return equals < 0 ? [] : [[pair.slice(0, equals).toLowerCase(), pair.slice(equals + 1)] as const];
+    });
+  return { path: rest.slice(0, at), fields };
+}
+
+/** `decodeURIComponent` that returns the input rather than throwing on `%zz`. */
+export function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** In an address "+" is itself. In words it is a space, as in the links that forms make. */
+const words = (value: string): string => safeDecode(value.replace(/\+/g, " "));
+
+/** The message a link begins, or undefined when it is not a `mailto:`. One without anybody is good: the person says who. */
+export function parseMailto(uri: string): OutsideMessage | undefined {
+  const parts = splitMailto(uri);
+  if (parts === undefined) return undefined;
+  const all = (name: string): readonly string[] => parts.fields.flatMap(([key, value]) => (key === name ? [value] : []));
+  return outsideMessage({
+    to: [parts.path, ...all("to")].map(safeDecode),
+    cc: all("cc").map(safeDecode),
+    bcc: all("bcc").map(safeDecode),
+    subject: words(all("subject")[0] ?? ""),
+    body: all("body").map(words).join("\n"),
+  });
+}
+
+export interface OutsideFields {
+  /** Each one may hold several addresses. */
+  readonly to?: readonly string[];
+  readonly cc?: readonly string[];
+  readonly bcc?: readonly string[];
+  readonly subject?: string;
+  readonly body?: string;
+}
+
+/** Makes what a stranger wrote fit to be in a draft, whatever is in it. */
+export function outsideMessage({ to = [], cc = [], bcc = [], subject = "", body = "" }: OutsideFields): OutsideMessage {
+  let cut = false;
+  const upTo = (text: string, most: number): string => {
+    if (text.length > most) cut = true;
+    return whole(text.slice(0, most));
+  };
+  const seen = new Set<string>();
+  const people = (lists: readonly string[]): readonly string[] =>
+    lists.flatMap((list) => splitAddressList(oneLine(list))).flatMap((token) => {
+      // Not the name: a stranger would write the address of somebody else in it.
+      const { email } = parseAddress(token);
+      const key = email.toLowerCase();
+      if (email === "" || seen.has(key)) return [];
+      if (seen.size >= OUTSIDE_MOST.people || email.length > OUTSIDE_MOST.address) {
+        cut = true;
+        return [];
+      }
+      seen.add(key);
+      return [whole(email)];
+    });
+  return {
+    to: people(to),
+    cc: people(cc),
+    bcc: people(bcc),
+    subject: upTo(oneLine(subject).trim(), OUTSIDE_MOST.subject),
+    body: upTo(lines(body), OUTSIDE_MOST.body),
+    // Last: the ones above say it.
+    cut,
+  };
+}
+
+/** A line break in a header would begin another one. */
+// eslint-disable-next-line no-control-regex -- control characters are what has to go.
+const oneLine = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+
+const lines = (text: string): string =>
+  text
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    // eslint-disable-next-line no-control-regex -- and the same here, but for the line and the tab.
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+
+/** Without halves of a character, such as the one that a cut leaves. */
+const whole = (text: string): string => text.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "");

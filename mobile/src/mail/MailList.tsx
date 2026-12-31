@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactElement } from "re
 import { ActivityIndicator, RefreshControl, StyleSheet, View, type ScrollViewProps } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
+import { useCursorInSight } from "../keyboard/cursor";
 import { swipeOf } from "../settings/phoneSettings";
 import { markKey, snoozedFolder, type MailStore } from "../state/mailStore";
 import type { Row } from "../state/rows";
@@ -44,6 +45,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
   // Under a search it goes on as it was, and draws nothing again.
   const { list, view, accounts, mail, selection, marks } = useMail((state) => (search === undefined ? (state.behind ?? state) : state));
   const selecting = selection.size > 0;
+  const { cursor, place } = useCursorInSight(list.rows);
 
   const scrolling = useScrolling(store);
 
@@ -89,11 +91,13 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
           role={shown?.role}
           selected={selection.has(item.key)}
           selecting={selecting}
+          isCurrent={item.key === cursor}
           verbs={verbs.join()}
           right={right}
           left={left}
           rightLeaves={leaves(right)}
           leftLeaves={leaves(left)}
+          density={settings.density}
           muted={folder.muted.includes(item.threadId)}
           wakes={hours[0] === undefined ? undefined : formatWake(hours[0], strings.region)}
           strings={strings}
@@ -103,7 +107,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
         />
       );
     },
-    [accounts, mail, view, marks, selection, selecting, strings, onOpen, handleSelect, handleAction, offers, settings],
+    [accounts, mail, view, marks, selection, selecting, cursor, strings, onOpen, handleSelect, handleAction, offers, settings],
   );
 
   if (list.status !== "ready" || list.rows.length === 0) {
@@ -132,6 +136,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
 
   return (
     <FlashList
+      ref={place}
       testID="mail-list"
       accessibilityLabel={t("list.label")}
       data={list.rows}

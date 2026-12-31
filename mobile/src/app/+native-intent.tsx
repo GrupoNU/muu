@@ -1,11 +1,11 @@
-import { APP_ID } from "../build/appInfo";
-
 /**
- * The address the sign-in page comes back to is not a screen: it is read where
- * the sign-in is (MailProvider, accounts/browser.ts), and the router stays where
- * it was. Its code is good once and never becomes part of a route.
+ * No address from outside opens a screen. Any app can start this one with any address,
+ * and a route is for the app's own screens to go to.
+ *
+ * The one the sign-in page comes back to is read where the sign-in is (MailProvider,
+ * accounts/browser.ts): its code is good once and never becomes part of a route. What
+ * others ask to be written comes by its own door (compose/Arriving.tsx).
  */
-export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }): string | null {
-  if (path.startsWith(`${APP_ID}:`) || path.includes("/oauth/callback")) return initial ? "/" : null;
-  return path;
+export function redirectSystemPath({ initial }: { readonly initial: boolean }): string | null {
+  return initial ? "/" : null;
 }

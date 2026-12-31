@@ -1,6 +1,6 @@
 import { openDatabase, StoreError, type Connection, type Driver, type Kind } from "./db";
 import { within, type Timer } from "./limit";
-import { rescueActions, wasRescued } from "./rescue";
+import { rescueActions, type Damaged } from "./rescue";
 import type { AccountStore, Aside, AsideReason, OpenedStore, Order, OrderReason, Stores, Targets } from "./stores";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -76,6 +76,8 @@ export interface CopiesListener {
   readonly erasing?: (signInId: string, accountId: string) => void;
   /** `own.db` was closed, to look at it. `isNew`: it was damaged, and there is another one, that is empty. */
   readonly reopened?: (signInId: string, accountId: string, isNew: boolean) => void;
+  /** Whoever was told that a database was busy can ask for it again. */
+  readonly available?: (signInId: string, accountId: string) => void;
 }
 
 /** An order on its way. */
@@ -171,6 +173,8 @@ export class Keeper {
    * is opened over their files nor deleted: when one closes, SQLite writes there and deletes there.
    */
   private readonly closing = new Map<string, Closing>();
+  /** Those that did not open the last time that somebody asked. */
+  private readonly refused = new Set<string>();
   /** Being looked at, because something in them was not what was written. */
   private readonly doubts = new Set<string>();
   /** Something set aside came to its end without its key: what was written in it is lost. */
@@ -339,6 +343,8 @@ export class Keeper {
       this.closing.set(key, closing);
       void over.then(() => {
         this.closing.delete(key);
+        // Somebody wanted it, and went on without it.
+        if (this.refused.delete(key) || closing.isLate) this.copies.available?.(closing.signInId, closing.accountId);
       });
     }
     const closing = this.closing.get(key);
@@ -450,33 +456,29 @@ export class Keeper {
     this.copies.reopened?.(signInId, accountId, true);
   }
 
-  /** Of an account in use. The last one: what waited in those before went to the next, that was damaged too. */
-  private async lastDamaged(store: string, accountId: string): Promise<{ readonly aside: Aside; readonly account: AccountStore } | undefined> {
-    const damaged = (await this.stores.asides()).filter((aside) => aside.reason === "damaged" && aside.store === store).sort((a, b) => a.since - b.since);
-    for (const aside of damaged.reverse()) {
-      const opened = await this.stores.openAside(aside.name);
-      const account = opened.status === "open" ? opened.accounts.find(({ id }) => id === accountId) : undefined;
-      if (account !== undefined) return { aside, account };
-    }
-    return undefined;
+  /**
+   * The `own.db` of an account in use that were damaged. Rejects when nobody can say. They are of the
+   * same account of the same sign-in, so they need no answer of its server.
+   */
+  private async damagedOf(store: string, accountId: string): Promise<readonly Damaged[]> {
+    const asides = await this.stores.asides().catch(() => {
+      throw new StoreError("unknown");
+    });
+    return asides.flatMap(({ name, since, reason, store: from }) => (reason === "damaged" && from === store ? [{ name, since, open: () => this.openDamaged(name, accountId) }] : []));
   }
 
-  /**
-   * What was done to the mail and waited in one that was damaged goes on in this one, before anybody
-   * has it. It is of the same account of the same sign-in, so it needs no answer of its server.
-   */
-  private async rescue(store: string, accountId: string, to: Connection): Promise<void> {
+  private async openDamaged(name: string, accountId: string): ReturnType<Damaged["open"]> {
     const { driver } = this.options;
-    const last = await this.lastDamaged(store, accountId).catch(() => undefined);
-    if (last === undefined || driver === undefined || (await wasRescued(to, last.aside.name))) return;
-    const { aside, account } = last;
-    const open = (): Promise<Connection> => openDatabase(driver, { folder: account.folder, key: account.own, kind: "own" });
-    // It stays there for its days, also when it does not open.
-    const from = await open().catch(open).catch(() => undefined);
+    const opened = await this.stores.openAside(name);
+    // Its key may come back.
+    if (opened.status === "lost" || driver === undefined) throw new StoreError("unknown");
+    const account = opened.status === "open" ? opened.accounts.find(({ id }) => id === accountId) : undefined;
+    if (account === undefined) return "other";
     try {
-      await rescueActions(from, to, aside);
-    } finally {
-      if (from !== undefined) await this.shut([from]);
+      return await openDatabase(driver, { folder: account.folder, key: account.own, kind: "own" });
+    } catch (error) {
+      if (error instanceof StoreError && error.trouble === "damaged") return "broken";
+      throw error;
     }
   }
 
@@ -492,9 +494,16 @@ export class Keeper {
     if (held !== undefined) return held;
     await this.closed(key);
     return this.inLine(async () => {
-      const held = this.held.get(key) ?? (await this.openOne(signInId, accountId, kind));
-      this.held.set(key, held);
-      return held;
+      try {
+        const held = this.held.get(key) ?? (await this.openOne(signInId, accountId, kind));
+        this.held.set(key, held);
+        // Whoever went on without it did not have to wait for its time.
+        if (this.refused.delete(key)) this.copies.available?.(signInId, accountId);
+        return held;
+      } catch (error) {
+        this.refused.add(key);
+        throw error;
+      }
     });
   }
 
@@ -543,7 +552,7 @@ export class Keeper {
     }
     if (kind === "own") void this.inLine(() => attempt(() => (this.has(signInId, store) ? this.stores.keepReserve(store, accountId) : Promise.resolve())));
     try {
-      if (kind === "own") await this.rescue(store, accountId, first);
+      if (kind === "own") await rescueActions(first, await this.damagedOf(store, accountId), this.now(signInId), (from) => this.shut([from]));
       const connections: Held["connections"] = kind === "own" ? [first] : [first, await one()];
       if (this.has(signInId, store)) return { signInId, account, connections };
       await this.shut(connections.slice(1));
@@ -563,8 +572,13 @@ export class Keeper {
     return this.inLine(async () => {
       const { store } = this.active(signInId) ?? {};
       if (store === undefined) return false;
+      if (await this.stores.isWritten(store, accountId)) return true;
       // One that was damaged may have left something for the one that is not there yet.
-      return (await this.stores.isWritten(store, accountId)) || (await this.lastDamaged(store, accountId).catch(() => undefined)) !== undefined;
+      for (const { name } of await this.damagedOf(store, accountId)) {
+        const opened = await this.stores.openAside(name).catch(() => undefined);
+        if (opened === undefined || opened.status === "lost" || (opened.status === "open" && opened.accounts.some(({ id }) => id === accountId))) return true;
+      }
+      return false;
     });
   }
 

@@ -7,10 +7,16 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { thisSignIns } from "../accounts/thisSignIns";
 import { IS_OPEN_BUILD } from "../build/appInfo";
 import { SendBar } from "../compose/SendBar";
+import { Arriving } from "../compose/Arriving";
 import { MailProvider } from "../mail/MailProvider";
 import { NoticeTaps } from "../push/NoticeTaps";
+import { followTheme } from "../settings/theme";
+import { thisPhonesSettings } from "../settings/thisPhone";
 import { useTheme } from "../theme/ThemeProvider";
 import { OpenBuildMark } from "../ui/OpenBuildMark";
+
+// Before the first screen.
+followTheme(thisPhonesSettings);
 
 export default function RootLayout() {
   return (
@@ -39,6 +45,7 @@ function Screens() {
           contentStyle: { backgroundColor: colors.background },
         }}
       />
+      <Arriving />
       <SendBar />
       <NoticeTaps />
       <OpenBuildMark isOpen={IS_OPEN_BUILD} />

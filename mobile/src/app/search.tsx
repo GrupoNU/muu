@@ -6,6 +6,7 @@ import { Platform, StyleSheet, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useStrings } from "../i18n/useStrings";
+import { useListKeys } from "../keyboard/listKeys";
 import { MailList } from "../mail/MailList";
 import { useMail, useMailStore, useOffline, useRecentSearches } from "../mail/MailProvider";
 import { SelectionBar, useSelecting } from "../mail/SelectionBar";
@@ -93,6 +94,7 @@ export default function SearchScreen() {
   // One that is on the list no more went with its account.
   const showing = asked !== undefined && !writing && asked.text === text && (isOn || !store.hasSearched(asked));
   const selecting = useSelecting() && showing && isOn;
+  useListKeys(triage, open, showing && isOn);
   useBack(selecting, () => {
     store.clearSelection();
   });

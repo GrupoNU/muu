@@ -231,6 +231,13 @@ export class Wishes {
     void this.send();
   }
 
+  /** What is on the disk could not be read, and may be by now. */
+  phoneAnswers(): void {
+    if (this.isClosed) return;
+    if (this.trouble === "store") this.until = 0;
+    void this.ready().then(() => this.heard());
+  }
+
   /** The rounds said something. Resolves when what the copy has by now is not painted over it any more. */
   async heard(): Promise<void> {
     const { link } = this;
@@ -278,10 +285,17 @@ export class Wishes {
   private load(): Promise<void> {
     return (this.loading ??= (async () => {
       if (await this.options.exists()) await this.open();
-    })().catch((error: unknown) => {
-      this.loading = undefined;
-      throw error;
-    }));
+    })().then(
+      () => {
+        if (this.trouble === "store" && this.isRead) this.setTrouble(undefined);
+      },
+      (error: unknown) => {
+        this.loading = undefined;
+        // Nobody else would ask for it again. A session that ended does.
+        if (!this.isClosed && !(error instanceof StoreError && error.trouble === "closed")) this.wait("store", MINUTE);
+        throw error;
+      },
+    ));
   }
 
   private async open(): Promise<ActionRows> {

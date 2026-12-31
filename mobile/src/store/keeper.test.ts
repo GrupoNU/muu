@@ -526,6 +526,11 @@ describe("opening a database", () => {
     meanwhile = () => undefined;
   });
 
+  let beforeClose: Promise<void> | undefined;
+  afterEach(() => {
+    beforeClose = undefined;
+  });
+
   const withDriver = async (): Promise<void> => {
     keeper = new Keeper({
       stores,
@@ -535,7 +540,8 @@ describe("opening a database", () => {
         meanwhile();
         return nodeDriver()(root, `${opened.length}.${file}`, key).then((connection) => ({
           ...connection,
-          close: () => {
+          close: async () => {
+            await beforeClose;
             open -= 1;
             return connection.close();
           },
@@ -579,6 +585,62 @@ describe("opening a database", () => {
     await keeper.ended("s1");
     expect(open).toBe(0);
     await expect(keeper.openMail("s9", "a1")).rejects.toMatchObject({ trouble: "closed" });
+  });
+
+  it("a copy that was asked to close while somebody waited for it is not opened next to it", async () => {
+    await writing();
+    await withDriver();
+    let end: () => void = () => undefined;
+    beforeClose = new Promise((resolve) => {
+      end = resolve;
+    });
+    const told: string[] = [];
+    keeper.watchCopies({ leaving: () => undefined, available: (...account) => told.push(account.join("/")) });
+    const first = keeper.openMail("s1", "a1");
+    // It is in the line, and not open yet.
+    await Promise.resolve();
+    await Promise.resolve();
+    const [, , next] = await Promise.allSettled([first, keeper.closeMail("s1", "a1"), keeper.openMail("s1", "a1")]);
+    expect(next).toMatchObject({ status: "rejected", reason: { trouble: "busy" } });
+    expect(opened).toHaveLength(2);
+    expect(told).toEqual([]);
+    end();
+    for (let n = 0; n < 1_000 && told.length === 0; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    // Whoever went on without it is told, or it would wait for a pause to end.
+    expect(told).toEqual(["s1/a1"]);
+  });
+
+  it("says that one that took long to close ended, to whoever got tired of waiting", async () => {
+    await writing();
+    await withDriver();
+    let end: () => void = () => undefined;
+    beforeClose = new Promise((resolve) => {
+      end = resolve;
+    });
+    const told: string[] = [];
+    keeper.watchCopies({ leaving: () => undefined, available: (...account) => told.push(account.join("/")) });
+    await keeper.openMail("s1", "a1");
+    await keeper.closeMail("s1", "a1");
+    await expect(keeper.openMail("s1", "a1")).rejects.toMatchObject({ trouble: "busy" });
+    expect(told).toEqual([]);
+    end();
+    for (let n = 0; n < 1_000 && told.length === 0; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(told).toEqual(["s1/a1"]);
+    await keeper.openMail("s1", "a1");
+    expect(told).toHaveLength(1);
+  }, 15_000);
+
+  it("says once that it opens, when it did not the last time", async () => {
+    await writing();
+    await withDriver();
+    const told: string[] = [];
+    keeper.watchCopies({ leaving: () => undefined, available: (...account) => told.push(account.join("/")) });
+    stores.failing.add("asides");
+    for (const _ of [1, 2]) await expect(keeper.open("s1", "a1")).rejects.toMatchObject({ trouble: "unknown" });
+    expect(told).toEqual([]);
+    stores.failing.clear();
+    for (const _ of [1, 2]) await keeper.open("s1", "a1");
+    expect(told).toEqual(["s1/a1"]);
   });
 
   it("a copy that cannot close is not deleted, and is not given to anybody again", async () => {

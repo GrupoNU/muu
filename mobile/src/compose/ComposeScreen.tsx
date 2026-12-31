@@ -1,11 +1,12 @@
 import type { Identity } from "@muu/core/mail/write";
 import { scheduleLimits } from "@muu/core/mail/triage";
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Alert, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useStrings } from "../i18n/useStrings";
+import { KeysOf } from "../keyboard/KeysOf";
 import { useAddressBook, useDraftFiles, useMail, useMailFiles, useMailStore, useOffline, useWriting, useWritten } from "../mail/MailProvider";
 import { MailHtml } from "../reader/MailHtml";
 import { QuotedToggle } from "../reader/QuotedToggle";
@@ -26,6 +27,7 @@ import { BodyEditor, canStyle, type BodyEditorRef, type EditorState } from "./Bo
 import { allRecipients, oneLine, RECIPIENT_FIELDS, type LocalDraft, type Person, type Quote, type RecipientField } from "./draft";
 import { FileCards } from "./FileCards";
 import { FormatBar } from "./FormatBar";
+import { arrivals } from "./phoneArrivals";
 import { RecipientBox, withAddresses } from "./RecipientBox";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { signatureFor } from "./useOpening";
@@ -67,7 +69,11 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   const identities = useMail((state) => state.mail[key]?.identities) ?? [];
   const others = useMail((state) => state.accounts.length > 1);
   const unstored = useWritten((state) => state.unstored.has(id));
+  const isComing = useSyncExternalStore(arrivals.subscribe, () => arrivals.isComing(id));
+  const missing = useSyncExternalStore(arrivals.subscribe, arrivals.getMissing)[id];
   const [copies, setCopies] = useState(draft.cc.length + draft.bcc.length > 0);
+  /** Where a key asked to write. */
+  const [aimed, setAimed] = useState<{ readonly field: "cc" | "bcc"; readonly times: number }>();
   const [sheet, setSheet] = useState<"attach" | "more" | "schedule" | "from">();
   const [styled, setStyled] = useState(NO_STYLES);
   const [inBody, setInBody] = useState(false);
@@ -101,6 +107,11 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   };
 
   const send = (options: { readonly sendAt?: string; readonly anyway?: boolean; readonly noSubject?: boolean } = {}): void => {
+    if (isComing) {
+      // It would leave without them.
+      Alert.alert(t("send.failedTitle"), t("phone.share.stillComing"), [{ text: t("phone.write.ok") }]);
+      return;
+    }
     // What was being typed when Send was pressed is one more address.
     writing.edit(id, (one) =>
       Object.values(one.typed).every((typed) => typed.trim() === "")
@@ -140,6 +151,11 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
     }
   };
 
+  const goTo = (field: "cc" | "bcc") => (): void => {
+    setCopies(true);
+    setAimed((before) => ({ field, times: (before?.times ?? 0) + 1 }));
+  };
+
   const toggle: BodyEditorRef["toggle"] = (style, value) => editor.current?.toggle(style, value);
 
   const discard = (): void => {
@@ -153,7 +169,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   const farthest = scheduleLimits(store.client(key)?.currentSession, draft.account.accountId).maxDelayedSendSeconds;
   const sender = identities.find((one) => one.id === draft.identityId) ?? identities[0];
   const input = { color: colors.strong, fontSize: 15.5 };
-  const canChangeFrom = identities.length > 1 || (others && draft.intent === "new" && draft.files.length === 0);
+  const canChangeFrom = !isComing && (identities.length > 1 || (others && draft.intent === "new" && draft.files.length === 0));
 
   return (
     <KeyboardAvoidingView
@@ -164,6 +180,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
         { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
       ]}
     >
+      <KeysOf doing={{}} writing={{ send: () => { send(); }, cc: goTo("cc"), bcc: goTo("bcc") }} />
       <ScreenHeader
         close
         title={t("phone.compose")}
@@ -179,6 +196,9 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
         {unstored && <Note danger text={t("phone.write.notStored")} />}
         {draft.changedElsewhere === true && <Note text={t("phone.write.elsewhereChanged")} />}
         {draft.simplified === true && <Note text={t("phone.write.simplified")} />}
+        {isComing && <Note text={t("phone.share.coming")} />}
+        {missing !== undefined && missing.files > 0 && <Note text={format("phone.share.refused", missing.files)} />}
+        {missing?.cut === true && <Note text={t("phone.share.cut")} />}
         <Pressable
           disabled={!canChangeFrom}
           accessibilityRole="button"
@@ -205,6 +225,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
             onChange={setPeople(field)}
             suggest={suggest}
             strangers={strangers}
+            aimed={aimed?.field === field ? aimed.times : 0}
             autoFocus={field === "to" && draft.to.length === 0 && draft.edits === 0}
             onFocus={() => { setInBody(false); }}
             end={

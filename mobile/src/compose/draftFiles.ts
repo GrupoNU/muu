@@ -27,6 +27,8 @@ const SETTINGS = "settings";
 const COPIES = "files";
 /** The only folder another app can write to, and that one file at a time (modules/muu-write). */
 const CAMERA = "camera";
+/** What other apps sent, until it is in a draft. It is of nobody yet, and looks after itself (Arrivals.kt). */
+const ARRIVED = "arrived";
 
 /** What the person set for this phone and one account. */
 export interface WritingSettings {
@@ -146,7 +148,7 @@ export class DraftFiles implements DraftFolder {
     const wanted = new Map(signInIds.map((id) => [safe(id), id]));
     const drafts: LocalDraft[] = [];
     for (const folder of await this.files.list("")) {
-      if (folder === CAMERA) continue;
+      if (folder === CAMERA || folder === ARRIVED) continue;
       const id = wanted.get(folder);
       if (id === undefined) await this.files.erase(folder);
       else drafts.push(...(await this.loadOf(id)));

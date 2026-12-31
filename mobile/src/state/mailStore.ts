@@ -87,6 +87,8 @@ export interface AccountMail {
   readonly undoSeconds: number;
   /** Where the reader goes when what it shows leaves. */
   readonly autoAdvance: AutoAdvance;
+  /** The keys of an external keyboard do things. */
+  readonly shortcuts: boolean;
   readonly folderVisibility: Readonly<Record<string, FolderVisibility>>;
   /** The server can snooze and mute. */
   readonly triage: boolean;
@@ -737,17 +739,17 @@ export class MailStore {
   }
 
   /** A preference of the account, and so also of the webmail. True when the server took it. */
-  async setPreference(key: AccountKey, change: Partial<Pick<AccountMail, "imagesPolicy" | "autoAdvance">>): Promise<boolean> {
+  async setPreference(key: AccountKey, change: Partial<Preferences>): Promise<boolean> {
     const runtime = this.runtimes.get(key);
     const before = this.state.mail[key];
     if (runtime === undefined || before === undefined) return false;
-    this.patchMail(key, change);
+    this.patchMail(key, shown(change));
     try {
       await savePrefs(runtime.client, runtime.account.ref.accountId, change);
       return true;
     } catch {
-      const { imagesPolicy, autoAdvance } = before;
-      this.patchMail(key, { imagesPolicy, autoAdvance });
+      const { imagesPolicy, autoAdvance, undoSeconds, shortcuts } = before;
+      this.patchMail(key, { imagesPolicy, autoAdvance, undoSeconds, shortcuts });
       return false;
     }
   }
@@ -1480,17 +1482,28 @@ export function pictureOf(server: string, { isDefault, avatar, logoUrl, iconUrl 
 
 const NO_TRIAGE: Pick<AccountMail, "muted" | "snoozes"> = { muted: [], snoozes: {} };
 
+/** What is changed from here. The same ones as on the web, and in the same place. */
+export type Preferences = Pick<Prefs, "imagesPolicy" | "autoAdvance" | "undoSendSeconds" | "keyboardShortcuts">;
+
+const shown = ({ undoSendSeconds, keyboardShortcuts, ...same }: Partial<Preferences>): Partial<AccountMail> => ({
+  ...same,
+  ...(undoSendSeconds === undefined ? {} : { undoSeconds: undoSendSeconds }),
+  ...(keyboardShortcuts === undefined ? {} : { shortcuts: keyboardShortcuts }),
+});
+
 const chosen = ({
   imagesPolicy,
   signatures,
   undoSendSeconds,
   autoAdvance,
+  keyboardShortcuts,
   folderVisibility,
-}: Prefs): Pick<AccountMail, "imagesPolicy" | "signatures" | "undoSeconds" | "autoAdvance" | "folderVisibility"> => ({
+}: Prefs): Pick<AccountMail, "imagesPolicy" | "signatures" | "undoSeconds" | "autoAdvance" | "shortcuts" | "folderVisibility"> => ({
   imagesPolicy,
   signatures,
   undoSeconds: undoSendSeconds,
   autoAdvance,
+  shortcuts: keyboardShortcuts,
   folderVisibility,
 });
 

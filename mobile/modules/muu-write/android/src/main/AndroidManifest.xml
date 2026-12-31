@@ -5,6 +5,37 @@
     chose and nothing else. Declaring CAMERA here would make Android ask for it.
   -->
   <application>
+    <!--
+      Anybody can start this one, and it is the only one of the app that says what it
+      wants from whoever does. In a task of its own that nobody sees: Android does not
+      offer to open again what was asked once.
+    -->
+    <activity
+      android:name=".DoorActivity"
+      android:exported="true"
+      android:taskAffinity=""
+      android:excludeFromRecents="true"
+      android:documentLaunchMode="always"
+      android:theme="@android:style/Theme.NoDisplay">
+      <intent-filter>
+        <action android:name="android.intent.action.SENDTO" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="mailto" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="mailto" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <action android:name="android.intent.action.SEND_MULTIPLE" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="*/*" />
+      </intent-filter>
+    </activity>
     <provider
       android:name=".WritingFileProvider"
       android:authorities="${applicationId}.writing"

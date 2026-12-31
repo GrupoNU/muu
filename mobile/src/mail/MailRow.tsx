@@ -2,6 +2,7 @@ import type { Label } from "@muu/core/mail/labelStore";
 import { labelColor } from "@muu/core/mail/labelPalette";
 import type { SearchSnippet } from "@muu/core/mail/snippet";
 import type { MailboxRole } from "@muu/core/mail/types";
+import type { Density } from "@muu/core/mail/prefs";
 import { memo, useMemo } from "react";
 import { Pressable, StyleSheet, View, type AccessibilityActionEvent } from "react-native";
 
@@ -35,6 +36,8 @@ export interface MailRowProps {
   readonly selected: boolean;
   /** Other rows are selected: a tap selects instead of opening. */
   readonly selecting: boolean;
+  /** The keys of an external keyboard are here. */
+  readonly isCurrent: boolean;
   /** What can be done to it here, joined by commas: a row draws again only when one of its properties changes. */
   readonly verbs: string;
   /** What each gesture does, and whether the row leaves with it. */
@@ -42,6 +45,8 @@ export interface MailRowProps {
   readonly left: RowVerb | undefined;
   readonly rightLeaves: boolean;
   readonly leftLeaves: boolean;
+  /** How much it says. Large text says it all: who asked for it is not short of lines. */
+  readonly density: Density;
   readonly muted: boolean;
   /** In Snoozed, when it comes back. */
   readonly wakes: string | undefined;
@@ -60,11 +65,13 @@ export const MailRow = memo(function MailRow({
   role,
   selected,
   selecting,
+  isCurrent,
   verbs,
   right,
   left,
   rightLeaves,
   leftLeaves,
+  density,
   muted: silent,
   wakes,
   strings,
@@ -80,7 +87,9 @@ export const MailRow = memo(function MailRow({
   const starred = isRowStarred(row);
   const worn = rowLabels(row, labels);
   const withFile = row.messages.some((email) => email.hasAttachment === true);
-  const file = unread && !largeText ? row.latest.attachments?.[0] : undefined;
+  const file = unread && !largeText && density === "default" ? row.latest.attachments?.[0] : undefined;
+  // What a search found in it is why it is here.
+  const isShort = density === "compact" && !largeText && found.preview === undefined;
   const strong = { weight: unread ? "bold" : "regular", color: unread ? "strong" : "text" } as const;
 
   const muted = selected ? "pillMuted" : "muted";
@@ -135,8 +144,9 @@ export const MailRow = memo(function MailRow({
         onLongPress={() => {
           onSelect(row);
         }}
-        style={[styles.row, selected && { backgroundColor: colors.pill }]}
+        style={[styles.row, isShort && styles.short, selected && { backgroundColor: colors.pill }]}
       >
+        {isCurrent && <View testID="mail-row-current" style={[styles.current, { backgroundColor: colors.accent }]} />}
         <Pressable
           testID="mail-row-avatar"
           // The row says and does all of this for a screen reader.
@@ -176,7 +186,7 @@ export const MailRow = memo(function MailRow({
               <Text {...strong} size="subject" lines={largeText ? 2 : 1}>
                 {found.subject === undefined ? text.subject : <MarkedText {...strong} size="subject" ground pieces={found.subject} />}
               </Text>
-              <View style={styles.preview}>
+              {(!isShort || worn.length > 0) && <View style={styles.preview}>
                 {!largeText &&
                   worn.map((label) => {
                     const chip = labelColor(label.colorId);
@@ -196,10 +206,12 @@ export const MailRow = memo(function MailRow({
                       </Text>
                     );
                   })}
-                <Text size="small" color={muted} lines={1} style={styles.fill}>
-                  {found.preview === undefined ? text.preview : <MarkedText size="small" color={muted} ground pieces={found.preview} />}
-                </Text>
-              </View>
+                {!isShort && (
+                  <Text size="small" color={muted} lines={1} style={styles.fill}>
+                    {found.preview === undefined ? text.preview : <MarkedText size="small" color={muted} ground pieces={found.preview} />}
+                  </Text>
+                )}
+              </View>}
               {file !== undefined && (
                 <View style={[styles.file, { borderColor: colors.outline }]}>
                   <FileIcon type={file.type} size={17} />
@@ -240,6 +252,8 @@ export function FileIcon({ type, size }: { readonly type: string; readonly size:
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", gap: 14, paddingVertical: 10, paddingLeft: MARGIN },
+  current: { position: "absolute", left: 0, top: 0, bottom: 0, width: 4 },
+  short: { paddingVertical: 4 },
   avatar: { marginTop: 4, alignSelf: "flex-start" },
   badge: { position: "absolute", right: -8, bottom: -7, padding: 2, borderRadius: 11 },
   body: { flex: 1, minWidth: 0 },
