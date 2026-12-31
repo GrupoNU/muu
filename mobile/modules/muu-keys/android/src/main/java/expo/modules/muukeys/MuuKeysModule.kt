@@ -29,8 +29,8 @@ class MuuKeysModule : Module() {
   }
 
   private fun tell(event: KeyEvent, code: String) = sendEvent("onKey", mapOf(
-    // Without Ctrl and Alt, that would leave a control character or none.
-    "key" to event.getUnicodeChar(event.metaState and KeyEvent.META_SHIFT_MASK).let { if (it > 0) it.toChar().toString() else code },
+    // Without Ctrl and Alt, that would leave a control character or none. Enter has one of its own.
+    "key" to event.getUnicodeChar(event.metaState and KeyEvent.META_SHIFT_MASK).let { if (it >= 32) it.toChar().toString() else code },
     "code" to code,
     "ctrlKey" to event.isCtrlPressed,
     "metaKey" to event.isMetaPressed,

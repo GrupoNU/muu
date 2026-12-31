@@ -28,6 +28,12 @@ it("does what the table of the web says", () => {
   expect(did).toEqual([{ kind: "archive" }, { kind: "delete" }, { kind: "goToMailbox", role: "trash" }]);
 });
 
+it("opens with Enter, as Android tells it", () => {
+  keys.listen({ doing: { open: () => { did.push("open"); } }, enabled: true });
+  keys.press(key("Enter"));
+  expect(did).toEqual(["open"]);
+});
+
 it("forgets the first of two keys when the other does not come", () => {
   keys.listen({ doing: all(), enabled: true });
   keys.press(key("KeyG"));
