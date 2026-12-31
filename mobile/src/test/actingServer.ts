@@ -90,7 +90,10 @@ export class ActingServer extends MailServer {
         // The newest of each conversation, as the list asks for them.
         const seen = new Set<string>();
         const all = this.live()
-          .filter((message) => (filter.text === undefined ? filter.inMailbox === undefined : this.answers(message, filter.text)) || placesOf(message).includes(filter.inMailbox))
+          .filter((message) => {
+            const { inMailbox, text } = filter;
+            return (inMailbox === undefined || placesOf(message).includes(inMailbox)) && (text === undefined || this.answers(message, text));
+          })
           .sort((a, b) => b.second - a.second || b.n - a.n)
           .filter(({ thread }) => !seen.has(thread) && seen.add(thread));
         return [name, { accountId, queryState: "x", position, ids: all.slice(position, position + limit).map(({ id }) => id) }];

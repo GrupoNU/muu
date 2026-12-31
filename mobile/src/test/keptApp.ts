@@ -75,6 +75,6 @@ export class KeptApp {
   }
 
   folder(name: string): string {
-    return this.server.data.folders.find((folder) => folder.name === name)!.id;
+    return this.server.data.folders.find((folder) => folder.name === name)?.id ?? "";
   }
 }
