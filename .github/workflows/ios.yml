@@ -138,19 +138,21 @@ jobs:
       # A Muu with invented mail, on this very machine (tools/kept-check): a real sign-in, and
       # the mail that stays on the phone when it is gone.
       - name: Sign in, and use it without a connection
+        timeout-minutes: 20
         run: |
           MUU_KEPT_LISTEN=8099 npx jest tools/kept-check > "$RUNNER_TEMP/kept-check.log" 2>&1 &
           id=$(xcrun simctl list devices available -j | jq -r --arg name "$DEVICE" '[.devices[][] | select(.name == $name)] | last | .udid')
           echo "PHONE=$id" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" "$RUNNER_TEMP/Muu.app"
-          xcrun simctl spawn "$id" log stream --level info --predicate 'process == "Muu"' > "$RUNNER_TEMP/device.log" &
-          until curl -s http://localhost:8099/check/asked > /dev/null; do sleep 2; done
+          xcrun simctl spawn "$id" log stream --level default --predicate 'process == "Muu" AND NOT subsystem BEGINSWITH "com.apple"' > "$RUNNER_TEMP/device.log" &
+          curl -s --retry 60 --retry-delay 2 --retry-connrefused http://localhost:8099/check/asked > /dev/null
           sh modules/ios-test/use.sh "$id" KeptTest
 
       # Installed again: what the former installation left in the Keychain has to go.
       - name: Use it with the invented mail of the demonstration
         if: success() || failure()
+        timeout-minutes: 30
         run: |
           xcrun simctl uninstall "$PHONE" "$APP_ID"
           xcrun simctl install "$PHONE" "$RUNNER_TEMP/Muu.app"
@@ -174,6 +176,7 @@ jobs:
           path: |
             ${{ runner.temp }}/*.log
             ${{ runner.temp }}/pictures
+            ${{ runner.temp }}/seen-*
             ${{ runner.temp }}/crashes
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

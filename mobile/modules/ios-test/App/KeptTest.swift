@@ -30,12 +30,12 @@ final class KeptTest: MuuTest {
     address.typeText("ana@example.com")
     tap(wait("Continue"))
     tap(wait("Open the page", 30))
-    let asks = springboard.buttons["Continue"]
-    if asks.waitForExistence(timeout: 20) { asks.tap() }
-    let enter = find("Entrar")
-    XCTAssertTrue(enter.waitForExistence(timeout: 30), app.debugDescription)
+    // The system's sheet is another app, that this one cannot see into.
+    let sheet = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
+    let enter = sheet.links["Entrar"]
+    XCTAssertTrue(enter.waitForExistence(timeout: 40), "the page did not open")
     picture("sign-in")
-    tap(enter)
+    enter.tap()
     wait("Compose", 60)
     wait("Presupuesto de la obra")
     picture("signed-in")
