@@ -1,4 +1,4 @@
-import Expo
+internal import Expo
 import ExpoModulesCore
 import UIKit
 

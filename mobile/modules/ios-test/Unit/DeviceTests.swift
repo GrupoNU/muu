@@ -115,8 +115,13 @@ final class DeviceTests: XCTestCase {
   func testNothingOfWhatAServerSaysIsKept() throws {
     let canary = try Canary()
     defer { canary.stop() }
+    let date = DateFormatter()
+    date.locale = Locale(identifier: "en_US_POSIX")
+    date.timeZone = TimeZone(identifier: "GMT")
+    date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    let today = date.string(from: Date())
     canary.answer { _ in
-      Canary.Answer(status: "200 OK", headers: ["Cache-Control: public, max-age=86400", "Set-Cookie: seen=1; Max-Age=86400"], body: Data("Dear Luis".utf8))
+      Canary.Answer(status: "200 OK", headers: ["Date: \(today)", "Cache-Control: public, max-age=86400", "Set-Cookie: seen=1; Max-Age=86400"], body: Data("Dear Luis".utf8))
     }
     let url = try XCTUnwrap(URL(string: "\(canary.url)/mail"))
     URLCache.shared.removeAllCachedResponses()
@@ -136,7 +141,7 @@ final class DeviceTests: XCTestCase {
     }
     XCTAssertEqual(arrivals(PrivateNetwork.settings()), 2)
     XCTAssertNil(URLCache.shared.cachedResponse(for: URLRequest(url: url)))
-    XCTAssertEqual(HTTPCookieStorage.shared.cookies(for: url), [])
+    XCTAssertEqual(HTTPCookieStorage.shared.cookies(for: url) ?? [], [])
     // The system's own way does keep it: this would have seen it.
     XCTAssertEqual(arrivals(.default), 1)
     XCTAssertEqual(HTTPCookieStorage.shared.cookies(for: url)?.count, 1)
