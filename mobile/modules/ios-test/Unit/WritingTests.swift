@@ -158,13 +158,15 @@ final class WritingFieldTests: XCTestCase {
     XCTAssertEqual(field.input.selectedRange.location, 9)
     let short = height
     XCTAssertGreaterThan(short, 10)
-    for _ in 0..<20 {
-      type("\nline")
-      field.frame.size.height = max(100, height)
+    // As React Native: the page makes room when it is told, that may be a moment after the letter.
+    field.onHeight = { [unowned self] told in
+      height = told
+      field.frame.size.height = max(100, told)
       page.contentSize = field.frame.size
     }
+    for _ in 0..<20 { type("\nline") }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
     XCTAssertGreaterThan(height, short * 15)
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
     let caret = field.convert(field.input.caretRect(for: field.input.selectedTextRange!.end), to: page)
     XCTAssertTrue(page.bounds.contains(CGPoint(x: caret.midX, y: caret.midY)), "\(caret) \(page.bounds)")
     XCTAssertEqual(spans, [span("bold", 0, 4)])

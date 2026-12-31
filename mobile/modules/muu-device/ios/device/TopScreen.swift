@@ -13,8 +13,6 @@ public enum TopScreen {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return false }
     let before = scene.windows.first { $0.isKeyWindow }
-    // The keyboard would stay over it.
-    before?.endEditing(true)
     let window = UIWindow(windowScene: scene)
     let floor = UIViewController()
     floor.view.backgroundColor = .clear
@@ -33,6 +31,9 @@ public enum TopScreen {
     floor.present(screen, animated: true) { isThere = true }
     // Looked at, because there are more ways to leave than ones to be told of it.
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { timer in
+      // The keyboard would be over it. More than once: a sheet of the app that closes meanwhile
+      // gives the field that was under it its keyboard back.
+      for other in scene.windows where other !== window { other.endEditing(true) }
       guard floor.presentedViewController == nil, isThere || Date() > patience else { return }
       timer.invalidate()
       window.isHidden = true
