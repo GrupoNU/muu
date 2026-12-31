@@ -28,6 +28,9 @@ module.exports = (config) =>
     withAndroidManifest(config, (mod) => {
       const app = AndroidConfig.Manifest.getMainApplicationOrThrow(mod.modResults);
       app.$["android:dataExtractionRules"] = "@xml/no_backup";
+      // Only with encryption. Said, and not left out: an android/ that a test build generated
+      // before would keep its own word (tools/test-tunnel/withTunnel.js).
+      if (!process.env.EXPO_PUBLIC_MUU_TEST_TUNNEL) app.$["android:usesCleartextTraffic"] = "false";
       return mod;
     }),
     [

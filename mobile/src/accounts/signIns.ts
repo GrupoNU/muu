@@ -124,7 +124,7 @@ const TELL_MS = 1_000;
 const ASK_OLD_MS = 30_000;
 
 /** `removed` is this app's own, and no server's: the person took the account off the phone. */
-const REMOVED = "removed";
+export const REMOVED = "removed";
 
 /** What a server says of a session that may have ended. `silent`: nothing. */
 type Verdict = "wipe" | "over" | "open" | "unknown" | "silent";

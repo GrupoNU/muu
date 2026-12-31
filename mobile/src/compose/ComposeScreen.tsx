@@ -70,7 +70,6 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   const others = useMail((state) => state.accounts.length > 1);
   const unstored = useWritten((state) => state.unstored.has(id));
   const isComing = useSyncExternalStore(arrivals.subscribe, () => arrivals.isComing(id));
-  const missing = useSyncExternalStore(arrivals.subscribe, arrivals.getMissing)[id];
   const [copies, setCopies] = useState(draft.cc.length + draft.bcc.length > 0);
   /** Where a key asked to write. */
   const [aimed, setAimed] = useState<{ readonly field: "cc" | "bcc"; readonly times: number }>();
@@ -196,9 +195,14 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
         {unstored && <Note danger text={t("phone.write.notStored")} />}
         {draft.changedElsewhere === true && <Note text={t("phone.write.elsewhereChanged")} />}
         {draft.simplified === true && <Note text={t("phone.write.simplified")} />}
+        {draft.outside !== undefined && (
+          <Text size="note" color="muted" style={styles.outside}>
+            {t("phone.share.outside")}
+          </Text>
+        )}
         {isComing && <Note text={t("phone.share.coming")} />}
-        {missing !== undefined && missing.files > 0 && <Note text={format("phone.share.refused", missing.files)} />}
-        {missing?.cut === true && <Note text={t("phone.share.cut")} />}
+        {draft.outside !== undefined && draft.outside.refused > 0 && <Note text={format("phone.share.refused", draft.outside.refused)} />}
+        {draft.outside?.isCut === true && <Note text={t("phone.share.cut")} />}
         <Pressable
           disabled={!canChangeFrom}
           accessibilityRole="button"
@@ -461,6 +465,7 @@ const styles = StyleSheet.create({
   quotedBar: { flexDirection: "row", alignItems: "center", paddingLeft: MARGIN, paddingRight: 4 },
   asText: { paddingHorizontal: MARGIN },
   note: { marginHorizontal: MARGIN, marginVertical: 8, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderRadius: 14 },
+  outside: { paddingHorizontal: MARGIN, paddingVertical: 8 },
   top: { height: 16 },
   fixed: { paddingHorizontal: 32, paddingTop: 12 },
 });

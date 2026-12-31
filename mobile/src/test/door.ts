@@ -19,6 +19,28 @@ export class FakeDoor implements Door {
     this.tell();
   }
 
+  /** How many times all of it was let go. */
+  cleared = 0;
+
+  closeArrivals(but: readonly string[]): void {
+    this.cleared += 1;
+    this.held = this.held.filter(({ id }) => but.includes(id));
+    for (const path of [...this.disk.held.keys()]) if (path.startsWith("arrived/") && !but.includes(path.split("/")[1] ?? "")) this.disk.held.delete(path);
+    this.tell();
+  }
+
+  private away = 0;
+
+  arrivalsTurnedAway(): number {
+    return this.away;
+  }
+
+  /** One too many. */
+  turnAway(): void {
+    this.away += 1;
+    this.tell();
+  }
+
   addListener(_event: "onArrivals", listener: () => void): void {
     this.listeners.add(listener);
   }

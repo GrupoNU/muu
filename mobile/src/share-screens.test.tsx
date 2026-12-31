@@ -109,6 +109,7 @@ it("opens what was shared as a draft, and sends nothing", async () => {
   expect(await subject()).toBe("Fotos");
   expect(mockOpened).toEqual([{ arrival: "s1" }]);
   expect(screen.getByRole("button", { name: "bea@example.org" })).toBeTruthy();
+  expect(screen.getByText("Lo empezó otra app o un enlace. Revisalo antes de enviarlo.")).toBeTruthy();
   expect(JSON.stringify(servers[ANA]!.log)).not.toContain("EmailSubmission/set");
 });
 
@@ -206,6 +207,58 @@ it("opens three at most, whoever asks without stopping", async () => {
   await subject();
   expect(await screen.findByText("Cerrá uno de los mensajes que estás escribiendo y se abre.", {}, { timeout: 6000 })).toBeTruthy();
   expect(mockOpened).toHaveLength(3);
+});
+
+describe("what waits", () => {
+  const waits = async (): Promise<void> => {
+    await start();
+    await act(() => { door.ask("s1", { text: "privado", files: [{ state: "here" }] }); });
+    phone.writing.held.set("arrived/s1/0", "privado");
+  };
+  const left = (): readonly string[] => [...phone.writing.held.keys()].filter((path) => path.startsWith("arrived"));
+
+  it("goes when the last account goes, and not before", async () => {
+    await enter(ANA);
+    await enter(LITORAL);
+    // Nobody can write: it waits.
+    phone.online = false;
+    await waits();
+    const [ana, litoral] = signIns.getState().signIns;
+    await act(async () => { await signIns.remove(ana!.id); });
+    expect(left()).toHaveLength(1);
+    await act(async () => { await signIns.remove(litoral!.id); });
+    await waitFor(() => { expect(left()).toEqual([]); });
+    expect(mockArrivals.getState()).toEqual([]);
+  });
+
+  it("goes with an order to erase, also when it is found on starting", async () => {
+    await enter(ANA);
+    await enter(LITORAL);
+    phone.online = false;
+    await waits();
+    await act(async () => { await signIns.end(signIns.getState().signIns[0]!.id, { reason: "user_revoked", wipe: true }); });
+    await waitFor(() => { expect(left()).toEqual([]); });
+    expect(door.cleared).toBe(1);
+  });
+
+  it("stays when a session ends without that order, and what is shared after it does too", async () => {
+    await enter(ANA);
+    phone.online = false;
+    await waits();
+    const { id } = signIns.getState().signIns[0]!;
+    await act(async () => { await signIns.end(id, { reason: "expired", wipe: false }); });
+    expect(left()).toHaveLength(1);
+  });
+});
+
+it("says that one more was not taken", async () => {
+  await start();
+  await act(() => { door.turnAway(); });
+  expect(await screen.findByText("Lo último que compartiste no se tomó")).toBeTruthy();
+  await fireEvent.press(screen.getByRole("button", { name: "Cerrar" }));
+  expect(screen.queryByText("Lo último que compartiste no se tomó")).toBeNull();
+  await act(() => { door.turnAway(); });
+  expect(await screen.findByText("Lo último que compartiste no se tomó")).toBeTruthy();
 });
 
 it("opens no screen for an address that another app starts it with", () => {

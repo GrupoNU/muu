@@ -1,10 +1,12 @@
 import { useRouter } from "expo-router";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import type { SignInRecord } from "../accounts/records";
+import { REMOVED } from "../accounts/signIns";
 import { useStrings } from "../i18n/useStrings";
-import { useDemo, useDraftFiles, useMail, useMailStore, useStage, useWriting, useWritten } from "../mail/MailProvider";
+import { useDemo, useDraftFiles, useMail, useMailStore, useSignIns, useStage, useWriting, useWritten } from "../mail/MailProvider";
 import type { Account } from "../state/accounts";
 import type { MailState, MailStore } from "../state/mailStore";
 import { useTheme } from "../theme/ThemeProvider";
@@ -24,10 +26,40 @@ export const writers = (store: MailStore, { accounts, mail }: Pick<MailState, "a
   accounts.filter(({ key, readOnly }) => !readOnly && mail[key] !== undefined && store.client(key) !== undefined);
 
 /**
+ * What waits is of nobody yet, but it is somebody's. It goes when the last account of the
+ * phone goes, and with an order to erase, also one that was left halfway the last time.
+ */
+function useLettingGo(): void {
+  const signIns = useSignIns();
+  const writing = useWriting();
+  const before = useRef<readonly SignInRecord[]>(undefined);
+  useEffect(() => {
+    if (signIns === undefined) return undefined;
+    const look = (): void => {
+      const { loaded, signIns: now } = signIns.getState();
+      if (!loaded) return;
+      const last = before.current;
+      before.current = now;
+      // One that the person takes off the phone is erased by the same way, and is no order.
+      const isLeaving = ({ ended }: SignInRecord): boolean => ended?.reason === REMOVED;
+      const isOrdered = (one: SignInRecord): boolean => one.ended?.wipe === true && !isLeaving(one);
+      const isNew = ({ id, ended }: SignInRecord): boolean => (last === undefined ? ended?.erased !== true : !last.some((one) => one.id === id && isOrdered(one)));
+      const isNobodyLeft = last !== undefined && last.length > 0 && now.every(isLeaving);
+      if (!isNobodyLeft && !now.some((one) => isOrdered(one) && isNew(one))) return;
+      const staying = new Set(now.filter(({ ended }) => ended?.wipe !== true).map(({ id }) => id));
+      arrivals.clear([...writing.getState().drafts.values()].flatMap(({ id, account }) => (staying.has(account.signInId) ? [id] : [])));
+    };
+    look();
+    return signIns.subscribe(look);
+  }, [signIns, writing]);
+}
+
+/**
  * Opens what another app asked to be written, as soon as there is an account to write it
  * with. Until then it says that it waits, and the person can leave it.
  */
 export function Arriving() {
+  useLettingGo();
   const router = useRouter();
   const store = useMailStore();
   const writing = useWriting();
@@ -40,6 +72,8 @@ export function Arriving() {
   const accounts = useMail((state) => state.accounts);
   const mail = useMail((state) => state.mail);
   const trouble = useMail((state) => state.trouble);
+  const turnedAway = useSyncExternalStore(arrivals.subscribe, arrivals.getTurnedAway);
+  const [seen, setSeen] = useState(0);
   const next = waiting.length === 0 ? undefined : arrivals.next();
   const id = next?.id;
   const [late, setLate] = useState<string>();
@@ -62,7 +96,7 @@ export function Arriving() {
     // It was a draft already when the app was closed: only what was missing is brought.
     if (writing.find(id) === undefined) return;
     arrivals.show(id);
-    void arrivals.fill(id, writing, (from, to) => folder.move(from, to));
+    void arrivals.fill(id, writing, folder);
   }, [id, isLoaded, demo.on, writing, folder]);
 
   useEffect(() => {
@@ -72,16 +106,26 @@ export function Arriving() {
     router.push({ pathname: "/compose", params: { arrival: id, ...(account === undefined ? {} : { account }) } });
   }, [id, canOpen, writing, router]);
 
+  if (turnedAway > seen) return <Held key="away" isNow title="phone.share.turnedAway" why="phone.share.turnedAwayBody" leave="phone.close" onLeave={() => { setSeen(turnedAway); }} />;
   if (id === undefined || canOpen || stage === "starting") return null;
   return <Held key={id} why={!isReal ? "phone.share.leaveDemo" : isFull ? "phone.share.closeOne" : "phone.share.waitingBody"} onLeave={() => { arrivals.close(id); }} />;
 }
 
-/** It came, and it waits. */
-function Held({ why, onLeave }: { readonly why: "phone.share.leaveDemo" | "phone.share.closeOne" | "phone.share.waitingBody"; readonly onLeave: () => void }) {
+interface HeldProps {
+  readonly title?: "phone.share.waiting" | "phone.share.turnedAway";
+  readonly why: "phone.share.leaveDemo" | "phone.share.closeOne" | "phone.share.waitingBody" | "phone.share.turnedAwayBody";
+  readonly leave?: "phone.share.discard" | "phone.close";
+  /** It will not pass by itself in a moment. */
+  readonly isNow?: boolean;
+  readonly onLeave: () => void;
+}
+
+/** It came, and it waits. Or it was one too many. */
+function Held({ title = "phone.share.waiting", why, leave = "phone.share.discard", isNow = false, onLeave }: HeldProps) {
   const { colors } = useTheme();
   const { t } = useStrings();
   const insets = useSafeAreaInsets();
-  const [isShown, setIsShown] = useState(false);
+  const [isShown, setIsShown] = useState(isNow);
   useEffect(() => {
     const timer = setTimeout(() => { setIsShown(true); }, QUIET_MS);
     return () => { clearTimeout(timer); };
@@ -93,13 +137,13 @@ function Held({ why, onLeave }: { readonly why: "phone.share.leaveDemo" | "phone
       <View accessibilityLiveRegion="polite" style={[styles.bar, { backgroundColor: colors.snack }]}>
         <View style={styles.words}>
           <Text size="subject" weight="semibold" color="onSnack">
-            {t("phone.share.waiting")}
+            {t(title)}
           </Text>
           <Text size="note" color="onSnack">
             {t(why)}
           </Text>
         </View>
-        <IconButton icon="close" color="onSnack" label={t("phone.share.discard")} onPress={onLeave} />
+        <IconButton icon="close" color="onSnack" label={t(leave)} onPress={onLeave} />
       </View>
     </View>
   );

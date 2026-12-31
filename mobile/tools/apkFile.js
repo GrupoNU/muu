@@ -9,4 +9,9 @@ function apkFile({ abi, manifest, isSaid }) {
   return `muu-${abi.replaceAll(",", "+")}${isSaid ? "-OPEN-not-for-real-mail" : ""}.apk`;
 }
 
-module.exports = { apkFile };
+/** Rules of its own for the network count more than the manifest, and this app has none: some would let it speak without encryption. */
+function checkNetwork({ manifest, isSaid }) {
+  if (!isSaid && /:networkSecurityConfig\b/.test(manifest)) throw new Error("This build has rules of its own for the network, that may let it speak without encryption.");
+}
+
+module.exports = { apkFile, checkNetwork };

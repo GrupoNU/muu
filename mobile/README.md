@@ -420,11 +420,15 @@ that door, and any page through the browser**, so what comes through it is a str
   own keys or somebody's mail. A link brings no files.
 - `@muu/core/mail/mailto` reads the words: To, Cc, Bcc, subject and body, each header in one
   line, and addresses without the names that they came with.
-- `Arrivals.kt` copies the files at once, in a line of its own, with a limit of size and of
-  time, and keeps the words sealed: they wait for somebody to sign in, or for the app to be
-  opened again after Android closed it. Five wait at most, and a day at most.
+- `Arrivals.kt` copies the files at once, with a limit of size, and keeps the words sealed:
+  they wait for somebody to sign in, or for the app to be opened again after Android closed
+  it. Five wait at most, and a day at most; when one more is not taken, the app says so. Each
+  request has its own time for all its files (`door/Turn.kt`), so an app that never gives
+  what it lends holds up nobody else's.
+- **What waits goes** with the last account of the phone, and with an order to erase.
 - `src/compose/arrivals.ts` makes one draft of each, with the same name as what came, so that
-  the one that was left halfway is found and never made twice. A message does not leave
+  the one that was left halfway is found and never made twice. It leaves the list only when its
+  draft is on the disk, and the draft says that it began outside. A message does not leave
   before its files are here, and what could not be taken is said.
 
 ```sh

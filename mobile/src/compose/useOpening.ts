@@ -102,7 +102,7 @@ async function open(
     if (arrivals.find(arrival) === undefined || writing.find(arrival) !== undefined) return { status: "failed" };
     await writing.begin(newMessage(beginning).draft);
     // Its words are in the draft when this returns. Its files come after.
-    void arrivals.fill(arrival, writing, (from, to) => files.move(from, to));
+    void arrivals.fill(arrival, writing, files);
     return { status: "ready", id: arrival };
   }
   if (emailId === undefined || intent === "new") {
