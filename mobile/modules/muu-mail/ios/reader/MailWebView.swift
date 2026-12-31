@@ -224,7 +224,8 @@ final class MailWebView: UIView {
   /// The text is there. Its pictures may take a while, and the height grows with them.
   fileprivate func committed() {
     isShown = true
-    measure()
+    // Not now: what it measures at this moment is WebKit's own empty page. It says so when it changes.
+    later { $0.measure() }
   }
 
   fileprivate func ended() {

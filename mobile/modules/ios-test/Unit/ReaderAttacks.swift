@@ -519,7 +519,7 @@ final class ReaderAttacks: XCTestCase {
     guard mail.view.web!.responds(to: kill) else { return XCTFail("nothing kills it here") }
     mail.height = 0
     mail.view.web!.perform(kill)
-    until(10) { mail.height > 0 }
+    until(10) { mail.height > 60 }
     XCTAssertEqual(mail.height, 70, accuracy: 2, "iOS took it: the message comes back")
     XCTAssertEqual(mail.failed, [])
     mail.view.web!.perform(kill)

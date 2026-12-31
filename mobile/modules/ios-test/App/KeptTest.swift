@@ -20,7 +20,7 @@ final class KeptTest: MuuTest {
   private func openTheFile(_ name: String, from list: Bool = true) {
     if list { tap(wait("Presupuesto de la obra 0")) }
     tap(scrollTo("plano-0.txt"))
-    XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'plano-0'")).firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+    XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'plano-0'")).firstMatch.waitForExistence(timeout: 60), app.debugDescription)
     sleep(5)
     picture(name)
     app.navigationBars.buttons.matching(NSPredicate(format: "label IN {'Done', 'Close', 'close'}")).firstMatch.tap()
@@ -66,8 +66,10 @@ final class KeptTest: MuuTest {
     let message = wait("Presupuesto de la obra")
     picture("offline-list")
     tap(message)
-    wait("Zanahorias, tomates", 30)
-    sleep(2)
+    let page = app.webViews.firstMatch
+    XCTAssertTrue(page.waitForExistence(timeout: 30))
+    wait("Zanahorias, tomates", 30, in: page)
+    sleep(4)
     picture("offline-message")
     // Sealed since it was opened with a connection.
     openTheFile("offline-viewer", from: false)

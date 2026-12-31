@@ -35,7 +35,11 @@ class MuuTest: XCTestCase {
   /// Until it is on the screen, where a finger can reach it.
   func scrollTo(_ words: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
     let element = find(words)
-    for _ in 0..<8 where !element.exists || !element.isHittable { app.swipeUp(velocity: .slow) }
+    for _ in 0..<8 where !element.exists || !element.isHittable {
+      app.swipeUp(velocity: .slow)
+      // A tap on a list that moves only stops it.
+      sleep(2)
+    }
     XCTAssertTrue(element.exists, "“\(words)” is nowhere:\n\(app.debugDescription)", file: file, line: line)
     return element
   }
