@@ -137,7 +137,7 @@ it("while the copy is not whole, says nothing of a message that it does not find
   bench.sync.status = { ...bench.sync.status, phase: "equal" };
   await bench.wishes.heard();
   await calm();
-  expect([Object.keys((bench.moved[0] ?? {}) as object), bench.reports]).toEqual([["m9"], []]);
+  expect([Object.keys(bench.moved[0] ?? {}), bench.reports]).toEqual([["m9"], []]);
 });
 
 it("a folder that is not found is not another one that has its id now", async () => {

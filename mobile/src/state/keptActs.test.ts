@@ -466,6 +466,22 @@ it("nothing leaves before asking which epoch it is, since the app started", asyn
   expect(known).toBeGreaterThan(0);
 });
 
+it("what was done just before leaving the app leaves too, also when nobody knew the epoch yet", async () => {
+  const desk = await Desk.open();
+  const [a] = await desk.rows("Inbox");
+  desk.phone.mails.setFront(false);
+  desk.phone.mails.setFront(true);
+  const session = desk.server.session.bind(desk.server);
+  desk.server.session = async () => {
+    for (let n = 0; n < 20; n += 1) await turn();
+    return session();
+  };
+  await desk.act({ kind: "archive" }, a!).settled;
+  desk.phone.mails.setFront(false);
+  await turn(() => desk.there("Archive").length === 1);
+  expect(desk.phone.reports).toEqual([]);
+});
+
 it("two things done to one message find it again in another epoch, the second where the first left it", async () => {
   const desk = await Desk.open(4);
   const [a] = await desk.rows("Inbox");

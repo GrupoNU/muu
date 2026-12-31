@@ -1,3 +1,4 @@
+import { ApiError } from "@muu/core/api/errors";
 import type { JmapClient } from "@muu/core/api/jmap";
 
 import { accountKey, type AccountKey } from "../state/accounts";
@@ -130,7 +131,11 @@ export class ActingPhone {
     const client = {
       currentSession: session,
       call: (calls: never, _using: never, signal?: AbortSignal) => server.call(calls, signal),
-      fetchSession: () => server.session(),
+      fetchSession: async (signal?: AbortSignal) => {
+        const session = await server.session();
+        if (signal?.aborted === true) throw new ApiError("aborted", "aborted");
+        return session;
+      },
     } as unknown as JmapClient;
     const known = (): Known => ({ mailboxes: [], snoozed: server.data.folders.find(({ name }) => name === SNOOZED)?.id, snoozedName: SNOOZED, hours: Object.fromEntries(server.snoozes), muted: [...server.muted] });
     return this.keepOver(signInId, client, known, () => ({ ...known(), mailboxes: server.mailboxes() }));

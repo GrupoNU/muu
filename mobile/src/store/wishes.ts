@@ -330,8 +330,7 @@ export class Wishes {
       const { targets, folders, epoch } = await this.proofOf(wishes, before);
       const actions = wishes.map((wish, n): Action => this.make(this.next + n, wish, targets, folders, epoch, false));
       this.next += actions.length;
-      const { put, drop } = this.yielding(actions);
-      await this.write({ put: [...put, ...actions], drop });
+      await this.write({ put: actions });
       if (!reversible) return;
       this.done.set(id, { wishes, before, hours, targets, epoch, seqs: actions.map(({ seq }) => seq) });
       this.done.delete(id - REMEMBERED);
@@ -363,8 +362,7 @@ export class Wishes {
       const folders = [...targets.values()].flatMap((target) => target.folders);
       const actions = back.map((wish, n) => this.make(this.next + n, wish, targets, this.keysOf([...foldersOf(wish), ...folders]), epoch, true));
       this.next += actions.length;
-      const { put, drop } = this.yielding(actions);
-      await this.write({ drop: [...never, ...drop], put: [...put, ...actions] });
+      await this.write({ drop: never, put: actions });
       this.done.delete(id);
     });
     undone.then(
@@ -716,7 +714,7 @@ export class Wishes {
       if (batch.some((action) => !this.actions.includes(action))) return false;
       const asked = this.now();
       const put = batch.filter((action) => action.asked === undefined).map((action) => ({ ...action, asked }));
-      // Something older may be held since this was made.
+      // Only now: what is taken back before it leaves takes nothing with it.
       const held = this.yielding(batch);
       if (put.length + held.put.length + held.drop.length > 0) await this.write({ put: [...held.put, ...put], drop: held.drop });
       return true;
@@ -853,7 +851,7 @@ export class Wishes {
     }
     const moved: Wish = wish.kind === "move" ? { ...wish, from: to(wish.from), to: to(wish.to) } : wish.kind === "snooze" ? { ...wish, from: to(wish.from) } : wish;
     const keys = Object.fromEntries(Object.entries(action.folders).map(([id, key]) => [to(id), key]));
-    const here = { ...action, wish: moved, folders: keys, targets: action.targets.map((target) => ({ ...target, folders: target.folders.flatMap((id) => folders.get(id) ?? []) })) };
+    const here = { ...action, wish: moved, folders: keys, targets: action.targets.map((target) => ({ ...target, folders: target.folders.map(to) })) };
     if (action.epoch === epoch) {
       await this.inLine(() => this.replace([[action, here]]));
       return true;
