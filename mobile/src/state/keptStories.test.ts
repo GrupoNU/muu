@@ -77,7 +77,9 @@ class Story {
     this.phone.kill = () => ((this.countdown -= 1) === 0 ? this.how : undefined);
     server.refuses = ({ blob }) => {
       if (this.denied.has(blob)) {
-        this.wasRefused = this.mayComplain = true;
+        this.mayComplain = true;
+        // If the phone hears it: an answer may be lost, and something else happen before it asks again.
+        this.wasRefused ||= this.mode === "fine" && !this.phone.isDead && this.countdown === Infinity;
         this.letGo([blob]);
         return { type: "forbidden" };
       }
@@ -125,6 +127,8 @@ class Story {
   }
 
   async begin(isOpen = true): Promise<void> {
+    // Nothing of the screen outlives the app.
+    this.read.length = 0;
     await this.phone.start();
     this.source = await this.phone.keep(this.id, this.server, isOpen).catch(() => this.phone.keep(this.id, this.server, false));
   }
@@ -194,7 +198,10 @@ class Story {
         const now = textOf({ folder: Object.keys(mailboxIds).map((id) => this.nameOf(id)).join("+"), keywords: Object.keys(keywords).filter((keyword) => keywords[keyword] === true) });
         if (model !== undefined && now !== textOf(model)) this.wrong.push(`${when}: ${name} says ${blob} is ${now}, and it is ${textOf(model)}`);
       }
-      for (const [blob, model] of this.model) if (model.folder === name && !seen.has(blob)) this.wrong.push(`${when}: ${name} is without ${blob}`);
+      // Pages of the server and of a phone that is behind it, one after another because an answer
+      // was lost: a conversation may be above in one and below in the other. It is read again later.
+      const isMixed = !says() && new Set(rows.map(({ latest }) => latest.blobId === undefined)).size > 1;
+      for (const [blob, model] of this.model) if (!isMixed && model.folder === name && !seen.has(blob)) this.wrong.push(`${when}: ${name} is without ${blob}`);
     }
   }
 
@@ -280,6 +287,10 @@ class Story {
       const unproved = row.messages.filter(({ id, blobId }) => blobId === undefined && !server.data.messages.has(id)).map(({ id }) => blobs.get(id) ?? "?");
       if (unproved.length > 0) this.mayComplain = true;
       this.letGo(unproved);
+      // Nor is it looked for but where it was, once its id is another one.
+      const moved = row.messages.filter((email) => !server.data.messages.has(email.id) && this.model.get(blobs.get(email.id) ?? "?")?.folder !== this.placeOf(email)).map(({ id }) => blobs.get(id) ?? "?");
+      if (moved.length > 0) this.mayComplain = true;
+      this.letGo(moved);
     }
     const before = new Map([...blobs.values()].map((blob) => [blob, this.model.get(blob)]));
     const mine = wishes.flatMap((wish) => (wish.kind === "mute" ? [] : wish.ids.map((id) => [wish, blobs.get(id) ?? "?"] as const)));
@@ -330,7 +341,8 @@ class Story {
     const { folders } = server.data;
     const what = random(4);
     server.change((touch) => {
-      if (what === 0) message.isDead = true;
+      // Acted on from a row that was read before, nobody can tell it from one that was lost.
+      if (what === 0) message.isDead = this.mayComplain = true;
       else if (what === 1) message.folder = folders[random(folders.length)]!.id;
       else message.keywords = random(2) === 0 ? {} : { $flagged: true, $seen: true };
       touch(message);
