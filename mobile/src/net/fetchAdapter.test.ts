@@ -1,6 +1,6 @@
 import { apiErrorFromThrown } from "@muu/core/api/errors";
 
-import { impatient, standardErrors } from "./fetchAdapter";
+import { impatient, standardErrors, unstored } from "./fetchAdapter";
 
 class FetchError extends Error {}
 const failing = standardErrors(() => Promise.reject(new FetchError("native failure")));
@@ -59,4 +59,17 @@ describe("a question nobody answers", () => {
     await impatient(seen, 1)("https://mail.example.com/file");
     expect(seen).toHaveBeenCalledWith("https://mail.example.com/file", undefined);
   });
+});
+
+it("asks for everything to stay out of the cache of the phone, that is in clear, and changes nothing else", async () => {
+  const asked: RequestInit[] = [];
+  const ask = unstored((_input, init) => {
+    asked.push(init ?? {});
+    return Promise.resolve(new Response("{}"));
+  });
+  await ask("https://mail.example.com/.well-known/jmap");
+  await ask("https://mail.example.com/jmap/api", { method: "POST", body: "{}", headers: { Authorization: "DPoP x", DPoP: "y", "cache-control": "max-age=60" } });
+  const headers = asked.map((init) => new Headers(init.headers));
+  expect(headers.map((one) => one.get("Cache-Control"))).toEqual(["no-store", "no-store"]);
+  expect([headers[1]?.get("Authorization"), headers[1]?.get("DPoP"), asked[1]?.method, asked[1]?.body]).toEqual(["DPoP x", "y", "POST", "{}"]);
 });
