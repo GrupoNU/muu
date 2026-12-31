@@ -25,7 +25,7 @@ export const writers = (store: MailStore, { accounts, mail }: Pick<MailState, "a
 
 /**
  * Opens what another app asked to be written, as soon as there is an account to write it
- * with. Until then it says that it waits, and the person can leave it. Over every screen.
+ * with. Until then it says that it waits, and the person can leave it.
  */
 export function Arriving() {
   const router = useRouter();
@@ -88,32 +88,32 @@ function Held({ why, onLeave }: { readonly why: "phone.share.leaveDemo" | "phone
   }, []);
   if (!isShown) return null;
   return (
-    <View accessibilityLiveRegion="polite" style={[styles.bar, { bottom: insets.bottom + 8, backgroundColor: colors.snack }]}>
-      <View style={styles.words}>
-        <Text size="subject" weight="semibold" color="onSnack">
-          {t("phone.share.waiting")}
-        </Text>
-        <Text size="note" color="onSnack">
-          {t(why)}
-        </Text>
+    // Under the screen, and not over it: the buttons to sign in with are right there.
+    <View style={{ backgroundColor: colors.background, paddingBottom: insets.bottom + 8 }}>
+      <View accessibilityLiveRegion="polite" style={[styles.bar, { backgroundColor: colors.snack }]}>
+        <View style={styles.words}>
+          <Text size="subject" weight="semibold" color="onSnack">
+            {t("phone.share.waiting")}
+          </Text>
+          <Text size="note" color="onSnack">
+            {t(why)}
+          </Text>
+        </View>
+        <IconButton icon="close" color="onSnack" label={t("phone.share.discard")} onPress={onLeave} />
       </View>
-      <IconButton icon="close" color="onSnack" label={t("phone.share.discard")} onPress={onLeave} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   bar: {
-    position: "absolute",
-    left: 12,
-    right: 12,
+    marginHorizontal: 12,
     minHeight: 64,
     borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     paddingLeft: 18,
     paddingRight: 4,
-    boxShadow: "0 6px 18px rgba(0, 0, 0, 0.22)",
   },
   words: { flex: 1, paddingVertical: 10, gap: 2 },
 });

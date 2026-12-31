@@ -102,7 +102,7 @@ internal class Arrivals private constructor(private val context: Context) {
 
   private fun store(arrival: Arrival) {
     // Without room it is still in memory, and may get to be a draft.
-    if (isWaiting(arrival)) runCatching { files.seal("$FOLDER/${arrival.id}/$ABOUT", describe(arrival).toString()) }
+    if (isWaiting(arrival)) synchronized(files) { runCatching { files.seal("$FOLDER/${arrival.id}/$ABOUT", describe(arrival).toString()) } }
   }
 
   private fun describe(arrival: Arrival): JSONObject = synchronized(waiting) {
@@ -158,7 +158,7 @@ internal class Arrivals private constructor(private val context: Context) {
       if (!isWaiting(arrival)) return
       val uri = Uri.parse(arrival.request.files[at])
       // Once is enough to know that nothing comes from there.
-      val state = if (uri.authority in silent) "unreadable" else copy(uri, "$FOLDER/${arrival.id}/$at", item, rest)
+      val state = if (uri.authority in silent) "unreadable" else copy(arrival, uri, "$FOLDER/${arrival.id}/$at", item, rest)
       if (state == "silent") silent.add(uri.authority)
       synchronized(waiting) { item.state = if (state == "silent") "unreadable" else state }
       if (state == "here") rest -= item.size
@@ -177,8 +177,14 @@ internal class Arrivals private constructor(private val context: Context) {
    * One file, in a thread of its own: the other app answers when it wants, or never, and
    * there is no other way to stop waiting for it.
    */
-  private fun copy(uri: Uri, path: String, item: Item, most: Long): String {
-    val job = Copy(uri, path, most)
+  private fun copy(arrival: Arrival, uri: Uri, path: String, item: Item, most: Long): String {
+    val job = Copy(uri, path, most) { name, type ->
+      synchronized(waiting) {
+        item.name = name
+        item.type = type
+      }
+      changed(arrival)
+    }
     val start = System.currentTimeMillis()
     val worker = thread(isDaemon = true, name = "muu-arrival") { job.run() }
     while (worker.isAlive) {
@@ -189,20 +195,20 @@ internal class Arrivals private constructor(private val context: Context) {
         return "silent"
       }
     }
-    synchronized(waiting) {
-      item.name = job.name.take(1000)
-      item.type = job.type.take(255)
-      item.size = job.size
-    }
+    synchronized(waiting) { item.size = job.size }
     return job.state
   }
 
-  private inner class Copy(private val uri: Uri, private val path: String, private val most: Long) {
+  private inner class Copy(
+    private val uri: Uri,
+    private val path: String,
+    private val most: Long,
+    /** As soon as it is known: if the rest never comes, the person reads which file it was. */
+    private val onName: (name: String, type: String) -> Unit,
+  ) {
     @Volatile var lastSign = System.currentTimeMillis()
     @Volatile private var isStopped = false
     var state = "unreadable"
-    var name = ""
-    var type = ""
     var size = -1L
 
     fun stop() {
@@ -215,8 +221,8 @@ internal class Arrivals private constructor(private val context: Context) {
       try {
         val about = pickers.describe(context.contentResolver, uri)
         lastSign = System.currentTimeMillis()
-        name = about["name"] as String
-        type = about["type"] as String
+        if (isStopped) return
+        onName((about["name"] as String).take(1000), (about["type"] as String).take(255))
         size = (about["size"] as Double).toLong()
         size = pour(part)
         if (isStopped || !part.renameTo(files.file(path))) throw IOException("Nobody waits for it")
