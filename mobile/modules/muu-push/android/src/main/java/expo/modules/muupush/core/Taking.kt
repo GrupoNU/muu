@@ -51,16 +51,21 @@ class Taking(private val subscriptions: Subscriptions, private val acts: Acts, p
    * What only the app can do, and that nobody else would ask it for: after the phone was turned
    * off, the system has forgotten that it was to be run.
    */
-  private fun isAppNeeded(): Boolean = !acts.isEmpty || subscriptions.all().any { it.isRevoked }
+  private fun isAppNeeded(): Boolean = !acts.isEmpty || subscriptions.all().any { it.isRevoked || it.isBehind(clock()) }
 
   private fun tell(verdict: Verdict, isVisible: Boolean) = when (verdict) {
     is Verdict.Nothing, is Verdict.Verify -> Unit
     is Verdict.Neutral -> if (isVisible) host.neutral() else Unit
+    is Verdict.NotNew -> {
+      val now = subscriptions.change(verdict.of.id) { it.with(repeats = minOf(it.repeats + 1, Subscription.MOST_REPEATS)) }
+      if (isVisible && now?.isBehind(clock()) == true) host.neutral() else Unit
+    }
     else -> host.show(verdict)
   }
 
   private fun remember(verdict: Verdict) {
     val of = verdict.of ?: return
+    if (verdict is Verdict.NotNew) return
     subscriptions.change(of.id) { one ->
       val seq = verdict.seq
       one.with(
@@ -69,6 +74,7 @@ class Taking(private val subscriptions: Subscriptions, private val acts: Acts, p
           seq != null -> one.seen.with(seq)
           else -> one.seen
         },
+        repeats = if (seq != null) 0 else one.repeats,
         code = if (verdict is Verdict.Verify) verdict.code else one.code,
         isRevoked = one.isRevoked || verdict is Verdict.Revoked,
       )

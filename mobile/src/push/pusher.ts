@@ -301,6 +301,11 @@ export class Pusher {
     this.told.set(id, text);
   }
 
+  /** The phone does not show what comes through this one any more, and waits for another. */
+  private async isBehind({ id }: Subscription): Promise<boolean> {
+    return (await this.options.native.subscriptions()).find((one) => one.id === id)?.isBehind === true;
+  }
+
   private async keepOne(id: string, client: JmapClient, wishes: readonly PushWish[], isForced: boolean): Promise<NoticeStatus> {
     const { native, now } = this.options;
     let offer = pushOfferOf(client.currentSession ?? (await client.fetchSession()));
@@ -313,7 +318,8 @@ export class Pusher {
     const { current, next, checkedAt = 0, notBefore = 0 } = this.tended(id) ?? {};
     const isSame = (one: Subscription | undefined): boolean => one?.token === token && one.vapidKey === offer?.vapidKey;
     const isYoung = current !== undefined && now() - current.madeAt < RENEW_AFTER;
-    if (next === undefined && isSame(current) && isYoung && current.maps === maps && !isForced && now() - checkedAt < LOOK_EVERY) return "on";
+    const isGood = isSame(current) && isYoung && !(await this.isBehind(current));
+    if (next === undefined && isGood && current.maps === maps && !isForced && now() - checkedAt < LOOK_EVERY) return "on";
     if (now() < notBefore && !isForced) return current === undefined ? "failed" : "on";
 
     const api = new PushSubscriptions(client);
@@ -329,14 +335,14 @@ export class Pusher {
 
     // One that was being proved when the app was closed.
     if (next !== undefined) {
-      const isGood = isSame(next) && stateOf(next) !== undefined && now() - next.madeAt < PROOF_WITHIN;
-      if (isGood && (await this.prove(id, api, next))) return "on";
+      const isOnTime = isSame(next) && stateOf(next) !== undefined && now() - next.madeAt < PROOF_WITHIN;
+      if (isOnTime && (await this.prove(id, api, next))) return "on";
       await this.drop(id, "next", api);
     }
     const state = stateOf(current);
     const suspendedAt = state === "suspended" ? (current?.suspendedAt ?? now()) : undefined;
     const isTired = suspendedAt !== undefined && now() - suspendedAt >= SUSPENDED_FOR;
-    if (current?.serverId !== undefined && state !== undefined && state !== "closing" && state !== "pending" && isSame(current) && isYoung && !isTired) {
+    if (current?.serverId !== undefined && state !== undefined && state !== "closing" && state !== "pending" && isGood && !isTired) {
       if (current.maps !== maps) await api.change(current.serverId, wishes);
       const { suspendedAt: _before, ...rest } = current;
       await this.note(id, (tended) => ({ ...tended, checkedAt: now(), current: { ...rest, maps, ...(suspendedAt === undefined ? {} : { suspendedAt }) } }));

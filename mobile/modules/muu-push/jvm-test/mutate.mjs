@@ -56,6 +56,8 @@ const MUTATIONS = {
     "gone, said without looking": ["id !in seal.names() && id !in shelf.names()", "true"],
     "one that does not open is left": ["if (one == null || one.signIn == signIn)", "if (one != null && one.signIn == signIn)"],
     "tidying what is used": ["if (name !in files)", "if (true)"],
+    "another subscription each time that somebody wants": [" && now - madeAt !in 0 until DAY", ""],
+    "behind after one": ["MOST_REPEATS = 3", "MOST_REPEATS = 1"],
   },
   "Taking.kt": {
     "an order to erase that is not finished": ["if (isErasing) Verdict.Neutral else ", ""],
@@ -65,7 +67,12 @@ const MUTATIONS = {
     "a session that may be over is forgotten": ["if (isShown || verdict is Verdict.Revoked)", "if (isShown)"],
     "nobody asks the server": ["if (verdict is Verdict.Revoked) trying(host::now)", ""],
     "what was done waits for the app": ["!acts.isEmpty || ", ""],
-    "a session that waits to be asked about": ["subscriptions.all().any { it.isRevoked }", "false"],
+    "a session that waits to be asked about": ["it.isRevoked || ", ""],
+    "a server that counts again": [" || it.isBehind(clock())", ""],
+    "it is not counted": ["it.repeats + 1", "it.repeats"],
+    "a new one does not end the count": ["if (seq != null) 0 else one.repeats", "one.repeats"],
+    "silence while it is behind": ["if (isVisible && now?.isBehind(clock()) == true) host.neutral()", "if (false) host.neutral()"],
+    "noise for a repetition": ["isVisible && now?.isBehind(clock()) == true", "isVisible"],
     "noise for what is silent": ["is Verdict.Neutral -> if (isVisible)", "is Verdict.Neutral -> if (true)"],
   },
   "Acts.kt": {

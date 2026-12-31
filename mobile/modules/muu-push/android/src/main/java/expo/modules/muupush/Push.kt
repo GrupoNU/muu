@@ -30,7 +30,7 @@ import javax.crypto.spec.GCMParameterSpec
 class Push private constructor(context: Context) {
   private val root = File(context.noBackupFilesDir, "push")
   private val random = SecureRandom()
-  val subscriptions = Subscriptions(FileShelf(File(root, "subscriptions")), KeystoreSeal("sub."), { newName() }, { WebPush.makeKeys(random) })
+  val subscriptions = Subscriptions(FileShelf(File(root, "subscriptions")), KeystoreSeal("sub."), { newName() }) { WebPush.makeKeys(random) }
   val acts = Acts(FileShelf(File(root, "acts")), KeystoreSeal("box."))
   val notices = Notices(context)
   /** What is not of anybody. */

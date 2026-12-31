@@ -50,6 +50,8 @@ export interface NativeSubscription {
   readonly code: string | null;
   /** The server said that the session is over. Only the server, asked, can be believed. */
   readonly isRevoked: boolean;
+  /** Its server counts again from an earlier number, or somebody repeats what it sent. Nothing of it is shown, and another one has to take its place. */
+  readonly isBehind: boolean;
 }
 
 export interface NativeAccount {

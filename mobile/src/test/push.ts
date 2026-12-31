@@ -18,7 +18,7 @@ export class FakeNative implements NativeNotices {
   asked = 0;
   name: string | undefined;
   names = 0;
-  readonly made = new Map<string, { signIn: string; code: string | null; isRevoked: boolean; accounts: string }>();
+  readonly made = new Map<string, { signIn: string; code: string | null; isRevoked: boolean; accounts: string; isBehind?: boolean }>();
   private count = 0;
   readonly box = new Map<string, Act>();
   readonly said: string[] = [];
@@ -50,7 +50,7 @@ export class FakeNative implements NativeNotices {
     return Promise.resolve();
   };
   openSettings = jest.fn();
-  subscriptions = (): Promise<readonly NativeSubscription[]> => Promise.resolve([...this.made].map(([id, { signIn, code, isRevoked }]) => ({ id, signIn, code, isRevoked })));
+  subscriptions = (): Promise<readonly NativeSubscription[]> => Promise.resolve([...this.made].map(([id, { signIn, code, isRevoked, isBehind = false }]) => ({ id, signIn, code, isRevoked, isBehind })));
   create = (signIn: string, accounts: string) => {
     const id = `n${(this.count += 1)}`;
     this.made.set(id, { signIn, accounts, code: null, isRevoked: false });

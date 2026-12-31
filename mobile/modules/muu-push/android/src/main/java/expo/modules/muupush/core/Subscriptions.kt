@@ -51,6 +51,7 @@ class AccountInfo(val id: String, val server: String, val address: String, val c
   }
 }
 
+private const val DAY = 86_400_000L
 private val NAME = Regex("[A-Za-z0-9_-]{1,64}")
 
 /** What names a file or a key is never a way to another one. */
@@ -70,13 +71,28 @@ class Subscription(
   val code: String?,
   /** The server closed the session, by what it says: the app has to ask. */
   val isRevoked: Boolean,
+  val madeAt: Long,
+  /** How many arrived in a row that were not new. */
+  val repeats: Int,
 ) {
+  /**
+   * The server seems to count again from an earlier number, as after it was restored: what it
+   * sends now cannot be told from what somebody kept and sends again. So nothing of it is shown,
+   * then or later. The app makes another subscription, with other keys and nothing seen, and
+   * what was kept of this one cannot be opened any more.
+   *
+   * Whoever carries the notices can bring this about too, by repeating them. That gets them
+   * another subscription, and not more than one a day.
+   */
+  fun isBehind(now: Long): Boolean = repeats >= MOST_REPEATS && now - madeAt !in 0 until DAY
+
   fun with(
     accounts: List<AccountInfo> = this.accounts,
     seen: Seen = this.seen,
     code: String? = this.code,
     isRevoked: Boolean = this.isRevoked,
-  ) = Subscription(id, signIn, keys, accounts, seen, code, isRevoked)
+    repeats: Int = this.repeats,
+  ) = Subscription(id, signIn, keys, accounts, seen, code, isRevoked, madeAt, repeats)
 
   fun account(id: String): AccountInfo? = accounts.find { it.id == id }
 
@@ -90,10 +106,14 @@ class Subscription(
     .put("counted", JSONObject(seen.counted))
     .putOpt("code", code)
     .put("revoked", isRevoked)
+    .put("madeAt", madeAt)
+    .put("repeats", repeats)
     .toString()
     .toByteArray()
 
   companion object {
+    const val MOST_REPEATS = 3
+
     fun read(id: String, bytes: ByteArray): Subscription? = try {
       val json = JSONObject(String(bytes, Charsets.UTF_8))
       val key = { name: String -> Base64Url.decode(json.getString(name)) ?: throw JSONException(name) }
@@ -107,6 +127,8 @@ class Subscription(
         Seen(List(seqs.length()) { seqs.getLong(it) }, counted.keys().asSequence().associateWith { counted.getLong(it) }),
         json.opt("code") as? String,
         json.optBoolean("revoked", false),
+        json.optLong("madeAt"),
+        json.optInt("repeats"),
       )
     } catch (_: JSONException) {
       null
@@ -138,7 +160,7 @@ class Seen(val seqs: List<Long>, val counted: Map<String, Long>) {
  *
  * One at a time: a notice arrives on a thread of the system while the app is changing them.
  */
-class Subscriptions(private val shelf: Shelf, private val seal: Seal, private val newId: () -> String, private val makeKeys: () -> PushKeys) {
+class Subscriptions(private val shelf: Shelf, private val seal: Seal, private val newId: () -> String, private val clock: () -> Long = System::currentTimeMillis, private val makeKeys: () -> PushKeys) {
   @Synchronized
   @Throws(IOException::class)
   fun all(): List<Subscription> = shelf.names().mapNotNull(::one)
@@ -153,7 +175,7 @@ class Subscriptions(private val shelf: Shelf, private val seal: Seal, private va
   @Synchronized
   @Throws(IOException::class)
   fun create(signIn: String, accounts: List<AccountInfo>): Subscription =
-    Subscription(newId(), signIn, makeKeys(), accounts, Seen.NOTHING, null, false).also(::put)
+    Subscription(newId(), signIn, makeKeys(), accounts, Seen.NOTHING, null, false, clock(), 0).also(::put)
 
   /** Changes the one there is now. One that was erased meanwhile does not come back. */
   @Synchronized

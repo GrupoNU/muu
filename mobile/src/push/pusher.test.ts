@@ -173,6 +173,7 @@ describe("another one takes its place", () => {
     "a month after": () => { phone.time += 31 * DAY; world.muu.now += 31 * DAY; },
     "when the server has another key": () => { desk.rotate(); },
     "when the server does not have it any more": () => { desk.made.clear(); },
+    "when the phone shows nothing of it any more": () => { native.made.values().next().value!.isBehind = true; },
     "when its keys are not on the phone any more": () => { native.made.clear(); },
   };
   it.each(Object.keys(changes))("%s, and nothing is left of the first", async (name) => {
@@ -187,6 +188,15 @@ describe("another one takes its place", () => {
     expect([...native.made.keys()]).not.toEqual(before);
     expect(relay.registered.size).toBe(1);
     expect([...relay.registered.values()][0]?.vapidKey).toBe(desk.vapidKey);
+  });
+
+  it("without waiting for the next look when the phone shows nothing of it any more", async () => {
+    await notices.tend();
+    expect(desk.tried).toHaveLength(1);
+    native.made.values().next().value!.isBehind = true;
+    await notices.tend();
+    await notices.tend();
+    expect(desk.tried).toHaveLength(2);
   });
 
   it("only after a day of a server that cannot send to it", async () => {

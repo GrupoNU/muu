@@ -7,7 +7,7 @@ class IncomingTest {
   private val shelf = MemoryShelf()
   private val seal = MemorySeal()
   private var ids = 0
-  private val all = Subscriptions(shelf, seal, { "s${ids++}" }, { WebPush.makeKeys(random) })
+  private val all = Subscriptions(shelf, seal, { "s${ids++}" }) { WebPush.makeKeys(random) }
   private val incoming = Incoming(all)
   private val info = AccountInfo("a1", "https://mail.example.com", "ana@example.com", true)
 
@@ -55,7 +55,7 @@ class IncomingTest {
       assertTrue("$seq", read(all.one(ana.id)!!, mail(seq = seq)) is Verdict.Mail)
       all.change(ana.id) { it.with(seen = it.seen.with(seq)) }
     }
-    for (seq in listOf(3L, 4L, 5L)) assertEquals("repeated", why(read(ana, mail(seq = seq))))
+    for (seq in listOf(3L, 4L, 5L)) assertTrue("$seq", read(all.one(ana.id)!!, mail(seq = seq)) is Verdict.NotNew)
   }
 
   @Test fun `one older than all that are remembered is not new`() {
@@ -94,11 +94,13 @@ class IncomingTest {
 
   @Test fun `a subscription is the same after the app is closed`() {
     val made = all.create("ana", listOf(info, AccountInfo("a2", "https://mail.example.com", "soporte@example.com", false)))
-    all.change(made.id) { it.with(seen = it.seen.with(7).with(Picture("a1", 1, 99, null)), code = "c", isRevoked = true) }
-    val read = Subscriptions(shelf, seal, { "" }, { throw AssertionError() }).all().single()
+    all.change(made.id) { it.with(seen = it.seen.with(7).with(Picture("a1", 1, 99, null)), code = "c", isRevoked = true, repeats = 2) }
+    val read = Subscriptions(shelf, seal, { "" }) { throw AssertionError() }.all().single()
     assertArrayEquals(made.keys.private, read.keys.private)
     assertArrayEquals(made.keys.auth, read.keys.auth)
     assertEquals(listOf("ana", listOf(7L), mapOf("a1" to 99L), "c", true), listOf(read.signIn, read.seen.seqs, read.seen.counted, read.code, read.isRevoked))
+    assertEquals(made.madeAt, read.madeAt)
+    assertEquals(2, read.repeats)
     assertEquals(listOf(true, false), read.accounts.map { it.canWrite })
   }
 

@@ -18,6 +18,9 @@ sealed class Verdict {
   /** Something arrived and nobody knows what: "New mail", and no more. */
   object Neutral : Verdict()
 
+  /** Authentic, and not new: one that was sent again, or a server that counts from an earlier number. Nothing of it is shown. */
+  class NotNew(override val of: Subscription) : Verdict()
+
   class Mail(override val of: Subscription, val account: AccountInfo, val notice: Notice.Mail) : Verdict() {
     override val seq get() = notice.seq
   }
@@ -70,7 +73,7 @@ class Incoming(private val subscriptions: Subscriptions) {
       is Notice.Count, is Notice.Verification -> null
     }
     // The relay, or whoever is on the way, may send again what it kept.
-    if (seq != null && one.seen.has(seq)) return Verdict.Nothing("repeated")
+    if (seq != null && one.seen.has(seq)) return Verdict.NotNew(one)
     fun of(id: String?, make: (AccountInfo) -> Verdict): Verdict =
       id?.let(one::account)?.let(make) ?: if (isVisible) Verdict.Neutral else Verdict.Nothing("no such account")
     return when (notice) {

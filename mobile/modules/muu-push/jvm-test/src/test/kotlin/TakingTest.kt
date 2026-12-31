@@ -4,11 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TakingTest {
-  private val now = 100 * 86_400_000L
+  private val day = 86_400_000L
+  private var now = 100 * day
   private var ids = 0
   private val shelf = MemoryShelf()
   private val box = MemoryShelf()
-  private val all = Subscriptions(shelf, MemorySeal(), { "s${ids++}" }, { WebPush.makeKeys(random) })
+  private val all = Subscriptions(shelf, MemorySeal(), { "s${ids++}" }, { now }) { WebPush.makeKeys(random) }
   private val acts = Acts(box, MemorySeal())
   private val info = AccountInfo("a1", "https://mail.example.com", "ana@example.com", true)
   private val ana = all.create("ana", listOf(info))
@@ -61,7 +62,7 @@ class TakingTest {
     val full = object : Shelf by shelf {
       override fun write(name: String, bytes: ByteArray) = throw java.io.IOException("full")
     }
-    val same = Subscriptions(full, object : Seal by MemorySeal() { override fun open(name: String, sealed: ByteArray) = sealed.copyOfRange(1, sealed.size) }, { "" }, { throw AssertionError() })
+    val same = Subscriptions(full, object : Seal by MemorySeal() { override fun open(name: String, sealed: ByteArray) = sealed.copyOfRange(1, sealed.size) }, { "" }) { throw AssertionError() }
     Taking(same, acts, host) { now }.take("1", sealed, true, false, Long.MAX_VALUE)
     assertEquals(listOf("show Hola"), did)
   }
@@ -98,5 +99,33 @@ class TakingTest {
   @Test fun `the proof is kept, and the app hears of it`() {
     assertEquals(listOf("verified s0"), take(JSONObject().put("@type", "PushVerification").put("verificationCode", "c0de")))
     assertEquals("c0de", all.one(ana.id)!!.code)
+  }
+
+  @Test fun `a server that counts from before gets another subscription, and nothing of it is shown until then`() {
+    for (seq in 100L..170L) take(mail(seq = seq, subjects = arrayOf("n$seq")))
+    now += day
+    // Restored: numbers that it gave already, and others that are older than all that are remembered.
+    assertEquals(emptyList<String>(), take(mail(seq = 169, subjects = arrayOf("new"))))
+    assertEquals(emptyList<String>(), take(mail(seq = 3, subjects = arrayOf("new"))))
+    assertEquals(listOf("neutral", "later"), take(mail(seq = 4, subjects = arrayOf("new"))))
+    assertEquals(listOf("neutral", "later"), take(mail(seq = 5, subjects = arrayOf("new"))))
+    assertEquals(listOf("later"), take(mail(seq = 5), false))
+    // The next one has seen nothing, and what was kept of this one is of nobody.
+    val other = all.create("ana", listOf(info))
+    all.erase(ana.id)
+    assertEquals(listOf("show new"), take(mail(seq = 6, subjects = arrayOf("new")), of = other))
+    assertEquals(listOf("neutral"), take(mail(seq = 169, subjects = arrayOf("old"))))
+  }
+
+  @Test fun `whoever repeats what was sent gets nothing on the screen, and one more subscription a day at most`() {
+    take(mail(subjects = arrayOf("Hola")))
+    repeat(100) { assertEquals(emptyList<String>(), take(mail(subjects = arrayOf("Hola")))) }
+    now += day - 1
+    assertEquals(emptyList<String>(), take(mail(subjects = arrayOf("Hola"))))
+    now += 1
+    assertEquals(listOf("neutral", "later"), take(mail(subjects = arrayOf("Hola"))))
+    // One that is new says that it goes on counting.
+    assertEquals(listOf("show Otro"), take(mail(seq = 2, subjects = arrayOf("Otro"))))
+    assertEquals(emptyList<String>(), take(mail(seq = 2)))
   }
 }

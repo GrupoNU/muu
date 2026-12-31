@@ -84,7 +84,7 @@ class MuuPushModule : Module() {
     // -------------------------------------------------------------------------
 
     AsyncFunction("subscriptions").Coroutine { ->
-      onDisk { push.subscriptions.run { tidy(); all() }.map { mapOf("id" to it.id, "signIn" to it.signIn, "code" to it.code, "isRevoked" to it.isRevoked) } }
+      onDisk { push.subscriptions.run { tidy(); all() }.map { mapOf("id" to it.id, "signIn" to it.signIn, "code" to it.code, "isRevoked" to it.isRevoked, "isBehind" to it.isBehind(System.currentTimeMillis())) } }
     }
     AsyncFunction("create").Coroutine { signIn: String, accounts: String ->
       onDisk {
