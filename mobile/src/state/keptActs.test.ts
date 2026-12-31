@@ -591,3 +591,50 @@ it("what goes together is one request, and what was done in between keeps its pl
   expect(desk.server.requests.filter(([name]) => name === "Email/set")).toHaveLength(3);
   expect(desk.there("Archive")).toHaveLength(4);
 });
+
+describe("what is held until the person says it", () => {
+  const MONTH = 31 * 86_400_000;
+
+  it("is something that was done before, for erasing the same message for good", async () => {
+    const desk = await Desk.open();
+    const [a, b] = await desk.rows("Inbox");
+    for (const row of [a!, b!]) await desk.act({ kind: "delete" }, row).settled;
+    await desk.phone.equal("ana");
+    const rows = await desk.rows("Trash");
+    desk.offline();
+    // Out of Trash, and it never got there.
+    await desk.act({ kind: "move", to: desk.folder("Inbox") }, rows[0]!, "Trash").settled;
+    desk.phone.now += MONTH;
+    desk.online();
+    await desk.phone.equal("ana");
+    const erase = (row: Row): Promise<Outcome> => desk.source.act(desk.wishes({ kind: "delete" }, row, "Trash"), row.messages).settled;
+    expect((await erase(rows[0]!)).refused).toEqual([rows[0]!.latest.id]);
+    expect((await erase(rows[1]!)).refused).toEqual([]);
+    expect(desk.there("Trash")).toEqual([rows[0]!.latest.blobId]);
+  });
+
+  it("does not win over what was done to the same message after it, whenever it leaves", async () => {
+    const desk = await Desk.open();
+    const [a, b, c] = await desk.rows("Inbox");
+    desk.offline();
+    await desk.act({ kind: "star" }, a!).settled;
+    await desk.act({ kind: "star" }, b!).settled;
+    await desk.act({ kind: "archive" }, b!).settled;
+    desk.phone.now += MONTH - 86_400_000 * 5;
+    // Before the first ones are held, and it waits as they do.
+    const starred = await desk.rows("Inbox");
+    await desk.act({ kind: "unstar" }, starred.find(({ latest }) => latest.id === a!.latest.id)!).settled;
+    desk.phone.now += 86_400_000 * 5;
+    desk.online();
+    await desk.phone.equal("ana");
+    // And after it.
+    await desk.act({ kind: "move", to: desk.folder("Works") }, b!).settled;
+    await desk.act({ kind: "archive" }, c!).settled;
+    await desk.phone.equal("ana");
+    expect(desk.phone.mails.waiting(keyOf("ana"))?.held?.messages).toBe(1);
+    await desk.phone.mails.settleHeld(keyOf("ana"), true);
+    await desk.phone.equal("ana");
+    const keywords = (row: Row): unknown => desk.server.live().find(({ blob }) => blob === row.latest.blobId)?.keywords;
+    expect([keywords(a!), keywords(b!), desk.there("Works")]).toEqual([{}, { $flagged: true }, [b!.latest.blobId]]);
+  });
+});

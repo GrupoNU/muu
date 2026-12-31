@@ -285,7 +285,7 @@ class KeptSource implements MailSource {
 
   private async actOnce(all: readonly Wish[], before: readonly Email[]): Promise<Outcome> {
     // Something that was done before to the same mail did not get there.
-    if (!(await this.wishes.drained())) return nothingDone(all);
+    if (!(await this.wishes.drained(before))) return nothingDone(all);
     // Another device may have taken them out of there, and nobody told the phone yet: not those.
     const saw = new Map(before.map((email) => [email.id, email]));
     const now = await this.placesOf(before.map(({ id }) => id));

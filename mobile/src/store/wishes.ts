@@ -101,6 +101,9 @@ const MOST_TOGETHER = 500;
 /** Of every account, and of one that closed and opened: an offer to undo never finds the action of another. */
 let count = 0;
 
+type Seen = Pick<Target, "id" | "blob" | "second">;
+const isSame = (a: Seen, b: Seen): boolean => a.id === b.id || (a.blob !== "" && a.blob === b.blob && a.second === b.second);
+
 /** The server answered, and says that it could not now. */
 class Busy extends Error {}
 class Closed extends Error {}
@@ -112,6 +115,9 @@ const leftOf = ({ wish, did = [] }: Action): Wish => withoutNames([wish], new Se
 /** The same wish, whoever it is about. */
 const kindOf = (wish: Wish): string => JSON.stringify(withNames(wish, []));
 const foldersOf = (wish: Wish): readonly string[] => (wish.kind === "move" ? [wish.from, wish.to] : wish.kind === "snooze" ? [wish.from] : []);
+/** Whether one says again what the other said: where a message is, the same mark, or whether it is muted. */
+const isAgain = (a: Wish, b: Wish): boolean =>
+  a.kind === "keywords" && b.kind === "keywords" ? Object.keys(a.set).some((keyword) => keyword in b.set) : a.kind === "mute" || b.kind === "mute" ? a.kind === b.kind : a.kind !== "keywords" && b.kind !== "keywords";
 const isBusy = (type: string | undefined): boolean => type === undefined || type.startsWith("server") || type === "rateLimit" || type === "stateMismatch";
 
 export class Wishes {
@@ -303,7 +309,8 @@ export class Wishes {
       const { targets, folders, epoch } = await this.proofOf(wishes, before);
       const actions = wishes.map((wish, n): Action => this.make(this.next + n, wish, targets, folders, epoch, false));
       this.next += actions.length;
-      await this.write({ put: actions });
+      const { put, drop } = this.yielding(actions);
+      await this.write({ put: [...put, ...actions], drop });
       if (!reversible) return;
       this.done.set(id, { wishes, before, hours, targets, folders, epoch, seqs: actions.map(({ seq }) => seq) });
       this.done.delete(id - REMEMBERED);
@@ -333,7 +340,8 @@ export class Wishes {
       const targets = new Map([...done.targets].map(([name, target]) => [this.nameNow(name), { ...target, id: this.nameNow(target.id) }]));
       const actions = back.map((wish, n) => this.make(this.next + n, wish, targets, { ...this.keysOf(foldersOf(wish)), ...done.folders }, done.epoch, true));
       this.next += actions.length;
-      await this.write({ drop: never, put: actions });
+      const { put, drop } = this.yielding(actions);
+      await this.write({ drop: [...never, ...drop], put: [...put, ...actions] });
       this.done.delete(id);
     });
     undone.then(
@@ -405,6 +413,23 @@ export class Wishes {
 
   private isHeld({ signIn, made, answered }: Action): boolean {
     return answered === undefined && (signIn !== this.options.signInId || this.now() - made >= HELD_AFTER);
+  }
+
+  /** What is held, without what was said again after it: when it leaves, it does not win over something newer. */
+  private yielding(later: readonly Action[]): { readonly put: readonly Action[]; readonly drop: readonly number[] } {
+    const put: Action[] = [];
+    const drop: number[] = [];
+    for (const held of this.actions.filter((action) => this.isHeld(action))) {
+      const { wish, targets } = held;
+      const over = later.filter((action) => action.seq > held.seq && isAgain(wish, action.wish)).flatMap((action) => action.targets);
+      const isMute = wish.kind === "mute";
+      const said = targets.filter((target) => over.some((one) => (isMute ? one.thread === target.thread : isSame(one, target))));
+      if (said.length === 0) continue;
+      const [left] = withoutNames([wish], new Set(said.flatMap(({ id, thread }) => (isMute ? (thread ?? []) : id))));
+      if (left === undefined) drop.push(held.seq);
+      else put.push({ ...held, wish: left });
+    }
+    return { put, drop };
   }
 
   /** Its hour came and nobody was told: the message is where it was. */
@@ -495,13 +520,11 @@ export class Wishes {
     };
   }
 
-  /** The person says it again: it is of now, of this sign-in, and after everything else. Or lets it go. */
+  /** The person says it again: it is of now and of this sign-in, and in its place, before what was done after it. Or lets it go. */
   async settleHeld(isWanted: boolean): Promise<void> {
     await this.inLine(async () => {
       const held = this.actions.filter((action) => this.isHeld(action));
-      const again = isWanted ? held.map((action, n) => ({ ...action, seq: this.next + n, signIn: this.options.signInId, made: this.now() })) : [];
-      this.next += again.length;
-      await this.write({ drop: held.map(({ seq }) => seq), put: again });
+      await this.write(isWanted ? { put: held.map((action) => ({ ...action, signIn: this.options.signInId, made: this.now() })) } : { drop: held.map(({ seq }) => seq) });
     });
     this.sendNow();
   }
@@ -510,9 +533,14 @@ export class Wishes {
   // what is never stored
   // -------------------------------------------------------------------------
 
-  /** Everything before it was sent. False: it could not be, and what rests on it has to wait. */
-  async drained(): Promise<boolean> {
+  /**
+   * Everything before it was sent. False: it could not be, and what rests on it has to wait. So
+   * has to, for these messages, what waits for the person.
+   */
+  async drained(about: readonly Email[]): Promise<boolean> {
     await this.load();
+    const these = about.map(({ id, blobId = "", receivedAt }) => ({ id, blob: blobId, second: secondOf(receivedAt) }));
+    if (this.actions.some((action) => this.isHeld(action) && action.targets.some((target) => these.some((one) => isSame(one, target))))) return false;
     this.until = 0;
     await this.line;
     while (this.waiting.length > 0) {
@@ -656,7 +684,9 @@ export class Wishes {
       if (batch.some((action) => !this.actions.includes(action))) return false;
       const asked = this.now();
       const put = batch.filter((action) => action.asked === undefined).map((action) => ({ ...action, asked }));
-      if (put.length > 0) await this.write({ put });
+      // Something older may be held since this was made.
+      const held = this.yielding(batch);
+      if (put.length + held.put.length + held.drop.length > 0) await this.write({ put: [...held.put, ...put], drop: held.drop });
       return true;
     });
   }
