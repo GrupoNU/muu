@@ -7,8 +7,7 @@ server.
 
 **In development.** It adds real accounts, reads their mail and puts it in
 order, with undo, live while the app is open, with its design, images and attachments,
-searches it, and writes, answers, passes on and schedules it. Other apps can
-share with it, and it opens the links that write a mail. Of the mail it reads it keeps
+searches it, and writes, answers, passes on and schedules it. Of the mail it reads it keeps
 nothing on the phone: storage and notifications arrive epic by epic, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
