@@ -69,6 +69,28 @@ it("writes nothing with a library that has no encryption", async () => {
   expect(existsSync(join(folder, "own.db-wal"))).toBe(false);
 });
 
+it.each([[[]], [[{ cipher_provider: "openssl" }]]])("does not go on when the encryption is not the one it has to be: %j", async (said) => {
+  const close = jest.fn(() => Promise.resolve());
+  const asked: string[] = [];
+  const driver: Driver = Object.assign(
+    () =>
+      Promise.resolve({
+        all: (sql: string) => {
+          asked.push(sql);
+          return Promise.resolve(sql === "PRAGMA cipher_version" ? [{ cipher_version: "test" }] : sql === "PRAGMA cipher_provider" ? said : []);
+        },
+        batch: () => Promise.resolve(),
+        interrupt: () => undefined,
+        close,
+      }),
+    { provider: "commoncrypto" },
+  );
+  expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("unsafe");
+  // Nothing was written before it was known.
+  expect(asked).toEqual(["PRAGMA cipher_version", "PRAGMA cipher_provider"]);
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
 it.each(["", "00", KEY.toUpperCase(), `${KEY}'; ATTACH 'x' AS y; --`])("takes no key but a raw one: %p", async (key) => {
   const driver: Driver = jest.fn();
   expect(await troubleOf(openDatabase(driver, { folder, key, kind: "own" }))).toBe("unsafe");

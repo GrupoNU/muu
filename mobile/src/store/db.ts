@@ -18,7 +18,11 @@ export interface Connection {
 }
 
 /** Opens a file, that may not be there yet, with a raw key of 64 hexadecimal digits. */
-export type Driver = (folder: string, file: string, key: string) => Promise<Connection>;
+export interface Driver {
+  (folder: string, file: string, key: string): Promise<Connection>;
+  /** Whose encryption SQLCipher has to say that it uses, where a build could have another. */
+  readonly provider?: string;
+}
 
 /** What went wrong, as somebody has to act on it. */
 export type Trouble =
@@ -121,6 +125,7 @@ async function openOnce(driver: Driver, folder: string, key: string, kind: Kind,
     connection = await driver(folder, `${kind}.db`, key);
     // Before anything is written: without SQLCipher a key is ignored, and not a word said.
     if (typeof (await ask(connection, "cipher_version")) !== "string") throw new StoreError("unsafe");
+    if (driver.provider !== undefined && (await ask(connection, "cipher_provider")) !== driver.provider) throw new StoreError("unsafe");
     // Searches and writing come from more than one thread, and anything else corrupts memory.
     const compiled = await connection.all("PRAGMA compile_options");
     if (!compiled.some((row) => Object.values(row)[0] === "THREADSAFE=1")) throw new StoreError("unsafe");

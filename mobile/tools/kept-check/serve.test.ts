@@ -135,6 +135,9 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
         const from = await muu.fetch(SERVER + path, { method: request.method ?? "GET", headers, ...(body === "" ? {} : { body }) });
         response.statusCode = from.status;
         from.headers.forEach((value, name) => response.setHeader(name, value));
+        // As a careless machine in front of a server would: neither of them may end on the disk (tools/clearOnDisk.js).
+        response.setHeader("Cache-Control", "public, max-age=86400");
+        response.setHeader("Set-Cookie", "seen=cookie-7731; Max-Age=86400; Path=/");
         const bytes = Buffer.from(await from.arrayBuffer());
         response.setHeader("Content-Length", bytes.length);
         response.end(bytes);

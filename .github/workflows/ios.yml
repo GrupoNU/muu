@@ -147,6 +147,10 @@ jobs:
           curl -s --retry 60 --retry-delay 2 --retry-connrefused http://localhost:8099/check/asked > /dev/null
           sh modules/ios-test/use.sh "$id" KeptTest
 
+      # With SQLCipher missing, or without its key, everything above goes just as well.
+      - name: Nothing of the mail is in clear on the disk
+        run: node tools/clearOnDisk.js "$(xcrun simctl get_app_container "$PHONE" "$APP_ID" data)" --control
+
       # Installed again: what the former installation left in the Keychain has to go.
       - name: Use it with the invented mail of the demonstration
         if: success() || failure()

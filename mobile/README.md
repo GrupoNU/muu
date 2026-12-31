@@ -424,7 +424,9 @@ sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be i
   begins, the keys a former one left (`StoreStart`, `WritingStart`).
 - **Nothing goes into a backup**: keys are of this phone only, and the folders are marked. What is in them
   is closed until the phone is unlocked for the first time after it starts.
-- SQLCipher encrypts with Apple's CommonCrypto (`tools/patch-native.mjs`), and not with OpenSSL.
+- SQLCipher encrypts with Apple's CommonCrypto (`tools/patch-native.mjs`), and not with OpenSSL. `db.ts`
+  opens nothing where it says another thing, and CI looks for the invented mail in everything that the app
+  left on the disk (`tools/clearOnDisk.js`), after putting there a database in clear that it has to find.
 - A simulator has no Secure Enclave, takes no photo, and closes no file when it is locked. Those need an iPhone.
 
 **What it does not have yet.** Each of these is another program inside the app, with an identifier, a
