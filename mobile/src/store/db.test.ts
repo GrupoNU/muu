@@ -21,6 +21,7 @@ const troubleOf = (work: Promise<unknown>): Promise<unknown> => work.then(() => 
 it("writes what is the person's to the disk before saying so, and is in less of a hurry with the copy", async () => {
   const own = await openDatabase(nodeDriver(), { folder, key: KEY, kind: "own" });
   expect(await own.all("PRAGMA synchronous")).toEqual([{ synchronous: 2 }]);
+  expect(await own.all("PRAGMA fullfsync")).toEqual([{ fullfsync: 1 }]);
   const mail = await openDatabase(nodeDriver(), { folder, key: KEY, kind: "mail" });
   expect(await mail.all("PRAGMA synchronous")).toEqual([{ synchronous: 1 }]);
   await own.close();

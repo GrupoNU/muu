@@ -85,6 +85,8 @@ function settings(kind: Kind, small: boolean): readonly (readonly [name: string,
     // With NORMAL, a power cut takes back the last commits. For a copy it is the same.
     // For a message that was sent, the phone would go back to not knowing it.
     ["synchronous", kind === "own" ? "FULL" : "NORMAL", kind === "own" ? FULL : NORMAL],
+    // On iOS the disk says that it wrote, and did not yet. Nothing else has another way to ask.
+    ["fullfsync", kind === "own" ? "ON" : "OFF", kind === "own" ? ON : 0],
     // Temporary files are not encrypted.
     ["temp_store", "MEMORY", MEMORY],
     // What is erased is written over, and does not wait in a free page for somebody with the key.
