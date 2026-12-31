@@ -194,13 +194,17 @@ final class ReaderAttacks: XCTestCase {
     var links: [String] = []
     var failed: [String] = []
     var height: CGFloat = 0
+    var heights: [CGFloat] = []
 
     init(_ document: String, _ pictures: MailPictures, width: CGFloat = 360, in window: UIWindow) {
       view = MailWebView(frame: CGRect(x: 0, y: 0, width: width, height: 640))
       self.pictures = pictures
       view.onLink = { [weak self] in self?.links.append($0) }
       view.onFail = { [weak self] in self?.failed.append($0) }
-      view.onHeight = { [weak self] in self?.height = $0 }
+      view.onHeight = { [weak self] in
+        self?.height = $0
+        self?.heights.append($0)
+      }
       window.rootViewController?.view.addSubview(view)
       view.setNeedsLayout()
       view.layoutIfNeeded()
@@ -515,6 +519,18 @@ final class ReaderAttacks: XCTestCase {
     XCTAssertEqual(height("<div style=\"height:400px;width:\(narrow * 5)px;background:#eee\">x</div>"), 200, accuracy: 15, "much wider, to half, and scrolls")
     XCTAssertLessThan(height("<div style=\"height:100vh;padding-bottom:20px\">x</div>"), 1000, "one as tall as its window ends")
     XCTAssertEqual(height("<div style=\"height:90000px\">x</div>"), MailWebView.mostHeight, "and none has no end")
+  }
+
+  /// What is under a message moves with it: one that has something never says that it has nothing.
+  func testOnlyAMessageWithNothingInItSaysThatItHasNoHeight() {
+    let full = mail("<!doctype html><meta name=\"viewport\" content=\"width=device-width\"><body style=\"margin:0\"><div style=\"height:70px\">x</div>")
+    sleep(6)
+    XCTAssertEqual(full.height, 70, accuracy: 2)
+    XCTAssertFalse(full.heights.contains { $0 <= 1 }, "\(full.heights)")
+    full.gone()
+    let empty = mail("<!doctype html><meta name=\"viewport\" content=\"width=device-width\"><body style=\"margin:0\">")
+    XCTAssertEqual(empty.heights, [1])
+    empty.gone()
   }
 
   func testAnotherDocumentCanBeShorter() {

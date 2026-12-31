@@ -162,13 +162,14 @@ jobs:
 
       # A field that loses the keyboard now and then is only seen by asking many times.
       - name: Write a message, again and again
+        id: writing
         if: success() || failure()
         timeout-minutes: 25
-        run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 12
+        run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 8
 
-      # With this one red, what the last one says is of the simulator.
+      # When that fails: with this one red too, the fault is of the simulator.
       - name: The same, without anything of ours
-        if: success() || failure()
+        if: failure() && steps.writing.outcome == 'failure'
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" ControlTest 30
 

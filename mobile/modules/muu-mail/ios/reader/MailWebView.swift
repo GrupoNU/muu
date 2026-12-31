@@ -27,6 +27,8 @@ final class MailWebView: UIView {
 
   /// Taller than this, the message scrolls inside itself.
   static let mostHeight: CGFloat = 60_000
+  /// How long a page may take to be made, once all of it is here.
+  private static let patience: TimeInterval = 5
 
   /// How tall the document is, each time it changes.
   var onHeight: (CGFloat) -> Void = { _ in }
@@ -217,8 +219,8 @@ final class MailWebView: UIView {
   }
 
   /// If it is still of the same document.
-  private func later(_ work: @escaping (MailWebView) -> Void) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak web] in
+  private func later(_ seconds: TimeInterval = 0.4, _ work: @escaping (MailWebView) -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, weak web] in
       if let self, let web, web === self.web { work(self) }
     }
   }
@@ -235,11 +237,10 @@ final class MailWebView: UIView {
   fileprivate func ended() {
     measure()
     if let web { withoutDragging(web) }
-    later {
-      $0.measure()
-      // A message with nothing in it.
-      if $0.tall == 1 { $0.onHeight(1) }
-    }
+    later { $0.measure() }
+    // A message with nothing in it. Not before: a slow phone has not made the page yet, and what is under
+    // the message would go up, and down again under the finger of whoever was about to touch it.
+    later(Self.patience) { if $0.tall == 1 { $0.onHeight(1) } }
   }
 
   /// Dragging a link to another app would open it there, without this one saying where it goes.
