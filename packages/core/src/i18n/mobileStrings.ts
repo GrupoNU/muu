@@ -574,7 +574,7 @@ const en = {
   "phone.about.thirdPartyBody": "Their authors and licenses",
   "phone.about.privacyBody": "Nobody in the middle reads your mail",
   "phone.about.privacyText":
-    "The app talks to the server of your mail, and measures nothing. If you turn notifications on, they come through the relay of whoever publishes the app and through Google, encrypted: they see that there is one for this phone and when, never from whom nor what it says. To find it, it asks for your company's domain, never for your address. Your password is written on your company's page and the app does not see it. This phone keeps the key of your session in its security chip, and, encrypted, what you write until it is sent and your latest searches until you clear them or remove the account. Of the mail you read it keeps nothing once you close the app.",
+    "The app talks to the server of your mail, and measures nothing. To find it, it asks for your company's domain, never for your address. You write your password on your company's page, and the app does not see it.\n\nThis phone keeps, encrypted, part of your mail so that you can read it without a connection, what you write until it is sent, and your latest searches. All of it is erased when you remove the account, or when your company orders it. The mail is erased too after 90 days without reaching its server. The key of your session is in the security chip of the phone.\n\nIf you turn notifications on, they come encrypted, through the relay of whoever publishes the app and through Google. Both see that there is one for this phone, and when. The relay also sees which server it comes from. Neither sees for which account it is, who wrote or what it says.",
   "phone.opensBrowser": "Opens in the browser",
 };
 
@@ -1116,7 +1116,7 @@ const es: MobileStrings = {
   "phone.about.thirdPartyBody": "Sus autores y licencias",
   "phone.about.privacyBody": "Nadie en el medio lee tu correo",
   "phone.about.privacyText":
-    "La app habla con el servidor de tu correo y no mide nada. Si activás los avisos, llegan por el relay de quien publica la app y por Google, cifrados: ven que hay un aviso para este teléfono y a qué hora, nunca de quién ni qué dice. Para encontrarlo pregunta por el dominio de tu empresa, nunca por tu dirección. La contraseña se escribe en la página de tu empresa y la app no la ve. Este teléfono guarda la llave de tu sesión en su chip de seguridad y, cifrados, lo que escribís hasta que se envía y tus últimas búsquedas hasta que las borres o saques la cuenta. Del correo que leés no guarda nada cuando cerrás la app.",
+    "La app habla con el servidor de tu correo y no mide nada. Para encontrarlo pregunta por el dominio de tu empresa, nunca por tu dirección. La contraseña se escribe en la página de tu empresa, y la app no la ve.\n\nEste teléfono guarda, cifrados, parte de tu correo para que puedas leerlo sin conexión, lo que escribís hasta que se envía y tus últimas búsquedas. Todo eso se borra cuando sacás la cuenta o cuando tu empresa lo ordena. El correo se borra también después de 90 días sin llegar a su servidor. La llave de tu sesión está en el chip de seguridad del teléfono.\n\nSi activás los avisos, llegan cifrados, por el relay de quien publica la app y por Google. Los dos ven que hay un aviso para este teléfono y a qué hora. El relay ve también de qué servidor viene. Ninguno ve para qué cuenta es, quién escribió ni qué dice.",
   "phone.opensBrowser": "Se abre en el navegador",
 };
 
