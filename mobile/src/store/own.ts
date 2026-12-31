@@ -17,6 +17,12 @@ const STEPS: readonly (readonly Command[])[] = [
     ],
     ["CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"],
   ],
+  // Who asked for an action, under which epoch its ids were true, and when it was answered (actions.ts).
+  [
+    ["ALTER TABLE action ADD COLUMN signin TEXT NOT NULL DEFAULT ''"],
+    ["ALTER TABLE action ADD COLUMN epoch TEXT"],
+    ["ALTER TABLE action ADD COLUMN answered INTEGER"],
+  ],
 ];
 
 export interface DraftRow {
@@ -35,7 +41,17 @@ export interface IncomingRow extends DraftRow {
  * Brings it to the version of this app, one transaction for each step. One that a newer app
  * made is not touched: rejects with "newer".
  */
-export async function prepareOwn(connection: Connection): Promise<void> {
+export function prepareOwn(connection: Connection): Promise<void> {
+  // What is being written and what was done to the mail share it, and may ask at the same moment.
+  const known = preparing.get(connection);
+  if (known !== undefined) return known;
+  const made = prepareNow(connection).finally(() => preparing.delete(connection));
+  preparing.set(connection, made);
+  return made;
+}
+const preparing = new WeakMap<Connection, Promise<void>>();
+
+async function prepareNow(connection: Connection): Promise<void> {
   const [row] = await connection.all("PRAGMA user_version");
   const version = Number(row?.user_version);
   if (!Number.isInteger(version) || version > STEPS.length) throw new StoreError("newer");

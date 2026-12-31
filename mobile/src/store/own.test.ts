@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { nodeDriver } from "../test/database";
 import { openDatabase, type Connection } from "./db";
+import { ActionRows, type Action } from "./actions";
 import { OwnRows, prepareOwn } from "./own";
 
 const KEY = "ab".repeat(32);
@@ -69,5 +70,51 @@ describe("taking in what was somewhere else", () => {
     await rows.setSetting("signature", "mine");
     await rows.takeInSetting("signature", "old");
     expect(await rows.setting("signature")).toBe("mine");
+  });
+});
+
+describe("what was done to the mail", () => {
+  const action = (seq: number, more: Partial<Action> = {}): Action => ({
+    seq, wish: { kind: "move", ids: ["m1"], from: "f1", to: "f2" }, targets: [{ id: "m1", blob: "b1", second: 7, folders: ["f1"] }],
+    folders: { f1: '["inbox"]', f2: '["archive"]' }, signIn: "ana", epoch: "e1", made: 5, undoes: false, asked: undefined, answered: undefined, ...more,
+  });
+
+  it("is read as it was written, in order, and a number is never used again", async () => {
+    await prepareOwn(connection);
+    const rows = new ActionRows(connection);
+    expect(await rows.next()).toBe(1);
+    await rows.change({ put: [action(2, { asked: 9, epoch: null, undoes: true }), action(1)] });
+    await rows.change({ put: [action(1, { answered: 8 })] });
+    expect(await rows.all()).toEqual([action(1, { answered: 8 }), action(2, { asked: 9, epoch: null, undoes: true })]);
+    await rows.change({ drop: [1, 2] });
+    expect([await rows.all(), await rows.next()]).toEqual([[], 3]);
+  });
+
+  it("keeps what the person was not told yet", async () => {
+    await prepareOwn(connection);
+    const rows = new ActionRows(connection);
+    const untold = { refused: 2, folderGone: false, unknown: false, undoing: false };
+    await rows.change({ untold });
+    expect(await rows.untold()).toEqual(untold);
+    await rows.change({ untold: null });
+    expect(await rows.untold()).toBeUndefined();
+  });
+
+  it("gets its columns in a file of the version before, with what was being written", async () => {
+    // As the first version made it.
+    await connection.batch([
+      ["CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"],
+      ["CREATE TABLE draft (id TEXT PRIMARY KEY, data TEXT NOT NULL)"],
+      ["CREATE TABLE quote (draft TEXT PRIMARY KEY, data TEXT NOT NULL)"],
+      ["CREATE TABLE action (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, targets TEXT NOT NULL, change TEXT NOT NULL, made INTEGER NOT NULL, asked INTEGER, undoes INTEGER)"],
+      ["CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"],
+      ["INSERT INTO draft (id, data) VALUES ('d1', 'one')"],
+      ["PRAGMA user_version = 1"],
+    ]);
+    // Who writes and who acts ask for it at the same moment.
+    await Promise.all([prepareOwn(connection), prepareOwn(connection)]);
+    await new ActionRows(connection).change({ put: [action(1)] });
+    expect(await new ActionRows(connection).all()).toEqual([action(1)]);
+    expect(await new OwnRows(connection).drafts()).toEqual([{ id: "d1", data: "one" }]);
   });
 });
