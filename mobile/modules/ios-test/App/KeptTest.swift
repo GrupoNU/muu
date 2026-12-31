@@ -16,6 +16,18 @@ final class KeptTest: MuuTest {
     return try XCTUnwrap(said, "tools/kept-check is not there")
   }
 
+  /// In the system's viewer, that draws it from the copy in clear.
+  private func openTheFile(_ name: String, from list: Bool = true) {
+    if list { tap(wait("Presupuesto de la obra 0")) }
+    tap(scrollTo("plano-0.txt"))
+    XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'plano-0'")).firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+    sleep(5)
+    picture(name)
+    app.navigationBars.buttons.matching(NSPredicate(format: "label IN {'Done', 'Close', 'close'}")).firstMatch.tap()
+    wait("Reply")
+    if list { app.terminate(); app.launch(); wait("Compose", 60) }
+  }
+
   func test1SignsInAndKeepsTheMail() throws {
     _ = try ask("asked")
     app.launch()
@@ -39,6 +51,7 @@ final class KeptTest: MuuTest {
     wait("Compose", 60)
     wait("Presupuesto de la obra")
     picture("signed-in")
+    openTheFile("viewer")
     // The first round brings the lists and the bodies.
     sleep(40)
     picture("kept")
@@ -57,5 +70,7 @@ final class KeptTest: MuuTest {
     wait("Zanahorias, tomates", 30)
     sleep(2)
     picture("offline-message")
+    // Sealed since it was opened with a connection.
+    openTheFile("offline-viewer", from: false)
   }
 }

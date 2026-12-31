@@ -106,9 +106,8 @@ jobs:
           path: |
             mobile/ios/Pods
             mobile/ios/Podfile.lock
-            ~/Library/Caches/CocoaPods
             ${{ runner.temp }}/derived
-          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ github.sha }}
+          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ hashFiles('mobile/modules/muu-*/ios/**') }}
           restore-keys: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-
 
       - name: Pods
@@ -131,9 +130,8 @@ jobs:
           path: |
             mobile/ios/Pods
             mobile/ios/Podfile.lock
-            ~/Library/Caches/CocoaPods
             ${{ runner.temp }}/derived
-          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ github.sha }}
+          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ hashFiles('mobile/modules/muu-*/ios/**') }}
 
       # A Muu with invented mail, on this very machine (tools/kept-check): a real sign-in, and
       # the mail that stays on the phone when it is gone.
@@ -157,6 +155,13 @@ jobs:
           xcrun simctl uninstall "$PHONE" "$APP_ID"
           xcrun simctl install "$PHONE" "$RUNNER_TEMP/Muu.app"
           sh modules/ios-test/use.sh "$PHONE" DemonstrationTest
+
+      - name: Use it with a dark screen
+        if: success() || failure()
+        timeout-minutes: 15
+        run: |
+          xcrun simctl ui "$PHONE" appearance dark
+          sh modules/ios-test/use.sh "$PHONE" DarkTest
 
       - name: Pictures and crashes
         if: always()

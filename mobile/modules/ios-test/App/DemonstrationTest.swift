@@ -18,10 +18,6 @@ final class DemonstrationTest: MuuTest {
     XCTAssertFalse(find("its design could not be shown").exists)
     sleep(3)
     picture("design")
-    XCUIDevice.shared.appearance = .dark
-    sleep(4)
-    picture("design-dark")
-    XCUIDevice.shared.appearance = .light
     page.pinch(withScale: 2, velocity: 2)
     sleep(1)
     picture("enlarged")
@@ -64,7 +60,11 @@ final class DemonstrationTest: MuuTest {
     tap(wait("Compose"))
     let subject = app.textFields["Subject"].exists ? app.textFields["Subject"] : wait("Subject")
     subject.tap()
+    // Until the keyboard is there, letters go nowhere.
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    sleep(1)
     subject.typeText("From an iPhone")
+    XCTAssertEqual(subject.value as? String, "From an iPhone")
     let body = app.textViews["Write your message"]
     XCTAssertTrue(body.waitForExistence(timeout: 10), app.debugDescription)
     body.tap()
@@ -79,9 +79,6 @@ final class DemonstrationTest: MuuTest {
     for _ in 0..<14 { body.typeText("\nmore") }
     sleep(1)
     picture("writing-long")
-    XCUIDevice.shared.appearance = .dark
-    sleep(2)
-    picture("writing-dark")
   }
 
   func testAMomentIsChosenInTheSystemsCalendar() {
@@ -102,6 +99,8 @@ final class DemonstrationTest: MuuTest {
     tap(wait("Attach a file"))
     picture("attach")
     tap(wait("Photos"))
+    sleep(4)
+    picture("picker")
     let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
     XCTAssertTrue(photo.waitForExistence(timeout: 30), app.debugDescription)
     XCTAssertFalse(springboard.alerts.firstMatch.exists)

@@ -17,7 +17,7 @@ struct Picked {
 /// What was chosen is first in a folder of ours that goes, and JavaScript only has a name for it: it
 /// cannot ask for any other file.
 final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate,
-  UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate
+  UINavigationControllerDelegate
 {
   private let files: WritingFiles
   private let queue = DispatchQueue(label: "muu.picked", qos: .userInitiated)
@@ -26,6 +26,8 @@ final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerD
   private var chosen: [String: URL] = [:]
 
   private var choosing: ((Result<[Picked], WritingFailure>) -> Void)?
+  /// The picker has closed, and what was chosen is still on its way here.
+  private var isBringing = false
   private var photographing: (path: String, done: (Result<Bool, WritingFailure>) -> Void)?
 
   init(_ files: WritingFiles) {
@@ -63,9 +65,13 @@ final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerD
     // The answer to one that is no longer awaited never comes.
     choosing?(.failure(.busy))
     choosing = done
+    isBringing = false
     queue.async { [weak self] in self?.forgetChosen() }
-    picker.presentationController?.delegate = self
-    TopScreen.present(picker) { [weak self] shown in if !shown { self?.answer(.failure(.noApp)) } }
+    let shown = TopScreen.present(picker) { [weak self] in
+      // Pulled down, or closed in a way that tells nobody.
+      if self?.isBringing == false { self?.answer(.success([])) }
+    }
+    if !shown { answer(.failure(.noApp)) }
   }
 
   private func answer(_ result: Result<[Picked], WritingFailure>) {
@@ -79,6 +85,7 @@ final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerD
     // Nobody waits for it any more, or it was dismissed and says so a second time.
     guard choosing != nil else { return }
     if results.isEmpty { return answer(.success([])) }
+    isBringing = true
     var all = [Picked?](repeating: nil, count: results.count)
     let group = DispatchGroup()
     for (index, result) in results.enumerated() {
@@ -102,6 +109,7 @@ final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerD
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    isBringing = true
     queue.async { [self] in
       let all = urls.compactMap { url -> Picked? in
         defer { try? FileManager.default.removeItem(at: url) }
@@ -112,9 +120,6 @@ final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerD
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { answer(.success([])) }
-
-  /// Pulled down instead of closed.
-  func presentationControllerDidDismiss(_ presentation: UIPresentationController) { answer(.success([])) }
 
   private func take(_ file: URL, named name: String) -> Picked? {
     let id = UUID().uuidString
@@ -151,7 +156,7 @@ final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerD
     let camera = UIImagePickerController()
     camera.sourceType = .camera
     camera.delegate = self
-    TopScreen.present(camera) { [weak self] shown in if !shown { self?.photographed(.failure(.noApp)) } }
+    if !TopScreen.present(camera) { photographed(.failure(.noApp)) }
   }
 
   private func photographed(_ result: Result<Bool, WritingFailure>) {
@@ -181,7 +186,7 @@ final class Pickers: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerD
 }
 
 /// A day and an hour, in the system's own calendar.
-final class MomentPicker: UIViewController, UIAdaptivePresentationControllerDelegate {
+final class MomentPicker: UIViewController {
   private let clock = UIDatePicker()
   private var done: ((Date?) -> Void)?
 
@@ -192,8 +197,7 @@ final class MomentPicker: UIViewController, UIAdaptivePresentationControllerDele
     picker.clock.date = start
     let screen = UINavigationController(rootViewController: picker)
     screen.modalPresentationStyle = .formSheet
-    screen.presentationController?.delegate = picker
-    TopScreen.present(screen) { if !$0 { picker.end(nil) } }
+    if !TopScreen.present(screen, gone: { picker.end(nil) }) { picker.end(nil) }
   }
 
   override func viewDidLoad() {
@@ -219,7 +223,10 @@ final class MomentPicker: UIViewController, UIAdaptivePresentationControllerDele
     ])
   }
 
-  private func close(_ moment: Date?) { dismiss(animated: true) { self.end(moment) } }
+  private func close(_ moment: Date?) {
+    end(moment)
+    dismiss(animated: true)
+  }
 
   /// Once, and to the minute.
   private func end(_ moment: Date?) {
@@ -227,6 +234,4 @@ final class MomentPicker: UIViewController, UIAdaptivePresentationControllerDele
     self.done = nil
     done?(moment.map { Date(timeIntervalSince1970: ($0.timeIntervalSince1970 / 60).rounded(.down) * 60) })
   }
-
-  func presentationControllerDidDismiss(_ presentation: UIPresentationController) { end(nil) }
 }

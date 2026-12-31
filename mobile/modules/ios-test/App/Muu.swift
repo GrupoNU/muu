@@ -13,7 +13,6 @@ class MuuTest: XCTestCase {
 
   override func tearDown() {
     picture("end")
-    XCUIDevice.shared.appearance = .light
   }
 
   /// Something with these words, whatever it is: React Native decides which kind of element a view is.
