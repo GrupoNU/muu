@@ -405,6 +405,10 @@ jobs:
       - name: Rules of what other apps ask
         run: sh android/gradlew -p modules/muu-write/jvm-test test --console=plain
 
+      # And this: what a notice opens, says and does.
+      - name: Rules of the notices
+        run: sh android/gradlew -p modules/muu-push/jvm-test test --console=plain
+
   govulncheck:
     name: Go vulnerability scan (govulncheck)
     runs-on: ubuntu-24.04
