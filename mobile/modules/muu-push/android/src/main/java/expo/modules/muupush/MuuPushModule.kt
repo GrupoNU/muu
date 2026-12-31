@@ -102,7 +102,11 @@ class MuuPushModule : Module() {
     }
     /** The app asked the server, and the session is good. */
     AsyncFunction("notRevoked").Coroutine { signIn: String ->
-      onDisk { for (one in push.subscriptions.all()) if (one.signIn == signIn && one.isRevoked) push.subscriptions.change(one.id) { it.with(isRevoked = false) } }
+      onDisk {
+        for (one in push.subscriptions.all()) if (one.signIn == signIn && one.isRevoked) push.subscriptions.change(one.id) { it.with(isRevoked = false) }
+        // What was said on the screen was not true.
+        push.notices.notRevoked()
+      }
     }
     AsyncFunction("erase").Coroutine { id: String ->
       onDisk { push.subscriptions.erase(id) }

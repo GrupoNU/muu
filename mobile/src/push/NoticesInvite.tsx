@@ -46,6 +46,6 @@ export function NoticesInvite() {
 }
 
 const styles = StyleSheet.create({
-  card: { marginHorizontal: 12, marginBottom: 10, padding: 16, borderRadius: 18, gap: 8 },
+  card: { marginHorizontal: 12, marginVertical: 10, padding: 16, borderRadius: 18, gap: 8 },
   buttons: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 4 },
 });

@@ -15,7 +15,7 @@ import { MailPhone } from "./test/phone";
 import { APP, pushWorld, RELAY } from "./test/push";
 
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), dismissAll: jest.fn(), canDismiss: jest.fn(() => true) };
-jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => mockRouter, useLocalSearchParams: () => ({}), useFocusEffect: () => undefined }));
+jest.mock("expo-router", () => ({ useIsFocused: () => true, useRouter: () => ({ ...mockRouter }), useLocalSearchParams: () => ({}), useFocusEffect: () => undefined }));
 jest.mock("expo-linking", () => ({ addEventListener: () => ({ remove: () => undefined }), getLinkingURL: () => null, clearInitialURL: () => undefined }));
 jest.mock("expo-network", () => ({ useNetworkState: () => ({ isConnected: true, isInternetReachable: true, type: "WIFI" }) }));
 jest.mock("expo-localization", () => ({
@@ -47,19 +47,20 @@ const reached = (here: MailStore): void => {
   store = here;
 };
 
+const App = ({ signIns, children }: { readonly signIns: SignIns; readonly children: React.ReactNode }): React.JSX.Element => (
+  <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 412, height: 892 }, insets: { top: 48, right: 0, bottom: 24, left: 0 } }}>
+    <GestureHandlerRootView>
+      <MailProvider signIns={signIns} files={phone.files}>
+        <Reach onReady={reached} />
+        <NoticeTaps />
+        {children}
+      </MailProvider>
+    </GestureHandlerRootView>
+  </SafeAreaProvider>
+);
+
 async function open(element: React.JSX.Element): Promise<void> {
-  const signIns = new SignIns(phone);
-  const view = await render(
-    <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 412, height: 892 }, insets: { top: 48, right: 0, bottom: 24, left: 0 } }}>
-      <GestureHandlerRootView>
-        <MailProvider signIns={signIns} files={phone.files}>
-          <Reach onReady={reached} />
-          <NoticeTaps />
-          {element}
-        </MailProvider>
-      </GestureHandlerRootView>
-    </SafeAreaProvider>,
-  );
+  const view = await render(<App signIns={new SignIns(phone)}>{element}</App>);
   leave.push(async () => {
     await view.unmount();
     store.close();
@@ -216,6 +217,28 @@ describe("a tap on a notice", () => {
     // Without a connection too: it is on the phone.
     await eventually(() => {
       expect(mockRouter.push).toHaveBeenCalledWith({ pathname: "/conversation", params: { account: store.getState().active, email: id } });
+    });
+  });
+
+  it("is not lost when what is under it changes while its account opens", async () => {
+    await open(<ListScreen />);
+    const { signInId } = store.getState().accounts[0]!.ref;
+    for (const one of leave.splice(0)) await one();
+    // Its server takes its time, and the mail is not on this phone.
+    let answer: () => void = () => undefined;
+    const { fetchImpl } = phone;
+    const isAnswered = new Promise<void>((resolve) => { answer = resolve; });
+    Object.assign(phone, { fetchImpl: async (...args: Parameters<typeof fetch>) => isAnswered.then(() => fetchImpl(...args)) });
+    phone.stores.held.clear();
+    world.native.tapped = { signIn: signInId, account: "a1", email: "e1" };
+    const signIns = new SignIns(phone);
+    const view = await render(<App signIns={signIns}><ListScreen /></App>);
+    for (let n = 0; n < 5; n += 1) await view.rerender(<App signIns={signIns}><ListScreen /></App>);
+    leave.push(async () => { await view.unmount(); store.close(); });
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    await act(() => { answer(); });
+    await eventually(() => {
+      expect(mockRouter.push).toHaveBeenCalledTimes(1);
     });
   });
 

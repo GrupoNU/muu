@@ -70,7 +70,7 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
     const [data] = demoServers(Date.now(), 0);
     const [company] = data?.accounts ?? [];
     if (data === undefined || company === undefined) throw new Error("no company");
-    const demo = new DemoServer(data);
+    const demo = new DemoServer({ ...data, origin: SERVER });
     const desks = { ana: ana.desk, demo: new PushDesk() };
     const resources = { ana: fetchOf(ana, people.ana), demo: withDesk(demo.fetch, desks.demo) };
     let count = 0;

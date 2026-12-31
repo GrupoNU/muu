@@ -82,10 +82,10 @@ class Notices(private val context: Context) {
       isQuiet = true
     }
     val unnamed = notice.emails.count { it.isRedacted } + notice.omitted
-    if (unnamed > 0) {
-      count(place, moreOf(place) + unnamed, shown.isNotEmpty(), isQuiet)
-    }
-    gather(place, shown, if (unnamed > 0) moreOf(place) + unnamed else moreOf(place), notice.count)
+    // Asked once: what is posted here is there at the next question.
+    val more = moreOf(place) + unnamed
+    if (unnamed > 0) count(place, more, shown.isNotEmpty(), isQuiet)
+    gather(place, shown, more, notice.count)
   }
 
   /** What was read, moved or thrown away somewhere else goes from here. Nothing sounds. */
@@ -146,8 +146,10 @@ class Notices(private val context: Context) {
       .setContentText(address ?: text(R.string.muu_push_revoked_body))
       .setContentIntent(opening(null, null, null))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-    notify("revoked", builder)
+    notify(REVOKED, builder)
   }
+
+  fun notRevoked() = cancel(REVOKED)
 
   private fun about(place: Place, what: String, title: String, body: String) {
     channels(place)
@@ -421,6 +423,7 @@ class Notices(private val context: Context) {
     const val ID = 1
     const val THREAD = "t/"
     const val MORE_TAG = "more"
+    const val REVOKED = "revoked"
     const val MAIL = "mail."
     const val ABOUT = "about."
   }

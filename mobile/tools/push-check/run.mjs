@@ -19,6 +19,8 @@ for (;;) {
   const queue = await fetch(`http://127.0.0.1:${values.port}/check/queue`).then((answer) => answer.json(), () => undefined);
   if (queue === undefined) break;
   for (const { m, silent } of queue) {
+    // What Google does for what has to be seen: the app may work for a moment, although nobody opened it.
+    if (!silent) spawnSync(adb, ["-s", values.serial, "shell", "cmd", "deviceidle", "tempwhitelist", "-d", "20000", values.app]);
     const { status, stdout, stderr } = spawnSync(adb, ["-s", values.serial, "shell", "am", "broadcast", "-n", `${values.app}/expo.modules.muupush.Door`, "--es", "v", "1", "--es", "m", m, ...(silent ? ["--ez", "silent", "true"] : [])], { encoding: "utf8" });
     console.log(`${silent ? "silent" : "visible"} ${status === 0 && stdout.includes("Broadcast completed") ? "taken" : `not taken: ${stdout}${stderr}`}`);
   }

@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AppState } from "react-native";
 
 import { useDemo, useMailStore, useNotices, useSignIns, useStage } from "../mail/MailProvider";
@@ -15,20 +15,23 @@ export function NoticeTaps() {
   const router = useRouter();
   const stage = useStage();
   const { on: isDemo, leave } = useDemo();
+  // It is asked for once, and what is under this may change while its account opens.
+  const asked = useRef<ReturnType<NonNullable<typeof notices>["opening"]>>(undefined);
   const isLoaded = signIns?.getState().loaded === true && stage === "mail";
   useEffect(() => {
     if (notices === undefined || signIns === undefined || !isLoaded) return undefined;
     let isHere = true;
     const look = async (): Promise<void> => {
-      const asked = notices.opening();
-      if (asked === undefined) return;
-      const { account, email } = asked;
+      const to = (asked.current = notices.opening() ?? asked.current);
+      if (to === undefined) return;
+      const { account, email } = to;
       if (isDemo) leave();
       const { signInId } = store.getState().accounts.find(({ key }) => key === account)?.ref ?? {};
       // From the phone or from its server. With neither, the screen says so.
       const isKnown = (): boolean => store.account(account) !== undefined || (signInId !== undefined && store.getState().trouble[signInId] !== undefined);
       await until(isKnown, store.subscribe, PATIENCE_MS);
-      if (!isHere) return;
+      if (!isHere || asked.current !== to) return;
+      asked.current = undefined;
       if (router.canDismiss()) router.dismissAll();
       if (store.getState().active !== account) await store.switchAccount(account);
       else if (email === undefined) await store.show(INBOX);

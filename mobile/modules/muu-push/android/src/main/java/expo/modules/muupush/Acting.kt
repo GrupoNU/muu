@@ -50,8 +50,7 @@ internal object Acting {
     val text = if (verb == Act.REPLY) RemoteInput.getResultsFromIntent(intent)?.getCharSequence(REPLY)?.toString()?.trim() else null
     if (verb == Act.REPLY && text.isNullOrEmpty()) return push.notices.acted(place, thread, emails, "")
     // The system asked already. If one did not, nothing is written by who only has the phone in their hand.
-    val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-    if (keyguard.isDeviceLocked) return push.notices.acted(place, thread, emails, push.notices.text(R.string.muu_push_locked))
+    if (staysLocked(context)) return push.notices.acted(place, thread, emails, push.notices.text(R.string.muu_push_locked))
     // The same tap has the same name, and what is typed is each time another thing.
     val id = if (text != null) push.newName() else nameOf(verb, place, emails)
     try {
@@ -63,6 +62,16 @@ internal object Acting {
     // Only now, that it is on the disk.
     push.notices.acted(place, thread, emails, if (text != null) push.notices.text(R.string.muu_push_sending) else null)
     ActService.start(context)
+  }
+
+  /** Right after the person unlocks it, the system goes on saying for a moment that it is locked. */
+  private fun staysLocked(context: Context): Boolean {
+    val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+    for (times in 0 until 30) {
+      if (!keyguard.isDeviceLocked) return false
+      Thread.sleep(100)
+    }
+    return true
   }
 
   fun placeOf(push: Push, intent: Intent): Place? = placeOf(push, intent.getStringExtra("signIn"), intent.getStringExtra("account"))
