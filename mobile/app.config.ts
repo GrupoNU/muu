@@ -45,6 +45,9 @@ const config: ExpoConfig = {
   icon: "./assets/icon.png",
   ios: {
     bundleIdentifier: appId,
+    // Links that write a mail (modules/muu-write/ios/writing/Arrivals.swift). iOS gives them to the
+    // phone's mail app, that is this one only when Apple lets it and the person says so.
+    scheme: "mailto",
     // The first one with every fix to the decoders of pictures that messages were used to break into in
     // 2023 (CVE-2023-41064): a stranger's picture is drawn by the reader and by the system's viewer.
     // Every device with 16.4 can have it. The modules' own podspecs say the same.

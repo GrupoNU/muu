@@ -3,8 +3,8 @@ import type { ComponentType } from "react";
 import type { ViewProps } from "react-native";
 
 /**
- * What android/ next to this file implements. There is no iOS half yet: there,
- * both are undefined, and the app shows messages as text (README, "HTML").
+ * What android/ and ios/ next to this file implement. Where there is neither, as in
+ * tests, both are undefined, and the app shows messages as text (README, "HTML").
  *
  * Paths are inside one private folder of the app, and cannot leave it.
  */

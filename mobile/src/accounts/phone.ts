@@ -32,7 +32,6 @@ export const thisPhone: Phone = {
   vault: secureVault,
   files: nativeMail,
   drafts,
-  // Undefined on iOS, for now: there it is a phone without stores.
   stores: nativeStores,
   driver: opSqlite,
   keeping: nativeStores === undefined ? undefined : { sealed: nativeStores, isMetered, isSmall: isSmall(), onMemory },

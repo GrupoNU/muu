@@ -4,18 +4,30 @@ import UIKit
 
 private let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
+private let writing = WritingFiles(
+  root: support.appendingPathComponent("writing", isDirectory: true), mail: support.appendingPathComponent("mail", isDirectory: true),
+  keys: SealingKeys(WritingFiles.keys))
+
+/// One for the life of the app: a link may come before any JavaScript.
+private let arrivals = Arrivals(writing)
+
 /// The parts of writing a message that no JavaScript can do.
 public final class MuuWriteModule: Module {
   private let queue = DispatchQueue(label: "muu.write", qos: .userInitiated)
-  private let files = WritingFiles(
-    root: support.appendingPathComponent("writing", isDirectory: true), mail: support.appendingPathComponent("mail", isDirectory: true),
-    keys: SealingKeys(WritingFiles.keys))
+  private let files = writing
   private lazy var pickers = Pickers(files)
   private lazy var uploads = Uploads { [weak self] id, bytes in self?.sendEvent("onUpload", ["id": id, "bytes": Double(bytes)]) }
 
   public func definition() -> ModuleDefinition {
     Name("MuuWrite")
-    Events("onUpload")
+    Events("onUpload", "onArrivals")
+
+    OnCreate { arrivals.onChange { [weak self] in self?.sendEvent("onArrivals") } }
+    OnDestroy { arrivals.onChange {} }
+    Function("arrivals") { () -> String in arrivals.list() }
+    Function("closeArrival") { (id: String) in arrivals.close(id) }
+    Function("closeArrivals") { (but: [String]) in arrivals.clear(but) }
+    Function("arrivalsTurnedAway") { () -> Int in arrivals.turnedAway }
 
     AsyncFunction("seal") { (path: String, text: String) in try said { try self.files.seal(path, text) } }.runOnQueue(queue)
     AsyncFunction("unseal") { (path: String) -> String? in try said { try self.files.unseal(path) } }.runOnQueue(queue)
@@ -100,5 +112,12 @@ public final class WritingStart: ExpoAppDelegateSubscriber {
     try? FormerInstallation.forget(
       "muu.write.installed", in: .standard, folder: support.appendingPathComponent("writing", isDirectory: true), keys: SealingKeys(WritingFiles.keys))
     return true
+  }
+
+  /// A link that writes a mail, from another app. The router is told of it too, as of any address, and
+  /// opens no screen for one from outside (src/app/+native-intent.tsx).
+  public func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+    arrivals.take(url)
+    return false
   }
 }

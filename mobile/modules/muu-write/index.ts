@@ -3,7 +3,7 @@ import type { ComponentType, Ref } from "react";
 import type { ViewProps } from "react-native";
 
 /**
- * What android/ next to this file implements. There is no iOS half yet: there
+ * What android/ and ios/ next to this file implement. Where there is neither, as in tests,
  * both are undefined, messages are written as plain text, nothing is attached, and
  * what is being written is not kept on the phone (README, "How a message is sent").
  *

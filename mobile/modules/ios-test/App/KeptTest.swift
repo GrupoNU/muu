@@ -60,7 +60,31 @@ final class KeptTest: MuuTest {
     picture("kept")
   }
 
-  func test2WithoutAConnectionTheMailIsThere() throws {
+  /// As from another app: it only becomes a draft, and an address of the app's own opens no screen.
+  func test2ALinkFromOutsideIsADraftAndNothingElse() throws {
+    let link = try XCTUnwrap(URL(string: "mailto:bea@example.org?bcc=eva@example.org&subject=Zanahorias%20de%20fuera&body=Dos%20kilos"))
+    for isOpen in [true, false] {
+      app.launch()
+      wait("Compose", 60)
+      if !isOpen { app.terminate() }
+      app.open(link)
+      let subject = app.textFields["Subject"]
+      XCTAssertTrue(subject.waitForExistence(timeout: 60), app.debugDescription)
+      XCTAssertEqual(subject.value as? String, "Zanahorias de fuera")
+      XCTAssertEqual(app.textViews["Write your message"].value as? String, "Dos kilos")
+      // Also whoever it was hidden from.
+      wait("eva@example.org")
+      picture(isOpen ? "link" : "link-cold")
+      app.open(try XCTUnwrap(URL(string: "com.example.muu://settings")))
+      sleep(3)
+      XCTAssertTrue(subject.exists, app.debugDescription)
+      XCTAssertFalse(find("Notifications").exists)
+      app.terminate()
+    }
+    XCTAssertFalse(try ask("did").contains("fuera"), "nobody sent it")
+  }
+
+  func test3WithoutAConnectionTheMailIsThere() throws {
     app.launch()
     wait("Compose", 60)
     _ = try ask("end", "POST")

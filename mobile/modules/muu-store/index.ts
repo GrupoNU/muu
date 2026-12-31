@@ -12,5 +12,5 @@ export interface MuuStoreModule extends Stores, SealedFiles {
   addListener(event: "onTrimMemory", listener: () => void): { remove(): void };
 }
 
-/** What android/ next to this file implements. Undefined on iOS, for now. */
+/** What android/ and ios/ next to this file implement. */
 export const nativeStores = requireOptionalNativeModule<MuuStoreModule>("MuuStore") ?? undefined;

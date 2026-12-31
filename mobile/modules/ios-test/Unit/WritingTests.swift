@@ -183,6 +183,111 @@ final class WritingFieldTests: XCTestCase {
   }
 }
 
+/// Links from outside, that wait to be a draft.
+final class ArrivalsTests: XCTestCase {
+  private var base: URL!
+  private let keys = SealingKeys("muu.writing.tests")
+  private var files: WritingFiles!
+  private var now: Int64 = 1_000_000
+
+  override func setUpWithError() throws {
+    try keys.deleteAll()
+    base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    files = WritingFiles(root: base.appendingPathComponent("writing"), mail: base.appendingPathComponent("mail"), keys: keys)
+  }
+
+  override func tearDown() { try? FileManager.default.removeItem(at: base) }
+
+  /// As after the app was closed.
+  private func start() -> Arrivals {
+    let arrivals = Arrivals(files) { [unowned self] in now }
+    arrivals.settled()
+    return arrivals
+  }
+
+  private func all(_ arrivals: Arrivals) throws -> [[String: Any]] {
+    try XCTUnwrap(JSONSerialization.jsonObject(with: Data(arrivals.list().utf8)) as? [[String: Any]])
+  }
+  private func links(_ arrivals: Arrivals) throws -> [String] { try all(arrivals).compactMap { $0["link"] as? String } }
+  private func ids(_ arrivals: Arrivals) throws -> [String] { try all(arrivals).compactMap { $0["id"] as? String } }
+
+  func testALinkWaitsSealedAndComesBackAfterTheAppWasClosed() throws {
+    let arrivals = start()
+    var times = 0
+    arrivals.onChange { times += 1 }
+    arrivals.take(URL(string: "MAILTO:bea@example.com?subject=Hola&attach=/etc/hosts")!)
+    XCTAssertEqual(times, 1)
+    let one = try XCTUnwrap(all(arrivals).first)
+    XCTAssertEqual(one["link"] as? String, "MAILTO:bea@example.com?subject=Hola&attach=/etc/hosts")
+    // What src/compose/arrivals.ts reads, and no file.
+    XCTAssertEqual(Set(one.keys), ["id", "at", "link", "to", "cc", "bcc", "subject", "text", "files", "refused", "cut"])
+    XCTAssertEqual((one["files"] as? [Any])?.count, 0)
+    XCTAssertEqual(one["cut"] as? Bool, false)
+    arrivals.settled()
+    let id = try XCTUnwrap(one["id"] as? String)
+    let raw = try Data(contentsOf: base.appendingPathComponent("writing/arrived/\(id)/about"))
+    XCTAssertNil(raw.range(of: Data("example".utf8)))
+
+    let again = start()
+    XCTAssertEqual(try ids(again), [id])
+    again.close(id)
+    again.settled()
+    XCTAssertEqual(try links(again), [])
+    XCTAssertEqual(try keys.names(), [], "with the last one goes the key")
+    XCTAssertEqual(try links(start()), [])
+  }
+
+  func testNothingButALinkThatWritesAMail() throws {
+    let arrivals = start()
+    for link in ["com.example.muu://settings", "https://example.com/?mailto:a@example.com", "file:///etc/hosts", "mailtox:a@example.com"] {
+      arrivals.take(URL(string: link)!)
+    }
+    XCTAssertEqual(try links(arrivals), [])
+  }
+
+  func testWhoeverAsksWithoutStoppingDoesNotFillThePhone() throws {
+    let arrivals = start()
+    for n in 0..<20 { arrivals.take(URL(string: "mailto:a\(n)@example.com")!) }
+    XCTAssertEqual(try links(arrivals), (0..<Arrivals.mostWaiting).map { "mailto:a\($0)@example.com" })
+    XCTAssertEqual(arrivals.turnedAway, 15)
+    arrivals.clear([])
+    arrivals.take(URL(string: "mailto:?body=" + String(repeating: "a", count: 1_000_000))!)
+    let long = try XCTUnwrap(all(arrivals).first)
+    XCTAssertEqual((long["link"] as? String)?.utf16.count, Arrivals.mostText)
+    XCTAssertEqual(long["cut"] as? Bool, true)
+  }
+
+  func testWhatNobodyOpenedInADayGoesAndSoDoesWhatCannotBeRead() throws {
+    let arrivals = start()
+    arrivals.take(URL(string: "mailto:a@example.com")!)
+    arrivals.settled()
+    try FileManager.default.createDirectory(at: base.appendingPathComponent("writing/arrived/broken"), withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: base.appendingPathComponent("writing/arrived/broken/about"))
+    now += Arrivals.keptFor
+    XCTAssertEqual(try links(start()), ["mailto:a@example.com"])
+    XCTAssertEqual(try files.list("arrived").count, 1)
+    now += 1
+    XCTAssertEqual(try links(start()), [])
+    XCTAssertEqual(try files.list("arrived"), [])
+  }
+
+  func testAnOrderTakesAllButWhatIsOfSomebodyWhoStaysAlsoBeforeItWasRead() throws {
+    let before = start()
+    for name in ["a", "b"] { before.take(URL(string: "mailto:\(name)@example.com")!) }
+    before.settled()
+    let kept = try ids(before)[1]
+    // Closed, and opened again: the order comes before the disk was read.
+    let arrivals = Arrivals(files) { [unowned self] in now }
+    arrivals.clear([kept])
+    arrivals.settled()
+    XCTAssertEqual(try links(arrivals), ["mailto:b@example.com"])
+    XCTAssertEqual(try files.list("arrived"), [kept])
+    arrivals.clear([])
+    arrivals.settled()
+    XCTAssertEqual(try links(start()), [])
+  }
+}
+
 final class WritingFilesTests: XCTestCase {
   private var base: URL!
   private let keys = SealingKeys("muu.writing.tests")

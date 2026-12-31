@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, Switch, View } from "react-native";
 
+import { nativeKeys } from "../../../modules/muu-keys";
 import { useStrings } from "../../i18n/useStrings";
 import { useActiveAccount, useDemo, useKept, useMail, useMailStore, usePhoneSettings, usePhoneSettingsStore } from "../../mail/MailProvider";
 import { VERBS, type RowVerb } from "../../mail/verbs";
@@ -180,14 +181,17 @@ export default function SettingsScreen() {
           title={t("phone.set.advance")}
           {...(advance === undefined ? {} : { value: t(`settings.autoAdvance.${advance}`), onPress: () => { setChoosing("advance"); } })}
         />
-        <SettingRow
-          icon="keyboard"
-          title={t("settings.keyboard.label")}
-          end={arrow}
-          onPress={() => {
-            router.push("/settings/keyboard");
-          }}
-        />
+        {/* Where the app hears no keys, it does not promise what they do. */}
+        {nativeKeys !== undefined && (
+          <SettingRow
+            icon="keyboard"
+            title={t("settings.keyboard.label")}
+            end={arrow}
+            onPress={() => {
+              router.push("/settings/keyboard");
+            }}
+          />
+        )}
         <SettingRow icon="devices" title={t("phone.set.devices")} body={later} />
       </Card>
       {failed && <GroupNote>{t("phone.set.failed")}</GroupNote>}

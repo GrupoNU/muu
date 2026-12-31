@@ -455,8 +455,9 @@ MUU_SHARE_LISTEN=8101,8102 npx jest tools/test-tunnel   # invented mail for an e
 node modules/muu-write/android-test/run.mjs        # another app, that asks for what it should not
 ```
 
-**On iOS** nothing of this exists yet: neither the links, nor the share sheet, nor being the
-phone's mail app, for which Apple gives a permission.
+**On iOS** the links come in, by `Arrivals.swift`: the same list, with the same limits, that takes the
+words of a `mailto:` and no file. The share sheet does not exist yet. Until Apple gives a permission this app
+cannot be the phone's mail app, and iOS opens the links with the one that is.
 
 ### What is set, and where
 
@@ -534,7 +535,7 @@ sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be i
   that kind. One that cannot be opened loses no writing: §12.3 of L2-mobile-store.md.
 - A simulator has no Secure Enclave, takes no photo, and closes no file when it is locked. Those need an iPhone.
 
-**What it does not have yet.** Each of these is another program inside the app, with an identifier, a
+**What it does not have yet.** Each of the first two is another program inside the app, with an identifier, a
 provisioning profile and an entitlement of its own, so none can be finished without an Apple account.
 
 - *Notifications.* A Notification Service Extension that opens the sealed notice with the keys of its
@@ -544,10 +545,10 @@ provisioning profile and an entitlement of its own, so none can be finished with
   does**: the databases stay in the app's own container. The app registers the token, declares the
   categories with their actions, and takes notices away in the background when iOS lets it.
 - *Share.* An extension that shows our sheet in other apps. It copies what is shared to the App Group and
-  the app makes the draft from there, through the same door as Android (`arrivals()` and `closeArrival()` of
-  `MuuWrite`, that do not exist in Swift yet).
-- *`mailto:`.* The scheme in `CFBundleURLTypes`, and the same door. To be the mail app of the phone Apple
-  has to grant `com.apple.developer.mail-client`, on request.
+  the app makes the draft from there, through the same door as Android and as the links (`Arrivals.swift`,
+  that takes no files yet).
+- *The keys of an external keyboard* (`modules/muu-keys`). Without them the settings do not offer them.
+- *To be the mail app of the phone.* Apple has to grant `com.apple.developer.mail-client`, on request.
 
 `eas.json` has the profiles for signed builds. It names no account: whoever publishes adds theirs.
 
