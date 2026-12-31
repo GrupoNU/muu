@@ -16,7 +16,7 @@ export function BottomVeil({ color = "background" }: { readonly color?: keyof Co
   const { colors } = useTheme();
   const { bottom } = useSafeAreaInsets();
   if (bottom < BUTTONS) return null;
-  return <View testID="bottom-veil" pointerEvents="none" style={[styles.veil, { height: bottom, backgroundColor: `${colors[color]}f2` }]} />;
+  return <View testID="bottom-veil" pointerEvents="none" style={[styles.veil, { height: bottom, backgroundColor: colors[color] }]} />;
 }
 
 const styles = StyleSheet.create({ veil: { position: "absolute", left: 0, right: 0, bottom: 0 } });
