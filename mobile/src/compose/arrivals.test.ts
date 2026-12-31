@@ -195,12 +195,17 @@ it("keeps a link of a message in memory, with the account that reads it", () => 
   expect(door.closed).toEqual([]);
 });
 
-it("counts how many of what is being written came from outside", async () => {
+it("counts how many are on the screen, from the moment they are asked to be", async () => {
+  const shown = (): number => arrivals.countShown(bench.writing.getState().open);
   door.ask("s1");
   door.ask("s2");
+  expect(shown()).toBe(0);
+  // Before there is a draft: many come faster than the first one opens.
+  arrivals.show("s1");
+  expect(shown()).toBe(1);
   await open("s1");
-  expect(arrivals.countOf(bench.writing.getState().open)).toBe(1);
   await open("s2");
+  expect(shown()).toBe(2);
   bench.writing.leave("s1");
-  expect(arrivals.countOf(bench.writing.getState().open)).toBe(1);
+  expect(shown()).toBe(1);
 });

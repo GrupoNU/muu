@@ -48,7 +48,7 @@ export function Arriving() {
   const isSettled = accounts.every(({ key, ref }) => mail[key] !== undefined || trouble[ref.signInId] !== undefined);
   // The invented mail writes to nobody. What somebody shares is not for it. A link in it is.
   const isReal = !demo.on || next?.account !== undefined;
-  const isFull = arrivals.countOf(open) >= MOST_OPEN;
+  const isFull = arrivals.countShown(open) >= MOST_OPEN;
   const canOpen = isReal && stage === "mail" && isLoaded && able.length > 0 && (isSettled || late === id) && !isFull;
 
   useEffect(() => {

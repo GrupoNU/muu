@@ -199,6 +199,15 @@ it("shows the last one on top, and keeps the first as it was", async () => {
   expect([...phone.writing.held.keys()].filter((path) => path.endsWith(".draft"))).toHaveLength(2);
 });
 
+it("opens three at most, whoever asks without stopping", async () => {
+  await enter(ANA);
+  for (let n = 0; n < 5; n += 1) door.ask(`s${n}`, { text: "x", files: [{}] });
+  await start();
+  await subject();
+  expect(await screen.findByText("Cerrá uno de los mensajes que estás escribiendo y se abre.", {}, { timeout: 6000 })).toBeTruthy();
+  expect(mockOpened).toHaveLength(3);
+});
+
 it("opens no screen for an address that another app starts it with", () => {
   expect(redirectSystemPath({ initial: true })).toBe("/");
   expect(redirectSystemPath({ initial: false })).toBeNull();

@@ -129,9 +129,9 @@ export class Arrivals {
     this.tell();
   }
 
-  /** How many of these drafts came from here. */
-  countOf(ids: ReadonlySet<string>): number {
-    return [...ids].filter((id) => this.opened.has(id)).length;
+  /** How many are on the screen: drafts that came from here, among the open ones, and those about to be one. */
+  countShown(open: ReadonlySet<string>): number {
+    return [...this.opened].filter((id) => open.has(id) || this.find(id) !== undefined).length;
   }
 
   /** Its files are still coming: the message is not whole, and must not leave. */
