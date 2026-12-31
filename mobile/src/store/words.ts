@@ -1,0 +1,72 @@
+import type { Command, Value } from "./db";
+
+/**
+ * What can be searched (docs/specs/L2-mobile-store.md §4.2): the subject, the people and the
+ * text of each message, or its preview while its text is not here. The table keeps no text, so
+ * its rows are always made from the others, here and nowhere else.
+ *
+ * Nothing of Spam is in it. What goes into it is what people receive, so a word that nobody has
+ * any more has to leave the file too. Taking a row out only marks it: {@link LEFT} remembers
+ * that there is something to go, and {@link FORGET} takes it, a little each time.
+ */
+
+/** In some folder, and in none that is Spam. */
+export const IN_PLACE = (pk: string): string =>
+  `EXISTS (SELECT 1 FROM place p WHERE p.pk = ${pk})
+   AND NOT EXISTS (SELECT 1 FROM place j JOIN mailbox s ON s.n = j.mailbox WHERE j.pk = ${pk} AND s.role = 'junk')`;
+
+const LISTED = "(SELECT value FROM json_each(?))";
+const HAS_WORDS = (pk: string): string => `EXISTS (SELECT 1 FROM words_docsize d WHERE d.id = ${pk})`;
+
+/** The first of who wrote has its columns; the others, and who it was for, are in `rest`. */
+const PEOPLE = `concat_ws(' ', m.from_name, m.from_email, (
+  SELECT group_concat(concat_ws(' ', who.value->>'name', who.value->>'email'), ' ')
+  FROM json_each(json_array(m.rest->'$.from', m.rest->'$.to', m.rest->'$.cc')) list, json_each(list.value) who))`;
+
+const MISSING = `INSERT INTO words (rowid, subject, people, content)
+  SELECT m.pk, coalesce(m.subject, ''), ${PEOPLE}, coalesce((SELECT b.text FROM body b WHERE b.blob = m.blob AND b.text <> ''), m.preview, '')
+  FROM message m WHERE m.pk IN ${LISTED} AND ${IN_PLACE("m.pk")} AND NOT ${HAS_WORDS("m.pk")} ORDER BY m.pk`;
+
+const LEFT = "wordsLeft";
+const SETTLED = "wordsSettled";
+const MARK = `INSERT INTO meta (key, value) SELECT '${LEFT}', '1' WHERE`;
+const AGAIN = "ON CONFLICT (key) DO UPDATE SET value = value + 1";
+
+/**
+ * After the messages and their places are written. `rewritten`: they may say something else, or
+ * be another message, or none. `moved`: only where they are.
+ */
+export function wordsOfMessages(rewritten: readonly number[], moved: readonly number[]): readonly Command[] {
+  const [all, some] = [JSON.stringify([...rewritten, ...moved]), JSON.stringify(moved)];
+  return [
+    [`${MARK} EXISTS (SELECT 1 FROM json_each(?) v WHERE ${HAS_WORDS("v.value")} AND NOT (${IN_PLACE("v.value")})) ${AGAIN}`, [all]],
+    [`DELETE FROM words WHERE rowid IN ${LISTED}`, [JSON.stringify(rewritten)]],
+    [`DELETE FROM words WHERE rowid IN (SELECT v.value FROM json_each(?) v WHERE NOT (${IN_PLACE("v.value")}))`, [some]],
+    [MISSING, [all]],
+  ];
+}
+
+/** Around a change of the texts with these bytes: `change` goes in the middle. */
+export function wordsOfTexts(blobs: string, change: readonly Command[]): readonly Command[] {
+  const pks = `(SELECT pk FROM message WHERE blob <> '' AND blob IN ${LISTED})`;
+  return [
+    [`${MARK} EXISTS (SELECT 1 FROM body WHERE blob IN ${LISTED} AND text <> '') ${AGAIN}`, [blobs]],
+    ...change,
+    [`DELETE FROM words WHERE rowid IN ${pks}`, [blobs]],
+    [MISSING.replace(LISTED, pks), [blobs]],
+  ];
+}
+
+/** Some pages of the index are written again without what is not there any more. It goes on where it was. */
+export const FORGET: Command = ["INSERT INTO words (words, rank) VALUES ('merge', -64)"];
+
+/** How often it is done: with a large mailbox, it writes the whole index. */
+export const FORGET_EVERY = 6 * 3_600;
+
+export const WHAT_IS_LEFT = `SELECT (SELECT value FROM meta WHERE key = '${LEFT}') AS "left", (SELECT value FROM meta WHERE key = '${SETTLED}') AS settled`;
+
+/** Only what there was when it began: what left meanwhile waits for the next time. */
+export const forgotten = (left: Value, now: number): readonly Command[] => [
+  [`DELETE FROM meta WHERE key = '${LEFT}' AND value = ?`, [left]],
+  [`INSERT INTO meta (key, value) VALUES ('${SETTLED}', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [String(now)]],
+];

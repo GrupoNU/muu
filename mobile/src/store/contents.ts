@@ -2,6 +2,8 @@ import type { Email, EmailBodyPart } from "@muu/core/mail/types";
 
 import type { Command, Connection } from "./db";
 import { secondOf } from "./dates";
+import { plainText } from "./plainText";
+import { IN_PLACE, wordsOfTexts } from "./words";
 
 /**
  * What is inside of the messages: their text, and which of their files are on the phone
@@ -17,9 +19,10 @@ import { secondOf } from "./dates";
  */
 export const BODY_TABLES: readonly Command[] = [
   // `received` and `used` in seconds; `used` is 0 until somebody opens it. Without `data`, it was too large to keep.
+  // `text`: its words, that whoever searches looks through (words.ts).
   [
     `CREATE TABLE body (blob TEXT PRIMARY KEY, policy TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL, used INTEGER NOT NULL,
-      files TEXT NOT NULL, data TEXT NOT NULL)`,
+      files TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL)`,
   ],
   // What is asked of all of them is answered from here, without going through their text.
   ["CREATE INDEX body_rank ON body (used, received, size, policy, blob)"],
@@ -29,9 +32,6 @@ export const BODY_TABLES: readonly Command[] = [
 
 const POLICY = "htmlPolicy";
 const CURRENT = `(SELECT value FROM meta WHERE key = '${POLICY}')`;
-const IN_PLACE = (pk: string): string =>
-  `EXISTS (SELECT 1 FROM place p WHERE p.pk = ${pk})
-   AND NOT EXISTS (SELECT 1 FROM place j JOIN mailbox s ON s.n = j.mailbox WHERE j.pk = ${pk} AND s.role = 'junk')`;
 /** A message with these bytes is here, and is not Spam. */
 const IS_WANTED = (blob: string): string => `EXISTS (SELECT 1 FROM message w WHERE w.blob = ${blob} AND ${IN_PLACE("w.pk")})`;
 const LISTED = "(SELECT value FROM json_each(?))";
@@ -57,6 +57,8 @@ export class MailContents {
   constructor(
     private readonly writer: Connection,
     private readonly reader: Connection = writer,
+    /** One change at a time, with those of the messages: the words of each one are made of both. */
+    private readonly inLine: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
   ) {}
 
   // -------------------------------------------------------------------------
@@ -93,27 +95,31 @@ export class MailContents {
    * `most`. `used`: when somebody opened them, in seconds; 0 for nobody.
    */
   async keep(emails: readonly Email[], policy: string, { now, used, most }: { readonly now: number; readonly used: number; readonly most: number }): Promise<void> {
-    const some = emails.flatMap((email): Command[] => {
+    const some: Command[] = [];
+    const blobs: string[] = [];
+    for (const email of emails) {
       const { id: _id, blobId, threadId: _thread, mailboxIds: _places, keywords: _keywords, receivedAt, attachments, ...fixed } = email;
-      if (blobId === undefined || fixed.bodyValues === undefined) return [];
+      if (blobId === undefined || fixed.bodyValues === undefined) continue;
+      // Each one is work for the thread of the screen, that may have something else to do in between.
+      if (blobs.length > 0) await new Promise((resolve) => setTimeout(resolve, 0));
       const whole = JSON.stringify(fixed satisfies Fixed);
-      const [data, files] = [whole.length > MOST_BODY ? "" : whole, JSON.stringify(attachments ?? [])];
-      return [
-        [
-          `INSERT INTO body (blob, policy, size, received, used, files, data)
-           SELECT ?, ?, length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)), ?, ?, ?, ? WHERE ${CURRENT} = ? AND ${IS_WANTED("?")}
-           ON CONFLICT (blob) DO UPDATE SET policy = excluded.policy, size = excluded.size, received = excluded.received,
-             used = max(used, excluded.used), files = excluded.files, data = excluded.data`,
-          // A date that is still to come is no reason to have it for ever.
-          [blobId, policy, data, files, Math.min(secondOf(receivedAt), now), used, files, data, policy, blobId],
-        ],
-      ];
-    });
+      const [data, files, text] = [whole.length > MOST_BODY ? "" : whole, JSON.stringify(attachments ?? []), plainText(fixed)];
+      blobs.push(blobId);
+      some.push([
+        `INSERT INTO body (blob, policy, size, received, used, files, text, data)
+         SELECT ?, ?, length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)), ?, ?, ?, ?, ? WHERE ${CURRENT} = ? AND ${IS_WANTED("?")}
+         ON CONFLICT (blob) DO UPDATE SET policy = excluded.policy, size = excluded.size, received = excluded.received,
+           used = max(used, excluded.used), files = excluded.files, text = excluded.text, data = excluded.data`,
+        // A date that is still to come is no reason to have it for ever.
+        [blobId, policy, data, files, text, Math.min(secondOf(receivedAt), now), used, files, text, data, policy, blobId],
+      ]);
+    }
     if (some.length === 0) return;
-    await this.writer.batch([
-      ...some,
-      [`DELETE FROM body WHERE blob IN (SELECT blob FROM (SELECT blob, sum(size) OVER (ORDER BY ${RANK} DESC, blob) AS upto FROM body) WHERE upto > ?)`, [most]],
-    ]);
+    await this.inLine(async () => {
+      await this.writer.batch(wordsOfTexts(JSON.stringify(blobs), some));
+      const over = await this.writer.all(`SELECT blob FROM (SELECT blob, sum(size) OVER (ORDER BY ${RANK} DESC, blob) AS upto FROM body) WHERE upto > ?`, [most]);
+      if (over.length > 0) await this.dropNow(over.map(({ blob }) => String(blob)));
+    });
   }
 
   /** What there is of these messages, by their bytes, for whoever cleans it before showing it. */
@@ -160,8 +166,14 @@ export class MailContents {
     return new Set(rows.map(({ blob }) => String(blob)));
   }
 
+  /** With their words: what can be found of those messages is their preview again. */
   drop(blobs: readonly string[]): Promise<void> {
-    return this.writer.batch([[`DELETE FROM body WHERE blob IN ${LISTED}`, [JSON.stringify(blobs)]]]);
+    return this.inLine(() => this.dropNow(blobs));
+  }
+
+  private dropNow(blobs: readonly string[]): Promise<void> {
+    const listed = JSON.stringify(blobs);
+    return this.writer.batch(wordsOfTexts(listed, [[`DELETE FROM body WHERE blob IN ${LISTED}`, [listed]]]));
   }
 
   // -------------------------------------------------------------------------

@@ -69,6 +69,7 @@ const FULL = 2;
 const NORMAL = 1;
 const MEMORY = 2;
 const INCREMENTAL = 2;
+const ON = 1;
 
 /** Settings, and what they have to answer afterwards. What a library compiles in is not taken for granted. */
 function settings(kind: Kind, small: boolean): readonly (readonly [name: string, value: string, answer: Value | undefined])[] {
@@ -84,6 +85,8 @@ function settings(kind: Kind, small: boolean): readonly (readonly [name: string,
     ["synchronous", kind === "own" ? "FULL" : "NORMAL", kind === "own" ? FULL : NORMAL],
     // Temporary files are not encrypted.
     ["temp_store", "MEMORY", MEMORY],
+    // What is erased is written over, and does not wait in a free page for somebody with the key.
+    ["secure_delete", "ON", ON],
     ["cache_size", `-${cache}`, -cache],
     ["busy_timeout", "5000", undefined],
     ["journal_size_limit", "4194304", undefined],

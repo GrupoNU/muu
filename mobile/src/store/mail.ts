@@ -2,8 +2,9 @@ import type { Email, Mailbox } from "@muu/core/mail/types";
 
 import { BODY_TABLES, MailContents } from "./contents";
 import { secondOf } from "./dates";
-import { StoreError, type Command, type Connection, type Row } from "./db";
+import { StoreError, type Command, type Connection, type Row, type Value } from "./db";
 import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
+import { FORGET, FORGET_EVERY, forgotten, WHAT_IS_LEFT, wordsOfMessages } from "./words";
 
 export { secondOf };
 
@@ -15,7 +16,7 @@ export { secondOf };
  * no page sorts anything. Conversations are counted when mail arrives and not when it is
  * shown: {@link MailRows.write} does it in the transaction that touched them.
  */
-const VERSION = 2;
+const VERSION = 3;
 const TABLES: readonly Command[] = [
   ["CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"],
   ["CREATE TABLE mailbox (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, role TEXT, data TEXT NOT NULL)"],
@@ -156,6 +157,8 @@ export const WALKS = {
 export class MailRows {
   /** One change at a time: the numbers of new messages are looked for before they are written. */
   private line: Promise<unknown> = Promise.resolve();
+  /** What was left when it began to go. */
+  private forgetting: Value | undefined;
   /** What is inside of these messages. */
   readonly contents: MailContents;
 
@@ -163,7 +166,7 @@ export class MailRows {
     private readonly writer: Connection,
     private readonly reader: Connection = writer,
   ) {
-    this.contents = new MailContents(writer, reader);
+    this.contents = new MailContents(writer, reader, (work) => this.inLine(work));
   }
 
   // -------------------------------------------------------------------------
@@ -172,7 +175,11 @@ export class MailRows {
 
   /** All of it or nothing, and doing it twice gives the same. */
   write(change: Change): Promise<void> {
-    const mine = this.line.then(() => this.writeNow(change));
+    return this.inLine(() => this.writeNow(change));
+  }
+
+  private inLine<T>(work: () => Promise<T>): Promise<T> {
+    const mine = this.line.then(work);
     this.line = mine.catch(() => undefined);
     return mine;
   }
@@ -221,7 +228,6 @@ export class MailRows {
       ...around,
       ["DELETE FROM place WHERE pk IN (SELECT value FROM json_each(?))", [touched]],
       ["DELETE FROM label WHERE pk IN (SELECT value FROM json_each(?))", [touched]],
-      ["DELETE FROM words WHERE rowid IN (SELECT value FROM json_each(?))", [JSON.stringify(rewritten)]],
       ["DELETE FROM message WHERE pk IN (SELECT value FROM json_each(?))", [JSON.stringify(leaving.map(({ pk }) => pk))]],
       [
         `INSERT INTO message (pk, id, blob, thread, flags, from_name, from_email, subject, preview, rest, seen)
@@ -231,7 +237,6 @@ export class MailRows {
         [pass, JSON.stringify(now.map((email) => columnsOf(email, pkOf(email))))],
       ],
       [
-        // Its words stay: they are what costs the most, and none of them changed.
         `UPDATE message SET thread = v.thread, flags = (message.flags & ${HAS_ATTACHMENT}) | v.flags, seen = ?,
            rest = iif(v.own, json_set(message.rest, '$.ownThread', json('true')), json_remove(message.rest, '$.ownThread'))
          FROM (SELECT value->>0 AS pk, value->>1 AS thread, value->>2 AS flags, value->>3 AS own FROM json_each(?)) v WHERE message.pk = v.pk`,
@@ -240,7 +245,7 @@ export class MailRows {
       ["INSERT OR IGNORE INTO mailbox (id, data) SELECT DISTINCT value->>1, '{}' FROM json_each(?)", [JSON.stringify(places)]],
       ["INSERT OR IGNORE INTO place (mailbox, pk) SELECT b.n, e.value->>0 FROM json_each(?) e JOIN mailbox b ON b.id = e.value->>1", [JSON.stringify(places)]],
       ["INSERT OR IGNORE INTO label (keyword, pk) SELECT value->>1, value->>0 FROM json_each(?)", [JSON.stringify(labels)]],
-      ["INSERT INTO words (rowid, subject, people, content) SELECT value->>0, value->>1, value->>2, value->>3 FROM json_each(?)", [JSON.stringify(now.map((email) => wordsOf(email, pkOf(email))))]],
+      ...wordsOfMessages([...new Set([...rewritten, ...now.map(pkOf)])], changed.map(({ pk }) => pk)),
       ["DELETE FROM convo WHERE thread IN (SELECT value FROM json_each(?))", [threads]],
       [
         // Counted whole, wherever its messages are: the row says how many there are.
@@ -283,6 +288,34 @@ export class MailRows {
   /** Gives the disk back the room of what left. */
   async shrink(): Promise<void> {
     await this.writer.all("PRAGMA incremental_vacuum(1000)");
+  }
+
+  /**
+   * Takes out of the file the words of what left, some pages each time. False: there is nothing
+   * to take, or it was done a moment ago. `now` in seconds.
+   */
+  forgetWords(now: number): Promise<boolean> {
+    return this.inLine(async () => {
+      const [{ left = null, settled = null } = {}] = await this.writer.all(WHAT_IS_LEFT);
+      if (left === null) return false;
+      if (this.forgetting === undefined && Math.abs(now - Number(settled ?? 0)) < FORGET_EVERY) return false;
+      this.forgetting ??= left;
+      const before = await this.changes();
+      await this.writer.batch([FORGET]);
+      // What SQLite says to look at: a step with nothing to do changes one row at most.
+      if ((await this.changes()) - before >= 2) return true;
+      await this.writer.batch(forgotten(this.forgetting, now));
+      this.forgetting = undefined;
+      // What was there is in the file of the last changes too.
+      await this.writer.all("PRAGMA wal_checkpoint(TRUNCATE)");
+      await this.shrink();
+      return false;
+    });
+  }
+
+  private async changes(): Promise<number> {
+    const [row] = await this.writer.all("SELECT total_changes() AS n");
+    return Number(row?.n ?? 0);
   }
 
   // -------------------------------------------------------------------------
@@ -556,11 +589,6 @@ function columnsOf(email: Email, pk: number): readonly unknown[] {
     ...((from ?? []).length === 1 ? {} : { from: from ?? null }),
   };
   return [pk, id, blobId ?? "", threadOf(email), flags, first?.name ?? null, first?.email ?? null, subject ?? null, preview ?? null, JSON.stringify(rest)];
-}
-
-function wordsOf({ subject, from, to, cc, preview }: Email, pk: number): readonly unknown[] {
-  const people = [from, to, cc].flatMap((list) => list ?? []).flatMap(({ name, email }) => [name ?? "", email]);
-  return [pk, subject ?? "", people.join(" "), preview ?? ""];
 }
 
 function emailOf(row: Row): Email | undefined {

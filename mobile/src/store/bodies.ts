@@ -154,6 +154,11 @@ export class Bodies {
     await this.options.tidyFiles?.();
     return false;
   }
+
+  /** The words of what left leave the file. False when there are none, or not now. */
+  async forget(rows: MailRows): Promise<boolean> {
+    return !this.scrolling && (await rows.forgetWords(Math.floor(this.options.now() / 1000)));
+  }
 }
 
 /** The size is that of the whole message, files included: most have less text than that. */

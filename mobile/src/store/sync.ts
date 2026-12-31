@@ -1063,7 +1063,7 @@ export class MailSync {
     else {
       this.evenIfMetered = false;
       const { rows } = this;
-      return (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim());
+      return (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim()) || (rows !== undefined && (await this.bodies.forget(rows)));
     }
     return true;
   }

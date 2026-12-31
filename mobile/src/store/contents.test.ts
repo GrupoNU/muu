@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { nodeDriver } from "../test/database";
 import { MOST_BODY, type MailContents } from "./contents";
+import { MOST_TEXT } from "./plainText";
 import { openDatabase, type Connection } from "./db";
 import { MailRows, prepareMail } from "./mail";
 
@@ -119,7 +120,7 @@ it("remembers that one is too large, and does not ask for it again and again", a
   await contents.keep([whole(row("m1"), "x".repeat(MOST_BODY), { attachments: [FILE] })], "1", PLENTY);
   expect(await held("b-m1")).toEqual([]);
   expect(await contents.missing(0, new Set(), 9)).toEqual([]);
-  expect((await contents.room()).size).toBeLessThan(1_000);
+  expect((await contents.room()).size).toBeLessThan(MOST_TEXT + 1_000);
 });
 
 it("a body that does not parse is not here, and holds up none of the others", async () => {
