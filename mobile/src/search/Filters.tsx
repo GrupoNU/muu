@@ -9,7 +9,7 @@ import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { SettingRow } from "../ui/SettingRow";
 import { Text } from "../ui/Text";
-import { DAY_CHOICES, filtersOf, withDays, type Filter, type FilterValue } from "./filters";
+import { DAY_CHOICES, filtersOf, withDays, type Filter, type FilterValue } from "./searchFilters";
 
 export interface FiltersProps {
   readonly text: string;

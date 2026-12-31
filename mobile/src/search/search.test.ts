@@ -1,4 +1,4 @@
-import { filtersOf, withDays, withEverything, type FilterId } from "./filters";
+import { filtersOf, withDays, withEverything, type FilterId } from "./searchFilters";
 import { markedOf, plain, typedIn } from "./marks";
 
 const NOW = new Date(Date.UTC(2026, 11, 30, 15));
