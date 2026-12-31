@@ -18,7 +18,7 @@ import { answer, forward, newMessage, resume, type Beginning, type QuoteWords } 
 import type { Writing } from "./writing";
 
 /** Of the message being answered. What a phone shows of one is less, and here none may be missing. */
-const MOST_QUOTED = 4 * 1024 * 1024;
+export const MOST_QUOTED = 4 * 1024 * 1024;
 
 export interface OpeningParams {
   readonly account?: string | undefined;

@@ -1012,9 +1012,10 @@ export class Writing {
 
   /**
    * The person pressed Send. What it returns is what is missing; nothing, when
-   * it is on its way. A second press finds it on its way.
+   * it is on its way. A second press finds it on its way. `seed`: what the message is known by
+   * outside of here. The same one, sent again, is the same message.
    */
-  send(id: string, options: { readonly sendAt?: string; readonly anyway?: boolean } = {}): SendAnswer {
+  send(id: string, options: { readonly sendAt?: string; readonly anyway?: boolean; readonly seed?: string } = {}): SendAnswer {
     const draft = this.find(id);
     if (draft === undefined || draft.discarded === true) return "sending";
     if (draft.sending !== undefined && draft.sending.stage !== "refused") return "sending";
@@ -1022,11 +1023,14 @@ export class Writing {
     if (obstacle !== undefined) return obstacle;
     if (draft.changedElsewhere === true && options.anyway !== true) return "changedElsewhere";
     this.stopTimer(`save ${id}`);
-    const { sendAt } = options;
+    const { sendAt, seed } = options;
     // Chosen now, and the same in every try. Should this phone ever go back to
     // here, it finds by it that the message was sent, or the server does.
-    const messageId = newMessageId(this.desk.random(), draft, this.identityOf(draft, this.desk.reach(draft.account)?.identities ?? []));
-    this.fresh.add(messageId);
+    const messageId = seed === undefined
+      ? newMessageId(this.desk.random(), draft, this.identityOf(draft, this.desk.reach(draft.account)?.identities ?? []))
+      : newMessageId(seed, draft, undefined);
+    // One with a seed may have been sent already, before the phone forgot that it was: it is looked for first.
+    if (seed === undefined) this.fresh.add(messageId);
     this.change(id, (one) => ({
       ...without(one, "changedElsewhere", "onScreen", "cameBack"),
       sending: { stage: "queued", messageId, ...(sendAt === undefined ? {} : { sendAt }) },
