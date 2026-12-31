@@ -846,3 +846,29 @@ describe("what waited in databases that were damaged one after another", () => {
     expect(desk.phone.actions("ana").map(({ seq }) => seq)).toEqual([2]);
   });
 });
+
+it("what waits goes out by itself when a Keystore that hung answers", async () => {
+  const desk = await Desk.open().begin();
+  desk.offline();
+  const [first] = await desk.list();
+  await desk.act({ kind: "archive" });
+  await desk.phone.restart();
+  const { stores } = desk.phone;
+  const open = stores.open;
+  let answer: () => void = () => undefined;
+  const hangs = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  stores.open = async (...asked) => {
+    await hangs;
+    return open(...asked);
+  };
+  desk.server.fault = () => undefined;
+  desk.source = await desk.phone.keep("ana", desk.server);
+  await desk.phone.pass(5_000);
+  expect(desk.server.did).toEqual([]);
+  answer();
+  // No news, no clock and nobody who asks.
+  await turn(() => desk.server.did.length > 0);
+  expect(desk.server.did).toEqual([{ blob: first, what: "Inbox to Archive" }]);
+});

@@ -63,7 +63,11 @@ const PATIENCE_MS = 5_000;
 class Patience {
   private late = 0;
 
-  constructor(private readonly timer?: Timer) {}
+  /** `onAnswer`: what hung answered, and whoever went on without it can ask again. */
+  constructor(
+    private readonly onAnswer: () => void,
+    private readonly timer?: Timer,
+  ) {}
 
   for<T>(work: () => Promise<T>): () => Promise<T> {
     return async () => {
@@ -74,6 +78,7 @@ class Patience {
       this.late += 1;
       const over = (): void => {
         this.late -= 1;
+        if (this.late === 0) this.onAnswer();
       };
       void asked.then(over, over);
       throw new StoreError("unknown");
@@ -115,13 +120,18 @@ export class KeptMails {
   private scrolling = false;
 
   constructor(private readonly options: KeptMailsOptions) {
-    this.patience = new Patience(options.timer);
+    this.patience = new Patience(() => {
+      this.askAgain();
+    }, options.timer);
     options.keeper.watchCopies({
       leaving: (signInId, accountId) => {
         this.close(signInId, accountId);
       },
       erasing: (signInId, accountId) => {
         for (const one of this.all.values()) if (one.signInId === signInId && one.accountId === accountId) one.sync.reset();
+      },
+      available: (signInId, accountId) => {
+        this.askAgain(signInId, accountId);
       },
       reopened: (signInId, accountId, isNew) => {
         for (const one of [...this.all.values(), ...this.idle.values()]) if (one.signInId === signInId && one.accountId === accountId) one.wishes.reopened(isNew);
@@ -222,6 +232,13 @@ export class KeptMails {
       onChange: () => onWaiting?.(key),
       onReport: (report) => onReport?.(key, report),
     });
+  }
+
+  /** The phone answers again: what it could not store nor read goes on by itself. */
+  private askAgain(signInId?: string, accountId?: string): void {
+    const isIt = (one: Pick<One, "signInId" | "accountId">): boolean => (signInId === undefined || one.signInId === signInId) && (accountId === undefined || one.accountId === accountId);
+    for (const one of [...this.all.values(), ...this.idle.values()]) if (isIt(one)) one.wishes.phoneAnswers();
+    for (const one of this.all.values()) if (isIt(one)) void one.sync.hear();
   }
 
   /** What there is to tell of the copy of an account, if anything. */
