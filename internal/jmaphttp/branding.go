@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -282,10 +283,16 @@ type brandingStore struct {
 	mu    sync.Mutex
 	cache map[string]brandingEntry
 	// icons caches rendered PWA icons, keyed by host, icon-source digest,
-	// accent color and icon name (see iconCacheKey). Only a host whose brand
-	// was actually rendered gets an entry, so the map is bounded by the number of
-	// CONFIGURED hosts, not by the Host headers strangers send.
+	// accent color and icon name (see iconCacheKey). The key says all that an icon
+	// depends on, so they do not expire: another file or color replaces them. Only a
+	// host whose brand was actually rendered gets an entry, so the map is bounded by
+	// the number of CONFIGURED hosts, not by the Host headers strangers send.
 	icons map[string]iconEntry
+	// drawing is what is being drawn at this moment, and places how many can be (once).
+	drawing map[string]chan struct{}
+	places  chan struct{}
+	// render is renderBrandingIcon; a test counts through it.
+	render func(*image.RGBA, iconSpec, string) ([]byte, error)
 	// avatars is what each picture was measured to be, by its digest and the color.
 	avatars map[string]BrandingAvatar
 	now     func() time.Time
@@ -352,9 +359,46 @@ func newBrandingStore(dir string, logger *slog.Logger, now func() time.Time) *br
 		log:     logger,
 		cache:   make(map[string]brandingEntry),
 		icons:   make(map[string]iconEntry),
+		drawing: make(map[string]chan struct{}),
+		places:  make(chan struct{}, drawnAtOnce),
+		render:  renderBrandingIcon,
 		avatars: make(map[string]BrandingAvatar),
 		now:     now,
 	}
+}
+
+// drawnAtOnce is how many pictures are decoded at the same time, for all hosts. One of
+// 4096 pixels, which is the largest, takes some 200 MB while it is drawn.
+const drawnAtOnce = 2
+
+// once draws a picture that is not known yet. Whoever asks for the same one meanwhile
+// waits for that and looks again; others wait for a place.
+func (b *brandingStore) once(key string, known func() bool, draw func()) {
+	for {
+		b.mu.Lock()
+		if known() {
+			b.mu.Unlock()
+			return
+		}
+		busy, taken := b.drawing[key]
+		if !taken {
+			break
+		}
+		b.mu.Unlock()
+		<-busy
+	}
+	done := make(chan struct{})
+	b.drawing[key] = done
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.drawing, key)
+		b.mu.Unlock()
+		close(done)
+	}()
+	b.places <- struct{}{}
+	defer func() { <-b.places }()
+	draw()
 }
 
 // handleBranding serves GET /branding (W-A1).
@@ -689,33 +733,32 @@ func (b *brandingStore) avatar(host string, e brandingEntry) *BrandingAvatar {
 		return &BrandingAvatar{}
 	}
 	key := e.iconSum + "\x00" + e.doc.Colors.Primary
-	b.mu.Lock()
-	known, ok := b.avatars[key]
-	b.mu.Unlock()
-	if ok {
-		return &known
-	}
-	raw, _, err := b.openAsset(host, e.iconFile)
-	if err != nil {
-		return &BrandingAvatar{}
-	}
-	img, err := decodeBrandingLogo(raw)
-	if err != nil {
-		return &BrandingAvatar{}
-	}
 	var made BrandingAvatar
-	if m := measure(img); m.readable() {
-		plate := m.circlePlate(img, e.doc.Colors.Primary)
-		version := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s", iconRevision, key))
-		made.URL = strings.Replace(PathBrandingIcon, "{file}", avatarIcon+".png", 1) + "?v=" + hex.EncodeToString(version[:6])
-		made.Plate = fmt.Sprintf("#%02x%02x%02x", plate.R, plate.G, plate.B)
-	}
-	b.mu.Lock()
-	if len(b.avatars) > 1000 {
-		clear(b.avatars)
-	}
-	b.avatars[key] = made
-	b.mu.Unlock()
+	b.once("avatar\x00"+key, func() (ok bool) {
+		made, ok = b.avatars[key]
+		return ok
+	}, func() {
+		raw, _, err := b.openAsset(host, e.iconFile)
+		if err != nil || hex.EncodeToString(sha256sum(raw)) != e.iconSum {
+			// Replaced since the document was read: the next one tells.
+			return
+		}
+		// What cannot be decoded is kept as well, as no picture: it would be tried each time.
+		if img, err := decodeBrandingLogo(raw); err == nil {
+			if m := measure(img); m.readable() {
+				plate := m.circlePlate(img, e.doc.Colors.Primary)
+				version := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s", iconRevision, key))
+				made.URL = strings.Replace(PathBrandingIcon, "{file}", avatarIcon+".png", 1) + "?v=" + hex.EncodeToString(version[:6])
+				made.Plate = fmt.Sprintf("#%02x%02x%02x", plate.R, plate.G, plate.B)
+			}
+		}
+		b.mu.Lock()
+		if len(b.avatars) > 1000 {
+			clear(b.avatars)
+		}
+		b.avatars[key] = made
+		b.mu.Unlock()
+	})
 	return &made
 }
 

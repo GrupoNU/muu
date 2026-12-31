@@ -9,6 +9,8 @@ import (
 	"image/draw"
 	"math"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -159,5 +161,75 @@ func TestTheSampleLogosAreDrawnAsBefore(t *testing.T) {
 		if got := hex.EncodeToString(sum.Sum(nil))[:16]; got != want[name] {
 			t.Errorf("%q: %q, want %q", name, got, want[name])
 		}
+	}
+}
+
+// Many ask at once for the icons of a brand: each is drawn once, not many at the same
+// time, and again only when the file is another.
+func TestAnIconIsDrawnOnce(t *testing.T) {
+	root := t.TempDir()
+	brand := map[string]any{"icon": "icon.png"}
+	writeBrand(t, root, "once.test", brand, map[string][]byte{"icon.png": encodePNG(t, sampleMarks["dark mark"]())})
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	store := newBrandingStore(root, discardLogger(), func() time.Time { return time.Unix(0, clock.Load()) })
+	var draws, now, most atomic.Int64
+	store.render = func(logo *image.RGBA, spec iconSpec, primary string) ([]byte, error) {
+		draws.Add(1)
+		if at := now.Add(1); at > most.Load() {
+			most.Store(at)
+		}
+		defer now.Add(-1)
+		time.Sleep(20 * time.Millisecond)
+		return renderBrandingIcon(logo, spec, primary)
+	}
+	askAll := func() {
+		var wg sync.WaitGroup
+		for range 10 {
+			for _, spec := range brandingIconSpecs {
+				wg.Go(func() {
+					if body, etag := store.icon("once.test", spec); len(body) == 0 || etag != bytesETag(body) {
+						t.Errorf("%s: %d bytes with the tag %s", spec.name, len(body), etag)
+					}
+				})
+			}
+		}
+		wg.Wait()
+	}
+	each := int64(len(brandingIconSpecs))
+	askAll()
+	if draws.Load() != each || most.Load() > drawnAtOnce {
+		t.Errorf("%d drawn, %d at once; want %d, and %d at once", draws.Load(), most.Load(), each, drawnAtOnce)
+	}
+	clock.Add(int64(brandingCacheTTL + time.Second))
+	askAll()
+	if draws.Load() != each {
+		t.Errorf("%d drawn a minute later, for the same file; want %d", draws.Load(), each)
+	}
+	writeBrand(t, root, "once.test", brand, map[string][]byte{"icon.png": encodePNG(t, sampleMarks["light mark"]())})
+	clock.Add(int64(brandingCacheTTL + time.Second))
+	askAll()
+	if draws.Load() != 2*each {
+		t.Errorf("%d drawn with another file, want %d", draws.Load(), 2*each)
+	}
+	if len(store.icons) != int(each) {
+		t.Errorf("%d icons are kept, want those of the last file: %d", len(store.icons), each)
+	}
+}
+
+// A picture with a good header and broken pixels gets Muu's icon, and is not decoded
+// for each one that asks.
+func TestABrokenPictureIsDecodedOnce(t *testing.T) {
+	root := t.TempDir()
+	whole := encodePNG(t, sampleMarks["photo"]())
+	writeBrand(t, root, "broken.test", map[string]any{"icon": "icon.png"}, map[string][]byte{"icon.png": whole[:len(whole)/2]})
+	store := newBrandingStore(root, discardLogger(), nil)
+	spec := brandingIconSpecs[0]
+	want, _ := defaultIcon(spec)
+	if got, _ := store.icon("broken.test", spec); string(got) != string(want) {
+		t.Error("it is not Muu's icon")
+	}
+	if len(store.icons) != 1 || len(store.avatars) != 1 {
+		t.Errorf("%d icons and %d avatars are kept, want one of each", len(store.icons), len(store.avatars))
 	}
 }

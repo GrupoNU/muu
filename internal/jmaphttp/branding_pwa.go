@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	// The decoders the logo may arrive in. Registering them is what lets
 	// image.DecodeConfig and image.Decode recognize JPEG and GIF; PNG is
@@ -79,7 +78,7 @@ import (
 //
 // The chosen source (PNG, JPEG or GIF; dimensions capped before decoding) is
 // rendered into every icon size on demand and cached by host, source digest,
-// which source it was, accent color and name for the document cache's TTL. A source that cannot be
+// which source it was, accent color and name. A source that cannot be
 // rendered — WebP, undecodable, oversized, missing — falls through to the next
 // link AND is declared: one log line per host per TTL naming the file that
 // failed and where the icons are coming from instead, and a line in `muuctl
@@ -177,9 +176,8 @@ func iconSpecByName(name string) (iconSpec, bool) {
 
 // iconEntry is one rendered icon in the store's cache.
 type iconEntry struct {
-	body    []byte
-	etag    string
-	expires time.Time
+	body []byte
+	etag string
 }
 
 // --- the manifest route ------------------------------------------------------
@@ -337,34 +335,35 @@ func (b *brandingStore) icon(host string, spec iconSpec) ([]byte, string) {
 		return defaultIcon(spec)
 	}
 	key := iconCacheKey(host, e.iconSum, e.iconSource, e.doc.Colors.Primary, spec.name)
-	now := b.now()
-	b.mu.Lock()
-	if cached, ok := b.icons[key]; ok && now.Before(cached.expires) {
+	var made iconEntry
+	b.once(key, func() (ok bool) {
+		made, ok = b.icons[key]
+		return ok
+	}, func() {
+		made.body, made.etag = defaultIcon(spec)
+		sourceBytes, _, err := b.openAsset(host, e.iconFile)
+		if err != nil || hex.EncodeToString(sha256sum(sourceBytes)) != e.iconSum {
+			// The file changed since the entry was read. The next TTL will re-check, and
+			// declare it if it cannot be rendered; until then nothing is kept.
+			return
+		}
+		// Pixels that cannot be decoded behind a good header get Muu's icon, and that is
+		// kept as well: reading them again would end the same.
+		if source, err := decodeBrandingLogo(sourceBytes); err == nil {
+			if body, err := b.render(source, spec, e.doc.Colors.Primary); err == nil {
+				made.body, made.etag = body, bytesETag(body)
+			}
+		}
+		b.mu.Lock()
+		for old := range b.icons {
+			if strings.HasPrefix(old, host+"\x00") && strings.HasSuffix(old, "\x00"+spec.name) {
+				delete(b.icons, old)
+			}
+		}
+		b.icons[key] = made
 		b.mu.Unlock()
-		return cached.body, cached.etag
-	}
-	b.mu.Unlock()
-
-	sourceBytes, _, err := b.openAsset(host, e.iconFile)
-	if err != nil {
-		return defaultIcon(spec)
-	}
-	source, err := decodeBrandingLogo(sourceBytes)
-	if err != nil {
-		// The entry said it was usable a moment ago; the file changed
-		// underneath. The next TTL will re-check and declare it.
-		return defaultIcon(spec)
-	}
-	body, err := renderBrandingIcon(source, spec, e.doc.Colors.Primary)
-	if err != nil {
-		return defaultIcon(spec)
-	}
-	etag := bytesETag(body)
-
-	b.mu.Lock()
-	b.icons[key] = iconEntry{body: body, etag: etag, expires: now.Add(brandingCacheTTL)}
-	b.mu.Unlock()
-	return body, etag
+	})
+	return made.body, made.etag
 }
 
 // iconCacheKey joins the inputs an icon depends on. NUL-separated: none of the
