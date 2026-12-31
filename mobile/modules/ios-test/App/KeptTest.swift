@@ -1,0 +1,61 @@
+import XCTest
+
+/// With `tools/kept-check`, a Muu with invented mail that runs on the same machine: a real sign-in, on
+/// the system's own sheet, and the mail that stays on the phone. One after the other, in this order.
+final class KeptTest: MuuTest {
+  private func ask(_ path: String, _ method: String = "GET") throws -> String {
+    var request = URLRequest(url: URL(string: "http://localhost:8099/check/\(path)")!)
+    request.httpMethod = method
+    let done = expectation(description: path)
+    var said: String?
+    URLSession.shared.dataTask(with: request) { data, _, _ in
+      said = data.map { String(decoding: $0, as: UTF8.self) }
+      done.fulfill()
+    }.resume()
+    wait(for: [done], timeout: 20)
+    return try XCTUnwrap(said, "tools/kept-check is not there")
+  }
+
+  func test1SignsInAndKeepsTheMail() throws {
+    _ = try ask("asked")
+    app.launch()
+    // The demonstration of the other tests is on the phone.
+    if find("Compose").waitForExistence(timeout: 20) {
+      app.terminate()
+      throw XCTSkip("the demonstration is open")
+    }
+    let address = app.textFields.firstMatch
+    XCTAssertTrue(address.waitForExistence(timeout: 60))
+    address.tap()
+    address.typeText("ana@example.com")
+    tap(wait("Continue"))
+    tap(wait("Open the page", 30))
+    let asks = springboard.buttons["Continue"]
+    if asks.waitForExistence(timeout: 20) { asks.tap() }
+    let enter = find("Entrar")
+    XCTAssertTrue(enter.waitForExistence(timeout: 30), app.debugDescription)
+    picture("sign-in")
+    tap(enter)
+    wait("Compose", 60)
+    wait("Presupuesto de la obra")
+    picture("signed-in")
+    // The first round brings the lists and the bodies.
+    sleep(40)
+    picture("kept")
+  }
+
+  func test2WithoutAConnectionTheMailIsThere() throws {
+    app.launch()
+    wait("Compose", 60)
+    _ = try ask("end", "POST")
+    app.terminate()
+    app.launch()
+    wait("Compose", 60)
+    let message = wait("Presupuesto de la obra")
+    picture("offline-list")
+    tap(message)
+    wait("Zanahorias, tomates", 30)
+    sleep(2)
+    picture("offline-message")
+  }
+}

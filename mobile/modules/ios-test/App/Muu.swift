@@ -3,26 +3,41 @@ import XCTest
 /// The app itself, as `npm run prebuild` and Xcode made it, already installed in the simulator.
 /// What it is asked to do is done as a person does: what is not on the screen does not count.
 class MuuTest: XCTestCase {
-  static let id = ProcessInfo.processInfo.environment["MUU_APP_ID"] ?? "com.example.muu"
-  let app = XCUIApplication(bundleIdentifier: id)
+  let app = XCUIApplication(bundleIdentifier: "com.example.muu")
+  let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
   override func setUp() {
     continueAfterFailure = false
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
   }
 
+  override func tearDown() {
+    picture("end")
+    XCUIDevice.shared.appearance = .light
+  }
+
   /// Something with these words, whatever it is: React Native decides which kind of element a view is.
-  func find(_ words: String) -> XCUIElement {
-    app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
+  func find(_ words: String, in place: XCUIElement? = nil) -> XCUIElement {
+    (place ?? app).descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
   }
 
   @discardableResult
-  func wait(_ words: String, _ seconds: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-    let element = find(words)
+  func wait(_ words: String, _ seconds: TimeInterval = 20, in place: XCUIElement? = nil, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    let element = find(words, in: place)
     if !element.waitForExistence(timeout: seconds) {
-      picture("missing")
-      XCTFail("“\(words)” is not on the screen:\n\(app.debugDescription)", file: file, line: line)
+      XCTFail("“\(words)” is not on the screen:\n\((place ?? app).debugDescription)", file: file, line: line)
     }
+    return element
+  }
+
+  /// In its middle, although something that VoiceOver does not see is over it.
+  func tap(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+
+  /// Until it is on the screen, where a finger can reach it.
+  func scrollTo(_ words: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    let element = find(words)
+    for _ in 0..<8 where !element.exists || !element.isHittable { app.swipeUp(velocity: .slow) }
+    XCTAssertTrue(element.exists, "“\(words)” is nowhere:\n\(app.debugDescription)", file: file, line: line)
     return element
   }
 
@@ -31,5 +46,12 @@ class MuuTest: XCTestCase {
     shot.name = name
     shot.lifetime = .keepAlways
     add(shot)
+  }
+
+  func openDemonstration() {
+    app.launch()
+    let demo = find("See the demonstration")
+    if demo.waitForExistence(timeout: 60) { tap(demo) }
+    wait("Compose")
   }
 }

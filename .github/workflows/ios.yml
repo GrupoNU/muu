@@ -28,6 +28,8 @@ env:
   NODE_VERSION: "22"
   DEVICE: iPhone 17
   APP_ID: com.example.muu
+  # Only this build knows how to talk to a server of this machine (tools/test-tunnel).
+  EXPO_PUBLIC_MUU_TEST_TUNNEL: mail.example.com=8099
 
 jobs:
   native:
@@ -90,6 +92,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Typecheck
+        run: npm run typecheck
+
       # What Xcode compiles by itself is only compiled again when it changes, and it goes by
       # the time of each file. The packages are the ones of the lock: they get one that stays.
       - name: The packages have the same date every time
@@ -99,7 +104,7 @@ jobs:
         run: npx expo prebuild --no-install -p ios
 
       - name: Pods and what was compiled before
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             mobile/ios/Pods
@@ -123,22 +128,43 @@ jobs:
           grep -q "\*\* BUILD SUCCEEDED \*\*" "$RUNNER_TEMP/app.log"
           ditto "$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/Muu.app" "$RUNNER_TEMP/Muu.app"
 
-      - name: Use it
+      # Kept also when something fails later: compiling is most of the time.
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            mobile/ios/Pods
+            mobile/ios/Podfile.lock
+            ~/Library/Caches/CocoaPods
+            ${{ runner.temp }}/derived
+          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ github.sha }}
+
+      # A Muu with invented mail, on this very machine (tools/kept-check): a real sign-in, and
+      # the mail that stays on the phone when it is gone.
+      - name: Sign in, and use it without a connection
         run: |
-          set -o pipefail
+          MUU_KEPT_LISTEN=8099 npx jest tools/kept-check > "$RUNNER_TEMP/kept-check.log" 2>&1 &
           id=$(xcrun simctl list devices available -j | jq -r --arg name "$DEVICE" '[.devices[][] | select(.name == $name)] | last | .udid')
+          echo "PHONE=$id" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" "$RUNNER_TEMP/Muu.app"
           xcrun simctl spawn "$id" log stream --level info --predicate 'process == "Muu"' > "$RUNNER_TEMP/device.log" &
-          xcodebuild test -project modules/ios-test/MuuTests.xcodeproj -scheme App -destination "id=$id" \
-            -derivedDataPath "$RUNNER_TEMP/derived-tests" -resultBundlePath "$RUNNER_TEMP/app.xcresult" \
-            | tee "$RUNNER_TEMP/use.log" | grep -E "error:|Test Case.*(passed|failed|skipped)|Executed|\*\* " || true
-          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/use.log"
+          until curl -s http://localhost:8099/check/asked > /dev/null; do sleep 2; done
+          sh modules/ios-test/use.sh "$id" KeptTest
+
+      # Installed again: what the former installation left in the Keychain has to go.
+      - name: Use it with the invented mail of the demonstration
+        if: success() || failure()
+        run: |
+          xcrun simctl uninstall "$PHONE" "$APP_ID"
+          xcrun simctl install "$PHONE" "$RUNNER_TEMP/Muu.app"
+          sh modules/ios-test/use.sh "$PHONE" DemonstrationTest
 
       - name: Pictures and crashes
         if: always()
         run: |
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/app.xcresult" --output-path "$RUNNER_TEMP/pictures" || true
+          for result in "$RUNNER_TEMP"/*Test.xcresult; do
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/pictures/$(basename "$result" .xcresult)" || true
+          done
           mkdir -p "$RUNNER_TEMP/crashes"
           cp ~/Library/Logs/DiagnosticReports/Muu* "$RUNNER_TEMP/crashes/" 2>/dev/null || true
           ditto -c -k --keepParent "$RUNNER_TEMP/Muu.app" "$RUNNER_TEMP/Muu-simulator.zip" || true
