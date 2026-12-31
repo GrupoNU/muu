@@ -247,3 +247,38 @@ func names(m *memClient) []string {
 	}
 	return out
 }
+
+// A script that an earlier Muu wrote, with a label as it was typed, is corrected by the
+// next change to a filter or to the vacation reply, and kept as it was beside it.
+func TestTheNextSaveCorrectsTheLabelsOfAnEarlierScript(t *testing.T) {
+	model := &Script{Version: MetadataVersion, Rules: []Rule{{
+		ID: "r1", Type: RuleFilter, Enabled: true,
+		Criteria: Criteria{From: []string{"shop@sender.example"}},
+		Actions:  Actions{Labels: []string{"Órdenes"}},
+	}}}
+	content, err := Generate(model, testEnv(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := strings.Replace(string(content), `"$label:órdenes"`, `"$label:Órdenes"`, 1)
+	c := newMemClient()
+	c.scripts[ManagedScriptName], c.active = []byte(earlier), ManagedScriptName
+
+	m := NewManager(c, testLogger(t))
+	state, err := m.Read(testCtx(t), testEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Model.Rules) != 1 {
+		t.Fatalf("%d rules were read, want the one there is", len(state.Model.Rules))
+	}
+	if _, err := m.Push(testCtx(t), state.Model, testEnv()); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(c.scripts[ManagedScriptName]); got != string(content) {
+		t.Errorf("the script after a save is\n%s", got)
+	}
+	if got := string(c.scripts[BackupPrefix+ManagedScriptName]); got != earlier {
+		t.Errorf("the copy of the earlier one is\n%s", got)
+	}
+}

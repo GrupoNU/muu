@@ -1,4 +1,4 @@
-import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, SESSION_ENDPOINT } from "@muu/core/api/jmap";
+import { CAP_CORE, CAP_MAIL, CAP_SUBMISSION, SESSION_ENDPOINT, VENDOR_NS } from "@muu/core/api/jmap";
 import { decodePointerToken } from "@muu/core/mail/labels";
 import { CAP_PREFS, DEFAULT_PREFS, parsePrefs, type Prefs } from "@muu/core/mail/prefs";
 import { CAP_TRIAGE } from "@muu/core/mail/triage";
@@ -168,6 +168,7 @@ export class DemoServer {
       [CAP_SUBMISSION]: { maxDelayedSend: 30 * 24 * 60 * 60 },
       [CAP_PREFS]: {},
       [CAP_TRIAGE]: { snoozeMailboxName: SNOOZED },
+      [`${VENDOR_NS}search`]: { filtersAlone: true },
     };
     const first = this.data.accounts[0]?.id;
     return {
@@ -470,9 +471,9 @@ function found(state: AccountState, args: Args, all: readonly { readonly id: str
 function queryEmails(state: AccountState, args: Args): Args {
   const matches = matcher(args.filter as Args | null | undefined);
   if (!isAnswerable(args.filter as Args | null | undefined)) throw new MethodFailure("unsupportedFilter", "this filter needs a folder or words");
-  // As the server: a search with words leaves these out, unless it says where to look.
+  // As the server: a search leaves these out, unless it says where to look or is the view of a label.
   const asked = JSON.stringify(args.filter ?? null);
-  const apart = state.info.mailboxes.filter(({ role }) => asked.includes('"text"') && !asked.includes('"inMailbox') && (role === "junk" || role === "trash"));
+  const apart = state.info.mailboxes.filter(({ role }) => asked !== "null" && !asked.includes('"inMailbox') && (asked.includes('"text"') || !asked.includes('"hasKeyword":"$label:')) && (role === "junk" || role === "trash"));
   let emails = [...state.emails.values()]
     .filter((email) => matches(email) && !apart.some(({ id }) => email.mailboxIds?.[id] === true))
     .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : a.receivedAt > b.receivedAt ? -1 : 0));
@@ -607,7 +608,8 @@ function matcher(filter: Args | null | undefined): Matcher {
       case "inMailbox":
         return (email) => email.mailboxIds?.[value as string] === true;
       case "hasKeyword":
-        return (email) => Object.entries(email.keywords ?? {}).some(([name, on]) => on && name.toLowerCase() === (value as string).toLowerCase());
+        // By its text, as servers did until they folded it: nobody here forgives a capital.
+        return (email) => email.keywords?.[value as string] === true;
       case "notKeyword":
         return (email) => email.keywords?.[value as string] !== true;
       case "hasAttachment":
@@ -663,6 +665,7 @@ function isAnswerable(filter: Args | null | undefined): boolean {
   if (filter == null) return true;
   const parts = filter.conditions as readonly Args[] | undefined;
   if (parts !== undefined) return filter.operator === "OR" ? parts.every(isAnswerable) : parts.some(isAnswerable);
+  if (filter.hasAttachment === true || filter.notKeyword === "$seen" || filter.hasKeyword === "$flagged" || "after" in filter || "before" in filter) return true;
   return "text" in filter || "inMailbox" in filter || (typeof filter.hasKeyword === "string" && filter.hasKeyword.startsWith("$label:"));
 }
 
@@ -707,7 +710,8 @@ function applyPatch(email: DemoEmail, patch: Args): DemoEmail {
       next[property] = value;
       continue;
     }
-    const key = decodePointerToken(member);
+    // Keywords are kept, and returned, in lower case (RFC 8621 §4.1.1).
+    const key = property === "keywords" ? decodePointerToken(member).toLowerCase() : decodePointerToken(member);
     const others = Object.entries((next[property] ?? {}) as Args).filter(([name]) => name !== key);
     next[property] = Object.fromEntries(value === true ? [...others, [key, true]] : others);
   }

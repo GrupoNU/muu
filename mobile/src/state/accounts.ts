@@ -89,10 +89,12 @@ export interface Account {
 export interface AccountBrand {
   readonly primary: string;
   readonly onPrimary?: string | undefined;
-  /** An SVG document drawn inside the coloured square; none: the initials. */
+  /** The name of a drawing of the demonstration. None: the initials. */
   readonly glyph?: string | undefined;
-  /** The company's picture, square and with its own ground, on its own server. */
+  /** The company's picture, with its own ground, on its own server. */
   readonly picture?: string | undefined;
+  /** The colour of its edge. Undefined: the server is older than that, and its picture has a margin. */
+  readonly plate?: string | undefined;
   /** Where the company says to ask for help: a web or a mail address. */
   readonly support?: string | undefined;
 }
@@ -124,6 +126,7 @@ export function accountsOf(signIn: SignIn, session: JmapSession, brand: AccountB
           onPrimary: brand.onPrimary,
           glyph: brand.glyph,
           picture: brand.picture,
+          plate: brand.plate,
           support: brand.support,
         },
         isPrimary,

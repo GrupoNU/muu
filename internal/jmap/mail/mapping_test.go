@@ -69,9 +69,9 @@ func TestKeywordsDropFlagsWithNoJMAPEquivalent(t *testing.T) {
 }
 
 func TestKeywordsCustomAndLabels(t *testing.T) {
-	// A6 stores labels as IMAP keywords; their case must survive.
+	// RFC 8621 §4.1.1: case-insensitive, and returned in lower case.
 	got := jmapKeywords(0, []string{"$MuuL7", "Important", "$Seen"})
-	want := []string{"$muul7", "$seen", "Important"}
+	want := []string{"$muul7", "$seen", "important"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("keywords = %v, want %v", got, want)
 	}

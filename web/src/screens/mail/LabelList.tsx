@@ -1,5 +1,6 @@
 import { useTranslation } from "../../i18n/I18nProvider";
 import { labelColorVariables } from "@muu/core/mail/labelPalette";
+import { sameKeyword } from "@muu/core/mail/labels";
 import type { Label } from "@muu/core/mail/labelStore";
 import styles from "./LabelList.module.css";
 
@@ -114,7 +115,7 @@ export function LabelList({
       {labels.length > 0 && (
       <ul className={styles.list} aria-labelledby="sidebar-labels">
         {labels.map((label) => {
-          const isSelected = label.keyword === selectedKeyword;
+          const isSelected = selectedKeyword !== undefined && sameKeyword(label.keyword, selectedKeyword);
           return (
             <li key={label.keyword}>
               <button

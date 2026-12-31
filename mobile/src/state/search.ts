@@ -11,12 +11,14 @@ export interface SearchView {
   readonly at: number;
   /** In every account, and not only in the one on screen. */
   readonly everyAccount: boolean;
+  /** The server searches a whole account by filters without words. One from before 2027 does not. */
+  readonly filtersAlone: boolean;
 }
 
 export interface SearchPlan extends FilterPlan {
   /**
-   * It has filters and no words, and no server answers that for a whole account:
-   * this is about the Inbox only.
+   * It has filters and no words, and this server does not answer that for a whole
+   * account: it is about the Inbox only.
    */
   readonly inboxOnly: boolean;
   /** Words are looked for, so there is something to mark. */
@@ -24,9 +26,9 @@ export interface SearchPlan extends FilterPlan {
 }
 
 /** What to ask an account for, what it cannot answer, and why. */
-export function planSearch({ text, at }: Pick<SearchView, "text" | "at">, mailboxes: readonly Mailbox[]): SearchPlan {
+export function planSearch({ text, at, filtersAlone }: Pick<SearchView, "text" | "at" | "filtersAlone">, mailboxes: readonly Mailbox[]): SearchPlan {
   const query = parseSearchQuery(text, new Date(at));
-  const plan = planFilter(query, mailboxes);
+  const plan = planFilter(query, mailboxes, { filtersAlone });
   const hasWords = query.groups.some(({ text: words, fields }) => words !== "" || Object.keys(fields).length > 0);
   if (plan.problems.length === 1 && plan.problems[0]?.code === "needsTextOrFolder") {
     const groups = query.groups.map((group) => (isEmptyGroup(group) ? group : { ...group, inMailbox: "inbox" }));
@@ -54,8 +56,8 @@ export function canSearch(text: string): boolean {
 }
 
 /** Whether Spam and Trash can be let into this search. */
-export function canIncludeEverything(text: string): boolean {
+export function canIncludeEverything({ text, filtersAlone }: Pick<SearchView, "text" | "filtersAlone">): boolean {
   if (firstGroup(text).inMailbox !== undefined || parseSearchQuery(text).groups.length !== 1) return false;
-  const plan = planSearch({ text: `${text} in:anywhere`, at: Date.now() }, []);
+  const plan = planSearch({ text: `${text} in:anywhere`, at: Date.now(), filtersAlone }, []);
   return plan.filter !== undefined && !plan.inboxOnly;
 }

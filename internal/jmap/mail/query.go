@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // Email/query — RFC 8620 §5.5 as extended by RFC 8621 §4.4.
@@ -705,6 +706,24 @@ func translateFilter(raw json.RawMessage) (searchFilter, *jmap.MethodError) {
 	return applyDefaultExclusion(f), nil
 }
 
+// answersAlone reports whether a filter that names no folder, no words and no label
+// can be served over a whole account.
+//
+// Three have an index of what they look for, so it does not matter how few pass:
+// with an attachment, unread and starred (internal/store, alone.go). A date is where
+// the walk starts or ends, and without an attachment, read and not starred are what
+// nearly every message is. The others (a size, somebody in copy, answered, a draft)
+// can be true of nothing at all, and finding that out reads every message: 900 ms at
+// 200,000. They are served beside one that has an index.
+func answersAlone(f searchFilter) bool {
+	indexed := f.unreadOnly || f.flagsAll&uint64(store.FlagFlagged) != 0 || (f.hasAttachment != nil && *f.hasAttachment)
+	if indexed {
+		return true
+	}
+	rare := f.minSize != nil || f.maxSize != nil || f.cc != "" || f.bcc != "" || f.flagsAll&^uint64(store.FlagSeen) != 0
+	return !rare && (f.since != nil || f.before != nil || f.hasAttachment != nil)
+}
+
 // answerable reports whether a translated filter names a shape the repertoire
 // serves, or the §5.5 error saying why not.
 //
@@ -743,14 +762,20 @@ func answerable(f searchFilter) (searchFilter, *jmap.MethodError) {
 		f.accountWide = true
 	}
 
-	// A filter with only a date range names no mailbox and no text. The
-	// account-wide listing (J4) can serve the plain `filter: null` case, but
-	// NOT one carrying conditions the account-wide method has no parameters
-	// for — that would silently drop the condition, which is the privacy
-	// failure this file exists to avoid.
+	// FILTERS WITHOUT WORDS, OVER THE ACCOUNT: Gmail's "unread" or "has:attachment"
+	// typed alone. Spam and Trash are left out as in any search, which is what
+	// tells them from the label view and from `filter: null`.
+	if f.text == "" && f.mailboxID == nil && !f.accountWide && answersAlone(f) {
+		f.accountWide = true
+		f.defaultExclusion = f.excludeMailboxIDs == nil
+	}
+
+	// What is left would walk the account to its end when few messages pass, and
+	// nothing says beforehand that few do (see answersAlone).
 	if f.text == "" && f.mailboxID == nil && !f.accountWide {
 		return f, jmap.NewMethodError(jmap.CodeUnsupportedFilter).
-			WithDescription("this filter needs an inMailbox or a text condition to be answerable")
+			WithDescription("this filter needs an inMailbox, a text condition, a label, a date, or one of " +
+				"hasAttachment, notKeyword $seen and hasKeyword $flagged to be answerable")
 	}
 
 	// A keyword AND a mailbox, with no text, is the one keyword shape still
@@ -1489,7 +1514,7 @@ func (f *searchFilter) applyHasKeyword(kw string) *jmap.MethodError {
 		// time, named rather than dropped.
 		return unsupportedNode("hasKeyword", "a second, different keyword condition")
 	}
-	f.keyword = kw
+	f.keyword = store.FoldKeyword(kw)
 	return nil
 }
 

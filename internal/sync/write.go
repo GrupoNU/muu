@@ -636,7 +636,7 @@ func (w *WriteExecutor) storeReplace(ctx context.Context, c imap.Client, st stor
 		return ErrWriteNotFound
 	}
 
-	if storeFlags(fresh.Flags) == st.Flags && sameKeywords(sanitizeAll(fresh.Keywords), st.Keywords) {
+	if storeFlags(fresh.Flags) == st.Flags && sameKeywords(storedKeywords(fresh.Keywords), st.Keywords) {
 		res, err = c.StoreFlags(ctx, []imap.UID{uid}, delta, fresh.ModSeq)
 		if err != nil {
 			return fmt.Errorf("replacing flags (retry after modseq refresh): %w", err)
@@ -666,7 +666,7 @@ func (w *WriteExecutor) storeReplace(ctx context.Context, c imap.Client, st stor
 // matches — which is also what makes a replayed no-op cost nothing.
 func (w *WriteExecutor) reflectFlags(ctx context.Context, st store.MessageState, msg *imap.Message) (store.Flags, []string, error) {
 	flags := storeFlags(msg.Flags)
-	keywords := sanitizeAll(msg.Keywords)
+	keywords := storedKeywords(msg.Keywords)
 	newMod := modSeqToDB(msg.ModSeq)
 
 	if st.Flags == flags && sameKeywords(st.Keywords, keywords) && st.ModSeqSeen == newMod {

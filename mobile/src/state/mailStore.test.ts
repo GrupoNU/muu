@@ -795,7 +795,7 @@ describe("a search", () => {
 
   it("keeps a result that was unread until it was opened", async () => {
     const { store } = await start(0);
-    await store.search(store.searchFor("is:unread"));
+    await store.search(store.searchFor("is:unread in:inbox"));
     const [row, ...others] = store.getState().list.rows;
     await store.markRead(row!.account, row!.messages);
     await store.hear(row!.account);

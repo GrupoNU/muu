@@ -180,14 +180,32 @@ export function encodeLabelKeyword(name: string): string {
 }
 
 /**
- * How a filter has to spell a label.
+ * The one spelling a keyword has to be compared by.
  *
- * The server writes every `$` keyword in lower case (`imapNameForKeyword` in
- * `internal/jmap/mail/mapping.go`) and compares a filter's as it comes. Asked for
- * "$label:Clientes" it finds nothing, with no error to tell why.
+ * Keywords are case-insensitive, and servers return them in lower case (RFC 8621
+ * §4.1.1). A label keeps the capitals of its name in the preferences, and the
+ * messages that carry it say it without them: comparing the two as they are
+ * written finds nothing, with no error to tell why. NEVER compare keywords with
+ * `===`, nor look one up by its text: {@link sameKeyword} and {@link hasKeyword}.
  */
-export function keywordInFilter(keyword: string): string {
+export function foldKeyword(keyword: string): string {
   return keyword.toLowerCase();
+}
+
+/** True for two spellings of one keyword. */
+export function sameKeyword(a: string, b: string): boolean {
+  return a === b || foldKeyword(a) === foldKeyword(b);
+}
+
+/** Whether a message carries a keyword, by its set of them. */
+export function hasKeyword(
+  keywords: Readonly<Record<string, boolean>> | undefined,
+  keyword: string,
+): boolean {
+  if (keywords === undefined) return false;
+  const folded = foldKeyword(keyword);
+  if (keywords[folded] === true) return true;
+  return Object.entries(keywords).some(([one, value]) => value && foldKeyword(one) === folded);
 }
 
 /**
@@ -199,7 +217,7 @@ export function keywordInFilter(keyword: string): string {
  * expressible, or the reading pane grows a chip reading "$seen".
  */
 export function decodeLabelName(keyword: string): string | undefined {
-  if (!keyword.startsWith(LABEL_PREFIX)) return undefined;
+  if (foldKeyword(keyword.slice(0, LABEL_PREFIX.length)) !== LABEL_PREFIX) return undefined;
   const name = keyword.slice(LABEL_PREFIX.length);
   return name === "" ? undefined : name;
 }
@@ -399,7 +417,7 @@ export function labelStateFor(
   if (messages.length === 0) return "none";
   let present = 0;
   for (const keywords of messages) {
-    if (keywords?.[keyword] === true) present += 1;
+    if (hasKeyword(keywords, keyword)) present += 1;
   }
   if (present === 0) return "none";
   return present === messages.length ? "all" : "some";

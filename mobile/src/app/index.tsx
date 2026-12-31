@@ -33,6 +33,7 @@ import { viewTitle } from "../mail/labels";
 import { Banner, Empty, NotUpdatedBanner, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import { INBOX, type View as MailView } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
+import { BottomVeil } from "../ui/BottomVeil";
 
 /** The app's first screen: the mail, or how to begin when there is none. */
 export default function FirstScreen() {
@@ -187,6 +188,7 @@ function ListScreen() {
           />
         )}
       </View>
+      <BottomVeil />
       {readOnly && !blocked && !selected && <ReadOnlyBanner bottom={foot} />}
       {!selected && !blocked && !readOnly && (
         <ComposeButton

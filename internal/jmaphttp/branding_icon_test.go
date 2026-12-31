@@ -26,7 +26,7 @@ import (
 // looks like to the renderer, and impossible to confuse with the wide red logo.
 func whiteIconPNG(t *testing.T) []byte {
 	t.Helper()
-	return encodePNG(t, solidImage(64, 64, color.NRGBA{R: 255, G: 255, B: 255, A: 255}))
+	return encodePNG(t, withoutGround(solidImage(64, 64, color.NRGBA{R: 255, G: 255, B: 255, A: 255})))
 }
 
 // blackGlyphPNG is Acme's shape: a 64x64 BLACK mark on a transparent

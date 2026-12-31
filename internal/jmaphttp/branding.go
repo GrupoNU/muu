@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -145,6 +146,10 @@ type Branding struct {
 	// the description rather than for a client to draw.
 	IconURL string `json:"iconUrl"`
 
+	// Avatar is how a client shows the company where a person would have a
+	// picture. Absent when the brand has no picture of its own.
+	Avatar *BrandingAvatar `json:"avatar,omitempty"`
+
 	// SplashText reports whether the login panel should draw the brand name,
 	// the tagline and the logo OVER the splash image. True unless the operator
 	// turned it off, and only meaningful when SplashURL is set.
@@ -193,6 +198,17 @@ type Branding struct {
 	// It is deliberately NOT an existence oracle: it says what the caller is
 	// being shown, which the caller can see anyway by looking at the response.
 	Default bool `json:"default"`
+}
+
+// BrandingAvatar is a picture composed for a circle.
+type BrandingAvatar struct {
+	// URL is a square whose inner circle, of 80% of its side, is all that has to be
+	// shown. Another picture has another URL. Empty: the picture says nothing at the
+	// size of an avatar (a long wordmark, or a file that cannot be drawn), and the
+	// initials do.
+	URL string `json:"url"`
+	// Plate is the color of its edge, for whoever has to tell it from the page.
+	Plate string `json:"plate"`
 }
 
 // BrandingColors is the color half of the token set.
@@ -267,11 +283,19 @@ type brandingStore struct {
 	mu    sync.Mutex
 	cache map[string]brandingEntry
 	// icons caches rendered PWA icons, keyed by host, icon-source digest,
-	// accent color and icon name (see iconCacheKey). Only a host whose brand
-	// was actually rendered gets an entry, so the map is bounded by the number of
-	// CONFIGURED hosts, not by the Host headers strangers send.
+	// accent color and icon name (see iconCacheKey). The key says all that an icon
+	// depends on, so they do not expire: another file or color replaces them. Only a
+	// host whose brand was actually rendered gets an entry, so the map is bounded by
+	// the number of CONFIGURED hosts, not by the Host headers strangers send.
 	icons map[string]iconEntry
-	now   func() time.Time
+	// drawing is what is being drawn at this moment, and places how many can be (once).
+	drawing map[string]chan struct{}
+	places  chan struct{}
+	// render is renderBrandingIcon; a test counts through it.
+	render func(*image.RGBA, iconSpec, string) ([]byte, error)
+	// avatars is what each picture was measured to be, by its digest and the color.
+	avatars map[string]BrandingAvatar
+	now     func() time.Time
 
 	// binding is the host<->mail-domain table (hostbinding.go), read from
 	// every host directory under dir. It rides the documents' TTL and is
@@ -331,12 +355,50 @@ func newBrandingStore(dir string, logger *slog.Logger, now func() time.Time) *br
 		logger = slog.Default()
 	}
 	return &brandingStore{
-		dir:   strings.TrimSpace(dir),
-		log:   logger,
-		cache: make(map[string]brandingEntry),
-		icons: make(map[string]iconEntry),
-		now:   now,
+		dir:     strings.TrimSpace(dir),
+		log:     logger,
+		cache:   make(map[string]brandingEntry),
+		icons:   make(map[string]iconEntry),
+		drawing: make(map[string]chan struct{}),
+		places:  make(chan struct{}, drawnAtOnce),
+		render:  renderBrandingIcon,
+		avatars: make(map[string]BrandingAvatar),
+		now:     now,
 	}
+}
+
+// drawnAtOnce is how many pictures are decoded at the same time, for all hosts. One of
+// 4096 pixels, which is the largest, takes some 200 MB while it is drawn.
+const drawnAtOnce = 2
+
+// once draws a picture that is not known yet. Whoever asks for the same one meanwhile
+// waits for that and looks again; others wait for a place.
+func (b *brandingStore) once(key string, known func() bool, draw func()) {
+	for {
+		b.mu.Lock()
+		if known() {
+			b.mu.Unlock()
+			return
+		}
+		busy, taken := b.drawing[key]
+		if !taken {
+			break
+		}
+		b.mu.Unlock()
+		<-busy
+	}
+	done := make(chan struct{})
+	b.drawing[key] = done
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.drawing, key)
+		b.mu.Unlock()
+		close(done)
+	}()
+	b.places <- struct{}{}
+	defer func() { <-b.places }()
+	draw()
 }
 
 // handleBranding serves GET /branding (W-A1).
@@ -637,6 +699,10 @@ func (b *brandingStore) load(host string) brandingEntry {
 			"using", brandingIconUsing(entry.iconSource), "reason", issue)
 	}
 
+	if logo.url != "" || icon.url != "" {
+		doc.Avatar = b.avatar(host, entry)
+	}
+
 	// logoDark and splash are advertised on presence and validity alone. Neither
 	// feeds the icon renderer, so there is nothing to declare when one is a
 	// WebP: it displays perfectly well in the page that asked for it.
@@ -658,6 +724,42 @@ func (b *brandingStore) load(host string) brandingEntry {
 	}
 
 	return entry
+}
+
+// avatar measures the picture the icons are drawn from. It is decoded once for each
+// file and color: the pixels are read, and a document is resolved every minute.
+func (b *brandingStore) avatar(host string, e brandingEntry) *BrandingAvatar {
+	if e.iconFile == "" {
+		return &BrandingAvatar{}
+	}
+	key := e.iconSum + "\x00" + e.doc.Colors.Primary
+	var made BrandingAvatar
+	b.once("avatar\x00"+key, func() (ok bool) {
+		made, ok = b.avatars[key]
+		return ok
+	}, func() {
+		raw, _, err := b.openAsset(host, e.iconFile)
+		if err != nil || hex.EncodeToString(sha256sum(raw)) != e.iconSum {
+			// Replaced since the document was read: the next one tells.
+			return
+		}
+		// What cannot be decoded is kept as well, as no picture: it would be tried each time.
+		if img, err := decodeBrandingLogo(raw); err == nil {
+			if m := measure(img); m.readable() {
+				plate := m.circlePlate(img, e.doc.Colors.Primary)
+				version := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s", iconRevision, key))
+				made.URL = strings.Replace(PathBrandingIcon, "{file}", avatarIcon+".png", 1) + "?v=" + hex.EncodeToString(version[:6])
+				made.Plate = fmt.Sprintf("#%02x%02x%02x", plate.R, plate.G, plate.B)
+			}
+		}
+		b.mu.Lock()
+		if len(b.avatars) > 1000 {
+			clear(b.avatars)
+		}
+		b.avatars[key] = made
+		b.mu.Unlock()
+	})
+	return &made
 }
 
 // brandingCandidate is one configured asset weighed as a source for the PWA
@@ -874,6 +976,9 @@ func truncateRunes(s string, maxRunes int) string { return branding.TruncateRune
 // cache kept serving the old link until it expired.
 func brandingETag(doc Branding) string {
 	h := sha256.New()
+	if doc.Avatar != nil {
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", doc.Avatar.URL, doc.Avatar.Plate)
+	}
 	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t",
 		doc.Name, doc.ShortName, doc.LogoURL, doc.SplashURL, doc.IconURL, doc.LogoDarkURL,
 		doc.Colors.Primary, doc.Colors.OnPrimary,

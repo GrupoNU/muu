@@ -4,6 +4,7 @@ import { ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useTheme } from "../theme/ThemeProvider";
+import { BottomVeil } from "./BottomVeil";
 import { ScreenHeader } from "./ScreenHeader";
 
 export interface ScreenProps {
@@ -45,6 +46,7 @@ export function Screen({ title, sunk = false, close = false, children }: ScreenP
       >
         {children}
       </ScrollView>
+      <BottomVeil color={sunk ? "sunk" : "background"} />
     </View>
   );
 }
