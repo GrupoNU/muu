@@ -187,7 +187,7 @@ func TestRenumberingKeepsWhatHangsFromAMail(t *testing.T) {
 	}
 	var labeled int
 	if err := env.store.Pool().QueryRow(ctx, `
-		SELECT count(*) FROM message_state WHERE message_id = $1 AND keywords = '{$MuuL3}' AND deleted_at IS NULL`, before["Old 6"]).Scan(&labeled); err != nil || labeled != 1 {
+		SELECT count(*) FROM message_state WHERE message_id = $1 AND keywords = '{$muul3}' AND deleted_at IS NULL`, before["Old 6"]).Scan(&labeled); err != nil || labeled != 1 {
 		t.Errorf("the label was lost (%v)", err)
 	}
 	if again, err := env.store.GetMessage(ctx, before["Old 10"]); err != nil || again.ThreadID != muted.ThreadID {

@@ -291,10 +291,10 @@ func TestQueryNullFilterEnumeratesTheAccount(t *testing.T) {
 // condition silently dropped.
 func TestQueryAccountWideStillRefusesUnservableConditions(t *testing.T) {
 	f := newFakeReaders()
-	// A date-only filter reaches translateCondition (not the null path), so it
-	// is NOT account-wide and stays refused.
+	// A date is served over the account, and a size is not (answersAlone): together
+	// they are not answered with the size dropped.
 	merr := queryError(t, f, fmt.Sprintf(
-		`{"accountId":%q,"filter":{"after":"2026-01-01T00:00:00Z"}}`, testAccountJMAPID()))
+		`{"accountId":%q,"filter":{"after":"2026-01-01T00:00:00Z","minSize":5000000}}`, testAccountJMAPID()))
 	if merr.Code != jmap.CodeUnsupportedFilter {
 		t.Errorf("code = %q, want unsupportedFilter", merr.Code)
 	}
