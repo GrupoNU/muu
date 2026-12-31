@@ -106,6 +106,9 @@
 				4D5555000000000000000009 /* Unit */,
 				4D555500000000000000000A /* App */,
 				4D555500000000000000000B /* MuuDevice */,
+				4D555500000000000000000C /* MuuMail */,
+				4D555500000000000000000E /* MuuStore */,
+				4D555500000000000000000D /* MuuWrite */,
 				4D5555000000000000000013 /* Products */,
 			);
 			indentWidth = 2;
@@ -160,6 +163,9 @@
 			);
 			fileSystemSynchronizedGroups = (
 				4D5555000000000000000009 /* Unit */,
+				4D555500000000000000000D /* MuuWrite */,
+				4D555500000000000000000E /* MuuStore */,
+				4D555500000000000000000C /* MuuMail */,
 				4D555500000000000000000B /* MuuDevice */,
 			);
 			name = Unit;
@@ -312,6 +318,7 @@
 		4D5555000000000000000023 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				INFOPLIST_FILE = "Host-Info.plist";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.muu.tests.host;
