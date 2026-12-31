@@ -126,10 +126,18 @@ final class ReaderAttacks: XCTestCase {
     MailWebView.policy.components(separatedBy: "; ").filter { !$0.hasPrefix("sandbox") && !$0.hasPrefix("frame-ancestors") }.joined(separator: "; ")
   }
 
+  /// Until its document is there, and then as long as an attack may take: before, nothing happening
+  /// says nothing.
+  private func attacked(_ naked: Naked) {
+    until { naked.web.estimatedProgress == 1 && !naked.web.isLoading }
+    XCTAssertEqual(naked.web.estimatedProgress, 1, "its document never came")
+    sleep(patience)
+  }
+
   func testAloneThePolicyInTheDocument() {
     let naked = Naked(in: window)
     naked.load(hostile("<meta http-equiv=\"Content-Security-Policy\" content=\"\(metaPolicy)\">"))
-    sleep(patience)
+    attacked(naked)
     XCTAssertEqual(canary.asked, [])
     XCTAssertFalse(naked.ran)
   }
@@ -137,7 +145,7 @@ final class ReaderAttacks: XCTestCase {
   func testAloneThePolicyInAHeader() {
     let naked = Naked(headers: ["Content-Security-Policy": MailWebView.policy], in: window)
     naked.load(hostile())
-    sleep(patience)
+    attacked(naked)
     XCTAssertEqual(canary.asked, [])
     XCTAssertFalse(naked.ran)
   }
@@ -145,14 +153,14 @@ final class ReaderAttacks: XCTestCase {
   func testAloneTheSandboxOfThePolicy() {
     let naked = Naked(headers: ["Content-Security-Policy": "sandbox"], in: window)
     naked.load(hostile())
-    sleep(patience)
+    attacked(naked)
     XCTAssertFalse(naked.ran)
   }
 
   func testAloneJavaScriptOff() {
     let naked = Naked(in: window) { $0.defaultWebpagePreferences.allowsContentJavaScript = false }
     naked.load(hostile())
-    sleep(patience)
+    attacked(naked)
     XCTAssertFalse(naked.ran)
   }
 
@@ -168,7 +176,8 @@ final class ReaderAttacks: XCTestCase {
     let naked = Naked(in: window) { $0.userContentController.add(made) }
     // They let only the app's scheme through, and "naked" is not it: the document is given whole.
     naked.web.loadHTMLString(hostile(), baseURL: URL(string: "http://message.invalid/"))
-    sleep(patience)
+    until { naked.ran }
+    attacked(naked)
     XCTAssertTrue(naked.ran, "it has to be drawn for this to say anything")
     XCTAssertEqual(canary.asked, [])
   }
