@@ -2,7 +2,7 @@ import { hasKeyword } from "@muu/core/mail/labels";
 import type { Email } from "@muu/core/mail/types";
 
 import type { Value } from "./db";
-import { HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
+import { HAS_ATTACHMENT, isFlag, KEYWORD_FLAGS } from "./mailFlags";
 
 /**
  * A search, as the copy answers it (docs/specs/L2-mobile-store.md §12.1).
@@ -97,7 +97,7 @@ function branchOf(filters: readonly Filter[], hidden: readonly string[], junk: s
   const keyword = (name: string, isWanted: boolean): void => {
     const test = (email: Email): boolean => is(email, name);
     if (name === "$seen") set(`message d INDEXED BY message_unread WHERE d.${UNREAD}`, [], !isWanted, (email) => !test(email), 2);
-    else if (name in KEYWORD_FLAGS && name !== "$flagged") set(`message d WHERE d.flags & ${KEYWORD_FLAGS[name as keyof typeof KEYWORD_FLAGS]} <> 0`, [], isWanted, test);
+    else if (isFlag(name) && name !== "$flagged") set(`message d WHERE d.flags & ${KEYWORD_FLAGS[name]} <> 0`, [], isWanted, test);
     else set("label d WHERE d.keyword = ?", [name], isWanted, test, 1);
   };
 

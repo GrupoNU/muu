@@ -90,6 +90,16 @@ describe("what is typed", () => {
   });
 });
 
+it.each(["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"])("a label may have the name of something that every object has: %s", async (name) => {
+  const keywords = Object.fromEntries([[name, true]]);
+  await rows.write({ emails: [mail("m1", 0, { keywords }), mail("m2", 1)] });
+  const said = async (filter: Record<string, unknown>) => ids((await rows.search(questionOf(filter, { hidden: [], junk: undefined }), undefined, 9)).conversations);
+  expect(await said({ hasKeyword: name })).toEqual(["m1"]);
+  expect(await said({ notKeyword: name })).toEqual(["m2"]);
+  const [found] = await rows.page({ kind: "keyword", keyword: name, hidden: [] }, undefined, 9);
+  expect([found?.latest.id, Object.keys(found?.latest.keywords ?? {})]).toEqual(["m1", [name]]);
+});
+
 it("what the phone does not have is said, and never passed over", () => {
   expect(ask("cc:ana uno")).toMatchObject({ branches: [], cannot: ["cc"] });
   expect(ask("uno OR bcc:ana dos")).toMatchObject({ branches: [], cannot: ["bcc"] });

@@ -685,9 +685,8 @@ function emailOf(row: Row): Email | undefined {
   try {
     const { ownThread, ...rest } = JSON.parse(String(row.rest)) as Partial<Email> & { readonly ownThread?: true };
     const flags = Number(row.flags);
-    const keywords: Record<string, boolean> = {};
-    for (const [keyword, bit] of Object.entries(KEYWORD_FLAGS)) if ((flags & bit) !== 0) keywords[keyword] = true;
-    for (const keyword of JSON.parse(String(row.labels)) as string[]) keywords[keyword] = true;
+    // Not one by one: "__proto__" would be the prototype, and not a keyword.
+    const keywords = Object.fromEntries([...Object.entries(KEYWORD_FLAGS).flatMap(([keyword, bit]) => ((flags & bit) === 0 ? [] : keyword)), ...(JSON.parse(String(row.labels)) as string[])].map((keyword) => [keyword, true]));
     return {
       receivedAt: dateOf(Number(row.pk)),
       from: [{ name: row.from_name as string | null, email: String(row.from_email) }],
