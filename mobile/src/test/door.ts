@@ -1,5 +1,4 @@
 import type { ArrivedFile, Arrival, Door } from "../compose/arrivals";
-import type { MemoryWriting } from "../compose/memoryWriting";
 
 /** The phone's list of what other apps asked for (modules/muu-write, Arrivals.kt), in memory. */
 export class FakeDoor implements Door {
@@ -7,7 +6,7 @@ export class FakeDoor implements Door {
   private readonly listeners = new Set<() => void>();
   readonly closed: string[] = [];
 
-  constructor(private readonly disk: MemoryWriting) {}
+  constructor(private readonly disk: { readonly held: Map<string, string> }) {}
 
   arrivals(): string {
     return JSON.stringify(this.held);
@@ -16,7 +15,7 @@ export class FakeDoor implements Door {
   closeArrival(id: string): void {
     this.held = this.held.filter((one) => one.id !== id);
     this.closed.push(id);
-    void this.disk.erase(`arrived/${id}`);
+    for (const path of [...this.disk.held.keys()]) if (path.startsWith(`arrived/${id}/`)) this.disk.held.delete(path);
     this.tell();
   }
 

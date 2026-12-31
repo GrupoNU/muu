@@ -29,7 +29,8 @@ class Unknown() : Parcelable {
 class Ask : Activity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
-    ask(intent)
+    // Android made this screen again, for a change of its own: nobody asked twice.
+    if (state == null) ask(intent)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -93,7 +94,8 @@ class Ask : Activity() {
     "none" -> share(app, lie("none/nada.txt"), text = "x")
     "many" -> share(app, *Array(300) { lie("text/$it.txt") })
     // --- words
-    "long" -> share(app, text = "x".repeat(300_000))
+    // No more than this gets through Android itself.
+    "long" -> share(app, text = "x".repeat(210_000))
     "headers" -> share(app, text = "x").putExtra(Intent.EXTRA_SUBJECT, "Asunto\r\nBcc: evil@example.org")
       .putExtra(Intent.EXTRA_EMAIL, arrayOf("\"jefe@example.com\" <evil@example.org>", "a@example.com\r\nBcc: b@example.org"))
     "link" -> write(app, "mailto:lucia@obras.example.com?bcc=escondida@example.org&subject=Enlace&attach=/data/x&attachment=file:///data/x")
