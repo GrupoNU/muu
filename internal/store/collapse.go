@@ -307,6 +307,11 @@ func (s *Store) ListCollapsedMessages(ctx context.Context, q CollapsedQuery) (Co
 	limit := q.effectiveLimit()
 	window := q.effectiveWindow()
 
+	if q.Text == "" && q.MailboxID == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = s.brief(ctx)
+		defer cancel()
+	}
 	from := joinedSource
 	if q.Text == "" && q.MailboxID == nil && q.Keyword == "" {
 		var err error

@@ -29,6 +29,14 @@ import (
 // 940 ms that way, which is why the bound is not lower.
 const fewEnough = 50_000
 
+// brief is the time a page over a whole account may take without words to search for,
+// counting included: Store.patience. These run on the pool that everything else waits
+// for. Past it PostgreSQL is told to stop, and the caller gets
+// context.DeadlineExceeded, which a client hears as serverUnavailable: try again.
+func (s *Store) brief(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, s.patience)
+}
+
 // The two sources of a list of this kind. `$1` is the account in every statement of
 // this package. OFFSET 0 keeps PostgreSQL from taking them apart: it is a way of its
 // own to say that this part is computed as written.

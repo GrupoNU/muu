@@ -412,7 +412,11 @@ func (s *Store) ListMailboxMessages(ctx context.Context, q MailboxListQuery) ([]
 // mandatory. Removing the mailbox predicate does not widen the scan — the index
 // is already account-first — so this is bounded by the same LIMIT as every other
 // method here rather than by how much mail the account happens to hold.
+//
+// It has the time of Store.brief, and no more.
 func (s *Store) ListAccountMessages(ctx context.Context, q AccountListQuery) ([]SearchResult, error) {
+	ctx, cancel := s.brief(ctx)
+	defer cancel()
 	from := joinedSource
 	if q.Keyword == "" {
 		var err error

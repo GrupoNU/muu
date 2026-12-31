@@ -43,6 +43,9 @@ type Store struct {
 	// ownsPools is false when the caller supplied its own pools, in which case
 	// Close must not shut them down.
 	ownsPools bool
+
+	// patience is Config.AnalyticStatementTimeout, for Store.brief.
+	patience time.Duration
 }
 
 // Config configures the two pools.
@@ -62,6 +65,7 @@ type Config struct {
 	// AnalyticStatementTimeout bounds any single rank or count query (S3 H5).
 	// Zero means DefaultAnalyticStatementTimeout. A query that exceeds it
 	// fails rather than dragging the whole instance's tail latency with it.
+	// It is also how long a page of filters without words may take (alone.go).
 	AnalyticStatementTimeout time.Duration
 
 	// StatementTimeout bounds interactive queries. Zero leaves the server
@@ -111,7 +115,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("analytic pool: %w", err)
 	}
 
-	return &Store{pool: interactive, analytic: analytic, ownsPools: true}, nil
+	return &Store{pool: interactive, analytic: analytic, ownsPools: true, patience: analyticTimeout}, nil
 }
 
 // NewWithPools builds a Store over pools the caller already owns. Closing the
@@ -124,7 +128,7 @@ func NewWithPools(interactive, analytic *pgxpool.Pool) *Store {
 	if analytic == nil {
 		analytic = interactive
 	}
-	return &Store{pool: interactive, analytic: analytic}
+	return &Store{pool: interactive, analytic: analytic, patience: DefaultAnalyticStatementTimeout}
 }
 
 func newPool(ctx context.Context, dsn, name string, maxConns int32, stmtTimeout time.Duration) (*pgxpool.Pool, error) {
