@@ -80,6 +80,22 @@ export interface Conversation {
   readonly messages: readonly Email[];
 }
 
+/** What was done here and the copy does not have yet (wishes.ts). */
+export interface Over {
+  /** The messages it is about. */
+  readonly ids: readonly string[];
+  /** One of them as it will be, whatever it was before. */
+  paint(email: Email): Email;
+}
+
+export interface PageOver {
+  readonly conversations: readonly Conversation[];
+  /** How many of the copy it went through, some of which may not be in it. Fewer than asked for: there are no more. */
+  readonly read: number;
+  /** Where the next one begins, for who shows none of these. */
+  readonly next: number | undefined;
+}
+
 export interface Change {
   /** As the server has them now, with every property of the list. */
   readonly emails?: readonly Email[];
@@ -349,6 +365,40 @@ export class MailRows {
     const from = await this.numberOf(below);
     const [sql, params] = questionOf(walk, from, count);
     const found = (await this.reader.all(sql, params)).map(({ pk, thread }) => ({ pk: Number(pk), thread: String(thread) }));
+    return this.conversationsAt(found);
+  }
+
+  /**
+   * The same page with what was done here painted on it, in its place: a conversation may have
+   * left this walk, have come into it, or have an older message that stands for it now.
+   */
+  async pageOver(walk: Walk, below: Below | number | undefined, count: number, over: Over | undefined): Promise<PageOver> {
+    const from = await this.numberOf(below);
+    // First what was touched: a change that comes in between both questions is told, and this is read again.
+    const touched = over === undefined || over.ids.length === 0 ? new Map<string, readonly Member[]>() : await this.members(await this.threadsOf(over.ids));
+    const [sql, params] = questionOf(walk, from, count);
+    const found = (await this.reader.all(sql, params)).map(({ pk, thread }) => ({ pk: Number(pk), thread: String(thread) }));
+    const last = found.length < count ? -1 : (found.at(-1)?.pk ?? -1);
+    const painted = [...touched.values()].flatMap((members) => {
+      const all = members.map(({ pk, email }) => ({ pk, email: over?.paint(email) ?? email }));
+      const stands = all.findLast(({ email }) => isInWalk(walk, email));
+      return stands === undefined || stands.pk >= from || stands.pk < last ? [] : [{ pk: stands.pk, conversation: { latest: stands.email, messages: all.map(({ email }) => email) } }];
+    });
+    const others = found.filter(({ thread }) => !touched.has(thread));
+    const read = await this.conversationsAt(others);
+    const pks = new Map(others.map(({ pk, thread }) => [thread, pk]));
+    const conversations = [...painted, ...read.map((conversation) => ({ pk: pks.get(threadOf(conversation.latest)) ?? 0, conversation }))]
+      .sort((a, b) => b.pk - a.pk)
+      .map(({ conversation }) => conversation);
+    return { conversations, read: found.length, next: found.at(-1)?.pk };
+  }
+
+  private async threadsOf(ids: readonly string[]): Promise<readonly string[]> {
+    const rows = await this.reader.all("SELECT DISTINCT thread FROM message WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)]);
+    return rows.map(({ thread }) => String(thread));
+  }
+
+  private async conversationsAt(found: readonly { readonly pk: number; readonly thread: string }[]): Promise<readonly Conversation[]> {
     if (found.length === 0) return [];
     const messages = await this.members(found.map(({ thread }) => thread));
     return found.flatMap(({ pk, thread }) => {
@@ -360,19 +410,20 @@ export class MailRows {
   }
 
   /** Without that message any more, from the end of its second: something may be said twice, and nothing is left out. */
-  private async numberOf(below: Below | undefined): Promise<number> {
+  private async numberOf(below: Below | number | undefined): Promise<number> {
     if (below === undefined) return Number.MAX_SAFE_INTEGER;
+    if (typeof below === "number") return below;
     const [row] = await this.reader.all("SELECT pk FROM message WHERE id = ?", [below.id]);
     return row === undefined ? (secondOf(below.receivedAt) + 1) * PER_SECOND : Number(row.pk);
   }
 
   /** The messages of these conversations, oldest first. */
-  private async members(threads: readonly string[]): Promise<ReadonlyMap<string, readonly { readonly pk: number; readonly email: Email }[]>> {
+  private async members(threads: readonly string[]): Promise<ReadonlyMap<string, readonly Member[]>> {
     const rows = await this.reader.all(
       `SELECT ${COLUMNS} FROM message m WHERE m.thread IN (SELECT value FROM json_each(?)) ORDER BY m.thread, m.pk`,
       [JSON.stringify(threads)],
     );
-    const all = new Map<string, { readonly pk: number; readonly email: Email }[]>();
+    const all = new Map<string, Member[]>();
     for (const row of rows) {
       const email = emailOf(row);
       // One that does not parse is passed over, and holds up none of the others.
@@ -388,6 +439,20 @@ export class MailRows {
   async conversation(thread: string): Promise<readonly Email[]> {
     return ((await this.members([thread])).get(thread) ?? []).map(({ email }) => email);
   }
+}
+
+interface Member {
+  readonly pk: number;
+  readonly email: Email;
+}
+
+/** The same as {@link WALKS} says, of one message. */
+export function isInWalk(walk: Walk, { mailboxIds = {}, keywords = {} }: Pick<Email, "mailboxIds" | "keywords">): boolean {
+  if (walk.kind === "folder") return mailboxIds[walk.mailboxId] === true;
+  if (walk.kind === "keyword" && keywords[walk.keyword] !== true) return false;
+  if (walk.kind === "keyword" && walk.mailboxId !== undefined) return mailboxIds[walk.mailboxId] === true;
+  const places = Object.keys(mailboxIds).filter((id) => mailboxIds[id] === true);
+  return places.length > 0 && !places.some((id) => walk.hidden.includes(id));
 }
 
 function questionOf(walk: Walk, from: number, count: number): [string, (string | number)[]] {

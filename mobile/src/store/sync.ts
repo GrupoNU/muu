@@ -262,6 +262,28 @@ export class MailSync {
     return this.mailboxes;
   }
 
+  /** What the session said of the epoch, since the app started. Undefined: nobody asked it yet. Null: it promises nothing. */
+  get heardEpoch(): string | null | undefined {
+    return this.session?.epoch;
+  }
+
+  /**
+   * The epoch under which every id of the copy is true. Undefined: some are from before another
+   * one, and not looked at yet, or there is no copy.
+   */
+  get copyEpoch(): string | null | undefined {
+    const { state } = this;
+    return state === undefined || (state.checking && state.renewed) ? undefined : state.epoch;
+  }
+
+  /** Asks the session which is its epoch now. If it is another one, the look at everything begins. Rejects when nobody answers. */
+  async askEpoch(): Promise<string | null> {
+    await this.askSession();
+    const epoch = this.session?.epoch ?? null;
+    if (this.state !== undefined && this.state.epoch !== epoch) void this.hear();
+    return epoch;
+  }
+
   /** What was waiting for a connection without a limit. */
   downloadNow(): void {
     this.evenIfMetered = true;
@@ -1015,18 +1037,20 @@ function chunks<T>(all: readonly T[], size: number): readonly (readonly T[])[] {
   return Array.from({ length: Math.ceil(all.length / size) }, (_none, n) => all.slice(n * size, (n + 1) * size));
 }
 
+/** What a folder is whatever its id: its role, or its whole name. */
+export function folderKey(all: readonly Mailbox[], { name, parentId, role }: Mailbox, depth = 0): string {
+  if (role !== null) return JSON.stringify([role]);
+  const parent = depth > 20 ? undefined : all.find(({ id }) => id === parentId);
+  return JSON.stringify([name, parent === undefined ? null : folderKey(all, parent, depth + 1)]);
+}
+
 /** Folders by their role, and those without one by their whole name (§7.5). */
 export function renamedIn(before: readonly Mailbox[], after: readonly Mailbox[]): ReadonlyMap<string, string> {
-  const nameOf = (all: readonly Mailbox[], { name, parentId, role }: Mailbox, depth = 0): string => {
-    if (role !== null) return JSON.stringify([role]);
-    const parent = depth > 20 ? undefined : all.find(({ id }) => id === parentId);
-    return JSON.stringify([name, parent === undefined ? null : nameOf(all, parent, depth + 1)]);
-  };
-  const now = new Map(after.map((mailbox) => [nameOf(after, mailbox), mailbox.id]));
+  const now = new Map(after.map((mailbox) => [folderKey(after, mailbox), mailbox.id]));
   const taken = new Set<string>();
   const renamed = new Map<string, string>();
   for (const mailbox of before) {
-    const id = now.get(nameOf(before, mailbox));
+    const id = now.get(folderKey(before, mailbox));
     if (id === undefined || taken.has(id)) continue;
     taken.add(id);
     renamed.set(mailbox.id, id);

@@ -172,7 +172,7 @@ export class MailServer implements Server {
     return this.kind === "muu" ? `s-${this.epoch}` : "s";
   }
 
-  async call(calls: readonly JmapInvocation[], signal: AbortSignal): Promise<JmapResponse> {
+  async call(calls: readonly JmapInvocation[], signal = new AbortController().signal): Promise<JmapResponse> {
     // As a network does, it lets others work. Without it, a client that asks for ever would stop the test and its clock.
     await new Promise((resolve) => setImmediate(resolve));
     await this.before();
@@ -217,7 +217,7 @@ export class MailServer implements Server {
     return resolved;
   }
 
-  private answer(name: string, args: Args): readonly [string, Record<string, unknown>] {
+  protected answer(name: string, args: Args): readonly [string, Record<string, unknown>] {
     const { accountId } = this;
     const { ids, properties, sinceState, maxChanges, filter, position = 0, limit } = args as unknown as {
       ids: string[] | null;

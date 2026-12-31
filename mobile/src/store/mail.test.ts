@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { nodeDriver } from "../test/database";
+import { randomOf } from "../test/mailServer";
 import { openDatabase, StoreError, type Connection } from "./db";
-import { MailRows, numbered, prepareMail, secondOf, WALKS, type Conversation, type Walk } from "./mail";
+import { MailRows, numbered, prepareMail, secondOf, WALKS, type Conversation, type Over, type Walk } from "./mail";
 
 const KEY = "cd".repeat(32);
 let folder: string;
@@ -232,5 +233,42 @@ describe("what the rounds write", () => {
     });
     expect(await rows.outside("inbox", START + 5, 9)).toEqual([["b1", "b2"]]);
     expect(await rows.outside(undefined, START + 5, 9)).toHaveLength(2);
+  });
+});
+
+describe("with what was done here painted on it", () => {
+  const WALK: readonly Walk[] = [
+    INBOX,
+    { kind: "folder", mailboxId: "archive" },
+    { kind: "keyword", keyword: "$flagged", mailboxId: "inbox", hidden: [] },
+    { kind: "keyword", keyword: "$label1", hidden: ["trash"] },
+    { kind: "all", hidden: ["trash"] },
+  ];
+
+  /** Every page, as the list asks for them: from its last row, and passing over a page that shows none. */
+  async function list(walk: Walk, count: number, over: Over): Promise<readonly string[]> {
+    const seen: string[] = [];
+    let below: Parameters<MailRows["pageOver"]>[1];
+    for (;;) {
+      const { conversations, read, next } = await rows.pageOver(walk, below, count, over);
+      seen.push(...conversations.map(({ latest, messages }) => `${latest.id} of ${messages.map(({ id, mailboxIds, keywords }) => [id, ...Object.keys(mailboxIds ?? {}), ...Object.keys(keywords ?? {})].join(" ")).join(", ")}`));
+      if (read < count) return seen;
+      below = conversations.at(-1)?.latest ?? next;
+    }
+  }
+
+  it.each(Array.from({ length: 12 }, (_none, seed) => seed))("is what the copy would give with the same written in it, whatever the page (%i)", async (seed) => {
+    const random = randomOf(seed);
+    const places = ["inbox", "archive", "trash"];
+    const some = (keep: number): Record<string, boolean> => Object.fromEntries(["$seen", "$flagged", "$label1"].filter(() => random(10) < keep).map((keyword) => [keyword, true]));
+    const all = Array.from({ length: 60 }, (_none, n) => mail(`m${n}`, random(20), { threadId: `t${random(25)}`, mailboxIds: { [places[random(3)]!]: true }, keywords: some(4) }));
+    await rows.write({ mailboxes: places.map((id) => ({ id, name: id, role: null, parentId: null }) as unknown as Mailbox), emails: all });
+    const changed = new Map(all.filter(() => random(3) === 0).map((email) => [email.id, { ...email, mailboxIds: { [places[random(3)]!]: true }, keywords: some(5) }]));
+    const over: Over = { ids: [...changed.keys()], paint: (email) => changed.get(email.id) ?? email };
+    const NOTHING: Over = { ids: [], paint: (email) => email };
+    const painted = new Map<string, readonly string[]>();
+    for (const count of [1, 3, 40]) for (const walk of WALK) painted.set(`${count} ${JSON.stringify(walk)}`, await list(walk, count, over));
+    await rows.write({ emails: [...changed.values()] });
+    for (const count of [1, 3, 40]) for (const walk of WALK) expect(painted.get(`${count} ${JSON.stringify(walk)}`)).toEqual(await list(walk, 40, NOTHING));
   });
 });
