@@ -4,7 +4,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
+import expo.modules.muuwrite.door.Job
+import expo.modules.muuwrite.door.Lines
 import expo.modules.muuwrite.door.Request
+import expo.modules.muuwrite.door.Stuck
+import expo.modules.muuwrite.door.Turn
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -24,10 +29,6 @@ private const val MOST_WAITING = 5
 private const val MOST_BYTES = 50_000_000L
 private const val ROOM = 50L * 1024 * 1024
 
-/** Whoever lends a file and gives nothing of it for this long gives nothing. */
-private const val SILENCE_MS = 20_000L
-private const val LONGEST_MS = 5 * 60_000L
-
 /** Nobody opened it in this long: it was not wanted. */
 private const val KEPT_MS = 24 * 60 * 60_000L
 
@@ -36,9 +37,9 @@ private const val KEPT_MS = 24 * 60 * 60_000L
  *
  * It is on the disk from the start, its words sealed as those of a draft are, and its
  * files copied: the app may be closed at any moment, or have no account to write with
- * yet. Everything that touches the disk or the other app is done in one line, away from
- * the screen: an app that lends a file and never gives it holds up the next one for
- * twenty seconds, and nothing else.
+ * yet. What touches the disk is done in one line, away from the screen, and the files of
+ * each request in one of its own: an app that lends a file and never gives it holds up
+ * only what it asked for (door/Turn.kt).
  */
 internal class Arrivals private constructor(private val context: Context) {
   private class Item(var state: String, var name: String = "", var type: String = "", var size: Long = -1)
@@ -48,7 +49,13 @@ internal class Arrivals private constructor(private val context: Context) {
   private val files = WritingFiles(context)
   private val pickers = Pickers(files)
   private val line = Executors.newSingleThreadExecutor()
+  private val lines = Lines { work -> thread(isDaemon = true, name = "muu-arrivals") { work() } }
+  private val stuck = Stuck()
   private val waiting = LinkedHashMap<String, Arrival>()
+
+  /** How many were not taken since the app was opened. */
+  @Volatile var turnedAway = 0
+    private set
 
   /** Told each time that something changes, whoever is there to tell. */
   @Volatile var onChange: (() -> Unit)? = null
@@ -60,9 +67,13 @@ internal class Arrivals private constructor(private val context: Context) {
   /** False when there are too many already. */
   fun take(request: Request): Boolean {
     val arrival = Arrival(UUID.randomUUID().toString(), System.currentTimeMillis(), request, request.files.map { Item("coming") })
-    synchronized(waiting) {
-      if (waiting.size >= MOST_WAITING) return false
-      waiting[arrival.id] = arrival
+    val isTaken = synchronized(waiting) {
+      if (waiting.size < MOST_WAITING) waiting[arrival.id] = arrival else turnedAway += 1
+      arrival.id in waiting
+    }
+    if (!isTaken) {
+      onChange?.invoke()
+      return false
     }
     line.execute { store(arrival) }
     onChange?.invoke()
@@ -71,8 +82,8 @@ internal class Arrivals private constructor(private val context: Context) {
 
   /** Copies the files of those that just came. */
   fun bring() {
-    line.execute {
-      for (arrival in all()) if (arrival.items.any { it.state == "coming" }) bring(arrival)
+    for (arrival in all()) {
+      if (synchronized(waiting) { arrival.items.any { it.state == "coming" } }) lines.run(arrival.id) { bring(arrival) }
     }
   }
 
@@ -83,12 +94,15 @@ internal class Arrivals private constructor(private val context: Context) {
   /** It is a draft, or nobody wants it. Nothing of it stays here. */
   fun close(id: String) {
     synchronized(waiting) { waiting.remove(id) } ?: return
-    line.execute {
-      files.erase("$FOLDER/$id")
-      // With the last one goes the key.
-      if (all().isEmpty()) files.erase(FOLDER)
-    }
+    erase(listOf(id))
     onChange?.invoke()
+  }
+
+  /** Off the disk. Null: whatever nobody waits for. */
+  private fun erase(ids: List<String>?) = line.execute {
+    for (id in ids ?: files.list(FOLDER)) if (synchronized(waiting) { id !in waiting }) files.erase("$FOLDER/$id")
+    // With the last one goes the key. Nobody comes in meanwhile.
+    synchronized(waiting) { if (waiting.isEmpty()) files.erase(FOLDER) }
   }
 
   private fun all(): List<Arrival> = synchronized(waiting) { waiting.values.toList() }
@@ -153,18 +167,19 @@ internal class Arrivals private constructor(private val context: Context) {
 
   private fun bring(arrival: Arrival) {
     var rest = MOST_BYTES
-    val silent = HashSet<String?>()
+    val turn = Turn(SystemClock::elapsedRealtime) { isWaiting(arrival) }
     for ((at, item) in arrival.items.withIndex()) {
-      if (!isWaiting(arrival)) return
       val uri = Uri.parse(arrival.request.files[at])
       // Once is enough to know that nothing comes from there.
-      val state = if (uri.authority in silent) "unreadable" else copy(arrival, uri, "$FOLDER/${arrival.id}/$at", item, rest)
-      if (state == "silent") silent.add(uri.authority)
-      synchronized(waiting) { item.state = if (state == "silent") "unreadable" else state }
+      val isLost = turn.isOver() || stuck.has(uri.authority.orEmpty())
+      val state = if (isLost) "unreadable" else copy(arrival, turn, uri, "$FOLDER/${arrival.id}/$at", item, rest)
+      synchronized(waiting) { item.state = state }
       if (state == "here") rest -= item.size
       giveBack(arrival.request.files[at])
-      changed(arrival)
+      if (isWaiting(arrival)) changed(arrival)
     }
+    // It was let go in the middle, and something may have been written after that.
+    if (!isWaiting(arrival)) erase(listOf(arrival.id))
   }
 
   /** It is not looked at again. Unless another one that waits was lent the same: there is one permission for both. */
@@ -177,7 +192,7 @@ internal class Arrivals private constructor(private val context: Context) {
    * One file, in a thread of its own: the other app answers when it wants, or never, and
    * there is no other way to stop waiting for it.
    */
-  private fun copy(arrival: Arrival, uri: Uri, path: String, item: Item, most: Long): String {
+  private fun copy(arrival: Arrival, turn: Turn, uri: Uri, path: String, item: Item, most: Long): String {
     val job = Copy(uri, path, most) { name, type ->
       synchronized(waiting) {
         item.name = name
@@ -185,15 +200,10 @@ internal class Arrivals private constructor(private val context: Context) {
       }
       changed(arrival)
     }
-    val start = System.currentTimeMillis()
-    val worker = thread(isDaemon = true, name = "muu-arrival") { job.run() }
-    while (worker.isAlive) {
-      worker.join(500)
-      val now = System.currentTimeMillis()
-      if (worker.isAlive && (now - job.lastSign > SILENCE_MS || now - start > LONGEST_MS)) {
-        job.stop()
-        return "silent"
-      }
+    job.start()
+    if (!turn.wait(job)) {
+      stuck.add(uri.authority.orEmpty(), job)
+      return "unreadable"
     }
     synchronized(waiting) { item.size = job.size }
     return job.state
@@ -205,22 +215,29 @@ internal class Arrivals private constructor(private val context: Context) {
     private val most: Long,
     /** As soon as it is known: if the rest never comes, the person reads which file it was. */
     private val onName: (name: String, type: String) -> Unit,
-  ) {
-    @Volatile var lastSign = System.currentTimeMillis()
+  ) : Job {
+    @Volatile override var lastSign = SystemClock.elapsedRealtime()
+    private val worker = thread(start = false, isDaemon = true, name = "muu-arrival") { run() }
     @Volatile private var isStopped = false
     var state = "unreadable"
     var size = -1L
 
-    fun stop() {
+    fun start() = worker.start()
+
+    override fun isAlive() = worker.isAlive
+
+    override fun join(ms: Long) = worker.join(ms)
+
+    override fun stop() {
       isStopped = true
     }
 
-    fun run() {
+    private fun run() {
       // In a folder that may be erased meanwhile, under a name that is no file of anybody until it is whole.
       val part = files.file("$path.part")
       try {
         val about = pickers.describe(context.contentResolver, uri)
-        lastSign = System.currentTimeMillis()
+        lastSign = SystemClock.elapsedRealtime()
         if (isStopped) return
         onName((about["name"] as String).take(1000), (about["type"] as String).take(255))
         size = (about["size"] as Double).toLong()
@@ -251,7 +268,7 @@ internal class Arrivals private constructor(private val context: Context) {
             val count = input.read(piece)
             if (isStopped) throw IOException("Nobody waits for it")
             if (count < 0) return written
-            if (count > 0) lastSign = System.currentTimeMillis()
+            if (count > 0) lastSign = SystemClock.elapsedRealtime()
             written += count
             if (written > most) throw TooLargeException()
             if (written > room) throw NoRoomException()

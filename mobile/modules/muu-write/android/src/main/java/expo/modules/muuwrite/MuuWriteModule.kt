@@ -27,6 +27,7 @@ class MuuWriteModule : Module() {
     OnDestroy { Arrivals.of(context).onChange = null }
     Function("arrivals") { Arrivals.of(context).list() }
     Function("closeArrival") { id: String -> Arrivals.of(context).close(id) }
+    Function("arrivalsTurnedAway") { Arrivals.of(context).turnedAway }
 
     AsyncFunction("seal") { path: String, text: String -> files.seal(path, text) }
     AsyncFunction("unseal") { path: String -> files.unseal(path) }

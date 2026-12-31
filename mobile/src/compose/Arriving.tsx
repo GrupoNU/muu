@@ -40,6 +40,8 @@ export function Arriving() {
   const accounts = useMail((state) => state.accounts);
   const mail = useMail((state) => state.mail);
   const trouble = useMail((state) => state.trouble);
+  const turnedAway = useSyncExternalStore(arrivals.subscribe, arrivals.getTurnedAway);
+  const [seen, setSeen] = useState(0);
   const next = waiting.length === 0 ? undefined : arrivals.next();
   const id = next?.id;
   const [late, setLate] = useState<string>();
@@ -72,16 +74,26 @@ export function Arriving() {
     router.push({ pathname: "/compose", params: { arrival: id, ...(account === undefined ? {} : { account }) } });
   }, [id, canOpen, writing, router]);
 
+  if (turnedAway > seen) return <Held key="away" isNow title="phone.share.turnedAway" why="phone.share.turnedAwayBody" leave="phone.close" onLeave={() => { setSeen(turnedAway); }} />;
   if (id === undefined || canOpen || stage === "starting") return null;
   return <Held key={id} why={!isReal ? "phone.share.leaveDemo" : isFull ? "phone.share.closeOne" : "phone.share.waitingBody"} onLeave={() => { arrivals.close(id); }} />;
 }
 
-/** It came, and it waits. */
-function Held({ why, onLeave }: { readonly why: "phone.share.leaveDemo" | "phone.share.closeOne" | "phone.share.waitingBody"; readonly onLeave: () => void }) {
+interface HeldProps {
+  readonly title?: "phone.share.waiting" | "phone.share.turnedAway";
+  readonly why: "phone.share.leaveDemo" | "phone.share.closeOne" | "phone.share.waitingBody" | "phone.share.turnedAwayBody";
+  readonly leave?: "phone.share.discard" | "phone.close";
+  /** It will not pass by itself in a moment. */
+  readonly isNow?: boolean;
+  readonly onLeave: () => void;
+}
+
+/** It came, and it waits. Or it was one too many. */
+function Held({ title = "phone.share.waiting", why, leave = "phone.share.discard", isNow = false, onLeave }: HeldProps) {
   const { colors } = useTheme();
   const { t } = useStrings();
   const insets = useSafeAreaInsets();
-  const [isShown, setIsShown] = useState(false);
+  const [isShown, setIsShown] = useState(isNow);
   useEffect(() => {
     const timer = setTimeout(() => { setIsShown(true); }, QUIET_MS);
     return () => { clearTimeout(timer); };
@@ -93,13 +105,13 @@ function Held({ why, onLeave }: { readonly why: "phone.share.leaveDemo" | "phone
       <View accessibilityLiveRegion="polite" style={[styles.bar, { backgroundColor: colors.snack }]}>
         <View style={styles.words}>
           <Text size="subject" weight="semibold" color="onSnack">
-            {t("phone.share.waiting")}
+            {t(title)}
           </Text>
           <Text size="note" color="onSnack">
             {t(why)}
           </Text>
         </View>
-        <IconButton icon="close" color="onSnack" label={t("phone.share.discard")} onPress={onLeave} />
+        <IconButton icon="close" color="onSnack" label={t(leave)} onPress={onLeave} />
       </View>
     </View>
   );

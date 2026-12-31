@@ -37,7 +37,7 @@ export interface Arrival {
 }
 
 /** What the phone keeps of them (modules/muu-write, Arrivals.kt). */
-export type Door = Pick<MuuWriteModule, "arrivals" | "closeArrival"> & {
+export type Door = Pick<MuuWriteModule, "arrivals" | "closeArrival" | "arrivalsTurnedAway"> & {
   readonly addListener: (event: "onArrivals", listener: () => void) => unknown;
 };
 
@@ -74,6 +74,7 @@ export class Arrivals {
   /** Links of the messages that are read here. They are in memory only: the message is still there. */
   private own: readonly Arrival[] = [];
   private state: readonly Arrival[] = [];
+  private turnedAway = 0;
   private readonly opened = new Set<string>();
   private readonly filling = new Set<string>();
   /** Those with every file in its draft, or named there as lost. */
@@ -94,7 +95,11 @@ export class Arrivals {
 
   readonly getState = (): readonly Arrival[] => this.state;
 
+  /** How many were not even taken: too many wait. */
+  readonly getTurnedAway = (): number => this.turnedAway;
+
   private read(): void {
+    this.turnedAway = this.door?.arrivalsTurnedAway() ?? 0;
     try {
       this.known = JSON.parse(this.door?.arrivals() ?? "[]") as readonly Arrival[];
     } catch {

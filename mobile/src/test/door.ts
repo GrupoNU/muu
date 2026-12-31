@@ -19,6 +19,18 @@ export class FakeDoor implements Door {
     this.tell();
   }
 
+  private away = 0;
+
+  arrivalsTurnedAway(): number {
+    return this.away;
+  }
+
+  /** One too many. */
+  turnAway(): void {
+    this.away += 1;
+    this.tell();
+  }
+
   addListener(_event: "onArrivals", listener: () => void): void {
     this.listeners.add(listener);
   }

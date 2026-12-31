@@ -209,6 +209,16 @@ it("opens three at most, whoever asks without stopping", async () => {
   expect(mockOpened).toHaveLength(3);
 });
 
+it("says that one more was not taken", async () => {
+  await start();
+  await act(() => { door.turnAway(); });
+  expect(await screen.findByText("Lo último que compartiste no se tomó")).toBeTruthy();
+  await fireEvent.press(screen.getByRole("button", { name: "Cerrar" }));
+  expect(screen.queryByText("Lo último que compartiste no se tomó")).toBeNull();
+  await act(() => { door.turnAway(); });
+  expect(await screen.findByText("Lo último que compartiste no se tomó")).toBeTruthy();
+});
+
 it("opens no screen for an address that another app starts it with", () => {
   expect(redirectSystemPath({ initial: true })).toBe("/");
   expect(redirectSystemPath({ initial: false })).toBeNull();

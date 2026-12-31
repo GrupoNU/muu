@@ -44,6 +44,8 @@ export interface MuuWriteModule {
   arrivals(): string;
   /** Erases one of those, with its files. */
   closeArrival(id: string): void;
+  /** How many were not taken since the app was opened, because too many wait. */
+  arrivalsTurnedAway(): number;
   addListener(event: "onArrivals", listener: () => void): EventSubscription;
   addListener(event: "onUpload", listener: (event: { readonly id: string; readonly bytes: number }) => void): EventSubscription;
 }
