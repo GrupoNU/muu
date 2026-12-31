@@ -27,6 +27,15 @@ final class DemonstrationTest: MuuTest {
     picture("enlarged")
   }
 
+  func testASearchFindsAndHasItsFilters() {
+    openDemonstration()
+    tap(wait("Search in mail"))
+    wait("Unread")
+    app.textFields.firstMatch.typeText("contrato\n")
+    wait("Contrato firmado")
+    picture("search")
+  }
+
   func testAnAttachedPageOpensInTheSystemsViewer() {
     openDemonstration()
     tap(scrollTo("Contrato firmado"))
