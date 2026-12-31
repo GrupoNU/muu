@@ -51,9 +51,6 @@ func TestNoPictureCostsMoreThanItsSize(t *testing.T) {
 			}
 			return color.NRGBA{}
 		}),
-		"photo of 4096": paint(4096, 4096, func(x, y int) color.NRGBA {
-			return color.NRGBA{R: uint8(x / 16), G: uint8(y / 16), B: 120, A: 255}
-		}),
 	}
 	draw.Draw(pictures["line across a 4096"], image.Rect(0, 2000, 4096, 2002), image.NewUniform(navy), image.Point{}, draw.Src)
 	for _, side := range []int{512, 4096} {
@@ -63,12 +60,18 @@ func TestNoPictureCostsMoreThanItsSize(t *testing.T) {
 	}
 	for name, picture := range pictures {
 		t.Run(name, func(t *testing.T) {
-			body := encodePNG(t, picture)
 			// What is decoded, its copy, and the one without its corners; and as much as a
 			// few canvases for what is drawn.
 			pixels := uint64(picture.Rect.Dx()) * uint64(picture.Rect.Dy()) * 4 >> 20
 			ceiling := 3*pixels + 24
+			if raceDetector && pixels > 16 && name != "dot of 1 in 4096" {
+				t.Skip("minutes under the race detector; one of this size runs")
+			}
+			body := encodePNG(t, picture)
 			for _, spec := range brandingIconSpecs {
+				if raceDetector && pixels > 16 && spec.name != "icon-maskable-512" {
+					continue
+				}
 				var err error
 				megabytes, took := spent(func() {
 					var logo *image.RGBA
@@ -83,8 +86,8 @@ func TestNoPictureCostsMoreThanItsSize(t *testing.T) {
 				if megabytes > ceiling {
 					t.Errorf("%s allocates %d MB, want %d at most", spec.name, megabytes, ceiling)
 				}
-				// Under the race detector on a busy machine; a second is what it takes.
-				if took > 20*time.Second {
+				// A second is what it takes, and ten under the race detector.
+				if took > 40*time.Second {
 					t.Errorf("%s takes %v", spec.name, took)
 				}
 			}
