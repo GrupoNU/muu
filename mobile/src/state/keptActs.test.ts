@@ -188,6 +188,24 @@ it("an offer of before the account closed does not undo what was done after it o
   expect([desk.there("Archive"), (await desk.rows("Inbox"))[0]?.latest.keywords]).toEqual([[a!.latest.blobId], { $flagged: true }]);
 });
 
+it("undoing what its server could not do yet, and calls by another id by now, is on the screen at once", async () => {
+  const desk = await Desk.open(4);
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  const { id, settled } = desk.act({ kind: "archive" }, a!);
+  await settled;
+  desk.server.refill();
+  desk.server.refuses = () => ({ type: "serverFail" });
+  desk.online();
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.trouble === "busy" && desk.phone.mails.status(keyOf("ana"))?.phase === "equal" && desk.phone.actions("ana")[0]?.asked !== null);
+  expect(await desk.list("Archive")).toEqual([a!.latest.blobId]);
+  await desk.source.undo(id);
+  expect([await desk.list("Archive"), await desk.list("Inbox")]).toEqual([[], desk.there("Inbox")]);
+  desk.server.refuses = () => undefined;
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), desk.phone.reports]).toEqual([[], []]);
+});
+
 it("undoing a snooze whose folder nobody has heard of brings it back", async () => {
   const desk = await Desk.open();
   const [a] = await desk.rows("Inbox");
