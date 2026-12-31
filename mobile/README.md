@@ -83,7 +83,8 @@ take in.
 | `src/search/`, `src/state/search.ts` | Suggestions, filters, marks, and what a search says when it finds nothing; what a search asks a server for |
 | `src/settings/` | What is set on this phone, for every account, and the last searches of each one |
 | `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin and Swift |
-| `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads and the encrypted drafts. In Kotlin and Swift |
+| `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads, the encrypted drafts and the door for other apps. In Kotlin and Swift |
+| `src/keyboard/`, `modules/muu-keys/` | The keys of an external keyboard. In Kotlin only, so far |
 | `modules/ios-test/` | An Xcode project that tries the Swift of the modules without React Native, and uses the app in a simulator |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
 | `src/demo/` | The invented mail, and the JMAP server in memory that serves it |
@@ -222,7 +223,7 @@ layers, as in the PWA, and each one assumes that the others failed:
 | Network | None. `blockNetworkLoads`, the policy, and every request answered by the app with the document, an image, or a 403 |
 | Images | The document has `https://image.invalid/3`. The app knows which one that is, and gets it from the image proxy of the account's server, or from a part of the message. Neither the sender's address nor the signed one is in the document |
 | Files, cookies, storage, cache | Off |
-| Links | The WebView never leaves its document. A tap reaches `MailHtml.tsx`, which opens web, mail and telephone addresses in another app, and nothing else. When the text of a link shows another host than the one it goes to, it says so and asks. The other app is not told where the link was |
+| Links | The WebView never leaves its document. A tap reaches `MailHtml.tsx`, which opens web, and telephone addresses in another app, begins a message to a mail address, and nothing else. When the text of a link shows another host than the one it goes to, it says so and asks. The other app is not told where the link was |
 | Anything that does not close | Nothing is drawn, and the message is shown as text |
 
 An image that would be one or two points, or hidden, is not asked for at all.
@@ -373,6 +374,56 @@ a message that is passed on go as they came.
 Android. The camera does ask for permission, because there is no camera app to ask for a photo: iOS
 shows our reason the first time. And an upload gets about half a minute more when the app leaves the
 screen, and not as long as it takes: then it waits and begins again.
+
+### What other apps can ask
+
+The app is offered for `mailto:` links and in the share sheet. **Any app of the phone can use
+that door, and any page through the browser**, so what comes through it is a stranger's:
+
+- **It only ever becomes a draft.** Nothing that comes from outside sends, and the composer
+  shows all of it, hidden copies too.
+- `DoorActivity.kt` is the only screen that reads what others say. It is apart from the app's
+  own, and `+native-intent.tsx` opens no screen for an address from outside.
+- `door/Request.kt` takes the words and the files, and no more of each than fits. A file is
+  taken only as `content://`, when the sender lent it with this request (Android checks that it
+  could), and never when the address is of this same app: another app would make it attach its
+  own keys or somebody's mail. A link brings no files.
+- `@muu/core/mail/mailto` reads the words: To, Cc, Bcc, subject and body, each header in one
+  line, and addresses without the names that they came with.
+- `Arrivals.kt` copies the files at once, with a limit of size, and keeps the words sealed:
+  they wait for somebody to sign in, or for the app to be opened again after Android closed
+  it. Five wait at most, and a day at most; when one more is not taken, the app says so. Each
+  request has its own time for all its files (`door/Turn.kt`), so an app that never gives
+  what it lends holds up nobody else's.
+- **What waits goes** with the last account of the phone, and with an order to erase.
+- `src/compose/arrivals.ts` makes one draft of each, with the same name as what came, so that
+  the one that was left halfway is found and never made twice. It leaves the list only when its
+  draft is on the disk, and the draft says that it began outside. A message does not leave
+  before its files are here, and what could not be taken is said.
+
+```sh
+gradle -p modules/muu-write/jvm-test test          # or android/gradlew
+MUU_SHARE_LISTEN=8101,8102 npx jest tools/test-tunnel   # invented mail for an emulator
+node modules/muu-write/android-test/run.mjs        # another app, that asks for what it should not
+```
+
+**On iOS** nothing of this exists yet: neither the links, nor the share sheet, nor being the
+phone's mail app, for which Apple gives a permission.
+
+### What is set, and where
+
+What the webmail has is the account's, and it is the same one here: `setPreference` writes it on
+the server. Of the phone are the gestures, what a row does when it is removed, the theme and the
+density (canon 08, §14 and decision 20): the webmail's theme starts light, and the phone's
+follows its system. The signature is the account's until somebody writes one for the phone.
+
+### The keys of an external keyboard
+
+The table is the webmail's, `@muu/core/keyboard/shortcuts`, with its preference. Android gives
+`MuuKeysModule.kt` each key before anybody, and it passes on to JavaScript only the ones that
+nothing on the screen wanted: never while somebody writes, except Ctrl with Enter and the two
+of the copies. Arrows, Tab and Escape stay the system's: that is how people without a finger
+on the screen go from one thing to another. `useKeys` answers for the screen in front.
 
 ### Against a real server
 

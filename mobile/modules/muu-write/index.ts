@@ -39,6 +39,16 @@ export interface MuuWriteModule {
     headers: Readonly<Record<string, string>>,
   ): Promise<{ readonly status: number; readonly headers: Record<string, string>; readonly body: string }>;
   cancelUpload(id: string): void;
+
+  /** What other apps asked to be written and is not a draft yet, as JSON (src/compose/arrivals.ts). */
+  arrivals(): string;
+  /** Erases one of those, with its files. */
+  closeArrival(id: string): void;
+  /** Erases all of them, also what was not read from the disk yet, but these. */
+  closeArrivals(but: readonly string[]): void;
+  /** How many were not taken since the app was opened, because too many wait. */
+  arrivalsTurnedAway(): number;
+  addListener(event: "onArrivals", listener: () => void): EventSubscription;
   addListener(event: "onUpload", listener: (event: { readonly id: string; readonly bytes: number }) => void): EventSubscription;
 }
 

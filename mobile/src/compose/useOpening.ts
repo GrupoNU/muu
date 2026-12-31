@@ -12,6 +12,8 @@ import { sanitizeForSending } from "../reader/html/sanitize";
 import { contentOf } from "../reader/content";
 import type { Account, AccountKey } from "../state/accounts";
 import type { MailStore } from "../state/mailStore";
+import { writers } from "./Arriving";
+import { arrivals } from "./phoneArrivals";
 import { signatureOf, type SignatureText } from "./draft";
 import type { DraftFolder } from "./draftFiles";
 import { answer, forward, newMessage, resume, type Beginning, type QuoteWords } from "./quote";
@@ -27,12 +29,16 @@ export interface OpeningParams {
   readonly intent?: ComposeIntent | undefined;
   /** A draft of this phone, by its name here. */
   readonly draft?: string | undefined;
+  /** Something that came from outside, by its name (arrivals.ts). */
+  readonly arrival?: string | undefined;
 }
 
 export type Opening =
   | { readonly status: "loading" | "failed" | "tooLong" | "readOnly" }
   /** It has a date, and leaves by itself. Changing it without cancelling that would send both. */
   | { readonly status: "scheduled"; readonly sendAt: string; readonly submissionId: string }
+  /** It came from outside, and more than one could write it. */
+  | { readonly status: "choose"; readonly accounts: readonly Account[] }
   | { readonly status: "ready"; readonly id: string };
 
 export const quoteWords = ({ t, format, region }: Translator): QuoteWords => ({
@@ -65,19 +71,25 @@ export async function signatureFor(
 }
 
 async function open(
-  { account: key, email: emailId, intent = "new" }: OpeningParams,
+  { account: key, email: emailId, intent = "new", arrival }: OpeningParams,
   store: MailStore,
   writing: Writing,
   files: DraftFolder,
   strings: Translator,
 ): Promise<Opening> {
+  if (arrival !== undefined && key === undefined) {
+    const able = writers(store, store.getState());
+    if (able[0] === undefined) return { status: "failed" };
+    if (able.length > 1) return { status: "choose", accounts: able };
+    key = able[0].key;
+  }
   const account = store.account((key as AccountKey | undefined) ?? store.getState().active);
   if (account === undefined) return { status: "failed" };
   if (account.readOnly) return { status: "readOnly" };
   const { accountId } = account.ref;
   const beginning: Beginning = {
     account: account.ref,
-    id: newName(),
+    id: arrival ?? newName(),
     now: Date.now(),
     newId: newName,
     identities: store.getState().mail[account.key]?.identities ?? [],
@@ -85,6 +97,14 @@ async function open(
     signature: await signatureFor(store, files, account, intent),
   };
   const words = quoteWords(strings);
+  if (arrival !== undefined) {
+    // It was left, or it is open already.
+    if (arrivals.find(arrival) === undefined || writing.find(arrival) !== undefined) return { status: "failed" };
+    await writing.begin(newMessage(beginning).draft);
+    // Its words are in the draft when this returns. Its files come after.
+    void arrivals.fill(arrival, writing, files);
+    return { status: "ready", id: arrival };
+  }
   if (emailId === undefined || intent === "new") {
     await writing.begin(newMessage(beginning).draft);
     return { status: "ready", id: beginning.id };
@@ -120,6 +140,8 @@ export function useOpening(params: OpeningParams): {
   readonly again: () => void;
   /** Cancels the date of a scheduled one, and opens it. */
   readonly callBack: () => void;
+  /** Who writes what came from outside. */
+  readonly choose: (account: AccountKey) => void;
 } {
   const store = useMailStore();
   const writing = useWriting();
@@ -130,7 +152,7 @@ export function useOpening(params: OpeningParams): {
   const started = useRef(false);
 
   const start = useCallback(
-    (before?: () => Promise<void>) => {
+    (before?: () => Promise<void>, account = asked.account) => {
       setOpening({ status: "loading" });
       if (asked.draft !== undefined) {
         writing.reopen(asked.draft);
@@ -138,7 +160,7 @@ export function useOpening(params: OpeningParams): {
         return;
       }
       (before?.() ?? Promise.resolve())
-        .then(() => open(asked, store, writing, files, strings))
+        .then(() => open({ ...asked, account }, store, writing, files, strings))
         .then(setOpening, () => {
           setOpening({ status: "failed" });
         });
@@ -164,5 +186,8 @@ export function useOpening(params: OpeningParams): {
       if (!(await cancelSubmissionOf(client, account.ref.accountId, submissionId, emailId))) throw new Error("it could not be cancelled");
     });
   };
-  return { opening, again: () => { start(); }, callBack };
+  const choose = (account: AccountKey): void => {
+    start(undefined, account);
+  };
+  return { opening, again: () => { start(); }, callBack, choose };
 }

@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.SEND" />
+      <data android:mimeType="*/*" />
+    </intent>
+  </queries>
+  <application android:label="Muu ask test">
+    <activity android:name=".Ask" android:exported="true" android:launchMode="singleTask" android:taskAffinity="org.muu.asktest" />
+    <provider android:name=".Lies" android:authorities="org.muu.asktest.lies" android:exported="false" android:grantUriPermissions="true" />
+    <!-- Anybody can read this one, without being lent anything. -->
+    <provider android:name=".Open" android:authorities="org.muu.asktest.open" android:exported="true" />
+  </application>
+</manifest>

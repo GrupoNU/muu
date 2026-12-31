@@ -1,5 +1,6 @@
 import { ApiError } from "@muu/core/api/errors";
 import type { JmapClient } from "@muu/core/api/jmap";
+import type { Mailbox } from "@muu/core/mail/types";
 
 import { accountKey, type AccountKey } from "../state/accounts";
 import { KeptMails, type KeptMailsOptions } from "../state/keptMail";
@@ -7,6 +8,7 @@ import { NetworkSource, type Known, type MailSource } from "../state/source";
 import type { Connection } from "../store/db";
 import { StoreError } from "../store/db";
 import { Keeper, type Owner } from "../store/keeper";
+import type { MailSync } from "../store/sync";
 import type { Report } from "../store/wishes";
 import { SNOOZED, type ActingServer } from "./actingServer";
 import { Databases } from "./ownDatabases";
@@ -141,7 +143,9 @@ export class ActingPhone {
         return session;
       },
     } as unknown as JmapClient;
-    const known = (): Known => ({ mailboxes: [], snoozed: server.data.folders.find(({ name }) => name === SNOOZED)?.id, snoozedName: SNOOZED, hours: Object.fromEntries(server.snoozes), muted: [...server.muted] });
+    // The app asks its server for them when the copy has none.
+    const mailboxes = (): readonly Mailbox[] => ((this.mails as unknown as { readonly all: ReadonlyMap<string, { readonly sync: MailSync }> }).all.get(keyOf(signInId))?.sync.folders.length === 0 ? server.mailboxes() : []);
+    const known = (): Known => ({ mailboxes: mailboxes(), snoozed: server.data.folders.find(({ name }) => name === SNOOZED)?.id, snoozedName: SNOOZED, hours: Object.fromEntries(server.snoozes), muted: [...server.muted] });
     return this.keepOver(signInId, client, known, () => ({ ...known(), mailboxes: server.mailboxes() }));
   }
 

@@ -5,6 +5,7 @@ import { AppState, Dimensions, Linking } from "react-native";
 import type { MailWebViewProps } from "../modules/muu-mail";
 import ConversationScreen from "./app/conversation";
 import SettingsScreen from "./app/settings/index";
+import { arrivals } from "./compose/phoneArrivals";
 import { demoConnections } from "./demo/connections";
 import { DOCUMENT_POLICY } from "./reader/html/document";
 import { MailStore } from "./state/mailStore";
@@ -16,6 +17,7 @@ jest.mock("expo-router", () => ({
   useIsFocused: () => true,
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), dismissAll: jest.fn() }),
   useLocalSearchParams: () => mockParams,
+  useFocusEffect: () => undefined,
 }));
 jest.mock("expo-network", () => ({ useNetworkState: () => ({ isConnected: true }) }));
 jest.mock("expo-localization", () => ({
@@ -163,7 +165,9 @@ describe("a link", () => {
   it("opens outside, if it is a page, an address or a telephone", async () => {
     await read({ html: `<a href="https://example.com/a">a</a><a href="mailto:ana@example.com">b</a><a href="tel:0342">c</a>` });
     for (const url of ["https://example.com/a", "mailto:ana@example.com", "tel:0342"]) await tap(url);
-    expect(openURL.mock.calls).toEqual([["https://example.com/a"], ["mailto:ana@example.com"], ["tel:0342"]]);
+    expect(openURL.mock.calls).toEqual([["https://example.com/a"], ["tel:0342"]]);
+    // A mail is written here, with the account that reads this one.
+    expect(arrivals.next()).toMatchObject({ link: "mailto:ana@example.com", account: store.getState().active });
   });
 
   it("opens as it was approved, and not as the WebView wrote it", async () => {
@@ -351,10 +355,10 @@ describe("the preference", () => {
     await screen.unmount();
     await renderWith(store, <SettingsScreen />, undefined, files);
     // Each row that does nothing yet says so itself, to a screen reader too, and shows no value it does not have.
-    for (const name of ["Avisos", "Correo sin conexión", "Tus dispositivos", "Tema, Automático", "Agrupar respuestas"]) {
+    for (const name of ["Avisos", "Correo sin conexión", "Tus dispositivos", "Agrupar respuestas"]) {
       expect(screen.getByLabelText(`${name}, Todavía no disponible`)).toBeTruthy();
     }
-    expect(screen.getAllByText("Todavía no disponible")).toHaveLength(5);
+    expect(screen.getAllByText("Todavía no disponible")).toHaveLength(4);
     await press(/^Mostrar imágenes/);
     await fireEvent.press(screen.getByRole("radio", { name: "Preguntar antes" }));
     await waitFor(() => { expect(store.getState().mail[store.getState().active!]?.imagesPolicy).toBe("ask"); });

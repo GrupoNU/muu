@@ -401,6 +401,10 @@ jobs:
       - name: Rules of the stored mail
         run: sh android/gradlew -p modules/muu-store/jvm-test test --console=plain
 
+      # The same way: what another app of the phone can make this one take.
+      - name: Rules of what other apps ask
+        run: sh android/gradlew -p modules/muu-write/jvm-test test --console=plain
+
   govulncheck:
     name: Go vulnerability scan (govulncheck)
     runs-on: ubuntu-24.04

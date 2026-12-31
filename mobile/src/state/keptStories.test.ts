@@ -23,7 +23,8 @@ const stateOf = (server: ActingServer, { folder, keywords }: Message): State => 
 /**
  * A person who acts on the mail of a phone while its connection comes and goes, answers are
  * lost, the app is closed at any transaction, other devices change the same mail, and the
- * server is restored or filled again.
+ * server is restored or filled again. And the memory of the phone damages the database where
+ * that waits, again and again, or does not answer for a moment.
  *
  * What should be is kept apart from everything under test: `model` has, for each message that
  * nobody else touches (known by its bytes, that no epoch changes), what the person did to it,
@@ -63,6 +64,14 @@ class Story {
   private how: "before" | "after" = "before";
   /** Ids are of something else until the phone looked at everything. */
   private isLost = false;
+  /** The databases of the phone that are damaged, and what cannot be read of each: rows by their number, or all of it. */
+  private readonly damaged = new Map<string, ReadonlySet<number> | "all">();
+  /** The copy of the mail went with the database: until it is here again, the lists have what there is. */
+  private isWithoutCopy = false;
+  /** The next writing finds the damage. */
+  private isFound = false;
+  /** Damages that some row did not outlive. */
+  damages = 0;
   readonly wrong: string[] = [];
   readonly told: string[] = [];
 
@@ -76,6 +85,21 @@ class Story {
       return this.mode === "offline" ? "before" : ([undefined, undefined, "before", "after"] as const)[this.random(4)];
     };
     this.phone.kill = () => ((this.countdown -= 1) === 0 ? this.how : undefined);
+    this.phone.databases.fails = (file, sql, params, key) => {
+      const lost = this.damaged.get(key);
+      if (lost === undefined || file !== "own.db") return undefined;
+      if (sql.startsWith("PRAGMA quick_check") || sql.startsWith("SELECT * FROM action ORDER") || sql.includes("FROM draft")) return 11;
+      if (lost === "all") return /^PRAGMA (cipher_version|compile_options)/.test(sql) ? undefined : 11;
+      if (this.isFound && sql.startsWith("INSERT OR REPLACE INTO action")) return 11;
+      const [at] = params;
+      if (sql.includes("seq = ?") && lost.has(Number(at))) return 11;
+      // On its way to the next one, it comes to a page that does not open.
+      if (sql.includes("seq > ?")) {
+        const next = this.phone.databases.sql(key, "SELECT min(seq) AS n FROM action WHERE seq > ?", String(at))[0]?.n;
+        if (next !== null && lost.has(Number(next))) return 11;
+      }
+      return undefined;
+    };
     server.refuses = ({ blob }) => {
       if (this.denied.has(blob)) {
         this.mayComplain = true;
@@ -182,7 +206,10 @@ class Story {
     if (this.phone.isDead) return;
     const isEqual = (): boolean => this.phone.mails.status(keyOf(this.id))?.phase === "equal";
     if (isEqual() && this.sync.copyEpoch === this.server.epoch) this.isLost = false;
+    if (isEqual()) this.isWithoutCopy = false;
     if (this.isLost) return;
+    // What waits has the ids of before, and only the copy says what they are called now (§7.5).
+    if (this.isWithoutCopy && this.phone.actions(this.id).some(({ epoch }) => epoch !== this.server.epoch)) return;
     for (const { name } of this.folders) {
       // What it does not say that it has, its server may not give.
       const says = (): boolean => isEqual() && this.sync.covered({ kind: "folder", mailboxId: this.folders.find((folder) => folder.name === name)?.id ?? "" }) !== undefined;
@@ -201,7 +228,7 @@ class Story {
       }
       // Pages of the server and of a phone that is behind it, one after another because an answer
       // was lost: a conversation may be above in one and below in the other. It is read again later.
-      const isMixed = !says() && new Set(rows.map(({ latest }) => latest.blobId === undefined)).size > 1;
+      const isMixed = this.isWithoutCopy || (!says() && new Set(rows.map(({ latest }) => latest.blobId === undefined)).size > 1);
       for (const [blob, model] of this.model) if (!isMixed && model.folder === name && !seen.has(blob)) this.wrong.push(`${when}: ${name} is without ${blob}`);
     }
   }
@@ -218,6 +245,83 @@ class Story {
       : wish.kind === "snooze" ? [`snooze ${this.nameOf(wish.from)}`]
       : [wish.kind];
     return wish.ids.flatMap((id) => what.map((one) => `${blobs.get(id) ?? "?"} ${one}`));
+  }
+
+  private get own(): string | undefined {
+    return [...this.phone.stores.held.values()][0]?.accounts[0]?.own;
+  }
+
+  private blobsOf(rows: readonly Record<string, unknown>[]): readonly string[] {
+    return rows.flatMap((action) => (JSON.parse(String(action.targets)) as { readonly id: string; readonly blob: string }[]).map(({ id, blob }) => blob || (this.server.data.messages.get(id)?.blob ?? "")));
+  }
+
+  /** What was known went with the app, and the next start has what can be read. */
+  private lose(gone: readonly Record<string, unknown>[], isAll: boolean): void {
+    this.letGo(this.blobsOf(gone));
+    if (gone.length > 0 || isAll) this.mayComplain = true;
+    // What was not seen yet of before is told in the same file, and then it only says that something was lost.
+    if (isAll) this.wasRefused = false;
+  }
+
+  /** Until what waited in a damaged one is in the one in use, or the app is closed. */
+  private async mended(): Promise<void> {
+    for (let n = 0; n < 400 && !this.phone.isDead; n += 1) {
+      if (n % 100 === 99) await this.phone.pass(61_000);
+      const isOpen = await this.phone.keeper.open(this.id, "a1").then(() => true, () => false);
+      const own = this.own;
+      if (isOpen && own !== undefined && !this.damaged.has(own)) break;
+      await turn();
+    }
+    for (let n = 0; n < 40 && !this.phone.isDead; n += 1) await turn();
+  }
+
+  /** A page of `own.db` is not what was written, and somebody finds it: who reads, who writes, or the app when it opens. */
+  private async damage(): Promise<string> {
+    const { random, phone } = this;
+    const { own } = this;
+    const rows = phone.actions(this.id);
+    if (own === undefined || phone.isDead || this.damaged.has(own) || phone.keeper.openNow(this.id, "a1") === undefined) return "nothing";
+    const how = random(4);
+    const lost = how === 0 ? "all" : new Set(rows.filter(() => how === 1 && random(3) === 0).map(({ seq }) => Number(seq)));
+    this.damaged.set(own, lost);
+    const gone = lost === "all" ? rows : rows.filter(({ seq }) => lost.has(Number(seq)));
+    this.damages += 1;
+    // Nobody had read that there was nothing, and now nobody can.
+    if (lost === "all" && rows.length === 0) this.mayComplain = true;
+    // Only what nobody else has is lost: the app, that is open, knows what waits.
+    const closes = random(2) === 0;
+    if (closes) {
+      this.lose(gone, lost === "all");
+      this.last = undefined;
+      await phone.close();
+      await this.begin(random(2) === 0);
+    } else {
+      // What it takes back is known here too, but an answer that was on its way is not on any disk.
+      const { own: connection } = await phone.keeper.open(this.id, "a1");
+      if (random(2) === 0) this.isFound = true;
+      await connection.all("SELECT id FROM draft").catch(() => undefined);
+      await phone.keeper.asides().catch(() => undefined);
+      this.isFound = false;
+    }
+    if (random(3) === 0) {
+      phone.stores.failing.add(random(2) === 0 ? "asides" : "openAside");
+      for (let n = random(40); n > 0; n -= 1) await turn();
+      phone.stores.failing.clear();
+    }
+    this.isWithoutCopy = true;
+    await this.mended();
+    if (phone.isDead) this.lose(gone, lost === "all");
+    return `own.db is damaged: ${lost === "all" ? "all of it" : [...lost].join() || "no row"}${closes ? ", with the app closed" : ""}`;
+  }
+
+  /** Everything that could be read of one that was set aside is in the one in use, and it goes (ownDrafts.ts). */
+  private async forgetAside(): Promise<string> {
+    const { phone } = this;
+    const names = [...phone.stores.aside.keys()];
+    const name = names[this.random(names.length)];
+    if (name === undefined || phone.isDead || phone.keeper.openNow(this.id, "a1") === undefined) return "nothing";
+    await phone.keeper.emptied(name).catch(() => false);
+    return "a damaged one goes";
   }
 
   /** What waits is held from now on: the screen has what the server has. */
@@ -411,7 +515,11 @@ class Story {
 
   private async step(): Promise<string> {
     const { random } = this;
-    switch (random(20)) {
+    switch (random(24)) {
+      case 20: case 21:
+        return this.damage();
+      case 22:
+        return this.forgetAside();
       case 0: case 1:
         return this.undo();
       case 2: case 3:
@@ -481,6 +589,7 @@ class Story {
       this.countdown = Infinity;
       await this.phone.close();
       await this.begin(this.random(2) === 0);
+      await this.mended();
       this.told.push("the app opens");
       await this.look(`${n}. the app opens`);
     }
