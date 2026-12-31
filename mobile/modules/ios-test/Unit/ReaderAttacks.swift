@@ -477,15 +477,13 @@ final class ReaderAttacks: XCTestCase {
   // MARK: Files
 
   func testEverydayFilesAreOpenedAndPagesAreNot() {
-    func isOpened(_ ending: String) -> Bool { OpenableFiles.isOpened(ending, OpenableFiles.type(ending: ending, declared: "text/html")) }
     for ending in ["pdf", "jpg", "jpeg", "PNG", "gif", "webp", "heic", "txt", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "mp3", "mp4", "mov"] {
-      XCTAssertTrue(isOpened(ending), "\(ending) \(OpenableFiles.type(ending: ending, declared: ""))")
+      XCTAssertTrue(OpenableFiles.isOpened(named: "a.\(ending)"), ending)
     }
-    for ending in ["html", "htm", "HTML", "xhtml", "shtml", "svg", "svgz", "mht", "mhtml", "webarchive", "xml", "eml", "cer", "p12", "mobileconfig", "pkpass", "usdz", "ipa", "js", "dat", ""] {
-      XCTAssertFalse(isOpened(ending), "\(ending) \(OpenableFiles.type(ending: ending, declared: ""))")
+    for ending in ["html", "htm", "HTML", "xhtml", "shtml", "svg", "svgz", "mht", "mhtml", "webarchive", "xml", "eml", "cer", "p12", "mobileconfig", "pkpass", "usdz", "ipa", "js", "dat", "nothing", ""] {
+      XCTAssertFalse(OpenableFiles.isOpened(named: "a.\(ending)"), ending)
     }
-    XCTAssertEqual(OpenableFiles.type(ending: "", declared: "application/x-apple-aspen-config"), "application/octet-stream")
-    XCTAssertEqual(OpenableFiles.type(ending: "", declared: "image/png"), "image/png")
+    for name in ["factura", ".png", "", "photo.png.html", "a.pdf "] { XCTAssertFalse(OpenableFiles.isOpened(named: name), name) }
   }
 
   // MARK: How tall it is

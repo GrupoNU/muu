@@ -30,18 +30,18 @@ enum OpenableFiles {
 
   private static let openedFamilies = ["audio/", "video/"]
 
-  static func isOpened(_ ending: String, _ type: String) -> Bool {
+  private static func isOpened(_ ending: String, _ type: String) -> Bool {
     let type = type.lowercased()
     return !neverOpened.contains(ending.lowercased())
       && (openedTypes.contains(type) || openedFamilies.contains { type.hasPrefix($0) })
   }
 
-  /// The type is the one of the file's name, as the system itself will take it. The sender's
-  /// word counts only for a name without one, and never for what is installed or run.
-  static func type(ending: String, declared: String) -> String {
-    if !ending.isEmpty, let known = UTType(filenameExtension: ending.lowercased())?.preferredMIMEType { return known }
-    let declared = declared.lowercased()
-    let safe = "^(?:(?:image|audio|video)/[a-z0-9.+-]+|text/(?:plain|csv|calendar)|application/pdf)$"
-    return declared.range(of: safe, options: .regularExpression) != nil ? declared : "application/octet-stream"
+  /// The type is the one of the file's name, as the system's viewer will take it. What has no ending,
+  /// or one that the system does not know, is only shared, whatever the sender calls it: the viewer
+  /// takes no word for what a file is, and may look inside and draw a page.
+  static func isOpened(named name: String) -> Bool {
+    let ending = (name as NSString).pathExtension
+    guard !ending.isEmpty, let type = UTType(filenameExtension: ending.lowercased())?.preferredMIMEType else { return false }
+    return isOpened(ending, type)
   }
 }

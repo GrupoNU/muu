@@ -14,11 +14,10 @@ enum MailFiles {
   }
 
   /// In the system's own viewer, that draws in a process of its own.
-  static func open(_ path: String, _ declared: String) throws {
+  static func open(_ path: String) throws {
     let clear = try clear()
-    let ending = try clear.at(path).pathExtension
     // Before it is lent: what is not opened has no reason to stay.
-    guard OpenableFiles.isOpened(ending, OpenableFiles.type(ending: ending, declared: declared)) else {
+    guard OpenableFiles.isOpened(named: try clear.at(path).lastPathComponent) else {
       throw Exception(name: "OnlyShared", description: "This kind of file is shared, and not opened", code: "ERR_ONLY_SHARED")
     }
     let file = try clear.lend(path)

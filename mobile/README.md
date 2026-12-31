@@ -300,7 +300,8 @@ The document is the same text for both systems: `MailWebView.swift` puts the app
 says `https://image.invalid/`, because WebKit never hands over the requests of `https`. iOS takes the
 renderer away from an app that is behind when memory is short, so the first time it dies the
 message is drawn again, and the second it is shown as text. Files are opened by the system's viewer,
-inside the app, and shared with its sheet.
+inside the app, and shared with its sheet. The viewer goes by the name: a file whose ending says nothing is
+only shared.
 
 ### How a message is sent
 

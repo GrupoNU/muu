@@ -19,8 +19,9 @@ public final class MuuMailModule: Module {
     AsyncFunction("names") { () -> [String] in try MailFiles.clear().names() }.runOnQueue(queue)
     AsyncFunction("clean") { (olderThanMs: Double) in try MailFiles.clear().clean(olderThan: olderThanMs / 1000) }.runOnQueue(queue)
 
-    AsyncFunction("open") { (path: String, type: String) in
-      try MailFiles.open(path, type)
+    // What the sender calls it is for Android: here only the name counts.
+    AsyncFunction("open") { (path: String, _: String) in
+      try MailFiles.open(path)
     }.runOnQueue(.main)
     AsyncFunction("share") { (path: String, type: String) in
       try MailFiles.share(path, type)
