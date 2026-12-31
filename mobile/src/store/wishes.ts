@@ -190,10 +190,12 @@ export class Wishes {
       for (const { seq } of unmarked) this.marks.set(seq, link.sync.rounds);
       void link.sync.hear();
     }
-    const over = this.actions.filter(({ seq, answered }) => answered !== undefined && link.sync.rounds > (this.marks.get(seq) ?? Infinity));
+    // While it looks at everything again, a round only brings what changed since that began.
+    const { rounds } = link.sync.status.phase === "checking" ? { rounds: -1 } : link.sync;
+    const over = this.actions.filter(({ seq, answered }) => answered !== undefined && rounds > (this.marks.get(seq) ?? Infinity));
     // Once: the rounds say something at each step.
     for (const { seq } of over) this.marks.set(seq, Infinity);
-    const left = this.apart.filter(({ mark }) => link.sync.rounds <= mark);
+    const left = this.apart.filter(({ mark }) => rounds <= mark);
     const isApartOver = left.length < this.apart.length;
     this.apart = left;
     // It answers again.

@@ -352,6 +352,24 @@ it("two things done to one message find it again in another epoch, the second wh
   expect([desk.there("Works"), desk.phone.reports]).toEqual([[a!.latest.blobId], []]);
 });
 
+it("what was answered stays on the screen while the phone looks at everything again: a round then does not bring it", async () => {
+  const desk = await Desk.open(60);
+  const [a] = await desk.rows("Inbox");
+  await desk.act({ kind: "star" }, a!).settled;
+  await turn(() => desk.server.did.length === 1);
+  // Before a round has it, the epoch changes, and the look stops half way.
+  desk.server.renew();
+  desk.server.spoil = (name, args) => {
+    if (name === "Email/query") throw new ApiError("network", "lost");
+    return [name, args];
+  };
+  await desk.source.heed?.();
+  for (let n = 0; n < 60; n += 1) await turn();
+  expect(desk.phone.mails.status(keyOf("ana"))?.phase).toBe("checking");
+  desk.offline();
+  expect((await desk.rows("Inbox"))[0]?.latest.keywords).toEqual({ $flagged: true });
+});
+
 it("a copy of a message in another folder is another message, whatever its bytes", async () => {
   const desk = await Desk.open(3);
   const { server } = desk;

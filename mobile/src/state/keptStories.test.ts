@@ -12,7 +12,7 @@ import type { MailSource } from "./source";
 const SEEDS = Number(process.env.MUU_SEEDS ?? 30);
 const FIRST_SEED = Number(process.env.MUU_SEED ?? 0);
 /** Those that found something in a long run, that the first ones do not find. */
-const FOUND = process.env.MUU_SEEDS === undefined ? [181, 222, 266, 319, 384, 433, 524, 699, 782, 1515] : [];
+const FOUND = process.env.MUU_SEEDS === undefined ? [181, 222, 266, 319, 384, 433, 524, 699, 782, 1515, 2165, 2205] : [];
 const STEPS = 28;
 const KEY = keyOf("ana");
 
@@ -279,6 +279,9 @@ class Story {
     const { server, random } = this;
     const what = random(5);
     this.last = undefined;
+    // Of what was done on a page of the server nobody knows the bytes: another epoch may lose it, and say it.
+    const unproved = this.phone.actions("ana").flatMap((action) => (JSON.parse(String(action.targets)) as { readonly id: string; readonly blob: string }[]).filter(({ blob }) => blob === ""));
+    this.letGo(unproved.map(({ id }) => server.data.messages.get(id)?.blob ?? ""));
     if (what === 0) {
       server.renew();
       return "another epoch";
