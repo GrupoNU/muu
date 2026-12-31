@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/GrupoNU/muu/internal/store"
 )
 
 // The script generator: model -> Sieve, deterministically. Determinism is a
@@ -197,9 +199,13 @@ func writeRuleActions(b *strings.Builder, a Actions, env GenerateEnv) {
 	if a.Star {
 		flags = append(flags, `\Flagged`)
 	}
+	var labels []string
 	for _, l := range a.Labels {
-		flags = append(flags, "$label:"+l)
+		labels = append(labels, "$label:"+l)
 	}
+	// In the spelling every other write of a keyword has. The metadata keeps the name as
+	// it was typed.
+	flags = append(flags, store.FoldKeywords(labels)...)
 	if len(flags) > 0 {
 		// quoteSieve escapes the flags' backslashes into the "\\Seen" the
 		// script needs, and whatever a label carries along the way.
