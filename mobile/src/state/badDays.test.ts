@@ -462,3 +462,31 @@ it("a second look that nobody can answer closes nothing for good", async () => {
   await desk.phone.equal("ana");
   expect(desk.server.did.map(({ what }) => what)).toEqual(["+$flagged", "Inbox to Archive"]);
 });
+
+it("nobody else waits for a Keystore that hangs", async () => {
+  const desk = await Desk.open().begin();
+  await desk.phone.restart();
+  desk.phone.stores.open = () => new Promise(() => undefined);
+  desk.source = await desk.phone.keep("ana", desk.server);
+  const first = desk.source.page(INBOX, undefined, 99);
+  await desk.phone.pass(5_000);
+  expect((await first).rows).toHaveLength(3);
+  // No more time goes by: whoever waited for it would wait for ever.
+  const others = Promise.all([desk.list(), desk.list(), desk.act({ kind: "archive" })]);
+  expect(await Promise.race([others, new Promise((resolve) => setTimeout(resolve, 1_000, "waits"))])).toEqual([expect.any(Array), expect.any(Array), DONE]);
+}, 20_000);
+
+it("what cannot even be read holds up nothing that is asked for at once", async () => {
+  const desk = await Desk.open().begin();
+  desk.offline();
+  await desk.act({ kind: "star" });
+  await desk.phone.restart();
+  desk.phone.databases.fails = (file, sql) => (file === "own.db" && !sql.startsWith("PRAGMA") ? 10 : undefined);
+  desk.server.fault = () => undefined;
+  desk.source = await desk.phone.keep("ana", desk.server);
+  expect(await desk.act({ kind: "archive" })).toEqual(DONE);
+  expect(desk.server.did.map(({ what }) => what)).toEqual(["Inbox to Archive"]);
+  // What only the server can undo waits for what was done before, and nobody knows what that is.
+  const [row] = (await desk.source.page(INBOX, undefined, 99)).rows;
+  expect((await desk.source.act([{ kind: "erase", ids: [row!.latest.id] }], row!.messages).settled).refused).toHaveLength(1);
+});

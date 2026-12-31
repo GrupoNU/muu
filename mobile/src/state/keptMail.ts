@@ -55,23 +55,30 @@ export interface KeepOptions {
 
 /**
  * What the phone takes to open a store, at the most. A Keystore can hang, and then the app goes
- * on without it: the first who asks waits this long, and nobody else until it answers.
+ * on without it: the first who asks waits this long, and nobody else until it answers, whatever
+ * they ask for. The keeper does one thing at a time, so all of it hangs.
  */
 const PATIENCE_MS = 5_000;
 
-function patiently<T>(work: () => Promise<T>, timer?: Timer): () => Promise<T> {
-  let late: Promise<unknown> | undefined;
-  return async () => {
-    if (late !== undefined) throw new StoreError("unknown");
-    const asked = work();
-    const said = await within(asked.then((value) => ({ value })), PATIENCE_MS, undefined, timer);
-    if (said !== undefined) return said.value;
-    const over = (): void => {
-      late = undefined;
+class Patience {
+  private late = 0;
+
+  constructor(private readonly timer?: Timer) {}
+
+  for<T>(work: () => Promise<T>): () => Promise<T> {
+    return async () => {
+      if (this.late > 0) throw new StoreError("unknown");
+      const asked = work();
+      const said = await within(asked.then((value) => ({ value })), PATIENCE_MS, undefined, this.timer);
+      if (said !== undefined) return said.value;
+      this.late += 1;
+      const over = (): void => {
+        this.late -= 1;
+      };
+      void asked.then(over, over);
+      throw new StoreError("unknown");
     };
-    late = asked.then(over, over);
-    throw new StoreError("unknown");
-  };
+  }
 }
 
 /** In `meta` of the copy: it goes with it. */
@@ -103,10 +110,12 @@ export class KeptMails {
   /** What was done with a server that does not keep its word any more: it is not sent, nor forgotten. */
   private readonly idle = new Map<AccountKey, Pick<One, "signInId" | "accountId" | "wishes">>();
   private readonly gate = new Gate();
+  private readonly patience: Patience;
   private front = false;
   private scrolling = false;
 
   constructor(private readonly options: KeptMailsOptions) {
+    this.patience = new Patience(options.timer);
     options.keeper.watchCopies({
       leaving: (signInId, accountId) => {
         this.close(signInId, accountId);
@@ -138,7 +147,7 @@ export class KeptMails {
     }
     this.idle.delete(key);
     const { keeper, sealed, onHeard: _onHeard, onReport: _onReport, onWaiting: _onWaiting, onTrouble: _onTrouble, ...options } = this.options;
-    const copy = patiently(() => openCopy(keeper, ref.signInId, ref.accountId), options.timer);
+    const copy = this.patience.for(() => openCopy(keeper, ref.signInId, ref.accountId));
     const files =
       sealed === undefined
         ? undefined
@@ -202,12 +211,12 @@ export class KeptMails {
     const { keeper, now, timer, onReport, onWaiting } = this.options;
     return new Wishes({
       signInId,
-      exists: patiently(() => keeper.isWritten(signInId, accountId), timer),
-      rows: patiently(async () => {
+      exists: this.patience.for(() => keeper.isWritten(signInId, accountId)),
+      rows: this.patience.for(async () => {
         const { own } = await keeper.open(signInId, accountId);
         await prepareOwn(own);
         return new ActionRows(own);
-      }, timer),
+      }),
       now,
       timer,
       onChange: () => onWaiting?.(key),
