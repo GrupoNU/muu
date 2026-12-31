@@ -166,6 +166,12 @@ jobs:
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 12
 
+      # With this one red, what the last one says is of the simulator.
+      - name: The same, without anything of ours
+        if: success() || failure()
+        timeout-minutes: 25
+        run: sh modules/ios-test/use.sh "$PHONE" ControlTest 30
+
       - name: Use it with a dark screen
         if: success() || failure()
         timeout-minutes: 15

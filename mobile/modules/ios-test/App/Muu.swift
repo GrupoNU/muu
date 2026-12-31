@@ -3,7 +3,8 @@ import XCTest
 /// The app itself, as `npm run prebuild` and Xcode made it, already installed in the simulator.
 /// What it is asked to do is done as a person does: what is not on the screen does not count.
 class MuuTest: XCTestCase {
-  let app = XCUIApplication(bundleIdentifier: "com.example.muu")
+  var bundle: String { "com.example.muu" }
+  private(set) lazy var app = XCUIApplication(bundleIdentifier: bundle)
   let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
   override func setUp() {
