@@ -160,8 +160,8 @@ final class FakeDisk: StoreDisk {
 
   func restart(_ cut: Cut) {
     if cut == .powerSome {
-      var arrived: [Bool] = moves.map { _ in Bool.random(using: &dice) }
-      arrive { _ in arrived.removeFirst() }
+      let some = moves.filter { _ in Bool.random(using: &dice) }
+      arrive { move in some.contains { $0.node === move.node } }
     }
     if cut != .killed { lose(root, cut, moves) }
     moves = []

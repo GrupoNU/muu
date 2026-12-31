@@ -1,6 +1,10 @@
 import CryptoKit
 import Foundation
 
+#if canImport(MuuDevice)
+  import MuuDevice
+#endif
+
 /// What is found on opening a store.
 enum OpenedFolder: Equatable {
   case open(StoreKeys)

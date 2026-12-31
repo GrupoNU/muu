@@ -27,6 +27,20 @@ final class DemonstrationTest: MuuTest {
     picture("enlarged")
   }
 
+  /// With a finger: the web view goes nowhere, and the app is the one that opens it.
+  func testALinkOpensInAnotherApp() {
+    openDemonstration()
+    tap(scrollTo("Cinco casas con patio"))
+    let link = app.webViews.links.firstMatch
+    XCTAssertTrue(link.waitForExistence(timeout: 30), app.debugDescription)
+    sleep(2)
+    link.tap()
+    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+    XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 30), app.debugDescription)
+    app.activate()
+    XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
+  }
+
   func testASearchFindsAndHasItsFilters() {
     openDemonstration()
     tap(wait("Search in mail"))

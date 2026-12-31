@@ -45,6 +45,8 @@ final class MailWebView: UIView {
   private var page: (document: String, pictures: MailPictures, ground: UIColor)?
   private var watching: NSKeyValueObservation?
   private var isShown = false
+  /// How many documents there were.
+  private var shows = 0
   private var wasBroughtBack = false
   private var tall: CGFloat = 1
   private var across: CGFloat = 0
@@ -125,6 +127,7 @@ final class MailWebView: UIView {
       let open = self.openDoors()
       guard open.isEmpty else { return self.fail("open: \(open)") }
       self.isShown = false
+      self.shows += 1
       self.restart()
       self.desk.expect(Self.answered(page.document), page.pictures)
       self.web.load(URLRequest(url: Self.documentAddress, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
@@ -185,17 +188,22 @@ final class MailWebView: UIView {
 
   // MARK: What the desk tells
 
-  /// The text is there. Its pictures may take a while, and the height grows with them.
-  fileprivate func appeared() {
+  /// The document is this one now. Its pictures may take a while, and the height grows with them.
+  fileprivate func committed() {
+    // What it says until now is of the document before, and a page is measured from below.
+    web.scrollView.contentSize = CGSize(width: across, height: 0)
     isShown = true
-    measure()
   }
 
   fileprivate func ended() {
-    appeared()
-    // A message with nothing in it.
-    if tall == 1 { onHeight(1) }
+    measure()
     withoutDragging(web)
+    // A message with nothing in it. One with something is measured a moment after this.
+    let page = shows
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+      guard let self, self.shows == page, self.tall == 1 else { return }
+      self.onHeight(1)
+    }
   }
 
   /// Dragging a link to another app would open it there, without this one saying where it goes.
@@ -318,7 +326,7 @@ private final class Desk: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WK
     decisionHandler(response.isForMainFrame && response.response.url == MailWebView.documentAddress ? .allow : .cancel)
   }
 
-  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { owner?.appeared() }
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { owner?.committed() }
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { owner?.ended() }
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { owner?.rendererGone() }
 

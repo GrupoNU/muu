@@ -139,12 +139,17 @@ final class WritingField: UIView, UITextViewDelegate, NSTextStorageDelegate {
       line = next + 1
     }
     let on = !lines.allSatisfy { isBullet(text, $0) }
+    let size = Self.bullet.utf16.count
+    var (from, to) = (start, end)
     // From the last one: each change moves what comes after it.
-    for at in lines.reversed() {
-      let has = isBullet(text, at)
-      if on, !has { put(Self.bullet, at, at) }
-      if !on, has { put("", at, at + Self.bullet.utf16.count) }
+    for at in lines.reversed() where isBullet(text, at) != on {
+      if on { put(Self.bullet, at, at) } else { put("", at, at + size) }
+      // What was selected goes on being so.
+      if at <= from { from = on ? from + size : max(at, from - size) }
+      to = on ? to + size : max(from, to - size)
     }
+    input.selectedRange = NSRange(location: from, length: to - from)
+    dressTyping()
     tellStyles()
   }
 

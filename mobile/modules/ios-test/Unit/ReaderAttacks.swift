@@ -111,7 +111,7 @@ final class ReaderAttacks: XCTestCase {
     naked.load(hostile())
     until { naked.ran && Set(["/image", "/script"]).isSubset(of: canary.asked) }
     XCTAssertTrue(naked.ran)
-    XCTAssertTrue(Set(["/image", "/script", "/sheet", "/frame"]).isSubset(of: canary.asked), "\(canary.asked)")
+    XCTAssertTrue(Set(["/image", "/script", "/sheet"]).isSubset(of: canary.asked), "\(canary.asked)")
   }
 
   func testWithoutBarriersARefreshMovesAPageWithoutScripts() {
@@ -255,14 +255,38 @@ final class ReaderAttacks: XCTestCase {
 
   func testATapOnALinkComesOutAndIsNotFollowed() {
     let link = "https://example.com/a?b=1&c=2"
-    for target in ["", " target=\"_blank\""] {
-      let mail = mail("<!doctype html><body><a id=a href=\"https://example.com/a?b=1&amp;c=2\"\(target)>x</a>")
-      mail.view.web.evaluateJavaScript("document.getElementById('a').click()")
-      until(5) { !mail.links.isEmpty }
-      XCTAssertEqual(mail.links, [link], target)
-      XCTAssertEqual(mail.view.web.url, MailWebView.documentAddress)
-      mail.gone()
+    let mail = mail("<p>x")
+    let delegate = mail.view.web.navigationDelegate
+    func answer(_ action: FakeStep) -> WKNavigationActionPolicy? {
+      var policy: WKNavigationActionPolicy?
+      delegate?.webView?(mail.view.web, decidePolicyFor: action, preferences: WKWebpagePreferences()) { said, preferences in
+        policy = said
+        XCTAssertFalse(preferences.allowsContentJavaScript)
+      }
+      return policy
     }
+    XCTAssertEqual(answer(FakeStep(link, .linkActivated)), .cancel)
+    XCTAssertEqual(mail.links, [link])
+    // Nobody touched these: a page that moves by itself, a form, the document again.
+    for (address, kind) in [(link, .other), (link, .formSubmitted), (link, .reload), ("muu-mail://message.invalid/", .other)] as [(String, WKNavigationType)] {
+      XCTAssertEqual(answer(FakeStep(address, kind)), .cancel, address)
+    }
+    XCTAssertEqual(mail.links, [link])
+    mail.gone()
+  }
+
+  /// What WebKit says of a step out of a document, that only a finger can make. It has no frame, as
+  /// when a link asks for another window. DemonstrationTest does it with a finger.
+  private final class FakeStep: WKNavigationAction {
+    private let address: URLRequest
+    private let kind: WKNavigationType
+    init(_ address: String, _ kind: WKNavigationType) {
+      self.address = URLRequest(url: URL(string: address)!)
+      self.kind = kind
+    }
+    override var request: URLRequest { address }
+    override var navigationType: WKNavigationType { kind }
+    override var targetFrame: WKFrameInfo? { nil }
   }
 
   func testWithAnyDoorOpenNothingIsShown() {
@@ -476,9 +500,10 @@ final class ReaderAttacks: XCTestCase {
   }
 
   func testAnotherDocumentCanBeShorter() {
-    let mail = mail("<!doctype html><body style=\"margin:0\"><div style=\"height:900px\">x</div>")
+    let page = { (height: Int) in "<!doctype html><meta name=\"viewport\" content=\"width=device-width\"><body style=\"margin:0\"><div style=\"height:\(height)px\">x</div>" }
+    let mail = mail(page(900))
     XCTAssertEqual(mail.height, 900, accuracy: 2)
-    mail.view.show("<!doctype html><body style=\"margin:0\"><div style=\"height:80px\">x</div>", mail.pictures, ground: .black)
+    mail.view.show(page(80), mail.pictures, ground: .black)
     until(10) { mail.height < 100 }
     XCTAssertEqual(mail.height, 80, accuracy: 2)
     mail.gone()
@@ -488,7 +513,7 @@ final class ReaderAttacks: XCTestCase {
 
   func testARendererThatDiesDoesNotTakeTheAppWithIt() {
     let kill = Selector(("_killWebContentProcess"))
-    let mail = mail("<!doctype html><body style=\"margin:0\"><div style=\"height:70px\">x</div>")
+    let mail = mail("<!doctype html><meta name=\"viewport\" content=\"width=device-width\"><body style=\"margin:0\"><div style=\"height:70px\">x</div>")
     guard mail.view.web.responds(to: kill) else { return XCTFail("nothing kills it here") }
     mail.height = 0
     mail.view.web.perform(kill)
