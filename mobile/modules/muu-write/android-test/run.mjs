@@ -87,6 +87,8 @@ const CASES = {
   none: { has: [/could not be read/] },
   many: { has: [refused(270), /\b3\.txt/], wait: 60 },
   long: { has: [/its end is missing/] },
+  "long-marks": { has: [/its end is missing/] },
+  "long-emoji": { has: [/its end is missing/] },
   headers: { has: [/Asunto Bcc: evil@example\.org/, /evil@example\.org/, /not a complete address/], hasNot: [/jefe@example\.com/] },
   link: { has: [/Enlace/, /escondida@example\.org/, /^Bcc$/m], hasNot: [/en-un-enlace/] },
   sendto: { has: [/Con campos/], hasNot: [/en-un-enlace/] },

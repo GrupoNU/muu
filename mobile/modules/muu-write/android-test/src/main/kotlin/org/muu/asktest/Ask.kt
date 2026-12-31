@@ -97,6 +97,9 @@ class Ask : Activity() {
     // No more than this gets through Android itself.
     // With 170,000 or so Android itself fails, closes Muu, and Muu never hears of it.
     "long" -> share(app, text = "x".repeat(100_000))
+    // One letter with 20,000 accents, and 20,000 drawings without a space.
+    "long-marks" -> share(app, text = "e" + "\u0301".repeat(20_000))
+    "long-emoji" -> share(app, text = "\uD83D\uDE00".repeat(20_000))
     "headers" -> share(app, text = "x").putExtra(Intent.EXTRA_SUBJECT, "Asunto\r\nBcc: evil@example.org")
       .putExtra(Intent.EXTRA_EMAIL, arrayOf("\"jefe@example.com\" <evil@example.org>", "a@example.com\r\nBcc: b@example.org"))
     "link" -> write(app, "mailto:lucia@obras.example.com?bcc=escondida@example.org&subject=Enlace&attach=/data/x&attachment=file:///data/x")
