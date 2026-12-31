@@ -25,7 +25,7 @@ Ten for each account, in the phone's own encrypted storage. Only what was search
 
 ## 4. Without a connection
 
-With the mail kept on the phone ([L2-mobile-store.md](L2-mobile-store.md), slice S7, not switched on yet) the phone answers. Without it, the screen says that a search needs a connection, and searches when it is back.
+With the mail kept on the phone ([L2-mobile-store.md](L2-mobile-store.md), slice S7) the phone answers. On one that keeps none, the screen says that a search needs a connection, and searches when it is back.
 
 - **The server first, always.** The phone answers when nobody else does: no network, a server that fails, or one that takes more than five seconds. One that says no, or a session that ended, is an answer.
 - **Two answers are never mixed.** A search that began on the phone goes on there, page after page, also when the connection is back. The screen offers "Search on the server". One that the server began goes on with the phone if the connection goes, and says so.

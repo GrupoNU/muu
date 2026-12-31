@@ -7,8 +7,8 @@ server.
 
 **In development.** It adds real accounts, reads their mail and puts it in
 order, with undo, live while the app is open, with its design, images and attachments,
-searches it, and writes, answers, passes on and schedules it. Of the mail it reads it keeps
-nothing on the phone: storage and notifications arrive epic by epic, following
+searches it, and writes, answers, passes on and schedules it. On Android it keeps
+the mail on the phone, encrypted, and works without a connection. Notifications come next, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
 in Settings.
@@ -75,7 +75,7 @@ take in.
 | `src/app/` | One file per screen (Expo Router) |
 | `src/accounts/` | Adding an account, its session, what can go wrong, taking it off the phone |
 | `src/device/`, `modules/muu-device/` | The key in the phone's security chip, the keychain, SRV records. The module is ours, in Kotlin and Swift |
-| `src/store/`, `modules/muu-store/` | The folders, keys and databases of what is kept on the phone. Today, what somebody is writing |
+| `src/store/`, `modules/muu-store/` | The folders, keys and databases of what is kept on the phone: the mail, what somebody is writing, and what was done and its server does not have |
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |
@@ -105,8 +105,9 @@ the protocol is in `@muu/core` (`signin/`). In the app:
 
 ### What is kept, and what erases it
 
-[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design; so far
-the app keeps what somebody is writing, and no mail. On iOS nothing is kept yet.
+[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design.
+`SignIns.keepMail` makes what keeps the mail, and `MailProvider` puts it in front of the servers. On iOS
+nothing is kept yet, and with a server that does not say exactly what changes neither is the mail.
 
 - **What somebody was writing is erased by an order and by nothing else**: `wipe: true` from
   its server, the person, or the terms the person was told. A key, a record or an account that
@@ -124,6 +125,10 @@ the app keeps what somebody is writing, and no mail. On iOS nothing is kept yet.
 - **What a message brought is sealed** (`SealedFiles.kt`), and in clear only where another app or the
   WebView takes it from (`MailFiles`), for a while.
 
+- **What fails in the stores never stops the app.** With a connection it goes on as on a phone that keeps
+  nothing: a store that does not open, a Keystore that never answers, a full disk. Only damage seen twice
+  erases a copy, and only an order erases what somebody wrote (`src/state/badDays.test.ts`).
+
 The rules of the folders have tests with a disk that stops at each step, as when the app is
 closed and as when the power goes, and a script that breaks them one by one. Then, on a phone:
 
@@ -140,6 +145,18 @@ emulator that can be thrown away:
 EXPO_PUBLIC_MUU_STORE_CHECK=1 npm run apk -- --abi x86_64
 node tools/store-check/run.mjs --serial emulator-5554
 ```
+
+`tools/kept-check` is a Muu with invented mail, for the app itself: what it does without a connection,
+when it is closed halfway and when the disk is full is seen from the other side.
+
+```sh
+MUU_KEPT_LISTEN=8099 npx jest tools/kept-check     # says what to ask it, at the top of the file
+MUU_OPEN_BUILD=1 EXPO_PUBLIC_MUU_TEST_TUNNEL="mail.example.com=8099" npm run apk -- --abi x86_64
+adb -s emulator-5554 reverse tcp:8099 tcp:8099
+```
+
+Sign in with `ana@example.com`. Airplane mode does not cut `adb reverse`: take it off too
+(`adb reverse --remove tcp:8099`). That build can be looked into with `run-as`, so it is for nobody's mail.
 
 The library of the databases is in `src/store/opSqlite.ts` and nowhere else. `npm ci` changes
 two places of its native code (`tools/patch-native.mjs`), so that no database can load code,
@@ -167,7 +184,7 @@ same bar takes back what was done. A new verb needs its line in `wishesFor`, `wi
 `inverseOf`, and in `VERBS`: the gestures, the menus and the actions for a screen reader
 come from there.
 
-With the mail kept on the phone (`src/state/keptMail.ts`, not switched on yet) a wish waits in
+With the mail kept on the phone (`src/state/keptMail.ts`) a wish waits in
 `own.db` until its server has it (`src/store/wishes.ts`), also with the app closed, and is
 painted over what the phone shows until then. *What building S5 changed* in
 [L2-mobile-store.md](../docs/specs/L2-mobile-store.md) has the rules.
@@ -180,7 +197,7 @@ list, and what was on the list waits in `MailState.behind`: the screen under the
 on drawing that. **What somebody looks for is private.** It is in the body of a request, in
 memory, and in the encrypted storage of the phone, by sign-in. Never put it in a route, in a
 log or in the text of an error. When the server does not answer, the mail kept on the phone does
-(`src/state/foundHere.ts`, `src/store/question.ts`; not switched on yet), and says what it looked through.
+(`src/state/foundHere.ts`, `src/store/question.ts`), and says what it looked through.
 What was typed is only ever a value in SQL, and between quotes in the language of FTS5.
 
 ### How a message is drawn

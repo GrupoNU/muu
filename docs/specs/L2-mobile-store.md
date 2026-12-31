@@ -1,6 +1,6 @@
 # Spec L2 — Mail stored on the phone (epic M6)
 
-> **Status:** draft v2. S1 to S6 are built; no mail is kept yet, because nobody hands a `KeptMails` to the app (§19). What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
+> **Status:** draft v2. S1 to S8 are built and switched on: the app keeps mail, on Android and with a server that says exactly what changes (§7.1). It was seen on an emulator, and **not yet on the A01** (§17, §19). What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
 > **Level:** L2, reinforced review: it holds people's mail, their unsent writing, and the order to erase both.
 > **Base:** [mobile plan](L3-mobile-app-plan.md) M6, A-M7 to A-M11, D-M9 · [device sessions](L2-device-sessions.md) §5.14, §5.20 · [app contract](app-sign-in-contract.md) §4, §9 · [push](L2-push.md) §6.9 · [`mobile/README.md`](../../mobile/README.md), "How a message is sent".
 > **Measured by:** [`spikes/mobile-store`](../../spikes/mobile-store/README.md), 2026-12-25. Every number here says where it was taken.
@@ -774,7 +774,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 ## 17. What was not verified
 
-- **The app itself on a real phone.** §3.2 has the library on the A01, and not the app around it.
+- **The app itself on a real phone.** §3.2 has the library on the A01, and not the app around it. The emulator has had all of it (§19, S8).
 - **iOS**, all of it. Nothing was compiled.
 - That a database written by one library opens with the other. It is the same format, and it was not tried.
 - The real size and compression of headers. 569 bytes each, 140 with gzip, is from the invented ones.
@@ -815,6 +815,32 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
 
+### What building S8 changed
+
+It is switched on, and has its bad days. The rules are in `mobile/src/store/keeper.ts`, what the rounds do in `sync.ts`, and `mobile/src/state/badDays.test.ts` has them all.
+
+| | |
+|---|---|
+| **A phone whose stores cannot be used** | Is the app of before, while there is a connection: the list, the reader and the search ask the server, news from it is read there, and what somebody does and cannot be stored is asked for at once, once, after looking where those messages are. It can be taken back. Without a connection nothing is done, and it is said. What waits of the same message and cannot leave holds it up: it would come afterwards, and win |
+| A Keystore that never answers | Is waited for 5 s, by whoever asks first. Nobody else waits until it answers |
+| **Full** | Every transaction is repeated once after making room. Room is `files/` of every account, that needs none to go. For `own.db`, also its reserve: `reserve`, 4 MB, made when the database opens if there are 64 MB left. For the copy, bodies that nobody opened, 50 at a time, with their words. If there is still none, the copy stays as it is, the list asks the server and a banner says it; it is tried again after a minute, and each time later, up to an hour |
+| With less than 200 MB | No page of a walk is asked for, and no body. What the phone has is still looked at again after another epoch: until then what waits could not leave |
+| **Damaged** | Whoever reads or writes finds it, and goes on with the server. The keeper closes the database, opens it again and runs `PRAGMA quick_check` over the whole of it: only that decides. Any other error, or none, erases nothing |
+| `mail.db` | Its times are in the record of the sign-in (`damaged`), that is encrypted. The third in seven days is not filled again until somebody taps the banner, or the seven days are over |
+| `own.db` | Is set aside whole (§6.5), with its keys, and the account begins another. Each row that can be read comes back by itself as soon as the session of its person answers; a message that was leaving goes on, if it is the same day. What cannot be read stays there for its days, and is said. **Not how many**: when the names cannot be read, nobody knows |
+| What was done to the mail and waits | Is in memory too, and is written again in the new one. If the database did not open when the app started, it is lost, and what is said is that something was damaged |
+| `words` alone | Is not looked at apart: the whole copy is filled again |
+| **Memory** | On `onTrimMemory`, of any phone, the copy of every account that is not on the screen closes. It opens again with its news, or when somebody looks |
+| `small` | Less than 3 GB, or what Android calls a phone with little memory. Not being able to ask counts as small, and as data that costs money |
+| A network that comes back | Ends the pause of the rounds at once |
+| **In clear, out of the stores** | React Native keeps an HTTP cache in `cache/http-cache`. A Muu forbids it in each answer; now the app asks for it too (`no-store`), because another server left there the session with the person's address |
+
+**Seen on an emulator** (Android 15, a release build, real SQLCipher and Keystore, `tools/kept-check`): opening without a network and reading; archiving, starring and deleting without one, with its notice and Undo; the process killed with that pending, and each thing done once when the network was back; searching, and a file opened before, without one; the disk without a free byte, where the reserve and the files went and what was done stayed; `mail.db` with 64 bytes changed in each page, three times; `own.db` with one page changed, whose drafts came back; what is not looked at closed by `send-trim-memory`; an account taken off, and one wiped by its server, with nothing left; and none of the words of the mail in any file of the app nor in its log.
+
+**Not done here:** a limit to the size of an answer. The numbers of what it brings have limits (S4), and its bytes do not: counting them in JavaScript would make every answer cross the bridge in pieces, and nobody measured that on the A01. It belongs in the native half of the network. Nor "one account's database open at a time besides the ones on screen" (§10.1), only when Android asks; nor `quick_check` after three starts that were cut (§10.3): SQLCipher signs each page, so what is damaged is found when it is read.
+
+**To be measured on the A01:** criteria 31 to 34 with the app around the store, a file of 100 MB (S6), and how long `quick_check` takes with 150 MB.
+
 ### What building S7 changed
 
 What a search finds here is in `mobile/src/store/question.ts` and `MailRows.search`, what can be found in `mobile/src/store/words.ts`, and where the list meets it in `mobile/src/state/storedPages.ts`. How it looks to the person is in [L2-mobile-search.md](L2-mobile-search.md) §4.
@@ -825,7 +851,7 @@ What a search finds here is in `mobile/src/store/question.ts` and `MailRows.sear
 | What it does not have | `cc:` and `bcc:`, because the list does not bring them. Such a search is not made, and says why |
 | **Spam** | Has nothing in `words`. Going there takes a message out of the index, and coming back puts it in again. So does a folder that becomes Spam, stops being it, arrives after its mail or goes away: its messages are noted with it (`meta`, `wordsBehind/…`) and followed 200 at a time, and meanwhile none in Spam is found. So its words are not searched for, and that is said; `in:spam is:unread` is answered, from the rows |
 | The text | Every text part of a message, with its markup taken out, and first the one that the reader shows. (The server leaves the HTML out when there is a plain part next to it.) Up to 32 KB of it in `body.text`, next to `data`: with it the words of a message are made in SQL, in the same transaction as the message, whichever of the two came first. When a text goes, the message is found by its preview again |
-| **Taking words out of the file** | `contentless_delete` only marks a row: the words stay in the file until FTS5 happens to rewrite that part, and FTS5's `secure-delete` does nothing in such a table. So `meta.wordsLeft` says that something is to go, and the index is rewritten 64 pages at a time ('merge'), when nothing is being downloaded, with six hours between two times **at least**. What was erased for good does not wait for those hours. **The most is 24 hours of clock from when the open app first sees it**: then it goes on in turns with whatever else there is to do. It needs neither data nor a server. With the app closed nothing is done: what is late goes when it is opened. Never while a list moves. Until then the words are there, encrypted, and nothing finds them; with the key, the text could be put together again from them. `secure_delete` is on, so that a freed page is written over |
+| **Taking words out of the file** | `contentless_delete` only marks a row: the words stay in the file until FTS5 happens to rewrite that part, and FTS5's `secure-delete` does nothing in such a table. So `meta.wordsLeft` says that something is to go, and the index is rewritten 64 pages at a time ('merge'), when nothing is being downloaded, with six hours between two times **at least**. What was erased for good waits one hour, and not six (S8): who empties Trash one by one does not write the index each time. **The most is 24 hours of clock from when the open app first sees it**: then it goes on in turns with whatever else there is to do. It needs neither data nor a server. With the app closed nothing is done: what is late goes when it is opened. Never while a list moves. Until then the words are there, encrypted, and nothing finds them; with the key, the text could be put together again from them. `secure_delete` is on, so that a freed page is written over |
 | The other way | A table with its text and FTS5's `secure-delete` erases at once. Measured on the development server with 100,000 messages: 2.5 times as large, and 50 ms for each message whose text arrives, against 1. Taking everything out here is 4 s of work in 230 steps |
 | A walk for each branch | An OR is several walks down the dates, put together. Each goes by its words, or by the shortest list there is: its label, what is unread, what has a file, its folder |
 | One letter | Is a word, and not the beginning of one: half of all the messages have it. Not so in Chinese or Japanese |
@@ -884,7 +910,7 @@ What is done to the mail waits in `mobile/src/store/wishes.ts`, one line for eac
 
 **Not done here:** an action on a message whose draft is open on this phone does not wait for it (end of §8.5); drafts after another epoch (§7.5); actions from a notification (M11).
 
-**To switch it on,** all of this in `MailProvider`, and nothing else: make a `KeptMails` with the keeper of the sign-ins, `sealed`, `isMetered` and `small`; hand it to `MailStore`; `onHeard` to `MailStore.reread`, `onReport` to `MailStore.report`, and `onWaiting` to `MailStore.waitingChanged`; and tell it when the app comes to the screen and leaves it (`setFront`), and when the network changes (`networkChanged`). `WaitingBanner` is on the first screen already.
+**Switched on** in `MailProvider`, and nowhere else (S8): `SignIns.keepMail` makes the one `KeptMails` with the keeper of the sign-ins, `sealed`, `isMetered` and `small`; `MailStore` takes it; `onHeard` goes to `MailStore.reread`, `onReport` to `MailStore.report`, `onWaiting` to `MailStore.waitingChanged` and `onTrouble` to `MailStore.copyChanged`; and it is told when the app comes to the screen and leaves it (`setFront`), when the network changes (`networkChanged`) and when Android asks for memory (`letGo`). `kept-app.test.tsx` breaks if one of them is missing.
 
 ### What building S6 changed
 
@@ -948,7 +974,7 @@ The rounds are `mobile/src/store/sync.ts`. `docs/specs/L2-exact-changes.md` is w
 
 **Not done here:** bodies (S6); actions after another epoch, which are the person's (S5), and drafts after one; the limits by free disk (S8); the setting "Days of mail to sync", that has its number in one place; and the limits by size of an answer (S8). An Inbox of more than 100,000 stops there, and what arrives afterwards is added to it.
 
-**Switching it on.** `KeptMails` (`mobile/src/state/keptMail.ts`) is the only place that makes the rounds of an account and that closes them: one for each account, and until the keeper says that something leaves, before it closes or erases anything. `MailStore` takes one, and **nobody hands it yet**. "What building S5 changed" says how. Nothing is kept of a server without the contract: an action goes with ids that may be of days ago, and nobody could check them (§7.1).
+**Switching it on.** `KeptMails` (`mobile/src/state/keptMail.ts`) is the only place that makes the rounds of an account and that closes them: one for each account, and until the keeper says that something leaves, before it closes or erases anything. "What building S5 changed" says who hands it to `MailStore`. Nothing is kept of a server without the contract: an action goes with ids that may be of days ago, and nobody could check them (§7.1).
 
 ### What building S2 changed
 
