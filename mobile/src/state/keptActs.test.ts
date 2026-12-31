@@ -278,6 +278,30 @@ it("minutes without a network do not count as a server that cannot", async () =>
   expect([desk.there("Archive"), asked, desk.phone.reports]).toEqual([[a!.latest.blobId], 2, []]);
 });
 
+it("only what the server could not do is asked for again: the rest was done, and stays as others leave it", async () => {
+  const desk = await Desk.open();
+  const rows = await desk.rows("Inbox");
+  const [a, b, c] = rows.map(({ latest }) => latest);
+  let isBusy = true;
+  desk.server.refuses = ({ blob }) => (blob === b!.blobId && isBusy ? { type: "serverFail" } : undefined);
+  const wish: Wish = { kind: "move", ids: [a!.id, b!.id, c!.id], from: desk.folder("Inbox"), to: desk.folder("Archive") };
+  await desk.source.act([wish], [a!, b!, c!]).settled;
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.trouble === "busy");
+  expect([await desk.list("Inbox"), desk.phone.mails.waiting(keyOf("ana"))?.waiting]).toEqual([[], 1]);
+  // Somebody brings one back, and the app closes meanwhile.
+  desk.server.change((touch) => {
+    const message = desk.server.data.messages.get(a!.id)!;
+    message.folder = desk.folder("Inbox");
+    touch(message);
+  });
+  await desk.restart();
+  await desk.phone.pass(61_000);
+  isBusy = false;
+  await desk.phone.equal("ana");
+  expect([desk.there("Inbox"), await desk.list("Inbox"), desk.phone.reports]).toEqual([[a!.blobId], [a!.blobId], []]);
+  expect(desk.server.did).toHaveLength(3);
+});
+
 it("a row that was read before the server gave everything another id is still that message", async () => {
   const desk = await Desk.open(4);
   const [a, b] = await desk.rows("Inbox");

@@ -31,6 +31,8 @@ export interface Action {
   readonly asked?: number | undefined;
   /** Its server did what it wanted to of this. It stays until the copy has it. */
   readonly answered?: number | undefined;
+  /** The names of the wish that its server did already, when it could not do the others: only those are asked for again. */
+  readonly did?: readonly string[] | undefined;
   /** It takes back something that was done before. */
   readonly undoes: boolean;
 }
@@ -78,9 +80,9 @@ export class ActionRows {
   change({ put = [], drop = [], untold }: ActionChange): Promise<void> {
     const commands: Command[] = [
       ...drop.map((seq): Command => ["DELETE FROM action WHERE seq = ?", [seq]]),
-      ...put.map(({ seq, wish, targets, folders, signIn, epoch, made, asked, answered, undoes }): Command => [
+      ...put.map(({ seq, wish, targets, folders, signIn, epoch, made, asked, answered, did, undoes }): Command => [
         "INSERT OR REPLACE INTO action (seq, kind, targets, change, made, asked, undoes, signin, epoch, answered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [seq, wish.kind, JSON.stringify(targets), JSON.stringify({ wish, folders }), made, asked ?? null, undoes ? 1 : null, signIn, epoch, answered ?? null],
+        [seq, wish.kind, JSON.stringify(targets), JSON.stringify({ wish, folders, did }), made, asked ?? null, undoes ? 1 : null, signIn, epoch, answered ?? null],
       ]),
       ...(untold === undefined ? [] : [untold === null ? (["DELETE FROM meta WHERE key = ?", [UNTOLD]] as const) : (["INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [UNTOLD, JSON.stringify(untold)]] as const)]),
     ];
@@ -90,10 +92,10 @@ export class ActionRows {
 
 function actionOf(row: Row): Action | undefined {
   try {
-    const { wish, folders } = JSON.parse(String(row.change)) as Pick<Action, "wish" | "folders">;
+    const { wish, folders, did } = JSON.parse(String(row.change)) as Pick<Action, "wish" | "folders" | "did">;
     const numberOf = (value: Row[string] | undefined): number | undefined => (value === null || value === undefined ? undefined : Number(value));
     return {
-      seq: Number(row.seq), wish, folders, targets: JSON.parse(String(row.targets)) as readonly Target[], signIn: String(row.signin),
+      seq: Number(row.seq), wish, folders, did, targets: JSON.parse(String(row.targets)) as readonly Target[], signIn: String(row.signin),
       epoch: row.epoch === null ? null : String(row.epoch), made: Number(row.made), asked: numberOf(row.asked), answered: numberOf(row.answered), undoes: row.undoes !== null,
     };
   } catch {

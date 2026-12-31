@@ -94,6 +94,7 @@ const HELD_AFTER = 30 * DAY;
 const REMEMBERED = 100;
 /** How many times something is asked for to a server that answers that it cannot now. */
 const MOST_TRIES = 8;
+const NOBODY: ReadonlySet<string> = new Set();
 /** Messages of one request. */
 const MOST_TOGETHER = 500;
 
@@ -106,6 +107,8 @@ class Closed extends Error {}
 
 const namesOf = (wish: Wish): readonly string[] => (wish.kind === "mute" ? wish.threadIds : wish.ids);
 const withNames = (wish: Wish, names: readonly string[]): Wish => (wish.kind === "mute" ? { ...wish, threadIds: names } : { ...wish, ids: names });
+/** What its server did not do yet. */
+const leftOf = ({ wish, did = [] }: Action): Wish => withoutNames([wish], new Set(did))[0] ?? wish;
 /** The same wish, whoever it is about. */
 const kindOf = (wish: Wish): string => JSON.stringify(withNames(wish, []));
 const foldersOf = (wish: Wish): readonly string[] => (wish.kind === "move" ? [wish.from, wish.to] : wish.kind === "snooze" ? [wish.from] : []);
@@ -470,7 +473,7 @@ export class Wishes {
 
   get status(): WishesStatus {
     const held = this.actions.filter((action) => this.isHeld(action));
-    const messages = (some: readonly Action[]): number => new Set(some.flatMap(({ wish }) => namesOf(wish))).size;
+    const messages = (some: readonly Action[]): number => new Set(some.flatMap((action) => namesOf(leftOf(action)))).size;
     return {
       waiting: this.trouble === undefined ? 0 : messages(this.waiting),
       trouble: this.waiting.length === 0 ? undefined : this.trouble,
@@ -559,7 +562,8 @@ export class Wishes {
         return false;
       }
       if (this.isLate(head)) {
-        await this.inLine(() => this.write({ drop: [head.seq] }));
+        const { did = [] } = head;
+        await this.inLine(() => this.write(did.length === 0 ? { drop: [head.seq] } : { put: [{ ...head, wish: withNames(head.wish, did), did: undefined, answered: this.now() }] }));
         return true;
       }
       if (head.epoch !== epoch || foldersOf(head.wish).includes(SNOOZED)) {
@@ -570,7 +574,7 @@ export class Wishes {
       batch = this.together(head);
       const isAgain = head.asked !== undefined;
       if (!(await this.markAsked(batch))) return true;
-      const [wish = head.wish] = gathered(batch.map((action) => action.wish));
+      const [wish = head.wish] = gathered(batch.map(leftOf));
       const outcome = await carryOut(link.client, link.accountId, wish, { again: isAgain });
       if (this.isClosed) return false;
       // What is not there may have got another id, in another epoch that nobody had heard of.
@@ -580,7 +584,13 @@ export class Wishes {
         return false;
       }
       this.tries.network = 0;
-      if (this.tries.busy < MOST_TRIES && Object.values(outcome.refused).some(({ type }) => isBusy(type))) throw new Busy();
+      const busy = Object.keys(outcome.refused).filter((name) => isBusy(outcome.refused[name]?.type));
+      if (busy.length > 0 && this.tries.busy < MOST_TRIES) {
+        // The others are not asked for again: somebody may have moved them back since.
+        const refused = Object.fromEntries(Object.entries(outcome.refused).filter(([name]) => !busy.includes(name)));
+        await this.conclude(batch, { ...outcome, refused }, link, { later: new Set(busy) });
+        throw new Busy();
+      }
       await this.conclude(batch, outcome, link);
       this.tries.busy = 0;
       this.setTrouble(undefined);
@@ -609,7 +619,7 @@ export class Wishes {
     let size = 0;
     const kind = kindOf(head.wish);
     for (const action of this.waiting) {
-      const { length } = namesOf(action.wish);
+      const { length } = namesOf(leftOf(action));
       const isAlike = kindOf(action.wish) === kind && action.epoch === head.epoch && (action.asked === undefined) === (head.asked === undefined) && !this.isLate(action);
       if (!isAlike || (batch.length > 0 && size + length > MOST_TOGETHER)) break;
       batch.push(action);
@@ -629,7 +639,7 @@ export class Wishes {
     });
   }
 
-  private async conclude(batch: readonly Action[], { refused, elsewhere, gone }: Pick<Outcome, "refused" | "elsewhere" | "gone">, link: Link, isUnknown = false): Promise<void> {
+  private async conclude(batch: readonly Action[], { refused, elsewhere, gone }: Pick<Outcome, "refused" | "elsewhere" | "gone">, link: Link, { isUnknown = false, later = NOBODY }: { readonly isUnknown?: boolean; readonly later?: ReadonlySet<string> } = {}): Promise<void> {
     const no = Object.keys(refused);
     const not = new Set([...no, ...elsewhere, ...gone]);
     const nothingOf: number[] = [];
@@ -639,9 +649,12 @@ export class Wishes {
       const drop: number[] = [];
       let done = 0;
       for (const action of this.actions.filter(({ seq }) => seqs.has(seq))) {
-        const [wish] = withoutNames([action.wish], not);
-        done += wish === undefined ? 0 : namesOf(wish).length;
-        if (wish !== undefined && !isUnknown) put.push({ ...action, wish, answered: this.now() });
+        const { did = [] } = action;
+        const [wish] = isUnknown ? (did.length === 0 ? [] : [withNames(action.wish, did)]) : withoutNames([action.wish], not);
+        const names = wish === undefined ? [] : namesOf(wish);
+        const now = names.filter((name) => !later.has(name));
+        done += now.length - did.length;
+        if (wish !== undefined) put.push(now.length < names.length ? { ...action, wish, did: now } : { ...action, wish, did: undefined, answered: this.now() });
         else {
           drop.push(action.seq);
           for (const [id, { seqs: mine }] of this.done) if (mine.includes(action.seq)) nothingOf.push(id);
@@ -650,7 +663,7 @@ export class Wishes {
       const isWrong = no.length > 0 || isUnknown;
       // Before the round that it asks for. The connection may be another one by now.
       const sync = this.link?.sync ?? link.sync;
-      for (const { seq } of put) this.marks.set(seq, sync.rounds);
+      for (const { seq, answered } of put) if (answered !== undefined) this.marks.set(seq, sync.rounds);
       await this.write({ put, drop, ...(isWrong ? { untold: this.withUntold({ refused: no.length, done: isUnknown ? 0 : done, folderGone: isFolderGone({ refused }), unknown: isUnknown, undoing: batch.some(({ undoes }) => undoes) }) } : {}) });
       void sync.hear();
     });
@@ -681,7 +694,7 @@ export class Wishes {
     }
     if (thrown instanceof Busy || thrown instanceof MailApiError) {
       const type = thrown instanceof Busy ? undefined : thrown.methodError?.type;
-      const names = batch.flatMap((action) => namesOf(action.wish));
+      const names = batch.flatMap((action) => namesOf(leftOf(action)));
       if (type === "accountNotFound") {
         this.wait("session", HOUR);
         return false;
@@ -693,7 +706,7 @@ export class Wishes {
       }
       this.tries.busy = 0;
       // Refused whole, as by an account that cannot write. Or nobody knows, and it is not asked for ever.
-      if (isBusy(type)) await this.conclude(batch, { refused: {}, elsewhere: [], gone: [] }, link, true);
+      if (isBusy(type)) await this.conclude(batch, { refused: {}, elsewhere: [], gone: [] }, link, { isUnknown: true });
       else await this.conclude(batch, { refused: Object.fromEntries(names.map((name) => [name, { type: type ?? "refused" }])), elsewhere: [], gone: [] }, link);
       return true;
     }
@@ -752,7 +765,7 @@ export class Wishes {
     }
     const to = (id: string): string => folders.get(id) ?? id;
     if (foldersOf(wish).some((id) => !folders.has(id))) {
-      await this.conclude([action], { refused: Object.fromEntries(namesOf(wish).map((name) => [name, { type: "notFound" }])), elsewhere: [], gone: [] }, link);
+      await this.conclude([action], { refused: Object.fromEntries(namesOf(leftOf(action)).map((name) => [name, { type: "notFound" }])), elsewhere: [], gone: [] }, link);
       return true;
     }
     const moved: Wish = wish.kind === "move" ? { ...wish, from: to(wish.from), to: to(wish.to) } : wish.kind === "snooze" ? { ...wish, from: to(wish.from) } : wish;
@@ -769,7 +782,9 @@ export class Wishes {
       const target = action.targets.find(({ thread }) => thread === name);
       return target === undefined ? undefined : found.get(target.id)?.thread;
     };
-    const names = namesOf(wish);
+    const { did = [] } = action;
+    // What was done already is not lost, wherever it is by now.
+    const names = namesOf(wish).filter((name) => !did.includes(name) || nameNow(name) !== undefined);
     const lost = names.filter((name) => nameNow(name) === undefined);
     const ids = new Map([...found].map(([id, target]) => [id, target.id]));
     const threads = new Map(action.targets.flatMap(({ id, thread }): [string, string][] => (thread === undefined ? [] : [[thread, found.get(id)?.thread ?? thread]])));
@@ -779,7 +794,7 @@ export class Wishes {
       // Back to one that it had, with two servers behind one name.
       this.renamed.delete(now);
     }
-    const next: Action = { ...here, wish: withNames(moved, names.flatMap((name) => nameNow(name) ?? [])), targets: [...found.values()], epoch };
+    const next: Action = { ...here, wish: withNames(moved, names.flatMap((name) => nameNow(name) ?? [])), did: did.flatMap((name) => nameNow(name) ?? []), targets: [...found.values()], epoch };
     await this.inLine(() => {
       const others = this.actions.filter((other) => other.seq !== action.seq).flatMap((other): [Action, Action][] => {
         const mine = renamedAction(other, ids, threads);
@@ -865,10 +880,10 @@ export class Wishes {
 }
 
 function renamedAction(action: Action, ids: ReadonlyMap<string, string>, threads: ReadonlyMap<string, string>): Action {
-  const { wish, targets } = action;
+  const { wish, targets, did = [] } = action;
   const names = wish.kind === "mute" ? threads : ids;
   const mine = namesOf(wish).map((name) => names.get(name) ?? name);
   const those = targets.map((target) => ({ ...target, id: ids.get(target.id) ?? target.id, ...(target.thread === undefined ? {} : { thread: threads.get(target.thread) ?? target.thread }) }));
   const isSame = mine.every((name, n) => name === namesOf(wish)[n]) && those.every(({ id }, n) => id === targets[n]?.id);
-  return isSame ? action : { ...action, wish: withNames(wish, mine), targets: those };
+  return isSame ? action : { ...action, wish: withNames(wish, mine), did: did.map((name) => names.get(name) ?? name), targets: those };
 }
