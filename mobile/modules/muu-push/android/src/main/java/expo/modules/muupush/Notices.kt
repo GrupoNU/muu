@@ -410,11 +410,28 @@ class Notices(private val context: Context) {
   /** For the settings of the system to have them before the first one arrives. */
   fun prepare(places: List<Place>) = places.forEach(::channels)
 
-  /** Everything of a sign-in, on the screen and in the lists of the system. */
+  /**
+   * The channels of these, and of no other account: they have its address in the settings of the
+   * phone. With the same account back, the system gives back what the person chose for them. True when no other is left.
+   */
+  fun keepChannels(places: List<Place>): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+    val kept = places.map { it.channel }.toSet()
+    val others = { system.notificationChannelGroups.map { it.id }.filter { it !in kept } }
+    others().forEach(system::deleteNotificationChannelGroup)
+    return others().isEmpty()
+  }
+
+  /** Everything of a sign-in that is on the screen. */
   @Synchronized
-  fun erase(signIn: String, places: List<Place>) {
-    for (one in active()) if (one.tag?.startsWith("$signIn/") == true) manager.cancel(one.tag, one.id)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) for (place in places) system.deleteNotificationChannelGroup(place.channel)
+  fun erase(signIn: String) {
+    val all = try {
+      system.activeNotifications
+    } catch (_: RuntimeException) {
+      // The system does not say which there are. Then all of them go, and not one stays that should not.
+      return manager.cancelAll()
+    }
+    for (one in all) if (one.tag?.startsWith("$signIn/") == true) manager.cancel(one.tag, one.id)
   }
 
   fun text(id: Int): String = context.getString(id)

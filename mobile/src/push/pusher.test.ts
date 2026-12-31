@@ -267,6 +267,8 @@ it.each(["a server that sends none", "a server that does not send through this r
   expect(status()).toBe("noPush");
   expect(relay.registered.size).toBe(0);
   expect(native.made.size).toBe(0);
+  // Its address is not in the settings of the phone for something that never comes.
+  expect(native.described.size).toBe(0);
 });
 
 it.each(["none", "play-services"] as const)("works the same on a phone that cannot have them (%s)", async (obstacle) => {

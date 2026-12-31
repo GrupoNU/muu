@@ -97,7 +97,9 @@ class MuuPushModule : Module() {
       inTurn {
         val list = AccountInfo.list(JSONArray(accounts))
         for (one in push.subscriptions.all()) if (one.signIn == signIn) push.subscriptions.change(one.id) { it.with(accounts = list) }
-        push.notices.prepare(list.map { Place(signIn, it) })
+        // Of those that something can arrive for, and it may not be any more.
+        push.notices.prepare(places())
+        push.notices.keepChannels(places())
       }
     }
     /** The app asked the server, and the session is good. */
@@ -113,20 +115,27 @@ class MuuPushModule : Module() {
     }
     /** Off the screen, with nothing else touched. */
     AsyncFunction("clear").Coroutine { signIn: String ->
-      inTurn { push.notices.erase(signIn, emptyList()) }
+      inTurn {
+        push.notices.erase(signIn)
+        push.notices.keepChannels(places())
+      }
     }
     /** Everything of a sign-in: its keys, what is on the screen, its channels, and what was done and not taken yet. True when nothing is left. */
     AsyncFunction("eraseSignIn").Coroutine { signIn: String ->
       inTurn {
-        val places = try {
-          push.subscriptions.all().filter { it.signIn == signIn }.flatMap { one -> one.accounts.map { Place(signIn, it) } }
-        } catch (_: Exception) {
-          emptyList()
-        }
-        // The keys first: from then on nothing that arrives can be read.
-        val isGone = push.subscriptions.eraseOf(signIn)
-        push.notices.erase(signIn, places)
-        push.acts.eraseOf(signIn) && isGone
+        // The keys first: from then on nothing that arrives can be read. And each one, whatever became of the one before.
+        listOf(
+          { push.subscriptions.eraseOf(signIn) },
+          { push.notices.erase(signIn).let { true } },
+          { push.acts.eraseOf(signIn) },
+          { push.notices.keepChannels(places()) },
+        ).map { step ->
+          try {
+            step()
+          } catch (_: Exception) {
+            false
+          }
+        }.all { it }
       }
     }
     Function("configure") { removal: String, renewAt: Double ->
@@ -171,6 +180,9 @@ class MuuPushModule : Module() {
       inTurn { Acting.placeOf(push, signIn, account)?.let { push.notices.seen(it, ids.toSet()) } }
     }
   }
+
+  /** Those that something can arrive for. */
+  private fun places(): List<Place> = push.subscriptions.all().flatMap { one -> one.accounts.map { Place(one.signIn, it) } }
 
   /** [Push.turn]: nothing arrives, nor is touched, in the middle. */
   private suspend fun <T> inTurn(work: () -> T): T = onDisk { synchronized(push.turn, work) }

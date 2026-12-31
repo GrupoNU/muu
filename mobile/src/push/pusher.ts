@@ -280,9 +280,10 @@ export class Pusher {
         this.say(accounts, "off");
         return;
       }
-      await this.describe(id, accounts);
       const status = await this.keepOne(id, reach.client, wishes, isForced);
       this.say(accounts, status);
+      // Only of one that can have them: it leaves the address in the settings of the phone.
+      if (status !== "noPush") await this.describe(id, accounts);
       if (status === "on") await this.note(id, ({ tries: _tries, notBefore: _notBefore, ...rest }) => rest);
     } catch (error) {
       if (error instanceof Left) return;

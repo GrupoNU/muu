@@ -39,7 +39,7 @@ private class Screen(private val context: Context, private val push: Push) : Hos
       is Verdict.DeviceAdded -> push.notices.deviceAdded(Place(verdict.of.signIn, verdict.account))
       is Verdict.Revoked -> {
         // What is on the screen of it is not to be read any more. If there was nothing to close, the app shows it again.
-        push.notices.erase(verdict.of.signIn, emptyList())
+        push.notices.erase(verdict.of.signIn)
         push.notices.revoked(verdict.of.accounts.firstOrNull()?.address)
       }
       else -> Unit

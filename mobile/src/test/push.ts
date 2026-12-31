@@ -56,7 +56,10 @@ export class FakeNative implements NativeNotices {
     this.made.set(id, { signIn, accounts, code: null, isRevoked: false });
     return Promise.resolve({ id, p256dh: `p-${id}`, auth: `a-${id}` });
   };
+  /** Those whose address is in the settings of the phone. */
+  readonly described = new Set<string>();
   describe = (signIn: string, accounts: string): Promise<void> => {
+    this.described.add(signIn);
     for (const one of this.made.values()) if (one.signIn === signIn) one.accounts = accounts;
     return Promise.resolve();
   };
@@ -73,6 +76,7 @@ export class FakeNative implements NativeNotices {
   eraseSignIn = (signIn: string): Promise<boolean> => {
     if (this.isStuck) return new Promise(() => undefined);
     this.erased.push(signIn);
+    this.described.delete(signIn);
     for (const [id, one] of this.made) if (one.signIn === signIn) this.made.delete(id);
     for (const [id, one] of this.box) if (one.signIn === signIn) this.box.delete(id);
     return Promise.resolve(true);
