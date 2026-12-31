@@ -722,6 +722,7 @@ describe("with mail kept on the phone", () => {
       recall: () => Promise.resolve(undefined),
       remember: () => undefined,
       waiting: () => undefined,
+      saw: () => Promise.resolve(),
       settleHeld: () => Promise.resolve(),
       close: (signInId) => void calls.push(`close ${signInId ?? "all"}`),
       reading: () => undefined,

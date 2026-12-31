@@ -327,9 +327,9 @@ export class MailSync {
    * find out by itself that there is another.
    */
   async askEpoch(): Promise<string | null> {
-    const { signal } = this.abort;
-    const epoch = epochOf(await this.gated(() => this.options.server.session(signal)));
-    this.stillHere();
+    // Not cut with the rounds: what was done with the app on the screen leaves although it is not on it any more.
+    const epoch = epochOf(await this.gated(() => this.options.server.session(new AbortController().signal)));
+    if (this.closed) throw new Stopped();
     if (this.session !== undefined && this.session.epoch !== epoch) void this.hear();
     return epoch;
   }

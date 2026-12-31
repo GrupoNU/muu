@@ -3,6 +3,7 @@ import { wishesFor, type Verb, type Wish } from "@muu/core/mail/wishes";
 
 import { ActingServer, SNOOZED } from "../test/actingServer";
 import { keyOf, ActingPhone, START, turn } from "../test/actingPhone";
+import type { WishesStatus } from "../store/wishes";
 import type { Row } from "./rows";
 import type { Acted, MailSource, Outcome } from "./source";
 import { INBOX, mailboxOf, type View } from "./view";
@@ -109,7 +110,7 @@ it("without a connection it is stored, on the screen at once, and sent once when
   await desk.phone.equal("ana");
   expect(await screen()).toEqual(expected);
   expect(desk.server.did.map(({ what }) => what)).toEqual(["Inbox to Archive", "Inbox to Trash", "+$flagged"]);
-  expect([desk.phone.actions("ana"), desk.phone.mails.waiting(keyOf("ana"))]).toEqual([[], { waiting: 0, trouble: undefined, held: undefined }]);
+  expect([desk.phone.actions("ana"), desk.phone.mails.waiting(keyOf("ana"))]).toEqual([[], { waiting: 0, unsent: 0, trouble: undefined, held: undefined, wrong: [] }]);
 });
 
 it("undoing what never left leaves no trace: nothing is asked for", async () => {
@@ -119,7 +120,7 @@ it("undoing what never left leaves no trace: nothing is asked for", async () => 
   // The first one is on its way, and does not get there.
   const read = desk.act({ kind: "markRead" }, a!);
   await read.settled;
-  await turn(() => desk.phone.actions("ana").some(({ asked }) => asked !== null));
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.trouble === "network");
   const { id, settled } = desk.act({ kind: "archive" }, a!);
   await settled;
   expect(await desk.source.undo(id)).toEqual(STORED);
@@ -134,7 +135,12 @@ it("undoing what never left leaves no trace: nothing is asked for", async () => 
 
 it.each([
   ["was answered", (): void => undefined, false],
-  ["lost its answer", (desk: Desk): void => { desk.server.fault = () => "after"; }, false],
+  ["lost its answer", (desk: Desk): void => {
+    desk.server.spoil = (name, args) => {
+      if (name === "Email/set") throw new ApiError("network", "lost");
+      return [name, args];
+    };
+  }, false],
   ["was answered long ago", (): void => undefined, true],
 ])("undoing what %s puts back what the person saw", async (_name, spoil, isOver) => {
   const desk = await Desk.open();
@@ -145,6 +151,7 @@ it.each([
   if (isOver) await desk.phone.equal("ana");
   await desk.source.undo(id);
   expect(await desk.list("Inbox")).toHaveLength(3);
+  desk.server.spoil = (name, args) => [name, args];
   desk.online();
   await desk.phone.equal("ana");
   expect([desk.there("Archive"), await desk.list("Inbox"), desk.server.did.length]).toEqual([[], desk.there("Inbox"), 2]);
@@ -164,6 +171,39 @@ it.each([["before the phone hears of it", false], ["after it looked at everythin
   await desk.phone.equal("ana");
   expect([desk.there("Archive"), desk.there("Inbox").length, desk.phone.reports]).toEqual([[], 4, []]);
   expect(await desk.list("Inbox")).toEqual(desk.there("Inbox"));
+});
+
+it("an offer of before the account closed does not undo what was done after it opened", async () => {
+  const desk = await Desk.open();
+  const [a, b] = await desk.rows("Inbox");
+  const { id, settled } = desk.act({ kind: "archive" }, a!);
+  await settled;
+  await desk.phone.equal("ana");
+  // Its server did not list it for a moment.
+  desk.phone.mails.close("ana");
+  desk.source = await desk.phone.keep("ana", desk.server);
+  await desk.act({ kind: "star" }, b!).settled;
+  expect((await desk.source.undo(id))?.refused).toHaveLength(1);
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), (await desk.rows("Inbox"))[0]?.latest.keywords]).toEqual([[a!.latest.blobId], { $flagged: true }]);
+});
+
+it("undoing what its server could not do yet, and calls by another id by now, is on the screen at once", async () => {
+  const desk = await Desk.open(4);
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  const { id, settled } = desk.act({ kind: "archive" }, a!);
+  await settled;
+  desk.server.refill();
+  desk.server.refuses = () => ({ type: "serverFail" });
+  desk.online();
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.trouble === "busy" && desk.phone.mails.status(keyOf("ana"))?.phase === "equal" && desk.phone.actions("ana")[0]?.asked !== null);
+  expect(await desk.list("Archive")).toEqual([a!.latest.blobId]);
+  await desk.source.undo(id);
+  expect([await desk.list("Archive"), await desk.list("Inbox")]).toEqual([[], desk.there("Inbox")]);
+  desk.server.refuses = () => undefined;
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), desk.phone.reports]).toEqual([[], []]);
 });
 
 it("undoing a snooze whose folder nobody has heard of brings it back", async () => {
@@ -215,6 +255,7 @@ it("what another device moved meanwhile stays there, and what it deleted is gone
   });
   desk.online();
   await desk.phone.equal("ana");
+  await desk.source.heed?.();
   expect([await desk.list("Works"), await desk.list("Archive"), desk.phone.reports, desk.server.did]).toEqual([[a!.latest.blobId], [], [], []]);
 });
 
@@ -246,8 +287,63 @@ it("a refusal that nobody was told of is told when the app opens again", async (
   expect(desk.phone.reports).toEqual([]);
   await desk.restart();
   await desk.phone.equal("ana");
-  expect(desk.phone.reports).toMatchObject([{ refused: 1, done: 0 }]);
+  // Not in a bar, that goes by itself: it is there until the person says that they saw it.
+  expect([desk.phone.reports, wrong(desk)]).toEqual([[], [{ kind: "refused", undoing: false, messages: 1, at: START }]]);
   expect(await desk.list("Inbox")).toHaveLength(3);
+});
+
+const wrong = (desk: Desk): WishesStatus["wrong"] | undefined => desk.phone.mails.waiting(keyOf("ana"))?.wrong;
+
+it("what did not go well stays on the disk until the person saw it, each thing apart", async () => {
+  const desk = await Desk.open();
+  const [a, b] = await desk.rows("Inbox");
+  desk.server.refuses = () => ({ type: "forbidden" });
+  await desk.act({ kind: "archive" }, a!).settled;
+  // Out of the app at once.
+  desk.phone.mails.setFront(false);
+  await turn(() => desk.phone.reports.length === 1);
+  desk.phone.mails.setFront(true);
+  await desk.phone.equal("ana");
+  const works = desk.folder("Works");
+  desk.offline();
+  await desk.act({ kind: "move", to: works }, b!).settled;
+  desk.server.refuses = () => undefined;
+  desk.server.deleteFolder(works);
+  desk.online();
+  await desk.phone.equal("ana");
+  const said = [{ kind: "refused", undoing: false, messages: 1, at: START }, { kind: "folderGone", undoing: false, messages: 1, at: START }];
+  await desk.restart();
+  await desk.phone.equal("ana");
+  expect(wrong(desk)).toEqual(said);
+  // One more of the same while the first one was on the screen: that one was not seen.
+  const seen = wrong(desk)![0]!;
+  desk.server.refuses = () => ({ type: "forbidden" });
+  await desk.act({ kind: "archive" }, a!).settled;
+  await turn(() => wrong(desk)?.[0]?.messages === 2);
+  await desk.phone.mails.saw(keyOf("ana"), seen);
+  expect(wrong(desk)).toEqual(said);
+  for (const one of said) await desk.phone.mails.saw(keyOf("ana"), one as typeof seen);
+  await desk.restart();
+  await desk.phone.equal("ana");
+  expect(wrong(desk)).toEqual([]);
+});
+
+it("a server that stops keeping its word: what waits is not sent, and it is said that it waits", async () => {
+  const desk = await Desk.open();
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "archive" }, a!).settled;
+  desk.server.fault = () => undefined;
+  const session = desk.server.session.bind(desk.server);
+  desk.server.session = async () => ({ ...(await session()), capabilities: {} });
+  await desk.restart();
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.waiting === 1);
+  expect([desk.server.did, desk.phone.mails.waiting(keyOf("ana"))]).toMatchObject([[], { unsent: 1, trouble: "server" }]);
+  // It does again.
+  desk.server.session = session;
+  desk.source = await desk.phone.keep("ana", desk.server);
+  await desk.phone.equal("ana");
+  expect(desk.there("Archive")).toHaveLength(1);
 });
 
 it("a server that cannot now is asked again, each time less, and is not a refusal", async () => {
@@ -260,6 +356,60 @@ it("a server that cannot now is asked again, each time less, and is not a refusa
   expect([asked, await desk.list("Inbox")]).toEqual([1, desk.there("Inbox").slice(1)]);
   await desk.phone.equal("ana");
   expect([desk.there("Archive").length, desk.phone.reports]).toEqual([1, []]);
+});
+
+it("minutes without a network do not count as a server that cannot", async () => {
+  const desk = await Desk.open();
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "archive" }, a!).settled;
+  for (let n = 0; n < 12; n += 1) {
+    await desk.phone.pass(61_000);
+    for (let turns = 0; turns < 8; turns += 1) await turn();
+  }
+  let asked = 0;
+  desk.server.refuses = () => ((asked += 1) === 1 ? { type: "serverFail" } : undefined);
+  desk.online();
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), asked, desk.phone.reports]).toEqual([[a!.latest.blobId], 2, []]);
+});
+
+it("only what the server could not do is asked for again: the rest was done, and stays as others leave it", async () => {
+  const desk = await Desk.open();
+  const rows = await desk.rows("Inbox");
+  const [a, b, c] = rows.map(({ latest }) => latest);
+  let isBusy = true;
+  desk.server.refuses = ({ blob }) => (blob === b!.blobId && isBusy ? { type: "serverFail" } : undefined);
+  const wish: Wish = { kind: "move", ids: [a!.id, b!.id, c!.id], from: desk.folder("Inbox"), to: desk.folder("Archive") };
+  await desk.source.act([wish], [a!, b!, c!]).settled;
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.trouble === "busy");
+  expect([await desk.list("Inbox"), desk.phone.mails.waiting(keyOf("ana"))?.waiting]).toEqual([[], 1]);
+  // Somebody brings one back, and the app closes meanwhile.
+  desk.server.change((touch) => {
+    const message = desk.server.data.messages.get(a!.id)!;
+    message.folder = desk.folder("Inbox");
+    touch(message);
+  });
+  await desk.restart();
+  await desk.phone.pass(61_000);
+  isBusy = false;
+  await desk.phone.equal("ana");
+  expect([desk.there("Inbox"), await desk.list("Inbox"), desk.phone.reports]).toEqual([[a!.blobId], [a!.blobId], []]);
+  expect(desk.server.did).toHaveLength(3);
+});
+
+it("a row that was read before the server gave everything another id is still that message", async () => {
+  const desk = await Desk.open(4);
+  const [a, b] = await desk.rows("Inbox");
+  const [archive, star] = [desk.wishes({ kind: "archive" }, a!), desk.wishes({ kind: "star" }, b!)];
+  desk.server.refill();
+  await desk.source.heed?.();
+  await desk.phone.equal("ana");
+  // The reader was open on it all the time.
+  await desk.source.act(archive, a!.messages).settled;
+  await desk.source.act(star, b!.messages).settled;
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), desk.phone.reports, desk.server.live().find(({ blob }) => blob === b!.latest.blobId)?.keywords]).toEqual([[a!.latest.blobId], [], { $flagged: true }]);
 });
 
 it("erasing for good is never stored: it asks for a connection, and for the mail to be where the person saw it", async () => {
@@ -332,6 +482,22 @@ it("nothing leaves before asking which epoch it is, since the app started", asyn
   desk.source = await desk.phone.keep("ana", desk.server, false);
   await desk.phone.equal("ana");
   expect(known).toBeGreaterThan(0);
+});
+
+it("what was done just before leaving the app leaves too, also when nobody knew the epoch yet", async () => {
+  const desk = await Desk.open();
+  const [a] = await desk.rows("Inbox");
+  desk.phone.mails.setFront(false);
+  desk.phone.mails.setFront(true);
+  const session = desk.server.session.bind(desk.server);
+  desk.server.session = async () => {
+    for (let n = 0; n < 20; n += 1) await turn();
+    return session();
+  };
+  await desk.act({ kind: "archive" }, a!).settled;
+  desk.phone.mails.setFront(false);
+  await turn(() => desk.there("Archive").length === 1);
+  expect(desk.phone.reports).toEqual([]);
 });
 
 it("two things done to one message find it again in another epoch, the second where the first left it", async () => {
@@ -527,7 +693,53 @@ it("what goes together is one request, and what was done in between keeps its pl
   desk.server.requests = [];
   desk.online();
   await desk.phone.equal("ana");
-  // The first had been asked for alone, and lost.
-  expect(desk.server.requests.filter(([name]) => name === "Email/set")).toHaveLength(4);
+  expect(desk.server.requests.filter(([name]) => name === "Email/set")).toHaveLength(3);
   expect(desk.there("Archive")).toHaveLength(4);
+});
+
+describe("what is held until the person says it", () => {
+  const MONTH = 31 * 86_400_000;
+
+  it("is something that was done before, for erasing the same message for good", async () => {
+    const desk = await Desk.open();
+    const [a, b] = await desk.rows("Inbox");
+    for (const row of [a!, b!]) await desk.act({ kind: "delete" }, row).settled;
+    await desk.phone.equal("ana");
+    const rows = await desk.rows("Trash");
+    desk.offline();
+    // Out of Trash, and it never got there.
+    await desk.act({ kind: "move", to: desk.folder("Inbox") }, rows[0]!, "Trash").settled;
+    desk.phone.now += MONTH;
+    desk.online();
+    await desk.phone.equal("ana");
+    const erase = (row: Row): Promise<Outcome> => desk.source.act(desk.wishes({ kind: "delete" }, row, "Trash"), row.messages).settled;
+    expect((await erase(rows[0]!)).refused).toEqual([rows[0]!.latest.id]);
+    expect((await erase(rows[1]!)).refused).toEqual([]);
+    expect(desk.there("Trash")).toEqual([rows[0]!.latest.blobId]);
+  });
+
+  it("does not win over what was done to the same message after it, whenever it leaves", async () => {
+    const desk = await Desk.open();
+    const [a, b, c] = await desk.rows("Inbox");
+    desk.offline();
+    await desk.act({ kind: "star" }, a!).settled;
+    await desk.act({ kind: "star" }, b!).settled;
+    await desk.act({ kind: "archive" }, b!).settled;
+    desk.phone.now += MONTH - 86_400_000 * 5;
+    // Before the first ones are held, and it waits as they do.
+    const starred = await desk.rows("Inbox");
+    await desk.act({ kind: "unstar" }, starred.find(({ latest }) => latest.id === a!.latest.id)!).settled;
+    desk.phone.now += 86_400_000 * 5;
+    desk.online();
+    await desk.phone.equal("ana");
+    // And after it.
+    await desk.act({ kind: "move", to: desk.folder("Works") }, b!).settled;
+    await desk.act({ kind: "archive" }, c!).settled;
+    await desk.phone.equal("ana");
+    expect(desk.phone.mails.waiting(keyOf("ana"))?.held?.messages).toBe(1);
+    await desk.phone.mails.settleHeld(keyOf("ana"), true);
+    await desk.phone.equal("ana");
+    const keywords = (row: Row): unknown => desk.server.live().find(({ blob }) => blob === row.latest.blobId)?.keywords;
+    expect([keywords(a!), keywords(b!), desk.there("Works")]).toEqual([{}, { $flagged: true }, [b!.latest.blobId]]);
+  });
 });

@@ -31,6 +31,8 @@ export interface Action {
   readonly asked?: number | undefined;
   /** Its server did what it wanted to of this. It stays until the copy has it. */
   readonly answered?: number | undefined;
+  /** The names of the wish that its server did already, when it could not do the others: only those are asked for again. */
+  readonly did?: readonly string[] | undefined;
   /** It takes back something that was done before. */
   readonly undoes: boolean;
 }
@@ -38,18 +40,22 @@ export interface Action {
 export interface ActionChange {
   readonly put?: readonly Action[];
   readonly drop?: readonly number[];
-  /** What the person has to be told, until they were. `null`: they were. */
-  readonly untold?: Untold | null;
+  /** Everything that the person did not see yet, and not only the last. */
+  readonly untold?: readonly Untold[];
 }
 
-/** What did not go well, by messages. */
+/** Something that did not go well, until the person says that they saw it. */
 export interface Untold {
-  readonly refused: number;
-  /** Of the same actions, those that went well. */
-  readonly done: number;
-  readonly folderGone: boolean;
-  readonly unknown: boolean;
+  /**
+   * `refused`: the server said no. `folderGone`: and it was because the folder is not there.
+   * `unknown`: nobody could tell whether it was done. `lost`: let go, because the message is not
+   * to be found after its server was another one, or because the phone could not read what it was.
+   */
+  readonly kind: "refused" | "folderGone" | "unknown" | "lost";
   readonly undoing: boolean;
+  readonly messages: number;
+  /** When it was done. */
+  readonly at: number;
 }
 
 const UNTOLD = "untold";
@@ -58,9 +64,14 @@ const UNTOLD = "untold";
 export class ActionRows {
   constructor(private readonly connection: Connection) {}
 
-  /** In the order in which they were made. One that does not parse is passed over, and stays. */
+  /** In the order in which they were made. One that does not parse is passed over. */
   async all(): Promise<readonly Action[]> {
     return (await this.connection.all("SELECT * FROM action ORDER BY seq")).flatMap((row) => actionOf(row) ?? []);
+  }
+
+  /** The numbers of those that do not parse. */
+  async unreadable(): Promise<readonly number[]> {
+    return (await this.connection.all("SELECT * FROM action ORDER BY seq")).flatMap((row) => (actionOf(row) === undefined ? [Number(row.seq)] : []));
   }
 
   /** The number after every one that there was, also of those that are gone. */
@@ -69,20 +80,21 @@ export class ActionRows {
     return Number(row?.n ?? 0) + 1;
   }
 
-  async untold(): Promise<Untold | undefined> {
+  async untold(): Promise<readonly Untold[]> {
     const [row] = await this.connection.all("SELECT value FROM meta WHERE key = ?", [UNTOLD]);
-    return row === undefined ? undefined : (JSON.parse(String(row.value)) as Untold);
+    const said: unknown = row === undefined ? [] : JSON.parse(String(row.value));
+    return Array.isArray(said) ? (said as readonly Untold[]) : [];
   }
 
   /** All of it or nothing, and on the disk when it resolves (`synchronous=FULL`). */
   change({ put = [], drop = [], untold }: ActionChange): Promise<void> {
     const commands: Command[] = [
       ...drop.map((seq): Command => ["DELETE FROM action WHERE seq = ?", [seq]]),
-      ...put.map(({ seq, wish, targets, folders, signIn, epoch, made, asked, answered, undoes }): Command => [
+      ...put.map(({ seq, wish, targets, folders, signIn, epoch, made, asked, answered, did, undoes }): Command => [
         "INSERT OR REPLACE INTO action (seq, kind, targets, change, made, asked, undoes, signin, epoch, answered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [seq, wish.kind, JSON.stringify(targets), JSON.stringify({ wish, folders }), made, asked ?? null, undoes ? 1 : null, signIn, epoch, answered ?? null],
+        [seq, wish.kind, JSON.stringify(targets), JSON.stringify({ wish, folders, did }), made, asked ?? null, undoes ? 1 : null, signIn, epoch, answered ?? null],
       ]),
-      ...(untold === undefined ? [] : [untold === null ? (["DELETE FROM meta WHERE key = ?", [UNTOLD]] as const) : (["INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [UNTOLD, JSON.stringify(untold)]] as const)]),
+      ...(untold === undefined ? [] : [untold.length === 0 ? (["DELETE FROM meta WHERE key = ?", [UNTOLD]] as const) : (["INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [UNTOLD, JSON.stringify(untold)]] as const)]),
     ];
     return commands.length === 0 ? Promise.resolve() : this.connection.batch(commands);
   }
@@ -90,10 +102,10 @@ export class ActionRows {
 
 function actionOf(row: Row): Action | undefined {
   try {
-    const { wish, folders } = JSON.parse(String(row.change)) as Pick<Action, "wish" | "folders">;
+    const { wish, folders, did } = JSON.parse(String(row.change)) as Pick<Action, "wish" | "folders" | "did">;
     const numberOf = (value: Row[string] | undefined): number | undefined => (value === null || value === undefined ? undefined : Number(value));
     return {
-      seq: Number(row.seq), wish, folders, targets: JSON.parse(String(row.targets)) as readonly Target[], signIn: String(row.signin),
+      seq: Number(row.seq), wish, folders, did, targets: JSON.parse(String(row.targets)) as readonly Target[], signIn: String(row.signin),
       epoch: row.epoch === null ? null : String(row.epoch), made: Number(row.made), asked: numberOf(row.asked), answered: numberOf(row.answered), undoes: row.undoes !== null,
     };
   } catch {
