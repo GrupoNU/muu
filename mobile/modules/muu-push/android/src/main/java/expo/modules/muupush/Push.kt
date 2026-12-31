@@ -11,7 +11,6 @@ import android.system.Os
 import android.system.OsConstants
 import expo.modules.muupush.core.Acts
 import expo.modules.muupush.core.Base64Url
-import expo.modules.muupush.core.Incoming
 import expo.modules.muupush.core.Seal
 import expo.modules.muupush.core.Shelf
 import expo.modules.muupush.core.Subscriptions
@@ -33,7 +32,6 @@ class Push private constructor(context: Context) {
   private val random = SecureRandom()
   val subscriptions = Subscriptions(FileShelf(File(root, "subscriptions")), KeystoreSeal("sub."), { newName() }, { WebPush.makeKeys(random) })
   val acts = Acts(FileShelf(File(root, "acts")), KeystoreSeal("box."))
-  val incoming = Incoming(subscriptions)
   val notices = Notices(context)
   /** What is not of anybody. */
   val settings: SharedPreferences = context.getSharedPreferences("muu.push", Context.MODE_PRIVATE)

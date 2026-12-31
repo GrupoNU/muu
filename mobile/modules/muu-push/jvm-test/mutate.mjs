@@ -57,6 +57,15 @@ const MUTATIONS = {
     "one that does not open is left": ["if (one == null || one.signIn == signIn)", "if (one != null && one.signIn == signIn)"],
     "tidying what is used": ["if (name !in files)", "if (true)"],
   },
+  "Taking.kt": {
+    "an order to erase that is not finished": ["if (isErasing) Verdict.Neutral else ", ""],
+    "a failure that leaves nothing on the screen": ["if (!isShown && isVisible) trying(host::neutral)", ""],
+    "noise after a silent failure": ["if (!isShown && isVisible)", "if (!isShown)"],
+    "one that nobody saw is seen": ["if (isShown || verdict is Verdict.Revoked)", "if (true)"],
+    "a session that may be over is forgotten": ["if (isShown || verdict is Verdict.Revoked)", "if (isShown)"],
+    "nobody asks the server": ["if (verdict is Verdict.Revoked) trying(host::now)", ""],
+    "noise for what is silent": ["is Verdict.Neutral -> if (isVisible)", "is Verdict.Neutral -> if (true)"],
+  },
   "Acts.kt": {
     "a second tap is a second act": ["    if (checked(act.id) in shelf.names()) return false\n", "    checked(act.id)\n"],
     "two engines": ["if (owner !== who) return emptyList()", ""],

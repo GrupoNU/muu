@@ -6,25 +6,33 @@ private const val VERSION = "1"
 
 /** What there is to do with something that arrived. */
 sealed class Verdict {
+  /** Whose it is, by the key that opened it. */
+  open val of: Subscription? = null
+
+  /** Which one of its subscription it is, if it says so. */
+  open val seq: Long? = null
+
   /** It says nothing to anybody. [why] is for the tests. */
   class Nothing(val why: String) : Verdict()
 
   /** Something arrived and nobody knows what: "New mail", and no more. */
   object Neutral : Verdict()
 
-  class Mail(val of: Subscription, val account: AccountInfo, val notice: Notice.Mail) : Verdict()
+  class Mail(override val of: Subscription, val account: AccountInfo, val notice: Notice.Mail) : Verdict() {
+    override val seq get() = notice.seq
+  }
 
-  class Picture(val of: Subscription, val account: AccountInfo, val picture: expo.modules.muupush.core.Picture) : Verdict()
+  class Picture(override val of: Subscription, val account: AccountInfo, val picture: expo.modules.muupush.core.Picture) : Verdict()
 
-  class SendFailed(val of: Subscription, val account: AccountInfo, val seq: Long?) : Verdict()
+  class SendFailed(override val of: Subscription, val account: AccountInfo, override val seq: Long?) : Verdict()
 
-  class DeviceAdded(val of: Subscription, val account: AccountInfo, val seq: Long?) : Verdict()
+  class DeviceAdded(override val of: Subscription, val account: AccountInfo, override val seq: Long?) : Verdict()
 
   /** The session of [of] may be over. The app asks its server, and this decides nothing. */
-  class Revoked(val of: Subscription, val seq: Long?) : Verdict()
+  class Revoked(override val of: Subscription, override val seq: Long?) : Verdict()
 
   /** The server waits for this back. Never shown. */
-  class Verify(val of: Subscription, val code: String) : Verdict()
+  class Verify(override val of: Subscription, val code: String) : Verdict()
 }
 
 /**
