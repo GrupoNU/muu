@@ -18,6 +18,8 @@ export class ActingServer extends MailServer {
   readonly muted = new Set<string>();
   /** What a client did, one line for each message. */
   readonly did: { readonly blob: string; readonly what: string }[] = [];
+  /** Where a client was told that each message is, the last time that it asked. */
+  private readonly told = new Map<string, string>();
   /** Says no to a change of a message. */
   refuses: (message: Message) => Refusal | undefined = () => undefined;
 
@@ -51,6 +53,11 @@ export class ActingServer extends MailServer {
     const { accountId } = this;
     const { update = {}, destroy = [], create = {} } = args as { readonly update?: Record<string, Record<string, true | null>>; readonly destroy?: string[]; readonly create?: Record<string, Record<string, string>> };
     switch (name) {
+      case "Email/get": {
+        const answer = super.answer(name, args);
+        for (const { id, mailboxIds } of (answer[1].list ?? []) as { readonly id: string; readonly mailboxIds?: Record<string, boolean> }[]) if (mailboxIds !== undefined) this.told.set(id, Object.keys(mailboxIds)[0] ?? "");
+        return answer;
+      }
       case "Email/set": {
         const updated: Record<string, null> = {};
         const notUpdated: Record<string, Refusal> = {};
@@ -100,7 +107,7 @@ export class ActingServer extends MailServer {
             continue;
           }
           const folder = this.data.folders.find(({ name }) => name === SNOOZED)?.id ?? this.folder(SNOOZED);
-          this.did.push({ blob: message.blob, what: `snooze ${this.nameOf(message.folder)}` });
+          this.did.push({ blob: message.blob, what: `snooze ${this.nameOf(this.told.get(emailId) ?? message.folder)}` });
           this.snoozes.set(emailId, until);
           this.change((touch) => {
             message.folder = folder;

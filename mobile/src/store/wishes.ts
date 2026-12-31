@@ -426,20 +426,16 @@ export class Wishes {
   /** What to paint over what is read of the copy from now on, or over what a server answers. */
   async over(copy?: MailRows): Promise<Over> {
     await this.ready();
-    const wishes = this.painted();
-    const ids = [...new Set(wishes.flatMap((wish) => (wish.kind === "mute" ? [] : wish.ids)))];
+    const said = this.painted();
+    const ids = [...new Set(said.flatMap((wish) => (wish.kind === "mute" ? [] : wish.ids)))];
     // After another epoch, a message may be here under another id before anything was sent.
     const names = copy === undefined || ids.length === 0 ? new Map<string, string>() : await this.namesIn(copy, ids);
     const snoozed = this.snoozed() ?? SNOOZED;
-    const former = new Map([...names].map(([before, now]) => [now, before]));
+    // One may name a message as it was called before, and a later one as it is called now.
+    const wishes = names.size === 0 ? said : said.map((wish) => (wish.kind === "mute" ? wish : withNames(wish, wish.ids.map((id) => names.get(id) ?? id))));
     return {
-      ids: ids.map((id) => names.get(id) ?? id),
-      paint: (email) => {
-        const id = former.get(email.id) ?? email.id;
-        const as = id === email.id ? email : { ...email, id };
-        const now = wishes.reduce((one, wish) => withWish(one, wish, snoozed), as);
-        return now === as ? email : { ...now, id: email.id };
-      },
+      ids: [...new Set(ids.map((id) => names.get(id) ?? id))],
+      paint: (email) => wishes.reduce((one, wish) => withWish(one, wish, snoozed), email),
     };
   }
 

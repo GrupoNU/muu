@@ -839,6 +839,7 @@ What is done to the mail waits in `mobile/src/store/wishes.ts`, one line for eac
 **Accepted:**
 
 - An action whose answer was lost is asked for again. If another device had put the message back in between, it moves twice: the last to arrive stays, as the table of §8.1 says.
+- Between asking where a message is and snoozing it, or erasing it, there is an instant in which another device can move it. Only the server could close it: a snooze that says from where.
 - After a backup is restored, what had been answered before it is not done again. The screen shows what the server has.
 - The counters of the menu are those that the server said last. What waits is not counted in them.
 - While the phone looks at everything again and its server is another one, a page that comes from the server is painted by the ids that are known so far.

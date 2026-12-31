@@ -12,7 +12,7 @@ import type { MailSource } from "./source";
 const SEEDS = Number(process.env.MUU_SEEDS ?? 30);
 const FIRST_SEED = Number(process.env.MUU_SEED ?? 0);
 /** Those that found something in a long run, that the first ones do not find. */
-const FOUND = process.env.MUU_SEEDS === undefined ? [181, 222, 266, 319, 384, 433, 524, 699, 782] : [];
+const FOUND = process.env.MUU_SEEDS === undefined ? [181, 222, 266, 319, 384, 433, 524, 699, 782, 1515] : [];
 const STEPS = 28;
 const KEY = keyOf("ana");
 
