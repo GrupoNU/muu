@@ -156,6 +156,12 @@ jobs:
           xcrun simctl install "$PHONE" "$RUNNER_TEMP/Muu.app"
           sh modules/ios-test/use.sh "$PHONE" DemonstrationTest
 
+      # A field that loses the keyboard now and then is only seen by asking many times.
+      - name: Write a message, again and again
+        if: success() || failure()
+        timeout-minutes: 25
+        run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 12
+
       - name: Use it with a dark screen
         if: success() || failure()
         timeout-minutes: 15
@@ -166,7 +172,7 @@ jobs:
       - name: Pictures and crashes
         if: always()
         run: |
-          for result in "$RUNNER_TEMP"/*Test.xcresult; do
+          for result in "$RUNNER_TEMP"/*Test*.xcresult; do
             xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/pictures/$(basename "$result" .xcresult)" || true
           done
           mkdir -p "$RUNNER_TEMP/crashes"
