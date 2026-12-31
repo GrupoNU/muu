@@ -25,7 +25,7 @@ The server needs `MUU_OAUTH=1` ([deploy/README.md](../deploy/README.md)).
 | iOS | A Mac with Xcode 26.4 or later |
 
 Set `JAVA_HOME` to the JDK and `ANDROID_HOME` to the SDK. The app runs on
-Android 7 (API 24) and iOS 16.4, and later.
+Android 7 (API 24) and iOS 16.7, and later.
 
 ## Run it
 
@@ -294,7 +294,7 @@ its beginning, and says so before it.
 | Network | None. The document and its images go under a scheme that only the app answers (`muu-mail://`), a list of rules inside WebKit blocks every other address, and the policy says it a third time. Without the list nothing is loaded |
 | Cookies, storage | A store in memory for each view, that takes no cookie |
 | Links | The delegate cancels every step out of the document. Holding or dragging a link does nothing |
-| Under iOS 16.6.1 there is only text | The same fault of WebP, in Apple's decoder (CVE-2023-41064) |
+| The decoder of WebP | The app does not run under iOS 16.7. Before 16.6.1 a picture could take over the reader, and also the viewer that opens attachments (CVE-2023-41064) |
 
 The document is the same text for both systems: `MailWebView.swift` puts the app's scheme where it
 says `https://image.invalid/`, because WebKit never hands over the requests of `https`. iOS takes the

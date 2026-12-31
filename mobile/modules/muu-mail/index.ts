@@ -39,7 +39,7 @@ export interface MailWebViewProps extends ViewProps {
   readonly ground: string;
   readonly onHeight: (event: { readonly nativeEvent: { readonly height: number } }) => void;
   readonly onLink: (event: { readonly nativeEvent: { readonly url: string } }) => void;
-  /** It shows nothing any more, and will not. "old": the WebView of the phone is. */
+  /** It shows nothing any more, and will not. "old": the WebView of the phone is. No iPhone this app runs on has such a one. */
   readonly onFail: (event: { readonly nativeEvent: { readonly reason: string } }) => void;
 }
 

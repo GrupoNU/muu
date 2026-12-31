@@ -6,7 +6,7 @@ Pod::Spec.new do |s|
   s.license        = 'AGPL-3.0-or-later'
   s.author         = 'Muu contributors'
   s.homepage       = 'https://github.com/GrupoNU/muu'
-  s.platforms      = { :ios => '16.4' }
+  s.platforms      = { :ios => '16.7' }
   s.source         = { git: 'https://github.com/GrupoNU/muu.git' }
   s.static_framework = true
 

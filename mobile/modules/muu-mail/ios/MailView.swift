@@ -27,7 +27,6 @@ public final class MailView: ExpoView {
     if document.isEmpty { return }
     if shown?.document != document || shown?.proxy != proxy {
       shown = (document, proxy)
-      if MailWebView.isTooOld { return failed("old") }
       guard let folder = try? MailFiles.clear().folder else { return failed("folder") }
       pictures?.close()
       let pictures = MailPictures(folder: folder, proxy: proxy)

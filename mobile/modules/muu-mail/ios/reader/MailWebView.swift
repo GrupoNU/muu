@@ -28,11 +28,6 @@ final class MailWebView: UIView {
   /// Taller than this, the message scrolls inside itself.
   static let mostHeight: CGFloat = 60_000
 
-  /// The first one whose decoder of WebP has the fix of CVE-2023-41064, the same fault for which
-  /// Android asks for Chromium 117. Every phone this app runs on can have it.
-  static let oldest = OperatingSystemVersion(majorVersion: 16, minorVersion: 6, patchVersion: 1)
-  static var isTooOld: Bool { !ProcessInfo.processInfo.isOperatingSystemAtLeast(oldest) }
-
   /// How tall the document is, each time it changes.
   var onHeight: (CGFloat) -> Void = { _ in }
   /// A tap on a link, as the document says it. Whoever receives it decides.

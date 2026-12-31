@@ -36,6 +36,10 @@ const config: ExpoConfig = {
   icon: "./assets/icon.png",
   ios: {
     bundleIdentifier: appId,
+    // The first one with every fix to the decoders of pictures that messages were used to break into in
+    // 2023 (CVE-2023-41064): a stranger's picture is drawn by the reader and by the system's viewer.
+    // Every device with 16.4 can have it. The modules' own podspecs say the same.
+    deploymentTarget: "16.7",
     supportsTablet: true,
     infoPlist: {
       NSCameraUsageDescription: CAMERA.en,
