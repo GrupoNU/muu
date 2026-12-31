@@ -618,3 +618,21 @@ describe("the words of what left", () => {
     expect(await isLeft()).toBe(false);
   });
 });
+
+it("gives nothing back to the phone while its disk is full, and does when it has room", async () => {
+  const said: string[] = [];
+  const ask = connection.all.bind(connection);
+  jest.spyOn(connection, "all").mockImplementation((sql, params) => {
+    said.push(sql);
+    return ask(sql, params);
+  });
+  const isGiven = (): boolean => said.some((sql) => sql.includes("incremental_vacuum"));
+  rows.isTight = true;
+  await rows.shrink();
+  expect(isGiven()).toBe(false);
+  const sync = begin();
+  await quiet(sync);
+  expect(rows.isTight).toBe(false);
+  await rows.shrink();
+  expect(isGiven()).toBe(true);
+});

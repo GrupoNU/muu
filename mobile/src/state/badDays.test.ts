@@ -393,6 +393,8 @@ describe("a database that takes long to close", () => {
     desk.phone.databases.beforeClose = () => Promise.resolve();
     desk.offline();
     const asked = desk.list();
+    // It is still closing when its turn comes.
+    await new Promise((resolve) => setTimeout(resolve, 300));
     end();
     expect(await asked).toHaveLength(3);
     desk.server.fault = () => undefined;
@@ -465,6 +467,17 @@ it("a second look that nobody can answer closes nothing for good", async () => {
   desk.phone.mails.networkChanged();
   await desk.phone.equal("ana");
   expect(desk.server.did.map(({ what }) => what)).toEqual(["+$flagged", "Inbox to Archive"]);
+});
+
+it("a look that nobody can answer, asked for by somebody else, costs whoever acts nothing", async () => {
+  const desk = await Desk.open().begin();
+  desk.offline();
+  await desk.act({ kind: "star" });
+  const { databases, keeper } = desk.phone;
+  databases.fails = (file, sql) => (file !== "own.db" ? undefined : sql.startsWith("PRAGMA quick_check") ? 10 : sql.includes("FROM draft") ? DAMAGED : undefined);
+  await (await keeper.open("ana", "a1")).own.all("SELECT id FROM draft").catch(() => undefined);
+  await desk.calm();
+  expect(await desk.act({ kind: "archive" })).toEqual(DONE);
 });
 
 it("nobody else waits for a Keystore that hangs", async () => {
@@ -651,7 +664,9 @@ describe("what waits in a database that is damaged before anybody read it", () =
     expect(desk.server.did).toEqual(all(blobs));
     await desk.phone.pass(1_000);
     spoiled.add([...desk.phone.stores.held.values()][0]!.accounts[0]!.own);
+    desk.offline();
     await again(desk);
+    expect(desk.phone.actions("ana")).toEqual([]);
     await online(desk);
     expect(desk.phone.stores.aside.size).toBe(2);
     expect(desk.server.did).toHaveLength(3);
