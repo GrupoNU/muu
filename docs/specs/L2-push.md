@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.11. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.12. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -327,8 +327,9 @@ El modelo de amenazas de §4 depende de esto. Cada punto es un criterio de acept
 | Acciones | Responder, Archivar o Eliminar (el ajuste "Al quitar correos") y Marcar como leído. Todas escriben, así que todas piden desbloquear: desde Android 12 con `setAuthenticationRequired`; antes, porque abren una actividad invisible. El receptor lo vuelve a mirar, y espera hasta 3 segundos: Android sigue diciendo que está bloqueado un momento después de que la persona lo desbloquea. |
 | Un toque | No es una dirección: pasa por una actividad que solo el sistema puede abrir y espera en la memoria del proceso. Otra app no puede hacer que Muu abra un correo. |
 | Una acción, una vez | Va a una caja sellada en el disco antes de que el aviso diga nada, y sale cuando está en `own.db`. La toma **el mismo motor de JavaScript y el mismo `PhoneMail`** que usan las pantallas (L2-mobile-store §12.2). Tomada dos veces es la misma: los deseos se repiten sin efecto, y una respuesta lleva el mismo borrador y el mismo Message-ID, que el servidor acepta una vez. |
-| Sin conexión | La acción espera en `own.db`, la respuesta en la caja, y un trabajo del sistema (`JobScheduler`, con red como única condición) despierta a la app una vez. Un reinicio del teléfono borra ese trabajo, y el siguiente aviso que llega, sea cual sea, lo vuelve a pedir: no hace falta un permiso más. **Una respuesta que esperó más de 12 horas no sale:** queda como borrador, el aviso lo dice, y la lista también hasta que alguien la abre. Vale también si ya estaba en la fila de envío de la app. |
-| A quién responde | A quien respondería el botón Responder de la app: es el mismo código, y mira `Reply-To`. |
+| Sin conexión | La acción espera en `own.db`, la respuesta en la caja, y un trabajo del sistema (`JobScheduler`, con red como única condición) despierta a la app una vez. Un reinicio del teléfono borra ese trabajo, y el siguiente aviso que llega, sea cual sea, lo vuelve a pedir: no hace falta un permiso más. **Una respuesta que esperó más de 12 horas no sale:** queda como borrador, un aviso propio lo dice y lo abre, y la lista también lo dice hasta que alguien la abre. Vale también si ya estaba en la fila de envío de la app. |
+| A quién responde | A quien respondería el botón Responder de la app (es el mismo código, y mira `Reply-To`), **pero solo sale si es la dirección de quien escribió**, sin distinguir mayúsculas, y nadie más. El aviso no muestra otra cosa, así que si iría a otra dirección o a varias, o si contesta un correo propio, queda como borrador, y un aviso lo abre para que la persona vea a quién va. |
+| Qué se dice después | El borrador lleva el aviso del que salió. Cuando se sabe cómo terminó, aunque sea horas después o en otro arranque, el aviso que decía "se va a enviar" se va, y si no salió aparece el que abre el borrador. Una vez cada uno. |
 | Suscribir | Nunca antes de que la persona diga que sí. La nueva se prueba antes de soltar la anterior. Se renueva a los 30 días, o cuando cambian el token, la clave VAPID, o faltan las claves; con la app cerrada, desde el mismo trabajo. Al irse una cuenta, primero las claves. |
 | `session.revoked` | Saca de la pantalla lo de esa sesión y hace que la app renueve su token como siempre. Solo la respuesta del servidor cierra o borra. Si dice que la sesión sigue, el aviso de "Sesión cerrada" se saca. |
 
@@ -1284,6 +1285,13 @@ Vale el código. Ninguna se corrige aquí.
 | `muuctl push test` | Respeta la sesión y sus alcances; no pasa por la cola, el presupuesto ni el interruptor, y su resultado no cuenta en contra de la suscripción. Usa un número de aviso, así que el teléfono lo muestra | §18 |
 | Direcciones en la auditoría | `push.vapid.rotate` es de toda la instalación: su línea no tiene dirección. Cada suscripción que destruye tiene la suya | §15 |
 | Un reloj que salta | Con el reloj en duda (`internal/clockguard`, el mismo guardián que las sesiones) push no descarta, no vence y no destruye nada: no hay "viejo", no corre el barrido, y un 404 o un 410 no se anota ni se cree. Se sigue avisando lo que se puede. Lo que pide la persona (cerrar la sesión, destruir la suscripción) vale igual. Al volver el reloj, las esperas que quedaron en el futuro se deshacen | §8.1, §8.3 |
+
+### De la v2.11 a la v2.12 (respuestas desde un aviso)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| A quién va | Nunca en silencio a una dirección que la persona no vio: es un borrador, y un aviso lo abre | §6.10 |
+| Cómo terminó | El aviso lo dice también cuando la respuesta sale más tarde | §6.10 |
 
 ### De la v2.10 a la v2.11 (la revisión de seguridad de la mitad de Android)
 
