@@ -17,6 +17,7 @@ import { useStrings } from "../i18n/useStrings";
 import { isRowUnread } from "../state/rows";
 import { byRole, sameView, type View as MailView } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
+import { BottomVeil } from "../ui/BottomVeil";
 import { CompanyLogo } from "../ui/CompanyLogo";
 import { Icon } from "../ui/Icon";
 import type { IconName } from "../ui/iconPaths";
@@ -84,6 +85,7 @@ export function MenuDrawer({ open, onClose, onView, onScheduled, onSettings }: M
         style={[styles.panel, { backgroundColor: colors.background }, panel]}
       >
         <MenuContent onView={onView} onScheduled={onScheduled} onSettings={onSettings} />
+        <BottomVeil />
       </Animated.View>
     </Modal>
   );

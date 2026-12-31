@@ -21,6 +21,7 @@ import { usePeople } from "../search/usePeople";
 import { canIncludeEverything, canSearch, planOf, type SearchView } from "../state/search";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
+import { BottomVeil } from "../ui/BottomVeil";
 import { IconButton } from "../ui/IconButton";
 
 const NOTHING: readonly never[] = [];
@@ -201,6 +202,7 @@ export default function SearchScreen() {
           />
         )}
       </View>
+      <BottomVeil />
       <UndoBar bottom={insets.bottom + 8} />
       {triage.sheet}
     </View>
