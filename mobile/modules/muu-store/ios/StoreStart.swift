@@ -27,16 +27,14 @@ enum StorePlace {
 /// the app, whoever started it: a tap, a notice or the system. It obeys orders that are written down,
 /// and decides nothing.
 ///
-/// And takes the keys that a former installation left: iOS deletes the files of an app with it, and
-/// not what it has in the Keychain. There is no writing left that they could open.
+/// And takes the keys that a former installation left.
 public final class StoreStart: ExpoAppDelegateSubscriber {
-  private static let installed = "muu.store.installed"
-
   public func application(
     _ application: UIApplication, willFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     do {
-      try forgetFormerInstallation()
+      try FormerInstallation.forget(
+        "muu.store.installed", in: .standard, folder: StorePlace.root, keys: SealingKeys(StorePlace.keys))
       // Nearly always there is nothing, and it is one question to the disk.
       try StorePlace.folders().carryOutAll()
     } catch {
@@ -44,15 +42,5 @@ public final class StoreStart: ExpoAppDelegateSubscriber {
       NSLog("MuuStore: an order to erase could not be finished yet")
     }
     return true
-  }
-
-  /// Only without a folder: a phone that nobody unlocked yet does not say what its settings are, and
-  /// that is no reason to throw a key away.
-  private func forgetFormerInstallation() throws {
-    if UserDefaults.standard.bool(forKey: Self.installed) { return }
-    if try !PhoneDisk(StorePlace.root).exists("") {
-      try SealingKeys(StorePlace.keys).deleteAll()
-    }
-    UserDefaults.standard.set(true, forKey: Self.installed)
   }
 }

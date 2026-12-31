@@ -75,6 +75,42 @@ final class DeviceTests: XCTestCase {
     XCTAssertEqual(SecItemDelete(theirs as CFDictionary), errSecSuccess)
   }
 
+  /// What is in the Keychain outlives the app: a new installation finds it, and nothing else tells it so.
+  func testOnlyANewInstallationTakesTheKeysOfTheFormerOne() throws {
+    let suite = "muu.tests.\(UUID().uuidString)"
+    let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+    let keys = SealingKeys("muu.device.tests")
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = base.appendingPathComponent("mail")
+    defer {
+      settings.removePersistentDomain(forName: suite)
+      chmod(base.path, 0o700)
+      try? FileManager.default.removeItem(at: base)
+      try? keys.deleteAll()
+    }
+    func start() throws { try FormerInstallation.forget("installed", in: settings, folder: folder, keys: keys) }
+    try keys.deleteAll()
+    try keys.create("one")
+    // The settings say that it is new, and the folder that it is not.
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try start()
+    XCTAssertEqual(try keys.names(), ["one"])
+    // The other way round.
+    try FileManager.default.removeItem(at: folder)
+    try start()
+    XCTAssertEqual(try keys.names(), ["one"])
+    // The disk does not say: nothing goes, and it is asked again.
+    settings.removeObject(forKey: "installed")
+    chmod(base.path, 0)
+    XCTAssertThrowsError(try start())
+    XCTAssertEqual(try keys.names(), ["one"])
+    XCTAssertFalse(settings.bool(forKey: "installed"))
+    chmod(base.path, 0o700)
+    try start()
+    XCTAssertEqual(try keys.names(), [])
+    XCTAssertTrue(settings.bool(forKey: "installed"))
+  }
+
   /// A server, or a machine in front of it, that says to keep everything.
   func testNothingOfWhatAServerSaysIsKept() throws {
     let canary = try Canary()

@@ -45,12 +45,8 @@ final class PhoneDisk: StoreDisk {
 
   private func at(_ path: String) -> URL { path.isEmpty ? root : root.appendingPathComponent(path) }
 
-  /// By asking for the thing itself: `fileExists` also says no when it could not ask.
   func exists(_ path: String) throws -> Bool {
-    var about = stat()
-    if lstat(at(path).path, &about) == 0 { return true }
-    guard errno == ENOENT || errno == ENOTDIR else { throw failure("ask for it") }
-    return false
+    do { return try PrivateFolder.exists(at(path)) } catch { throw failure("ask for it") }
   }
 
   func list(_ path: String) throws -> [String] {

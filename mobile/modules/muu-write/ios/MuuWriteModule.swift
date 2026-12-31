@@ -90,19 +90,15 @@ private func said<T>(_ work: () throws -> T) throws -> T {
   }
 }
 
-/// What was chosen and never attached goes, and the keys that a former installation left: iOS deletes the files of an app with it, and not what it
-/// has in the Keychain. There is nothing left that they could open.
+/// What was chosen and never attached goes, and the keys that a former installation left.
 public final class WritingStart: ExpoAppDelegateSubscriber {
-  private static let installed = "muu.write.installed"
-
   public func application(
     _ application: UIApplication, willFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     try? FileManager.default.removeItem(at: Pickers.folder)
-    // Only without a folder: a phone that nobody unlocked yet does not say what its settings are.
-    guard !UserDefaults.standard.bool(forKey: Self.installed) else { return true }
-    if !FileManager.default.fileExists(atPath: support.appendingPathComponent("writing").path) { try? SealingKeys(WritingFiles.keys).deleteAll() }
-    UserDefaults.standard.set(true, forKey: Self.installed)
+    // When it cannot be known now, the next start asks again.
+    try? FormerInstallation.forget(
+      "muu.write.installed", in: .standard, folder: support.appendingPathComponent("writing", isDirectory: true), keys: SealingKeys(WritingFiles.keys))
     return true
   }
 }

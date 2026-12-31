@@ -22,6 +22,14 @@ public enum PrivateFolder {
     guard seen.isExcludedFromBackup == true else { throw DiskError(EIO) }
   }
 
+  /// By asking for the thing itself: `fileExists` also says no when it could not ask.
+  public static func exists(_ file: URL) throws -> Bool {
+    var about = stat()
+    if lstat(file.path, &about) == 0 { return true }
+    guard errno == ENOENT || errno == ENOTDIR else { throw DiskError() }
+    return false
+  }
+
   /// The new one whole and on the disk, or the one there was. Its name is sure to stay after `sync` of its folder.
   public static func write(_ file: URL, _ bytes: Data) throws {
     let fresh = file.path + ".new"

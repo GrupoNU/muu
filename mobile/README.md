@@ -423,7 +423,7 @@ sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be i
 - **`StoreFolders.swift` is `StoreFolders.kt`, step by step**, and so are its tests. A change in one is a
   change in both: the order of the steps is what loses nothing when a phone stops halfway.
 - **The Keychain outlives the app.** Each module erases, as the first start of a new installation
-  begins, the keys a former one left (`StoreStart`, `WritingStart`).
+  begins, the keys a former one left (`FormerInstallation`).
 - **Nothing goes into a backup**: keys are of this phone only, and the folders are marked. What is in them
   is closed until the phone is unlocked for the first time after it starts.
 - **The network leaves nothing on the disk**: `PrivateNetwork.settings()` is for every session, and
