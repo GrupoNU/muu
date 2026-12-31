@@ -31,6 +31,7 @@ import { SelectionBar } from "../mail/SelectionBar";
 import { UndoBar, useBarsHeight } from "../mail/UndoBar";
 import { useTriage } from "../mail/useTriage";
 import { viewTitle } from "../mail/labels";
+import { WaitingBanner } from "../mail/WaitingBanner";
 import { Banner, Empty, NotUpdatedBanner, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import type { Row } from "../state/rows";
 import { INBOX, type View as MailView } from "../state/view";
@@ -209,6 +210,7 @@ function ListScreen() {
                     onPress={() => void store.switchAccount(key)}
                   />
                 ))}
+                <WaitingBanner account={together ? undefined : account.key} />
                 <OutgoingBanners />
                 <UnsentBanners />
                 <SectionTitle>{viewTitle(view, mail, strings)}</SectionTitle>
