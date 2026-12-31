@@ -1,0 +1,259 @@
+{
+  "about": "What internal/label (Go) and labels.ts must answer. Names and their keyword, what the keyword says back; and keywords of others.",
+  "names": [
+    {
+      "name": "work",
+      "keyword": "$label:work",
+      "said": "work"
+    },
+    {
+      "name": "Clients",
+      "keyword": "$label:clients",
+      "said": "clients"
+    },
+    {
+      "name": "work/clients",
+      "keyword": "$label:work/clients",
+      "said": "work/clients"
+    },
+    {
+      "name": "back~up",
+      "keyword": "$label:back~up",
+      "said": "back~up"
+    },
+    {
+      "name": "a=b",
+      "keyword": "$label:a=b",
+      "said": "a=b"
+    },
+    {
+      "name": "T=20",
+      "keyword": "$label:t=20",
+      "said": "t=20"
+    },
+    {
+      "name": "50+",
+      "keyword": "$label:50+",
+      "said": "50+"
+    },
+    {
+      "name": "C#",
+      "keyword": "$label:c#",
+      "said": "c#"
+    },
+    {
+      "name": "R&D",
+      "keyword": "$label:r&d",
+      "said": "r&d"
+    },
+    {
+      "name": "x_y-z.1",
+      "keyword": "$label:x_y-z.1",
+      "said": "x_y-z.1"
+    },
+    {
+      "name": "Facturación",
+      "keyword": "$label:facturaci^c3^b3n",
+      "said": "facturación"
+    },
+    {
+      "name": "facturación",
+      "keyword": "$label:facturaci^c3^b3n",
+      "said": "facturación"
+    },
+    {
+      "name": "Facturación",
+      "keyword": "$label:facturaci^c3^b3n",
+      "said": "facturación"
+    },
+    {
+      "name": "Factura cion",
+      "keyword": "$label:factura^20cion",
+      "said": "factura cion"
+    },
+    {
+      "name": "Órdenes",
+      "keyword": "$label:^c3^b3rdenes",
+      "said": "órdenes"
+    },
+    {
+      "name": "Ordenes",
+      "keyword": "$label:ordenes",
+      "said": "ordenes"
+    },
+    {
+      "name": "Clientes nuevos",
+      "keyword": "$label:clientes^20nuevos",
+      "said": "clientes nuevos"
+    },
+    {
+      "name": "  Clientes nuevos  ",
+      "keyword": "$label:clientes^20nuevos",
+      "said": "clientes nuevos"
+    },
+    {
+      "name": " Año﻿",
+      "keyword": "$label:a^c3^b1o",
+      "said": "año"
+    },
+    {
+      "name": "Año/Ñandú",
+      "keyword": "$label:a^c3^b1o/^c3^b1and^c3^ba",
+      "said": "año/ñandú"
+    },
+    {
+      "name": "Pingüino",
+      "keyword": "$label:ping^c3^bcino",
+      "said": "pingüino"
+    },
+    {
+      "name": "💡 Ideas",
+      "keyword": "$label:^f0^9f^92^a1^20ideas",
+      "said": "💡 ideas"
+    },
+    {
+      "name": "👩‍💻",
+      "keyword": "$label:^f0^9f^91^a9^e2^80^8d^f0^9f^92^bb",
+      "said": "👩‍💻"
+    },
+    {
+      "name": "❤️",
+      "keyword": "$label:^e2^9d^a4^ef^b8^8f",
+      "said": "❤️"
+    },
+    {
+      "name": "50% (viejo)",
+      "keyword": "$label:50^25^20^28viejo^29",
+      "said": "50% (viejo)"
+    },
+    {
+      "name": "a*b",
+      "keyword": "$label:a^2ab",
+      "said": "a*b"
+    },
+    {
+      "name": "say \"hi\"",
+      "keyword": "$label:say^20^22hi^22",
+      "said": "say \"hi\""
+    },
+    {
+      "name": "back\\slash",
+      "keyword": "$label:back^5cslash",
+      "said": "back\\slash"
+    },
+    {
+      "name": "[x]",
+      "keyword": "$label:[x^5d",
+      "said": "[x]"
+    },
+    {
+      "name": "{x}",
+      "keyword": "$label:^7bx}",
+      "said": "{x}"
+    },
+    {
+      "name": "x^y",
+      "keyword": "$label:x^y",
+      "said": "x^y"
+    },
+    {
+      "name": "x^20y",
+      "keyword": "$label:x^5e20y",
+      "said": "x^20y"
+    },
+    {
+      "name": "^c3^B1",
+      "keyword": "$label:^5ec3^5eb1",
+      "said": "^c3^b1"
+    },
+    {
+      "name": "^^20",
+      "keyword": "$label:^^5e20",
+      "said": "^^20"
+    },
+    {
+      "name": "^",
+      "keyword": "$label:^",
+      "said": "^"
+    },
+    {
+      "name": "日本語",
+      "keyword": "$label:^e6^97^a5^e6^9c^ac^e8^aa^9e",
+      "said": "日本語"
+    },
+    {
+      "name": "ΟΔΟΣ",
+      "keyword": "$label:^ce^bf^ce^b4^ce^bf^cf^83",
+      "said": "οδοσ"
+    },
+    {
+      "name": "İstanbul",
+      "keyword": "$label:i^cc^87stanbul",
+      "said": "i̇stanbul"
+    },
+    {
+      "name": "STRASSE",
+      "keyword": "$label:strasse",
+      "said": "strasse"
+    },
+    {
+      "name": "Straße",
+      "keyword": "$label:stra^c3^9fe",
+      "said": "straße"
+    },
+    {
+      "name": "ẞ",
+      "keyword": "$label:^c3^9f",
+      "said": "ß"
+    },
+    {
+      "name": "ǅ",
+      "keyword": "$label:^c7^86",
+      "said": "ǆ"
+    },
+    {
+      "name": "Å",
+      "keyword": "$label:^c3^a5",
+      "said": "å"
+    },
+    {
+      "name": "a\tb",
+      "keyword": "$label:a^09b",
+      "said": "a\tb"
+    }
+  ],
+  "keywords": [
+    {
+      "keyword": "$label:Facturación",
+      "said": "Facturación"
+    },
+    {
+      "keyword": "$label:Clientes nuevos",
+      "said": "Clientes nuevos"
+    },
+    {
+      "keyword": "$Label:FACTURACI^C3^B3N",
+      "said": "FACTURACIóN"
+    },
+    {
+      "keyword": "$label:x^ff",
+      "said": "x^ff"
+    },
+    {
+      "keyword": "$label:x^c3",
+      "said": "x^c3"
+    },
+    {
+      "keyword": "$label:x^c3^b1^ff",
+      "said": "x^c3^b1^ff"
+    },
+    {
+      "keyword": "$label:50^",
+      "said": "50^"
+    },
+    {
+      "keyword": "$label:a^2",
+      "said": "a^2"
+    }
+  ]
+}

@@ -6,6 +6,8 @@ import {
   decodePointerToken,
   encodeLabelKeyword,
   escapePointerToken,
+  foldKeyword,
+  hasKeyword,
   isLabelKeyword,
   isReservedKeyword,
   keywordFromPatchKey,
@@ -13,12 +15,47 @@ import {
   labelBudget,
   labelKeywordsOf,
   labelStateFor,
+  sameLabelName,
   LABEL_PREFIX,
   MAX_DURABLE_KEYWORDS,
-  MAX_LABEL_NAME_LENGTH,
+  MAX_KEYWORD_LENGTH,
   toggleTargetFor,
   validateLabelName,
 } from "./labels";
+import vectors from "./labelVectors.json";
+
+describe("the keyword of a name", () => {
+  // internal/label/label_test.go reads the same file.
+  it.each(vectors.names)("$name is $keyword", ({ name, keyword, said }) => {
+    const kept = encodeLabelKeyword(name);
+    expect(foldKeyword(kept)).toBe(keyword);
+    expect(foldKeyword(keyword)).toBe(keyword);
+    expect(decodeLabelName(keyword)).toBe(said);
+    // What the preferences keep says the name as it was typed.
+    expect(decodeLabelName(kept)).toBe(name.trim());
+    expect(foldKeyword(encodeLabelKeyword(said))).toBe(keyword);
+  });
+
+  it.each(vectors.keywords)("$keyword says $said", ({ keyword, said }) => {
+    expect(decodeLabelName(keyword)).toBe(said);
+  });
+
+  it("survives half an emoji", () => {
+    expect(foldKeyword("$label:a\ud83d")).toBe("$label:a^ef^bf^bd");
+  });
+
+  it("finds a label made before names were escaped", () => {
+    expect(hasKeyword({ "$label:facturaci^c3^b3n": true }, "$label:Facturación")).toBe(true);
+    expect(keywordPatchKey("$label:Clientes nuevos")).toBe("keywords/$label:clientes^20nuevos");
+  });
+
+  it("takes accents for another name, and capitals for the same", () => {
+    expect(sameLabelName("Órdenes", "ÓRDENES")).toBe(true);
+    expect(sameLabelName("Órdenes", "Ordenes")).toBe(false);
+    expect(validateLabelName("Ordenes", ["Órdenes"])).toBeUndefined();
+    expect(validateLabelName("órdenes", ["Órdenes"])).toBe("duplicate");
+  });
+});
 
 describe("the wire convention", () => {
   it("encodes a display name as $label:<name>", () => {
@@ -114,7 +151,7 @@ describe("keywordPatchKey — the single point where a patch key is built", () =
   it("round-trips through keywordFromPatchKey for every name shape", () => {
     for (const name of ["work", "work/clients", "back~up", "a~1b/c", "Facturación"]) {
       const keyword = encodeLabelKeyword(name);
-      expect(keywordFromPatchKey(keywordPatchKey(keyword))).toBe(keyword);
+      expect(keywordFromPatchKey(keywordPatchKey(keyword))).toBe(foldKeyword(keyword));
     }
   });
 
@@ -165,8 +202,12 @@ describe("validateLabelName", () => {
   });
 
   it("refuses a name past the length cap", () => {
-    expect(validateLabelName("a".repeat(MAX_LABEL_NAME_LENGTH))).toBeUndefined();
-    expect(validateLabelName("a".repeat(MAX_LABEL_NAME_LENGTH + 1))).toBe("tooLong");
+    const room = MAX_KEYWORD_LENGTH - LABEL_PREFIX.length;
+    expect(validateLabelName("a".repeat(room))).toBeUndefined();
+    expect(validateLabelName("a".repeat(room + 1))).toBe("tooLong");
+    // Each of these takes six.
+    expect(validateLabelName("ñ".repeat(7))).toBeUndefined();
+    expect(validateLabelName("ñ".repeat(8))).toBe("tooLong");
   });
 
   it("refuses a reserved keyword name, so a label cannot alias another client's flag", () => {

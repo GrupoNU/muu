@@ -41,6 +41,33 @@ beforeEach(() => {
   storage = memoryStorage();
 });
 
+describe("a label with accents, spaces or an emoji", () => {
+  // What the preferences kept before names were escaped, and still keep.
+  const metadata = metadataFromPrefs({
+    "$label:Facturación": { color: "teal", visibility: "show" },
+    "$label:Clientes nuevos": { color: "amber", visibility: "hide" },
+  });
+  const onMessage = { "$label:facturaci^c3^b3n": true, "$label:^f0^9f^92^a1^20ideas": true };
+
+  it("has the name and the colour of the preferences on a message", () => {
+    const labels = deriveLabels(Object.keys(onMessage), { known: Object.keys(metadata), metadata });
+    expect(labels.map(({ name }) => name).sort()).toEqual(["Clientes nuevos", "Facturación", "💡 ideas"]);
+    expect(labelsFor(onMessage, labels).find(({ name }) => name === "Facturación")?.colorId).toBe("teal");
+  });
+
+  it("says its own name where nobody chose one", () => {
+    expect(labelsFor(onMessage, []).map(({ name }) => name)).toEqual(["facturación", "💡 ideas"]);
+  });
+
+  it("is one with the keyword that another client discovered", () => {
+    const both = metadataFromPrefs({
+      "$label:facturaci^c3^b3n": { color: "red", visibility: "show" },
+      "$label:Facturación": { color: "teal", visibility: "show" },
+    });
+    expect(Object.keys(both)).toEqual(["$label:Facturación"]);
+  });
+});
+
 describe("persistence", () => {
   it("round-trips a state through storage", () => {
     const state: LabelState = {

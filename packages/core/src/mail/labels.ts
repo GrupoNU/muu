@@ -21,9 +21,10 @@
  * {@link labelBudget}, which is a pure function precisely so the honest number
  * on screen is the same number the create button obeys.
  *
- * # The wire convention: `$label:<slug>`
+ * # The wire convention: `$label:<name>`
  *
- * A user label is an IMAP keyword named `$label:<slug>`. This is not invented
+ * A user label is an IMAP keyword named `$label:<name>`, in lower case and with what a
+ * keyword cannot have written as `^` and hexadecimal ({@link foldKeyword}). The rest is not invented
  * here: it is arbitration A6's hybrid (keywords + METADATA), and it is the same
  * string Bulwark uses for its tags — `docs/research/05-gmail-class-surface.md`
  * §1.3 records `add_label` compiling to Sieve `addflag "$label:<id>"` and notes
@@ -150,46 +151,64 @@ export function consumesKeywordSlot(keyword: string): boolean {
 // encode / decode
 // ---------------------------------------------------------------------------
 
-/** The longest display name a label may carry. */
-export const MAX_LABEL_NAME_LENGTH = 64;
+/**
+ * The longest keyword that Dovecot keeps (`mail_max_keyword_length`), prefix included:
+ * 43 plain letters. A letter with an accent takes six of them, a space three and an
+ * emoji twelve or more, so what is measured is the keyword and not the name.
+ */
+export const MAX_KEYWORD_LENGTH = 50;
+
+/** An escape, and a run of them: the bytes of a character go together. */
+const ESCAPES = /(?:\^[0-9a-f]{2})+/gi;
+
+/** What an IMAP atom, and so a keyword, can have (RFC 3501 §9, RFC 8621 §4.1.1). */
+const ATOM = /^[!#$&'+,\-./0-9:;<=>?@A-Z[^_`a-z|}~]*$/;
 
 /**
- * The keyword for a display name.
+ * A label as the preferences keep it: the prefix and the name AS IT WAS TYPED.
  *
- * The name is carried VERBATIM after the prefix — not slugified, not
- * lowercased, not stripped of `/`. Three reasons, in order of weight:
+ * It is what remembers the capitals, the accents and the spaces that a keyword cannot
+ * say, and it is not what goes to the server: that is {@link foldKeyword} of it, which
+ * `keywordPatchKey` and the filters of a query apply. Every comparison folds both sides,
+ * so the labels that were made before names were escaped are right with no migration.
  *
- *   1. **Round-trip.** `decodeLabelName(encodeLabelKeyword(n)) === n` for every
- *      accepted name, which is what makes the keyword the single source of
- *      truth for the label's name. A slug would need a separate name→slug map
- *      that some other client (Bulwark, a Sieve rule) has never seen.
- *   2. **`/` is meaningful.** Nested labels ("work/clients") are Bulwark's
- *      `nestedTags` convention and are the only reason the JSON-Pointer
- *      escaping below is load-bearing. Slugifying the slash away would hide the
- *      bug rather than fix it.
- *   3. **Unicode.** "Facturación" must be a label. IMAP keywords are ASCII-ish
- *      in practice but Dovecot stores them as opaque bytes and both our server
- *      and Bulwark round-trip UTF-8 keywords; downgrading to ASCII would make
- *      the Spanish pilot's labels unreadable.
- *
- * Whitespace is trimmed because a leading space is invisible and would produce
- * two labels that look identical.
+ * A `^` before two hexadecimal digits is the one thing written otherwise, or it would
+ * be read as an escape.
  */
 export function encodeLabelKeyword(name: string): string {
-  return `${LABEL_PREFIX}${name.trim()}`;
+  return `${LABEL_PREFIX}${name.trim().replace(/\^(?=[0-9a-f]{2})/gi, "^5e")}`;
 }
 
 /**
- * The one spelling a keyword has to be compared by.
+ * The keyword that messages carry, and the one spelling to compare by.
  *
  * Keywords are case-insensitive, and servers return them in lower case (RFC 8621
- * §4.1.1). A label keeps the capitals of its name in the preferences, and the
- * messages that carry it say it without them: comparing the two as they are
- * written finds nothing, with no error to tell why. NEVER compare keywords with
- * `===`, nor look one up by its text: {@link sameKeyword} and {@link hasKeyword}.
+ * §4.1.1); and a name with accents, spaces or an emoji cannot be one, so a label carries
+ * them as the UTF-8 bytes in hexadecimal: `$label:facturaci^c3^b3n`. The rule and its
+ * reasons are in `internal/label/label.go`, and `labelVectors.json` holds both to it.
+ *
+ * NEVER compare keywords with `===`, nor look one up by its text: {@link sameKeyword}
+ * and {@link hasKeyword}.
  */
 export function foldKeyword(keyword: string): string {
-  return keyword.toLowerCase();
+  if (ATOM.test(keyword)) return keyword.toLowerCase();
+  const name = decodeLabelName(keyword);
+  return name === undefined ? keyword.toLowerCase() : LABEL_PREFIX + escapeName(name);
+}
+
+function escapeName(name: string): string {
+  // Letter by letter: at the end of a word, "Σ" has another lower case in JavaScript.
+  const folded = Array.from(name.trim().normalize("NFC"), (letter) => letter.toLowerCase()).join("").normalize("NFC");
+  return folded.replace(/\^(?=[0-9a-f]{2})|[^!#$&'+,\-./0-9:;<=>?@A-Z[^_`a-z|}~]/gu, (one) =>
+    one.length === 1 && one < "\u0080"
+      ? `^${one.charCodeAt(0).toString(16).padStart(2, "0")}`
+      : encodeURIComponent(/^[\ud800-\udfff]$/.test(one) ? "\ufffd" : one).replaceAll("%", "^").toLowerCase(),
+  );
+}
+
+/** True for two names of one label: "Órdenes" and "órdenes", and not "Ordenes". */
+export function sameLabelName(a: string, b: string): boolean {
+  return sameKeyword(encodeLabelKeyword(a), encodeLabelKeyword(b));
 }
 
 /** True for two spellings of one keyword. */
@@ -209,7 +228,8 @@ export function hasKeyword(
 }
 
 /**
- * The display name of a label keyword, or `undefined` when it is not one.
+ * The display name of a label, from what the preferences keep or from the keyword of a
+ * message (which knows no capitals), or `undefined` when it is not one.
  *
  * Returning `undefined` rather than the raw keyword is deliberate: the callers
  * are filters over a message's whole keyword set, which contains `$seen`,
@@ -219,7 +239,15 @@ export function hasKeyword(
 export function decodeLabelName(keyword: string): string | undefined {
   if (foldKeyword(keyword.slice(0, LABEL_PREFIX.length)) !== LABEL_PREFIX) return undefined;
   const name = keyword.slice(LABEL_PREFIX.length);
-  return name === "" ? undefined : name;
+  if (name === "") return undefined;
+  return name.replace(ESCAPES, (run) => {
+    try {
+      return decodeURIComponent(run.replaceAll("^", "%"));
+    } catch {
+      // Bytes that are no text: somebody else's keyword, said as it is.
+      return run;
+    }
+  });
 }
 
 /** True when a keyword follows the user-label convention. */
@@ -244,20 +272,16 @@ export function validateLabelName(
 ): LabelNameProblem | undefined {
   const trimmed = name.trim();
   if (trimmed === "") return "empty";
-  if (trimmed.length > MAX_LABEL_NAME_LENGTH) return "tooLong";
+  if (foldKeyword(encodeLabelKeyword(trimmed)).length > MAX_KEYWORD_LENGTH) return "tooLong";
   /*
-   * Control characters cannot appear in an IMAP flag (RFC 3501's `atom` excludes
-   * them) and would be rejected by Dovecot mid-command, which surfaces as a
-   * connection-level error rather than as a validation message. Refusing here
-   * turns an ugly failure into a sentence.
+   * Control characters could be escaped as well, and nobody could see them in a name.
    */
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "control";
   if (isReservedKeyword(trimmed) || isReservedKeyword(encodeLabelKeyword(trimmed))) {
     return "reserved";
   }
-  const folded = trimmed.toLowerCase();
-  if (existing.some((other) => other.trim().toLowerCase() === folded)) return "duplicate";
+  if (existing.some((other) => sameLabelName(other, trimmed))) return "duplicate";
   return undefined;
 }
 
@@ -299,7 +323,7 @@ export function decodePointerToken(token: string): string {
  * keywordPatchKey("$label:work/clients") // "keywords/$label:work~1clients"
  */
 export function keywordPatchKey(keyword: string): string {
-  return `keywords/${escapePointerToken(keyword)}`;
+  return `keywords/${escapePointerToken(foldKeyword(keyword))}`;
 }
 
 /**
@@ -360,13 +384,13 @@ export function labelBudget(
 ): LabelBudget {
   const labels = new Set<string>();
   for (const keyword of labelKeywords) {
-    const folded = keyword.trim().toLowerCase();
+    const folded = foldKeyword(keyword.trim());
     if (folded !== "") labels.add(folded);
   }
 
   const others = new Set<string>();
   for (const keyword of observedKeywords) {
-    const folded = keyword.trim().toLowerCase();
+    const folded = foldKeyword(keyword.trim());
     if (folded === "") continue;
     if (!consumesKeywordSlot(folded)) continue;
     if (labels.has(folded)) continue;
