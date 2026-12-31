@@ -96,6 +96,11 @@ it("does nothing until somebody says yes", async () => {
   await notices.tend(true);
   expect(native.asked).toBe(0);
   expect(native.name).toBeUndefined();
+  // Nor when an account leaves: asking to forget is asking too.
+  await signIns.remove(account().ref.signInId);
+  await notices.tend(true);
+  await pusher().keepOnly([]);
+  expect(native.forgotten).toBe(0);
 });
 
 it("goes from a yes to a phone that the server can reach, and says so", async () => {
@@ -242,6 +247,24 @@ it("leaves nothing anywhere when the person does not want them any more", async 
   expect(native.name).toBeUndefined();
   expect(native.cleared).toHaveLength(1);
   expect(status()).toBe("off");
+});
+
+it("is forgotten by whoever brings them another day, when it could not be now", async () => {
+  await pusher().enable();
+  await notices.tend();
+  expect(native.described.size).toBe(1);
+  native.forgets = false;
+  native.isAllowedNow = false;
+  await notices.tend();
+  expect(native.name).toBeDefined();
+  close();
+  await open();
+  native.forgets = true;
+  await notices.tend();
+  expect(native.name).toBeUndefined();
+  const { forgotten } = native;
+  await notices.tend();
+  expect(native.forgotten).toBe(forgotten);
 });
 
 it("does the same when they turn them off in the settings of the phone", async () => {

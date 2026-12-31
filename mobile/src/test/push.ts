@@ -41,7 +41,12 @@ export class FakeNative implements NativeNotices {
     this.name ??= `phone${(this.names += 1)}`;
     return Promise.resolve(this.name);
   };
+  /** How many times, and whether it can. */
+  forgotten = 0;
+  forgets = true;
   forgetToken = (): Promise<null> => {
+    this.forgotten += 1;
+    if (!this.forgets) return Promise.reject(new Error("offline"));
     this.name = undefined;
     return Promise.resolve(null);
   };

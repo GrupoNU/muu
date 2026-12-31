@@ -78,6 +78,8 @@ interface Kept {
   readonly answer?: "yes" | "later";
   readonly folders: Readonly<Record<AccountKey, readonly string[]>>;
   readonly tended: Readonly<Record<string, Tended>>;
+  /** Whoever brings the notices was asked for the name of this phone, and may know it. */
+  readonly isNamed?: boolean;
   /** Registrations that the relay still has to forget. They say nothing of whom. */
   readonly farewells: readonly Farewell[];
 }
@@ -246,6 +248,8 @@ export class Pusher {
       await this.load();
       this.patch({ isAllowed: this.options.native.isAllowed() });
       for (const id of signInIds) if (!this.gone.has(id)) await this.tendOne(id, isForced);
+      // One that could not be forgotten when they were turned off.
+      if (!this.isWanted) await this.forgetPhone();
       await this.sayGoodbye();
     });
     this.line = work.catch(() => undefined);
@@ -302,6 +306,12 @@ export class Pusher {
     this.told.set(id, text);
   }
 
+  /** The name of this phone. That it was asked for is written down first: it is what says that there is something to forget. */
+  private async token(): Promise<string> {
+    if (this.kept?.isNamed !== true) await this.write((kept) => ({ ...kept, isNamed: true }));
+    return this.options.native.token();
+  }
+
   /** The phone does not show what comes through this one any more, and waits for another. */
   private async isBehind({ id }: Subscription): Promise<boolean> {
     return (await this.options.native.subscriptions()).find((one) => one.id === id)?.isBehind === true;
@@ -315,7 +325,7 @@ export class Pusher {
       return "noPush";
     }
     const maps = JSON.stringify(mapsOf(wishes));
-    const token = this.options.sha256(await native.token());
+    const token = this.options.sha256(await this.token());
     const { current, next, checkedAt = 0, notBefore = 0 } = this.tended(id) ?? {};
     const isSame = (one: Subscription | undefined): boolean => one?.token === token && one.vapidKey === offer?.vapidKey;
     const isYoung = current !== undefined && now() - current.madeAt < RENEW_AFTER;
@@ -383,7 +393,7 @@ export class Pusher {
     try {
       await keep({});
       const { slot } = this.tended(id) ?? { slot: 0 };
-      await keep(await this.relay.register({ platform: "fcm", app: appId, token: await native.token(), vapidKey: offer.vapidKey, slot }));
+      await keep(await this.relay.register({ platform: "fcm", app: appId, token: await this.token(), vapidKey: offer.vapidKey, slot }));
       await keep({ maps, serverId: await api.create({ deviceClientId: name, url: next.endpoint ?? "", keys: { p256dh, auth }, wishes }) });
     } catch (error) {
       // It may not be written down: it left meanwhile, or there is no room.
@@ -447,7 +457,10 @@ export class Pusher {
 
   /** Without anybody to tell, Google does not have to know this phone either. */
   private async forgetPhone(): Promise<void> {
-    if (Object.keys(this.kept?.tended ?? {}).length === 0) await this.options.native.forgetToken().catch(() => undefined);
+    // Asking to forget it would be the first that whoever brings them hears of a phone that never wanted any.
+    if (this.kept?.isNamed !== true || Object.keys(this.kept.tended).length > 0) return;
+    const isForgotten = await this.options.native.forgetToken().then(() => true, () => false);
+    if (isForgotten) await this.write(({ isNamed: _forgotten, ...kept }) => kept).catch(() => undefined);
   }
 
   /**
