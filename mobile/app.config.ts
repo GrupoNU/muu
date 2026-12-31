@@ -17,6 +17,11 @@ const { appId, appName, clientName, commit, sourceUrl, isOpen } = resolveBuildIn
 
 const INK = "#111418";
 const DARK_BACKGROUND = "#0f1118";
+/** On iOS the camera is the only thing that asks: photos and files come from screens of the system. */
+const CAMERA = {
+  en: "To take a photo and attach it to the message you are writing.",
+  es: "Para sacar una foto y adjuntarla al mensaje que estás escribiendo.",
+};
 
 const config: ExpoConfig = {
   name: appName,
@@ -32,7 +37,22 @@ const config: ExpoConfig = {
   ios: {
     bundleIdentifier: appId,
     supportsTablet: true,
+    infoPlist: {
+      NSCameraUsageDescription: CAMERA.en,
+      // The system's own screens speak the person's language too.
+      CFBundleAllowMixedLocalizations: true,
+    },
+    // What Apple asks an app to say of itself: nothing of this leaves the phone.
+    privacyManifests: {
+      NSPrivacyTracking: false,
+      NSPrivacyAccessedAPITypes: [
+        { NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryUserDefaults", NSPrivacyAccessedAPITypeReasons: ["CA92.1"] },
+        { NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryFileTimestamp", NSPrivacyAccessedAPITypeReasons: ["C617.1"] },
+        { NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryDiskSpace", NSPrivacyAccessedAPITypeReasons: ["E174.1"] },
+      ],
+    },
   },
+  locales: { en: { ios: { NSCameraUsageDescription: CAMERA.en } }, es: { ios: { NSCameraUsageDescription: CAMERA.es } } },
   android: {
     package: appId,
     // Mail and sessions must not travel to a cloud backup, nor to another phone
