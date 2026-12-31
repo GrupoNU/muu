@@ -321,12 +321,12 @@ El modelo de amenazas de §4 depende de esto. Cada punto es un criterio de acept
 | Pantalla bloqueada | Todo aviso es privado y lleva una versión pública que dice "N correos nuevos". Android muestra una u otra según lo que la persona eligió, también por cuenta. |
 | Agrupación | Un aviso por conversación, juntos por cuenta. Dos canales por cuenta (correo nuevo; sobre la cuenta), con un nombre interno que no es la dirección y que es el mismo al volver a ingresar. Lo que llega junto suena una vez; con la app en pantalla, no suena. |
 | Insignia | Android no tiene un número propio: cada lanzador suma los de los avisos. El de la línea de la cuenta es `emailCount`. |
-| Acciones | Responder, Archivar o Eliminar (el ajuste "Al quitar correos") y Marcar como leído. Todas escriben, así que todas piden desbloquear: desde Android 12 con `setAuthenticationRequired`; antes, porque abren una actividad invisible. El receptor lo vuelve a mirar. |
+| Acciones | Responder, Archivar o Eliminar (el ajuste "Al quitar correos") y Marcar como leído. Todas escriben, así que todas piden desbloquear: desde Android 12 con `setAuthenticationRequired`; antes, porque abren una actividad invisible. El receptor lo vuelve a mirar, y espera hasta 3 segundos: Android sigue diciendo que está bloqueado un momento después de que la persona lo desbloquea. |
 | Un toque | No es una dirección: pasa por una actividad que solo el sistema puede abrir y espera en la memoria del proceso. Otra app no puede hacer que Muu abra un correo. |
 | Una acción, una vez | Va a una caja sellada en el disco antes de que el aviso diga nada, y sale cuando está en `own.db`. La toma **el mismo motor de JavaScript y el mismo `PhoneMail`** que usan las pantallas (L2-mobile-store §12.2). Tomada dos veces es la misma: los deseos se repiten sin efecto, y una respuesta lleva el mismo borrador y el mismo Message-ID, que el servidor acepta una vez. |
 | Sin conexión | La acción espera en `own.db`, la respuesta en la caja, y un trabajo del sistema (`JobScheduler`, con red como única condición) despierta a la app una vez. |
 | Suscribir | Nunca antes de que la persona diga que sí. La nueva se prueba antes de soltar la anterior. Se renueva a los 30 días, o cuando cambian el token, la clave VAPID, o faltan las claves; con la app cerrada, desde el mismo trabajo. Al irse una cuenta, primero las claves. |
-| `session.revoked` | Saca de la pantalla lo de esa sesión y hace que la app renueve su token como siempre. Solo la respuesta del servidor cierra o borra. |
+| `session.revoked` | Saca de la pantalla lo de esa sesión y hace que la app renueve su token como siempre. Solo la respuesta del servidor cierra o borra. Si dice que la sesión sigue, el aviso de "Sesión cerrada" se saca. |
 
 **Lo que la app no hace todavía:** la ronda de sincronización después de un aviso (`L2-mobile-store.md` §12.2 la permite y no la exige): se hace al abrir. UnifiedPush: `Transport.kt` es el lugar.
 
