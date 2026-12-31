@@ -66,9 +66,9 @@ export default function SearchScreen() {
     },
     [store],
   );
-  // Without a connection it waits, and is made when there is one.
+  // Without a connection it is for the phone. With no mail kept there it waits, and is made when there is one.
   useEffect(() => {
-    if (asked !== undefined && !offline) void store.search(asked);
+    if (asked !== undefined && (!offline || store.canSearchHere(asked))) void store.search(asked);
   }, [asked, offline, store]);
 
   const write = (next: string): void => {
@@ -182,7 +182,7 @@ export default function SearchScreen() {
           <NoResults list={undefined} plan={plan} view={asked} />
         ) : (
           <MailList
-            header={<SearchNotes view={asked} plan={plan} mailboxes={mailboxes} failed={list.error !== undefined && list.rows.length > 0} />}
+            header={<SearchNotes view={asked} plan={plan} mailboxes={mailboxes} list={list} onServer={() => void store.refresh()} />}
             bottomSpace={insets.bottom + 16}
             onOpen={open}
             onVerb={triage.run}
