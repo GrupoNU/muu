@@ -377,6 +377,7 @@ that door, and any page through the browser**, so what comes through it is a str
   it. Five wait at most, and a day at most; when one more is not taken, the app says so. Each
   request has its own time for all its files (`door/Turn.kt`), so an app that never gives
   what it lends holds up nobody else's.
+- **What waits goes** with the last account of the phone, and with an order to erase.
 - `src/compose/arrivals.ts` makes one draft of each, with the same name as what came, so that
   the one that was left halfway is found and never made twice. It leaves the list only when its
   draft is on the disk, and the draft says that it began outside. A message does not leave

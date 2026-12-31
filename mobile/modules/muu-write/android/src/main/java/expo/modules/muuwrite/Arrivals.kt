@@ -53,6 +53,10 @@ internal class Arrivals private constructor(private val context: Context) {
   private val stuck = Stuck()
   private val waiting = LinkedHashMap<String, Arrival>()
 
+  /** What came until then goes, but these, also what was not read from the disk yet. */
+  private var clearedAt = 0L
+  private var spared = emptySet<String>()
+
   /** How many were not taken since the app was opened. */
   @Volatile var turnedAway = 0
     private set
@@ -98,6 +102,18 @@ internal class Arrivals private constructor(private val context: Context) {
     onChange?.invoke()
   }
 
+  /** All of them, but these. */
+  fun clear(but: Collection<String>) {
+    synchronized(waiting) {
+      clearedAt = System.currentTimeMillis()
+      spared = but.toSet()
+      waiting.keys.retainAll(spared)
+    }
+    // The line reads what was on the disk before it comes to this.
+    erase(null)
+    onChange?.invoke()
+  }
+
   /** Off the disk. Null: whatever nobody waits for. */
   private fun erase(ids: List<String>?) = line.execute {
     for (id in ids ?: files.list(FOLDER)) if (synchronized(waiting) { id !in waiting }) files.erase("$FOLDER/$id")
@@ -139,7 +155,8 @@ internal class Arrivals private constructor(private val context: Context) {
     for (id in files.list(FOLDER)) {
       if (synchronized(waiting) { id in waiting }) continue
       val arrival = runCatching { read(id) }.getOrNull()
-      if (arrival == null || now - arrival.at !in 0..KEPT_MS) {
+      val isCleared = arrival != null && synchronized(waiting) { arrival.at <= clearedAt && id !in spared }
+      if (arrival == null || isCleared || now - arrival.at !in 0..KEPT_MS) {
         files.erase("$FOLDER/$id")
         continue
       }

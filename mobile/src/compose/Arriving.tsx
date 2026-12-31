@@ -1,10 +1,12 @@
 import { useRouter } from "expo-router";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import type { SignInRecord } from "../accounts/records";
+import { REMOVED } from "../accounts/signIns";
 import { useStrings } from "../i18n/useStrings";
-import { useDemo, useDraftFiles, useMail, useMailStore, useStage, useWriting, useWritten } from "../mail/MailProvider";
+import { useDemo, useDraftFiles, useMail, useMailStore, useSignIns, useStage, useWriting, useWritten } from "../mail/MailProvider";
 import type { Account } from "../state/accounts";
 import type { MailState, MailStore } from "../state/mailStore";
 import { useTheme } from "../theme/ThemeProvider";
@@ -24,10 +26,40 @@ export const writers = (store: MailStore, { accounts, mail }: Pick<MailState, "a
   accounts.filter(({ key, readOnly }) => !readOnly && mail[key] !== undefined && store.client(key) !== undefined);
 
 /**
+ * What waits is of nobody yet, but it is somebody's. It goes when the last account of the
+ * phone goes, and with an order to erase, also one that was left halfway the last time.
+ */
+function useLettingGo(): void {
+  const signIns = useSignIns();
+  const writing = useWriting();
+  const before = useRef<readonly SignInRecord[]>(undefined);
+  useEffect(() => {
+    if (signIns === undefined) return undefined;
+    const look = (): void => {
+      const { loaded, signIns: now } = signIns.getState();
+      if (!loaded) return;
+      const last = before.current;
+      before.current = now;
+      // One that the person takes off the phone is erased by the same way, and is no order.
+      const isLeaving = ({ ended }: SignInRecord): boolean => ended?.reason === REMOVED;
+      const isOrdered = (one: SignInRecord): boolean => one.ended?.wipe === true && !isLeaving(one);
+      const isNew = ({ id, ended }: SignInRecord): boolean => (last === undefined ? ended?.erased !== true : !last.some((one) => one.id === id && isOrdered(one)));
+      const isNobodyLeft = last !== undefined && last.length > 0 && now.every(isLeaving);
+      if (!isNobodyLeft && !now.some((one) => isOrdered(one) && isNew(one))) return;
+      const staying = new Set(now.filter(({ ended }) => ended?.wipe !== true).map(({ id }) => id));
+      arrivals.clear([...writing.getState().drafts.values()].flatMap(({ id, account }) => (staying.has(account.signInId) ? [id] : [])));
+    };
+    look();
+    return signIns.subscribe(look);
+  }, [signIns, writing]);
+}
+
+/**
  * Opens what another app asked to be written, as soon as there is an account to write it
  * with. Until then it says that it waits, and the person can leave it.
  */
 export function Arriving() {
+  useLettingGo();
   const router = useRouter();
   const store = useMailStore();
   const writing = useWriting();

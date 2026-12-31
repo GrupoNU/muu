@@ -37,7 +37,7 @@ export interface Arrival {
 }
 
 /** What the phone keeps of them (modules/muu-write, Arrivals.kt). */
-export type Door = Pick<MuuWriteModule, "arrivals" | "closeArrival" | "arrivalsTurnedAway"> & {
+export type Door = Pick<MuuWriteModule, "arrivals" | "closeArrival" | "closeArrivals" | "arrivalsTurnedAway"> & {
   readonly addListener: (event: "onArrivals", listener: () => void) => unknown;
 };
 
@@ -152,6 +152,15 @@ export class Arrivals {
       this.known = this.known.filter((one) => one.id !== id);
       this.door?.closeArrival(id);
     }
+    this.tell();
+  }
+
+  /** Whoever these were shared for has no account here any more, or its server said to erase. All but the ones that are a draft of somebody who stays. */
+  clear(but: readonly string[]): void {
+    const isKept = ({ id }: Arrival): boolean => but.includes(id);
+    this.own = this.own.filter(isKept);
+    this.known = this.known.filter(isKept);
+    this.door?.closeArrivals(but);
     this.tell();
   }
 
