@@ -206,6 +206,11 @@ function escapeName(name: string): string {
   );
 }
 
+/** True when a name does not fit in a keyword: no message can carry that label. */
+export function labelNameTooLong(name: string): boolean {
+  return foldKeyword(encodeLabelKeyword(name)).length > MAX_KEYWORD_LENGTH;
+}
+
 /** True for two names of one label: "Órdenes" and "órdenes", and not "Ordenes". */
 export function sameLabelName(a: string, b: string): boolean {
   return sameKeyword(encodeLabelKeyword(a), encodeLabelKeyword(b));
@@ -272,7 +277,7 @@ export function validateLabelName(
 ): LabelNameProblem | undefined {
   const trimmed = name.trim();
   if (trimmed === "") return "empty";
-  if (foldKeyword(encodeLabelKeyword(trimmed)).length > MAX_KEYWORD_LENGTH) return "tooLong";
+  if (labelNameTooLong(trimmed)) return "tooLong";
   /*
    * Control characters could be escaped as well, and nobody could see them in a name.
    */

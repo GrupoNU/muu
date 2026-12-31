@@ -21,7 +21,7 @@ import {
   type ForwardingAddress,
   type ImportProblem,
 } from "@muu/core/mail/filters";
-import { sameLabelName } from "@muu/core/mail/labels";
+import { labelNameTooLong, sameLabelName } from "@muu/core/mail/labels";
 import type { Label } from "@muu/core/mail/labelStore";
 import type { Mailbox } from "@muu/core/mail/types";
 import type { PlainStringKey } from "./registry";
@@ -205,6 +205,12 @@ export function FiltersSection({
               <span className={styles.rowSummary}>
                 <strong>{t("filters.actions")}</strong> {actionsSummary(rule, words)}
               </span>
+              {/* The server leaves such a label out of the script, or it would put none. */}
+              {rule.labels.filter(labelNameTooLong).map((name) => (
+                <span key={name} className={styles.rowProblem}>
+                  {format("filters.labelTooLong", name)}
+                </span>
+              ))}
             </div>
 
             <div className={styles.rowActions}>
