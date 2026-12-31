@@ -245,7 +245,7 @@ describe("what waits", () => {
     await enter(ANA);
     phone.online = false;
     await waits();
-    const [{ id }] = signIns.getState().signIns as [{ id: string }];
+    const { id } = signIns.getState().signIns[0]!;
     await act(async () => { await signIns.end(id, { reason: "expired", wipe: false }); });
     expect(left()).toHaveLength(1);
   });
