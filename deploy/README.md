@@ -765,7 +765,14 @@ Recommended:
 - **icon**: square, at least 512 px, PNG with alpha, with some dark in it (the
   favicon and the "any" icons are drawn on a transparent canvas, so an all-light
   glyph can vanish on a light tab; you get a warning). `muuctl` warns when an
-  icon is more than 10% off square.
+  icon is more than 10% off square. **An opaque image whose border is one
+  colour** (a logo on its own flat ground) goes edge to edge in every icon, and
+  that colour is the ground.
+- **In the phone app** the company is shown in a circle, made from the same
+  image: a round logo fills it, a flat ground fills it with its colour, and
+  nothing of the logo is cut. A wordmark longer than about four times its
+  height would not be read there, and the initials are shown instead. Add an
+  `icon` to choose what is seen.
 - **splash**: a photograph at least 1600 px wide. It is cropped to the panel
   (`object-fit: cover`) and shown exactly as uploaded: no tint, no scrim. The
   lettering switches to dark ink over a bright image by itself.

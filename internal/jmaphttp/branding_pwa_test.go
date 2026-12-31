@@ -51,7 +51,16 @@ func solidImage(w, h int, c color.NRGBA) *image.NRGBA {
 var testRed = color.NRGBA{R: 220, G: 20, B: 30, A: 255}
 
 // redLogoPNG is a 100x50 red rectangle: wide, so containment has to letterbox.
-func redLogoPNG(t *testing.T) []byte { return encodePNG(t, solidImage(100, 50, testRed)) }
+func redLogoPNG(t *testing.T) []byte {
+	return encodePNG(t, withoutGround(solidImage(100, 50, testRed)))
+}
+
+// withoutGround makes one corner transparent: an image of one flat colour would be the
+// ground of a logo with nothing on it, and these stand for a mark.
+func withoutGround(img *image.NRGBA) *image.NRGBA {
+	img.SetNRGBA(img.Rect.Max.X-1, img.Rect.Max.Y-1, color.NRGBA{})
+	return img
+}
 
 func decodePNG(t *testing.T, body []byte) image.Image {
 	t.Helper()
@@ -443,7 +452,7 @@ func TestBrandingIconsRenderFromLogo(t *testing.T) {
 			// box's top edge, the middle column is still background because
 			// the logo (2:1) is only half as tall as the box.
 			pad := int(float64(spec.size)*spec.pad + 0.5)
-			if spec.size >= 180 {
+			if spec.size >= 180 && !spec.maskable {
 				top := nrgbaAt(img, spec.size/2, pad+1)
 				if spec.opaque && top != plate {
 					t.Errorf("above the letterboxed logo = %v, want the plate", top)
@@ -901,6 +910,7 @@ func TestBrandingETagCoversEveryField(t *testing.T) {
 		"ShortName":         func(d *Branding) { d.ShortName += "x" },
 		"LogoURL":           func(d *Branding) { d.LogoURL = "/branding/assets/h/logo.png" },
 		"SplashURL":         func(d *Branding) { d.SplashURL = "/branding/assets/h/splash.png" },
+		"Avatar":            func(d *Branding) { d.Avatar = &BrandingAvatar{URL: "/x"} },
 		"IconURL":           func(d *Branding) { d.IconURL = "/branding/assets/h/icon.png" },
 		"LogoDarkURL":       func(d *Branding) { d.LogoDarkURL = "/branding/assets/h/logo-dark.png" },
 		"Colors.Primary":    func(d *Branding) { d.Colors.Primary = "#000001" },

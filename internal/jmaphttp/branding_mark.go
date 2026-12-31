@@ -1,0 +1,178 @@
+package jmaphttp
+
+import (
+	"image"
+	"image/color"
+	"math"
+)
+
+// What a brand's picture is made of, to place it where only a circle is seen.
+//
+// The phone app shows a company in a circle, like any person, and Android launchers
+// keep the inner circle of a maskable icon. So the maskable icon is composed for that
+// circle: nothing that is drawn falls outside, and what can fill it does.
+
+// mark is a brand's picture, measured. Lengths are in its own pixels.
+type mark struct {
+	// ground is the colour of an image that brings its own: opaque, with a border of
+	// one colour. The plate is that colour, and nobody sees where the image ends.
+	ground    color.NRGBA
+	hasGround bool
+	// The circle around everything that is drawn.
+	x, y, radius float64
+	// round: what is drawn is that circle itself, such as a seal.
+	round bool
+	// slim is the short side of what is drawn, over the diameter of its circle.
+	slim float64
+}
+
+const (
+	// maskableSafe is the part of a maskable icon that every launcher shows: a circle
+	// of 80% of its side (W3C, Web App Manifest, "maskable").
+	maskableSafe = 0.80
+	// breath keeps a corner of a mark from touching the edge of the circle. What is a
+	// circle itself has no need of it.
+	breath = 0.94
+	// slimmest is the least a mark may be to be read inside a circle: a quarter of its
+	// diameter, some 9 points in the search bar of the app. A wordmark of four times
+	// its height is under it, and the initials say more.
+	slimmest = 0.25
+	// groundTolerance is how far a border may be from its mean in any channel. A JPEG
+	// of one flat colour is not exactly flat.
+	groundTolerance = 14
+	// inkTolerance is how far from the ground a pixel is part of the drawing.
+	inkTolerance = 28
+	// measuredSide is enough to measure a mark, and keeps a 4096-pixel one cheap.
+	measuredSide = 384
+)
+
+// measure reads an image. One that is a photograph, or whose border has several
+// colours, is all drawing: none of it may be cut.
+func measure(img *image.RGBA) mark {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	shrink := math.Max(1, float64(max(w, h))/measuredSide)
+	small := img
+	if shrink > 1 {
+		small = resampleRGBA(img, max(1, int(float64(w)/shrink)), max(1, int(float64(h)/shrink)))
+	}
+	sw, sh := small.Bounds().Dx(), small.Bounds().Dy()
+	var m mark
+	m.ground, m.hasGround = groundOf(small)
+
+	opaque := small.Opaque()
+	isInk := func(x, y int) bool {
+		p := small.Pix[small.PixOffset(x, y):]
+		if m.hasGround {
+			return farFrom(p, m.ground, inkTolerance)
+		}
+		// Of what is transparent, what can be seen.
+		return opaque || p[3] > 20
+	}
+	box := image.Rectangle{Min: image.Pt(sw, sh)}
+	for y := range sh {
+		for x := range sw {
+			if isInk(x, y) {
+				box.Min = image.Pt(min(box.Min.X, x), min(box.Min.Y, y))
+				box.Max = image.Pt(max(box.Max.X, x+1), max(box.Max.Y, y+1))
+			}
+		}
+	}
+	if box.Empty() {
+		// One flat colour, or nothing at all.
+		m.x, m.y, m.slim = float64(w)/2, float64(h)/2, 1
+		return m
+	}
+	cx, cy := float64(box.Min.X+box.Max.X)/2, float64(box.Min.Y+box.Max.Y)/2
+	var radius float64
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		for x := box.Min.X; x < box.Max.X; x++ {
+			if isInk(x, y) {
+				radius = math.Max(radius, math.Hypot(math.Abs(float64(x)+0.5-cx)+0.5, math.Abs(float64(y)+0.5-cy)+0.5))
+			}
+		}
+	}
+	const directions = 72
+	filled := 0
+	for i := range directions {
+		angle := 2 * math.Pi * float64(i) / directions
+		x, y := int(cx+0.93*radius*math.Cos(angle)), int(cy+0.93*radius*math.Sin(angle))
+		if x >= 0 && y >= 0 && x < sw && y < sh && isInk(x, y) {
+			filled++
+		}
+	}
+	m.round = filled*100 >= directions*95
+	m.slim = float64(min(box.Dx(), box.Dy())) / (2 * radius)
+	back := float64(w) / float64(sw)
+	m.x, m.y, m.radius = cx*back, cy*back, radius*back
+	return m
+}
+
+// groundOf is the colour of the border of an opaque image, when it is one.
+func groundOf(img *image.RGBA) (color.NRGBA, bool) {
+	if !img.Opaque() {
+		return color.NRGBA{}, false
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	var border [][]uint8
+	for x := range w {
+		border = append(border, img.Pix[img.PixOffset(x, 0):], img.Pix[img.PixOffset(x, h-1):])
+	}
+	for y := range h {
+		border = append(border, img.Pix[img.PixOffset(0, y):], img.Pix[img.PixOffset(w-1, y):])
+	}
+	if len(border) == 0 {
+		return color.NRGBA{}, false
+	}
+	var sum [3]int
+	for _, p := range border {
+		for c := range sum {
+			sum[c] += int(p[c])
+		}
+	}
+	n := len(border)
+	ground := color.NRGBA{R: uint8(sum[0] / n), G: uint8(sum[1] / n), B: uint8(sum[2] / n), A: 255} //nolint:gosec // means of bytes
+	for _, p := range border {
+		if farFrom(p, ground, groundTolerance) {
+			return color.NRGBA{}, false
+		}
+	}
+	return ground, true
+}
+
+func farFrom(p []uint8, c color.NRGBA, tolerance int) bool {
+	far := func(a, b uint8) bool { d := int(a) - int(b); return d > tolerance || -d > tolerance }
+	return far(p[0], c.R) || far(p[1], c.G) || far(p[2], c.B)
+}
+
+// readable reports whether the mark says anything inside a circle of the size of an
+// avatar.
+func (m mark) readable() bool { return m.slim >= slimmest }
+
+// plate is the colour behind the mark, where there is one: its own ground, or the one
+// it is seen on (iconPlateColor).
+func (m mark) plate(img *image.RGBA, primaryHex string) color.NRGBA {
+	if m.hasGround {
+		return m.ground
+	}
+	return iconPlateColor(img, primaryHex)
+}
+
+// inCircle is the scale and the top left corner that put the mark in a circle of this
+// diameter, in the middle of a square canvas.
+func (m mark) inCircle(img *image.RGBA, canvas int, diameter float64) (scale, left, top float64) {
+	w, h := float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
+	if m.radius == 0 {
+		return float64(canvas) / math.Max(w, h), 0, 0
+	}
+	scale = diameter / 2 / m.radius
+	if !m.round {
+		scale *= breath
+	}
+	if m.hasGround && !m.round {
+		// Whoever drew it on a ground chose how much air it has. It is only made smaller,
+		// if a corner of the drawing would fall outside.
+		scale = math.Min(scale, float64(canvas)/math.Max(w, h))
+	}
+	middle := float64(canvas) / 2
+	return scale, middle - m.x*scale, middle - m.y*scale
+}

@@ -145,6 +145,10 @@ type Branding struct {
 	// the description rather than for a client to draw.
 	IconURL string `json:"iconUrl"`
 
+	// Avatar is how a client shows the company where a person would have a
+	// picture. Absent when the brand has no picture of its own.
+	Avatar *BrandingAvatar `json:"avatar,omitempty"`
+
 	// SplashText reports whether the login panel should draw the brand name,
 	// the tagline and the logo OVER the splash image. True unless the operator
 	// turned it off, and only meaningful when SplashURL is set.
@@ -193,6 +197,17 @@ type Branding struct {
 	// It is deliberately NOT an existence oracle: it says what the caller is
 	// being shown, which the caller can see anyway by looking at the response.
 	Default bool `json:"default"`
+}
+
+// BrandingAvatar is a picture composed for a circle.
+type BrandingAvatar struct {
+	// URL is a square whose inner circle, of 80% of its side, is all that has to be
+	// shown. Another picture has another URL. Empty: the picture says nothing at the
+	// size of an avatar (a long wordmark, or a file that cannot be drawn), and the
+	// initials do.
+	URL string `json:"url"`
+	// Plate is the color of its edge, for whoever has to tell it from the page.
+	Plate string `json:"plate"`
 }
 
 // BrandingColors is the color half of the token set.
@@ -271,6 +286,8 @@ type brandingStore struct {
 	// was actually rendered gets an entry, so the map is bounded by the number of
 	// CONFIGURED hosts, not by the Host headers strangers send.
 	icons map[string]iconEntry
+	// avatars is what each picture was measured to be, by its digest and the color.
+	avatars map[string]BrandingAvatar
 	now   func() time.Time
 
 	// binding is the host<->mail-domain table (hostbinding.go), read from
@@ -335,6 +352,7 @@ func newBrandingStore(dir string, logger *slog.Logger, now func() time.Time) *br
 		log:   logger,
 		cache: make(map[string]brandingEntry),
 		icons: make(map[string]iconEntry),
+		avatars: make(map[string]BrandingAvatar),
 		now:   now,
 	}
 }
@@ -637,6 +655,10 @@ func (b *brandingStore) load(host string) brandingEntry {
 			"using", brandingIconUsing(entry.iconSource), "reason", issue)
 	}
 
+	if logo.url != "" || icon.url != "" {
+		doc.Avatar = b.avatar(host, entry)
+	}
+
 	// logoDark and splash are advertised on presence and validity alone. Neither
 	// feeds the icon renderer, so there is nothing to declare when one is a
 	// WebP: it displays perfectly well in the page that asked for it.
@@ -658,6 +680,43 @@ func (b *brandingStore) load(host string) brandingEntry {
 	}
 
 	return entry
+}
+
+// avatar measures the picture the icons are drawn from. It is decoded once for each
+// file and color: the pixels are read, and a document is resolved every minute.
+func (b *brandingStore) avatar(host string, e brandingEntry) *BrandingAvatar {
+	if e.iconFile == "" {
+		return &BrandingAvatar{}
+	}
+	key := e.iconSum + "\x00" + e.doc.Colors.Primary
+	b.mu.Lock()
+	known, ok := b.avatars[key]
+	b.mu.Unlock()
+	if ok {
+		return &known
+	}
+	raw, _, err := b.openAsset(host, e.iconFile)
+	if err != nil {
+		return &BrandingAvatar{}
+	}
+	img, err := decodeBrandingLogo(raw)
+	if err != nil {
+		return &BrandingAvatar{}
+	}
+	var made BrandingAvatar
+	if m := measure(img); m.readable() {
+		plate := m.plate(img, e.doc.Colors.Primary)
+		version := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s", iconRevision, key))
+		made.URL = strings.Replace(PathBrandingIcon, "{file}", avatarIcon+".png", 1) + "?v=" + hex.EncodeToString(version[:6])
+		made.Plate = fmt.Sprintf("#%02x%02x%02x", plate.R, plate.G, plate.B)
+	}
+	b.mu.Lock()
+	if len(b.avatars) > 1000 {
+		clear(b.avatars)
+	}
+	b.avatars[key] = made
+	b.mu.Unlock()
+	return &made
 }
 
 // brandingCandidate is one configured asset weighed as a source for the PWA
@@ -874,6 +933,9 @@ func truncateRunes(s string, maxRunes int) string { return branding.TruncateRune
 // cache kept serving the old link until it expired.
 func brandingETag(doc Branding) string {
 	h := sha256.New()
+	if doc.Avatar != nil {
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", doc.Avatar.URL, doc.Avatar.Plate)
+	}
 	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t",
 		doc.Name, doc.ShortName, doc.LogoURL, doc.SplashURL, doc.IconURL, doc.LogoDarkURL,
 		doc.Colors.Primary, doc.Colors.OnPrimary,
