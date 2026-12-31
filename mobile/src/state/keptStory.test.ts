@@ -137,7 +137,7 @@ async function story(seed: number): Promise<{ readonly wrong: readonly string[];
   };
   for (let steps = 0; steps < 25; steps += 1) {
     happen();
-    source.heed?.();
+    void source.heed?.();
     for (let n = random(12); n > 0; n -= 1) await turn();
   }
 

@@ -97,6 +97,9 @@ const MOST_TRIES = 8;
 /** Messages of one request. */
 const MOST_TOGETHER = 500;
 
+/** Of every account, and of one that closed and opened: an offer to undo never finds the action of another. */
+let count = 0;
+
 /** The server answered, and says that it could not now. */
 class Busy extends Error {}
 class Closed extends Error {}
@@ -118,7 +121,6 @@ export class Wishes {
   private link: Link | undefined;
   private isFront = false;
   private isClosed = false;
-  private count = 0;
   private readonly done = new Map<number, Done>();
   /** How many rounds there had been when each of these was answered. One more has it. */
   private readonly marks = new Map<number, number>();
@@ -272,7 +274,7 @@ export class Wishes {
    * done. Without a way back, {@link undo} answers undefined.
    */
   act(wishes: readonly Wish[], before: readonly Email[]): { readonly id: number; readonly reversible: boolean; readonly stored: Promise<void> } {
-    const id = (this.count += 1);
+    const id = (count += 1);
     const hours = { ...this.link?.hours() };
     const reversible = inverseOf(wishes, before, this.snoozed() ?? SNOOZED, hours) !== undefined;
     const stored = this.inLine(async () => {
@@ -301,16 +303,15 @@ export class Wishes {
    */
   undo(id: number): Promise<void> | undefined {
     // It may be on its way to the disk.
-    const isKnown = id <= this.count && id > this.count - REMEMBERED;
-    if (!isKnown || this.isClosed) return undefined;
+    if (id > count || id <= count - REMEMBERED || this.isClosed) return undefined;
     const undone = this.inLine(async () => {
       const done = this.done.get(id);
       if (done === undefined) throw new StoreError("unknown");
       const never = done.seqs.filter((seq) => this.actions.some((action) => action.seq === seq && action.asked === undefined));
       const left = done.wishes.filter((_wish, n) => !never.includes(done.seqs[n] ?? 0));
-      const back = (inverseOf(left, done.before, this.snoozed() ?? SNOOZED, done.hours) ?? []).map((wish) => withNames(wish, namesOf(wish).map((name) => this.renamed.get(name) ?? name)));
-      const targets = new Map([...done.targets].map(([name, target]) => [this.renamed.get(name) ?? name, { ...target, id: this.renamed.get(target.id) ?? target.id }]));
-      const actions = back.map((wish, n) => this.make(this.next + n, wish, targets, { ...done.folders, ...this.keysOf(foldersOf(wish)) }, done.epoch, true));
+      const back = (inverseOf(left, done.before, this.snoozed() ?? SNOOZED, done.hours) ?? []).map((wish) => withNames(wish, namesOf(wish).map((name) => this.nameNow(name))));
+      const targets = new Map([...done.targets].map(([name, target]) => [this.nameNow(name), { ...target, id: this.nameNow(target.id) }]));
+      const actions = back.map((wish, n) => this.make(this.next + n, wish, targets, { ...this.keysOf(foldersOf(wish)), ...done.folders }, done.epoch, true));
       this.next += actions.length;
       await this.write({ drop: never, put: actions });
       this.done.delete(id);
@@ -322,6 +323,12 @@ export class Wishes {
       () => undefined,
     );
     return undone;
+  }
+
+  /** No server gives an id twice, so this ends. */
+  private nameNow(name: string): string {
+    const now = this.renamed.get(name);
+    return now === undefined ? name : this.nameNow(now);
   }
 
   private make(seq: number, wish: Wish, targets: ReadonlyMap<string, Target>, folders: Action["folders"], epoch: string | null, undoes: boolean): Action {
@@ -590,14 +597,14 @@ export class Wishes {
   /** The same thing about other messages goes in the same request, if nothing was done in between. */
   private together(head: Action): readonly Action[] {
     const batch: Action[] = [];
-    let count = 0;
+    let size = 0;
     const kind = kindOf(head.wish);
     for (const action of this.waiting) {
       const { length } = namesOf(action.wish);
       const isAlike = kindOf(action.wish) === kind && action.epoch === head.epoch && (action.asked === undefined) === (head.asked === undefined) && !this.isLate(action);
-      if (!isAlike || (batch.length > 0 && count + length > MOST_TOGETHER)) break;
+      if (!isAlike || (batch.length > 0 && size + length > MOST_TOGETHER)) break;
       batch.push(action);
-      count += length;
+      size += length;
     }
     return batch;
   }
@@ -756,7 +763,12 @@ export class Wishes {
     const lost = names.filter((name) => nameNow(name) === undefined);
     const ids = new Map([...found].map(([id, target]) => [id, target.id]));
     const threads = new Map(action.targets.flatMap(({ id, thread }): [string, string][] => (thread === undefined ? [] : [[thread, found.get(id)?.thread ?? thread]])));
-    for (const [before, now] of [...ids, ...threads]) if (before !== now) this.renamed.set(before, now);
+    for (const [before, now] of [...ids, ...threads]) {
+      if (before === now) continue;
+      this.renamed.set(before, now);
+      // Back to one that it had, with two servers behind one name.
+      this.renamed.delete(now);
+    }
     const next: Action = { ...here, wish: withNames(moved, names.flatMap((name) => nameNow(name) ?? [])), targets: [...found.values()], epoch };
     await this.inLine(() => {
       const others = this.actions.filter((other) => other.seq !== action.seq).flatMap((other): [Action, Action][] => {

@@ -133,7 +133,7 @@ it("a search is a question for the server, and does not wait for any round", asy
   await phone.equal("ana");
   let go = (): void => undefined;
   server.before = () => new Promise((resolve) => (go = resolve));
-  source.heed?.();
+  void source.heed?.();
   expect((await source.page({ kind: "search", text: "x", everyAccount: false } as never, undefined, 9)).rows[0]?.account).toBe("network");
   expect(network.asked).toBe(1);
   go();

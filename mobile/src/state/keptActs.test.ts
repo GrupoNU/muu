@@ -311,6 +311,37 @@ it("a wish waits for the look at everything of another epoch, and then finds its
   expect([...desk.server.muted]).toEqual([starred[0]!.thread]);
 });
 
+it("nothing leaves before asking which epoch it is, since the app started", async () => {
+  const desk = await Desk.open();
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "archive" }, a!).settled;
+  await desk.phone.close();
+  desk.server.fault = () => undefined;
+  const { sessions } = desk.server;
+  let known: number | undefined;
+  desk.server.between = (name) => {
+    if (name === "Email/set") known ??= desk.server.sessions - sessions;
+  };
+  await desk.phone.start();
+  desk.source = await desk.phone.keep("ana", desk.server, false);
+  await desk.phone.equal("ana");
+  expect(known).toBeGreaterThan(0);
+});
+
+it("two things done to one message find it again in another epoch, the second where the first left it", async () => {
+  const desk = await Desk.open(4);
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "archive" }, a!).settled;
+  const [again] = await desk.rows("Archive");
+  await desk.act({ kind: "move", to: desk.folder("Works") }, again!, "Archive").settled;
+  desk.server.refill();
+  desk.online();
+  await desk.phone.equal("ana");
+  expect([desk.there("Works"), desk.phone.reports]).toEqual([[a!.latest.blobId], []]);
+});
+
 it("a copy of a message in another folder is another message, whatever its bytes", async () => {
   const desk = await Desk.open(3);
   const { server } = desk;
