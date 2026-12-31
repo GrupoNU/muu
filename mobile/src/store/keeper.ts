@@ -344,7 +344,7 @@ export class Keeper {
       void over.then(() => {
         this.closing.delete(key);
         // Somebody wanted it, and went on without it.
-        if (closing.isLate) this.copies.available?.(closing.signInId, closing.accountId);
+        if (this.refused.delete(key) || closing.isLate) this.copies.available?.(closing.signInId, closing.accountId);
       });
     }
     const closing = this.closing.get(key);
