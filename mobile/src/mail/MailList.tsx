@@ -92,6 +92,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
           left={left}
           rightLeaves={leaves(right)}
           leftLeaves={leaves(left)}
+          density={settings.density}
           muted={folder.muted.includes(item.threadId)}
           wakes={hours[0] === undefined ? undefined : formatWake(hours[0], strings.region)}
           strings={strings}

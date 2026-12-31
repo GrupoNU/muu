@@ -1,4 +1,4 @@
-import { AUTO_ADVANCE } from "@muu/core/mail/prefs";
+import { AUTO_ADVANCE, DENSITIES, THEMES, UNDO_SEND_SECONDS, type Density, type Theme } from "@muu/core/mail/prefs";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, Switch, View } from "react-native";
@@ -21,16 +21,17 @@ import { Text } from "../../ui/Text";
 /** The two levels of the canon (§3.14): this account, and this phone. */
 export default function SettingsScreen() {
   const { colors } = useTheme();
-  const { t } = useStrings();
+  const { t, format } = useStrings();
   const router = useRouter();
   const store = useMailStore();
   const demo = useDemo();
   const account = useActiveAccount();
   const policy = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.imagesPolicy));
   const advance = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.autoAdvance));
+  const undo = useMail((state) => (account === undefined ? undefined : state.mail[account.key]?.undoSeconds));
   const onPhone = usePhoneSettingsStore();
   const phone = usePhoneSettings();
-  const [choosing, setChoosing] = useState<"images" | "advance" | "removal" | Side>();
+  const [choosing, setChoosing] = useState<"images" | "advance" | "undo" | "removal" | "theme" | "density" | Side>();
   const [failed, setFailed] = useState(false);
   /** Of each row that shows how the app will be, and does nothing today. */
   const later = t("phone.set.later");
@@ -153,6 +154,11 @@ export default function SettingsScreen() {
             router.push("/settings/signature");
           }}
         />
+        <SettingRow
+          icon="history"
+          title={t("settings.undoSend.label")}
+          {...(undo === undefined ? {} : { value: format("settings.undoSend.seconds", undo), onPress: () => { setChoosing("undo"); } })}
+        />
         <SettingRow icon="cloud_download" title={t("phone.set.offline")} body={later} />
         <SettingRow
           icon="image"
@@ -187,6 +193,28 @@ export default function SettingsScreen() {
             chosen={advance}
             onChoose={(autoAdvance) => { prefer({ autoAdvance }); }}
           />
+        ) : choosing === "undo" ? (
+          <Options
+            title={t("settings.undoSend.label")}
+            note={t("phone.set.undoBody")}
+            options={UNDO_SEND_SECONDS.map((id) => ({ id, icon: "history", title: format("settings.undoSend.seconds", id) }))}
+            chosen={UNDO_SEND_SECONDS.find((one) => one === undo)}
+            onChoose={(undoSendSeconds) => { prefer({ undoSendSeconds }); }}
+          />
+        ) : choosing === "theme" ? (
+          <Options
+            title={t("phone.set.theme")}
+            options={THEMES.map((id) => ({ id, icon: THEME_WORDS[id].icon, title: t(THEME_WORDS[id].title) })).reverse()}
+            chosen={phone.theme}
+            onChoose={(theme) => { close(); onPhone.change({ theme }); }}
+          />
+        ) : choosing === "density" ? (
+          <Options
+            title={t("settings.density.label")}
+            options={DENSITIES.map((id) => ({ id, icon: "inbox", title: t(`settings.density.${id}`), body: t(DENSITY_WORDS[id]) }))}
+            chosen={phone.density}
+            onChoose={(density) => { close(); onPhone.change({ density }); }}
+          />
         ) : choosing === "removal" ? (
           <Options
             title={t("phone.set.removal")}
@@ -209,7 +237,8 @@ export default function SettingsScreen() {
         <SettingRow first icon="archive" title={t("phone.set.removal")} value={swipeOption(phone.removal).title} onPress={() => { setChoosing("removal"); }} />
         <SettingRow icon="swipe" title={t("phone.set.swipeRight")} value={swipeOption(swipeOf(phone, "right")).title} onPress={() => { setChoosing("right"); }} />
         <SettingRow icon="swipe" title={t("phone.set.swipeLeft")} value={swipeOption(swipeOf(phone, "left")).title} onPress={() => { setChoosing("left"); }} />
-        <SettingRow icon="dark_mode" title={t("phone.set.theme")} value={t("phone.set.themeSystem")} body={later} />
+        <SettingRow icon="dark_mode" title={t("phone.set.theme")} value={t(THEME_WORDS[phone.theme].title)} onPress={() => { setChoosing("theme"); }} />
+        <SettingRow icon="menu" title={t("settings.density.label")} value={t(`settings.density.${phone.density}`)} onPress={() => { setChoosing("density"); }} />
         <SettingRow icon="forum" title={t("phone.set.threads")} body={later} />
       </Card>
       <GroupNote>{t("phone.set.onComputer")}</GroupNote>
@@ -231,13 +260,26 @@ export default function SettingsScreen() {
   );
 }
 
-interface Option<T extends string> {
+const THEME_WORDS = {
+  light: { icon: "light_mode", title: "phone.set.themeLight" },
+  dark: { icon: "dark_mode", title: "phone.set.themeDark" },
+  system: { icon: "devices", title: "phone.set.themeSystem" },
+} as const satisfies Record<Theme, object>;
+
+const DENSITY_WORDS = {
+  default: "phone.set.densityDefault",
+  comfortable: "phone.set.densityComfortable",
+  compact: "phone.set.densityCompact",
+} as const satisfies Record<Density, string>;
+
+interface Option<T extends string | number> {
   readonly id: T;
   readonly icon: IconName;
   readonly title: string;
+  readonly body?: string;
 }
 
-function Options<T extends string>({
+function Options<T extends string | number>({
   title,
   note,
   options,
@@ -255,7 +297,7 @@ function Options<T extends string>({
       <GroupTitle>{title}</GroupTitle>
       <Card>
         {options.map((option, index) => (
-          <SettingRow key={option.id} first={index === 0} icon={option.icon} title={option.title} chosen={chosen === option.id} onPress={() => { onChoose(option.id); }} />
+          <SettingRow key={option.id} first={index === 0} icon={option.icon} title={option.title} {...(option.body === undefined ? {} : { body: option.body })} chosen={chosen === option.id} onPress={() => { onChoose(option.id); }} />
         ))}
       </Card>
       {note !== undefined && <GroupNote>{note}</GroupNote>}

@@ -6,13 +6,17 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import { thisPhone } from "../accounts/phone";
 import { SignIns } from "../accounts/signIns";
-import { Arriving } from "../compose/Arriving";
 import { SendBar } from "../compose/SendBar";
+import { Arriving } from "../compose/Arriving";
 import { MailProvider } from "../mail/MailProvider";
+import { followTheme } from "../settings/theme";
+import { thisPhonesSettings } from "../settings/thisPhone";
 import { useTheme } from "../theme/ThemeProvider";
 
 /** One for the life of the app, whatever happens to the screens. */
 const signIns = new SignIns(thisPhone);
+// Before the first screen.
+followTheme(thisPhonesSettings);
 
 export default function RootLayout() {
   return (
