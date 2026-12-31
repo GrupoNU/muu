@@ -97,13 +97,14 @@ export class MailContents {
   async keep(emails: readonly Email[], policy: string, { now, used, most }: { readonly now: number; readonly used: number; readonly most: number }): Promise<void> {
     const some: Command[] = [];
     const blobs: string[] = [];
+    const rest = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
     for (const email of emails) {
       const { id: _id, blobId, threadId: _thread, mailboxIds: _places, keywords: _keywords, receivedAt, attachments, ...fixed } = email;
       if (blobId === undefined || fixed.bodyValues === undefined) continue;
       // Each one is work for the thread of the screen, that may have something else to do in between.
-      if (blobs.length > 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      if (blobs.length > 0) await rest();
       const whole = JSON.stringify(fixed satisfies Fixed);
-      const [data, files, text] = [whole.length > MOST_BODY ? "" : whole, JSON.stringify(attachments ?? []), plainText(fixed)];
+      const [data, files, text] = [whole.length > MOST_BODY ? "" : whole, JSON.stringify(attachments ?? []), await plainText(fixed, rest)];
       blobs.push(blobId);
       some.push([
         `INSERT INTO body (blob, policy, size, received, used, files, text, data)
