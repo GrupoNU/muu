@@ -3,22 +3,28 @@ package mail_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/jmap"
+	"github.com/GrupoNU/muu/internal/jmap/mail"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
-// TestServeAPhone is the other half of mobile/src/store/sync.live.test.ts: the
-// server's own methods over a real PostgreSQL, for the store of the phone app to
-// follow while the writers of exact_changes_test.go write. It runs only when it is
+// TestServeAPhone is the other half of mobile/src/store/sync.live.test.ts and of
+// mobile/src/state/keptActs.live.test.ts: the server's own methods over a real
+// PostgreSQL, for the store of the phone app to follow, and to act on, while the
+// writers of exact_changes_test.go write. It runs only when it is
 // told where to listen, until the test of the phone says that it is done:
 //
 //	MUU_PHONE_LISTEN=:8099 go test -run TestServeAPhone -timeout 30m ./internal/jmap/mail
@@ -31,7 +37,7 @@ func TestServeAPhone(t *testing.T) {
 	}
 	f := newFixture(t)
 	f.seedShared(t)
-	engine := newFollower(t, f).engine
+	engine := newFollower(t, f).withWrites(&storeWriter{f: f}).engine
 	epoch := func(r *http.Request) string {
 		id, err := f.store.EpochID(r.Context())
 		if err != nil {
@@ -111,4 +117,88 @@ func TestServeAPhone(t *testing.T) {
 	if err := server.Shutdown(context.Background()); err != nil {
 		t.Error(err)
 	}
+}
+
+// storeWriter does what the write path does (internal/sync/write.go) without a
+// Dovecot: the same rules, on the store alone.
+type storeWriter struct {
+	f   *fixture
+	uid atomic.Int64
+}
+
+type noMailboxer struct{ mail.MailboxWriter }
+
+func (c *follower) withWrites(w mail.EmailWriter) *follower {
+	c.f.deps.Writer, c.f.deps.Mailboxer = w, noMailboxer{}
+	registry := jmap.NewRegistry()
+	mail.RegisterGetMethods(registry, c.f.deps)
+	mail.RegisterQueryMethods(registry, c.f.deps)
+	mail.RegisterSetMethods(registry, c.f.deps)
+	c.engine = jmap.NewEngine(registry, jmap.DefaultLimits(), []string{jmap.CapCore, jmap.CapMail, jmap.CapSubmission}, nil)
+	return c
+}
+
+func (w *storeWriter) target(ctx context.Context, accountID, messageID int64) (store.MessageState, error) {
+	state, err := w.f.store.GetMessageState(ctx, messageID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (state.AccountID != accountID || state.DeletedAt != nil)) {
+		return state, mail.ErrNotFound
+	}
+	return state, err
+}
+
+// systemFlag knows them as IMAP and as JMAP write them, whatever their case.
+func systemFlag(name string) (store.Flags, bool) {
+	switch strings.TrimLeft(strings.ToLower(name), `\$`) {
+	case "seen":
+		return store.FlagSeen, true
+	case "flagged":
+		return store.FlagFlagged, true
+	case "answered":
+		return store.FlagAnswered, true
+	case "draft":
+		return store.FlagDraft, true
+	}
+	return 0, false
+}
+
+func (w *storeWriter) SetFlags(ctx context.Context, accountID, messageID int64, change mail.FlagsChange) error {
+	state, err := w.target(ctx, accountID, messageID)
+	if err != nil {
+		return err
+	}
+	flags, keywords := state.Flags, slices.Clone(state.Keywords)
+	for _, name := range change.Remove {
+		bit, _ := systemFlag(name)
+		flags &^= bit
+		keywords = slices.DeleteFunc(keywords, func(one string) bool { return strings.EqualFold(one, name) })
+	}
+	for _, name := range change.Add {
+		if bit, ok := systemFlag(name); ok {
+			flags |= bit
+		} else if !slices.Contains(keywords, name) {
+			keywords = append(keywords, name)
+		}
+	}
+	return w.f.store.UpdateFlags(ctx, []store.FlagUpdate{{MessageID: messageID, Flags: flags, Keywords: keywords}})
+}
+
+func (w *storeWriter) Move(ctx context.Context, accountID, messageID, mailboxID int64) error {
+	state, err := w.target(ctx, accountID, messageID)
+	if err != nil || state.MailboxID == mailboxID {
+		return err
+	}
+	to, err := w.f.store.GetMailbox(ctx, mailboxID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (to.AccountID != accountID || !to.Selectable)) {
+		return mail.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return w.f.store.MoveMessages(ctx, []int64{messageID}, mailboxID, 1, []int64{900_000_000 + w.uid.Add(1)})
+}
+
+func (w *storeWriter) Destroy(context.Context, int64, int64) error { return mail.ErrNoTrash }
+
+func (w *storeWriter) KeywordBudget(context.Context, int64, int64) (mail.KeywordBudget, error) {
+	return mail.KeywordBudget{}, nil
 }

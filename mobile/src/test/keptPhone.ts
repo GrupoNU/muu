@@ -41,12 +41,17 @@ export class KeptPhone {
   /** Closes the app around a transaction: it was not made, or it was and nobody heard. */
   kill: (file: string) => "before" | "after" | undefined = () => undefined;
   isDead = false;
+  /** A server that is a real one needs more of it. */
+  tick: () => Promise<void> = turn;
   private alarms: { readonly at: number; readonly work: () => void }[] = [];
   private open: Connection[] = [];
   private names = 0;
 
-  constructor(signIns: readonly string[]) {
-    this.owners = signIns.map((id) => ({ id, server: SERVER, address: `${id}@example.com`, ended: false, canHear: true, accounts: [{ id: "a1", address: `${id}@example.com` }] }));
+  constructor(
+    signIns: readonly string[],
+    private readonly accountId = "a1",
+  ) {
+    this.owners = signIns.map((id) => ({ id, server: SERVER, address: `${id}@example.com`, ended: false, canHear: true, accounts: [{ id: accountId, address: `${id}@example.com` }] }));
   }
 
   /** The app opens, with its accounts known and none of its servers asked. */
@@ -99,7 +104,7 @@ export class KeptPhone {
       onWaiting: (key) => this.told.onWaiting?.(key),
     });
     await this.keeper.start();
-    for (const { id, address, ended } of this.owners) if (!ended) await this.keeper.listed(id, [{ id: "a1", address }]);
+    for (const { id, address, ended } of this.owners) if (!ended) await this.keeper.listed(id, [{ id: this.accountId, address }]);
     this.mails.setFront(true);
     return this;
   }
@@ -128,8 +133,13 @@ export class KeptPhone {
       fetchSession: () => server.session(),
     } as unknown as JmapClient;
     const known = (): Known => ({ mailboxes: [], snoozed: server.data.folders.find(({ name }) => name === SNOOZED)?.id, snoozedName: SNOOZED, hours: Object.fromEntries(server.snoozes) });
-    const network = new NetworkSource(keyOf(signInId), client, "a1", () => ({ ...known(), mailboxes: server.mailboxes() }), () => Promise.resolve());
-    return this.mails.keep({ account: { key: keyOf(signInId), ref: refOf(signInId) }, client, source: network, known });
+    return this.keepOver(signInId, client, known, () => ({ ...known(), mailboxes: server.mailboxes() }));
+  }
+
+  keepOver(signInId: string, client: JmapClient, known: () => Known, atServer = known): MailSource {
+    const { accountId } = this;
+    const network = new NetworkSource(keyOf(signInId), client, accountId, atServer, () => Promise.resolve());
+    return this.mails.keep({ account: { key: keyOf(signInId), ref: { ...refOf(signInId), accountId } }, client, source: network, known });
   }
 
   /** Time goes by, and what waited for it is done. */
@@ -160,7 +170,7 @@ export class KeptPhone {
       for (let n = 0; n < 400; n += 1) {
         if (this.isDead) return;
         if (this.mails.status(key)?.phase === "equal" && this.left(signInId).length === 0) return;
-        await turn();
+        await this.tick();
       }
       // What rested was a pause.
       await this.pass(turns < 20 ? 61_000 : 3_700_000);

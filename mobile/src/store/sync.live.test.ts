@@ -2,11 +2,11 @@ import { JmapClient } from "@muu/core/api/jmap";
 import { fetchMailboxes } from "@muu/core/mail/api";
 import type { Email } from "@muu/core/mail/types";
 import { mkdtempSync } from "node:fs";
-import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { nodeDriver } from "../test/database";
+import { plainHttp } from "../test/plainHttp";
 import { openDatabase } from "./db";
 import { MailRows, prepareMail } from "./mail";
 import { MailSync } from "./sync";
@@ -19,21 +19,8 @@ const { MUU_SYNC_SERVER: BASE = "", MUU_SYNC_TURNS = "10" } = process.env;
 const FIELDS = ["id", "blobId", "threadId", "mailboxIds", "keywords", "receivedAt", "subject", "from", "size", "hasAttachment"] as const;
 
 (BASE === "" ? it.skip : it)("the copy is what a real server has, after writers, a renewal and an app that closes", async () => {
-  const ask: typeof fetch = (input, init) =>
-    new Promise((resolve, reject) => {
-      const request = httpRequest(input as string, { method: init?.method ?? "GET", headers: init?.headers as Record<string, string> }, (response) => {
-        const parts: Buffer[] = [];
-        response.on("data", (part: Buffer) => parts.push(part));
-        response.on("end", () => {
-          const text = Buffer.concat(parts).toString("utf8");
-          resolve({ ok: response.statusCode === 200, status: response.statusCode, headers: new Headers(), json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) } as unknown as Response);
-        });
-      });
-      request.on("error", reject);
-      request.end(init?.body as string | undefined);
-    });
-  const tell = (path: string): Promise<unknown> => ask(`${BASE}${path}`, { method: "POST" });
-  const client = new JmapClient(undefined, { baseUrl: BASE, fetchImpl: ask });
+  const tell = (path: string): Promise<unknown> => plainHttp(`${BASE}${path}`, { method: "POST" });
+  const client = new JmapClient(undefined, { baseUrl: BASE, fetchImpl: plainHttp });
   const [accountId = ""] = Object.keys((await client.fetchSession()).accounts);
   const folder = mkdtempSync(join(tmpdir(), "muu-live-"));
   const connection = await openDatabase(nodeDriver(), { folder, key: "ab".repeat(32), kind: "mail" });
