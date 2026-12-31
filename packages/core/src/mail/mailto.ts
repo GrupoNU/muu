@@ -23,8 +23,11 @@ export interface OutsideMessage {
   readonly cut: boolean;
 }
 
-/** What a stranger can put in a message, at most. No link that somebody wrote in good faith comes near. */
-export const OUTSIDE_MOST = { people: 100, address: 320, subject: 1_000, body: 100_000 } as const;
+/**
+ * What a stranger can put in a message, at most. The body has to be drawn in a field of the
+ * phone: with a hundred thousand letters in one word, it stopped answering.
+ */
+export const OUTSIDE_MOST = { people: 100, address: 320, subject: 1_000, body: 20_000 } as const;
 
 /** The two halves of a link: who it is for, and its fields, still encoded. */
 export function splitMailto(uri: string): { readonly path: string; readonly fields: readonly (readonly [string, string])[] } | undefined {
