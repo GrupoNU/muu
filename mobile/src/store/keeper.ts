@@ -429,7 +429,8 @@ export class Keeper {
       else await this.setDamagedAside(signInId, owner.store, accountId);
     })
       .catch(() => {
-        // Nobody knows, so nothing goes. The next start tries again.
+        // Nobody knows, so nothing goes. It was closed all the same, and whoever has it asks for it again.
+        if (kind === "own") this.copies.reopened?.(signInId, accountId, false);
       })
       .finally(() => {
         this.doubts.delete(key);

@@ -132,6 +132,8 @@ const isBusy = (type: string | undefined): boolean => type === undefined || type
 export class Wishes {
   private actions: readonly Action[] = [];
   private rows: ActionRows | undefined;
+  /** What `own.db` had is known. */
+  private isRead = false;
   private loading: Promise<void> | undefined;
   private next = 1;
   /** What is written, one after another. */
@@ -201,7 +203,7 @@ export class Wishes {
    * was damaged. What waits is known here too, and is written there before anything else.
    */
   reopened(isNew: boolean): void {
-    if (isNew && this.rows !== undefined) this.carried = { put: this.actions, untold: this.untold };
+    if (isNew && this.isRead) this.carried = { put: this.actions, untold: this.untold };
     this.rows = undefined;
     this.loading = undefined;
     if (this.isClosed || this.carried === undefined) return;
@@ -300,6 +302,7 @@ export class Wishes {
     this.next = Math.max(this.next, next);
     this.untold = untold;
     this.rows = rows;
+    this.isRead = true;
     if (actions.length + untold.length > 0) this.options.onChange();
     return rows;
   }
@@ -317,7 +320,14 @@ export class Wishes {
   /** On the disk first, and then in what is painted and sent. */
   private async write(change: ActionChange): Promise<void> {
     this.stillHere();
-    await (await this.open()).change(change);
+    const rows = await this.open();
+    try {
+      await rows.change(change);
+    } catch (error) {
+      // It may be closed by now. The next one asks for it again, and reads what it has.
+      if (error instanceof StoreError && this.rows === rows) this.rows = undefined;
+      throw error;
+    }
     this.stillHere();
     const { put = [], drop = [] } = change;
     const gone = new Set([...drop, ...put.map(({ seq }) => seq)]);

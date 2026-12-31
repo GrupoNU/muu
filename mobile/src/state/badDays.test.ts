@@ -416,4 +416,49 @@ describe("a database that takes long to close", () => {
     await expect(desk.phone.keeper.eraseMail("ana", "a1")).rejects.toMatchObject({ trouble: "closed" });
   }, 20_000);
 
+  it("is looked at when it closes: what waits is not lost, nor what comes after it", async () => {
+    const desk = await Desk.open().begin();
+    desk.offline();
+    await desk.act({ kind: "star" });
+    const end = slow(desk, "own.db");
+    let isOnce = true;
+    desk.phone.databases.fails = (file, sql) => {
+      if (file !== "own.db" || !sql.startsWith("INSERT") || !isOnce) return undefined;
+      isOnce = false;
+      return DAMAGED;
+    };
+    await desk.act({ kind: "archive" });
+    await new Promise((resolve) => setTimeout(resolve, 2_200));
+    desk.phone.databases.beforeClose = () => Promise.resolve();
+    end();
+    await desk.calm();
+    expect(await desk.act({ kind: "archive" })).toEqual(DONE);
+    desk.server.fault = () => undefined;
+    desk.phone.mails.networkChanged();
+    await desk.phone.equal("ana");
+    expect(desk.server.did.map(({ what }) => what)).toEqual(["+$flagged", "Inbox to Archive"]);
+  }, 20_000);
+});
+
+it("a second look that nobody can answer closes nothing for good", async () => {
+  const desk = await Desk.open().begin();
+  desk.offline();
+  await desk.act({ kind: "star" });
+  const { databases } = desk.phone;
+  let isOnce = true;
+  databases.fails = (file, sql) => {
+    if (file !== "own.db") return undefined;
+    if (sql.startsWith("PRAGMA quick_check")) return 10;
+    if (!sql.startsWith("INSERT") || !isOnce) return undefined;
+    isOnce = false;
+    return DAMAGED;
+  };
+  expect((await desk.act({ kind: "archive" })).refused).toHaveLength(1);
+  await desk.calm();
+  databases.fails = () => undefined;
+  expect(await desk.act({ kind: "archive" })).toEqual(DONE);
+  desk.server.fault = () => undefined;
+  desk.phone.mails.networkChanged();
+  await desk.phone.equal("ana");
+  expect(desk.server.did.map(({ what }) => what)).toEqual(["+$flagged", "Inbox to Archive"]);
 });
