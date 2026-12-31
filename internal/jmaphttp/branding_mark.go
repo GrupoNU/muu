@@ -47,6 +47,13 @@ const (
 	inkTolerance = 28
 	// measuredSide is enough to measure a mark, and keeps a 4096-pixel one cheap.
 	measuredSide = 384
+	// largest is how many times larger than the whole image fitted in the icon a drawing
+	// is made to fill the circle. One that takes less than a tenth of its image stays
+	// small: a dot says no more when it is a blot.
+	largest = 8
+	// A stray is a piece of the drawing with less than this part of its ink. Together
+	// they are not more than strays, or what is made of dots would have none.
+	stray, strays = 0.001, 0.02
 )
 
 // measure reads an image. One that is a photograph, or whose border has several
@@ -63,14 +70,18 @@ func measure(img *image.RGBA) mark {
 	m.ground, m.hasGround = groundOf(small)
 
 	opaque := small.Opaque()
-	isInk := func(x, y int) bool {
-		p := small.Pix[small.PixOffset(x, y):]
+	ink := make([]bool, sw*sh)
+	for i := range ink {
+		p := small.Pix[small.PixOffset(i%sw, i/sw):]
 		if m.hasGround {
-			return farFrom(p, m.ground, inkTolerance)
+			ink[i] = farFrom(p, m.ground, inkTolerance)
+		} else {
+			// Of what is transparent, what can be seen.
+			ink[i] = opaque || p[3] > 20
 		}
-		// Of what is transparent, what can be seen.
-		return opaque || p[3] > 20
 	}
+	withoutStrays(ink, sw)
+	isInk := func(x, y int) bool { return ink[y*sw+x] }
 	box := image.Rectangle{Min: image.Pt(sw, sh)}
 	for y := range sh {
 		for x := range sw {
@@ -110,9 +121,49 @@ func measure(img *image.RGBA) mark {
 		m.rim, m.hasRim = oneColor(rim)
 	}
 	m.slim = float64(min(box.Dx(), box.Dy())) / (2 * radius)
-	back := float64(w) / float64(sw)
+	// By the long side: the short one of a thin image is rounded by much.
+	back := float64(max(w, h)) / float64(max(sw, sh))
 	m.x, m.y, m.radius = cx*back, cy*back, radius*back
 	return m
+}
+
+// withoutStrays takes out of the drawing the pixels that somebody left far from it.
+func withoutStrays(ink []bool, width int) {
+	total := 0
+	var pieces [][]int
+	seen := make([]bool, len(ink))
+	for i := range ink {
+		if !ink[i] || seen[i] {
+			continue
+		}
+		seen[i] = true
+		piece := []int{i}
+		for next := 0; next < len(piece); next++ {
+			at := piece[next]
+			for y := max(0, at/width-1); y <= min(len(ink)/width-1, at/width+1); y++ {
+				for x := max(0, at%width-1); x <= min(width-1, at%width+1); x++ {
+					if j := y*width + x; ink[j] && !seen[j] {
+						seen[j] = true
+						piece = append(piece, j)
+					}
+				}
+			}
+		}
+		total += len(piece)
+		pieces = append(pieces, piece)
+	}
+	var loose []int
+	for _, piece := range pieces {
+		if float64(len(piece)) < stray*float64(total) {
+			loose = append(loose, piece...)
+		}
+	}
+	if float64(len(loose)) > strays*float64(total) {
+		return
+	}
+	for _, i := range loose {
+		ink[i] = false
+	}
 }
 
 // groundOf is the color of the border of an opaque image, when it is one.
@@ -208,10 +259,12 @@ func (m mark) inCircle(img *image.RGBA, canvas int, diameter float64) (scale, le
 	if !m.round {
 		scale *= breath
 	}
+	whole := float64(canvas) / math.Max(w, h)
+	scale = math.Min(scale, largest*whole)
 	if m.hasGround && !m.round {
 		// Whoever drew it on a ground chose how much air it has. It is only made smaller,
 		// if a corner of the drawing would fall outside.
-		scale = math.Min(scale, float64(canvas)/math.Max(w, h))
+		scale = math.Min(scale, whole)
 	}
 	middle := float64(canvas) / 2
 	return scale, middle - m.x*scale, middle - m.y*scale

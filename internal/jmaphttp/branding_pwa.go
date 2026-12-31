@@ -455,10 +455,12 @@ func renderBrandingIcon(logo *image.RGBA, spec iconSpec, primaryHex string) ([]b
 	m := measure(logo)
 	fills := m.hasGround && branding.IsRoughlySquare(lw, lh)
 	if spec.opaque || fills {
-		plate := m.plate(logo, primaryHex)
+		var plate color.NRGBA
 		if spec.maskable {
 			plate = m.circlePlate(logo, primaryHex)
 			logo = m.onlyRound(logo)
+		} else {
+			plate = m.plate(logo, primaryHex)
 		}
 		draw.Draw(canvas, canvas.Bounds(), image.NewUniform(plate), image.Point{}, draw.Src)
 	}
@@ -479,8 +481,11 @@ func renderBrandingIcon(logo *image.RGBA, spec iconSpec, primaryHex string) ([]b
 		if !spec.maskable {
 			x, y = (size-dw)/2, (size-dh)/2
 		}
-		scaled := resampleRGBA(logo, dw, dh)
-		draw.Draw(canvas, image.Rect(x, y, x+dw, y+dh), scaled, image.Point{}, draw.Over)
+		// Only what is seen is made: a mark that fills the circle can bring a much larger
+		// image around it.
+		at := image.Pt(x, y)
+		seen := image.Rect(0, 0, dw, dh).Add(at).Intersect(canvas.Bounds())
+		draw.Draw(canvas, seen, resampleWindow(logo, dw, dh, seen.Sub(at)), image.Point{}, draw.Over)
 	}
 
 	var buf bytes.Buffer
