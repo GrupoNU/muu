@@ -6,7 +6,7 @@ import type { Email, Mailbox } from "@muu/core/mail/types";
 import { carryOut, gathered, inverseOf, isFolderGone, withoutNames, withWish, type Outcome, type Wish } from "@muu/core/mail/wishes";
 import { refetchEmails } from "@muu/core/mail/write";
 
-import type { Action, ActionChange, ActionRows, Target, Untold } from "./actions";
+import { withUntold, type Action, type ActionChange, type ActionRows, type Target, type Untold } from "./actions";
 import { StoreError } from "./db";
 import type { Timer } from "./limit";
 import { secondOf, type MailRows, type Over } from "./mail";
@@ -206,8 +206,10 @@ export class Wishes {
     if (isNew && this.isRead) this.carried = { put: this.actions, untold: this.untold };
     this.rows = undefined;
     this.loading = undefined;
-    if (this.isClosed || this.carried === undefined) return;
-    this.inLine(() => this.open()).catch(() => undefined);
+    if (this.isClosed) return;
+    if (this.carried !== undefined) this.inLine(() => this.open()).catch(() => undefined);
+    // Not read yet. There may be something of the one before in it (rescue.ts).
+    else if (!this.isRead) void this.ready().then(() => this.heard());
   }
 
   /** What is on the disk is known. */
@@ -286,7 +288,10 @@ export class Wishes {
     if (this.rows !== undefined) return this.rows;
     const rows = await this.options.rows();
     if (this.carried !== undefined) {
-      await rows.change(this.carried);
+      // What was read of the file may be older than what is known here.
+      const { put = [] } = this.carried;
+      const known = new Set(put.map(({ seq }) => seq));
+      await rows.change({ ...this.carried, drop: (await rows.all()).flatMap(({ seq }) => (known.has(seq) ? [] : [seq])) });
       this.carried = undefined;
     }
     const [actions, next, unreadable] = [await rows.all(), await rows.next(), await rows.unreadable()];
@@ -1012,14 +1017,6 @@ export class Wishes {
     }
     return found;
   }
-}
-
-/** The same thing of the same day is said once, with all of its messages. */
-function withUntold(before: readonly Untold[], now: Untold): readonly Untold[] {
-  const at = Math.floor(now.at / DAY) * DAY;
-  const isIt = (one: Untold): boolean => one.kind === now.kind && one.undoing === now.undoing && Math.floor(one.at / DAY) * DAY === at;
-  if (!before.some(isIt)) return [...before, now];
-  return before.map((one) => (isIt(one) ? { ...one, messages: one.messages + now.messages } : one));
 }
 
 function renamedAction(action: Action, ids: ReadonlyMap<string, string>, threads: ReadonlyMap<string, string>): Action {

@@ -54,6 +54,7 @@ export class ActingPhone {
     signIns: readonly string[],
     private readonly accountId = "a1",
   ) {
+    this.stores.now = () => this.now;
     this.owners = signIns.map((id) => ({ id, server: SERVER, address: `${id}@example.com`, ended: false, canHear: true, accounts: [{ id: accountId, address: `${id}@example.com` }] }));
   }
 

@@ -50,8 +50,9 @@ export interface Untold {
    * `refused`: the server said no. `folderGone`: and it was because the folder is not there.
    * `unknown`: nobody could tell whether it was done. `lost`: let go, because the message is not
    * to be found after its server was another one, or because the phone could not read what it was.
+   * `unread`: the database was damaged, and there may have been more. How many, nobody knows.
    */
-  readonly kind: "refused" | "folderGone" | "unknown" | "lost";
+  readonly kind: "refused" | "folderGone" | "unknown" | "lost" | "unread";
   readonly undoing: boolean;
   readonly messages: number;
   /** When it was done. */
@@ -87,7 +88,7 @@ export class ActionRows {
   }
 
   /** All of it or nothing, and on the disk when it resolves (`synchronous=FULL`). */
-  change({ put = [], drop = [], untold }: ActionChange): Promise<void> {
+  change({ put = [], drop = [], untold }: ActionChange, more: readonly Command[] = []): Promise<void> {
     const commands: Command[] = [
       ...drop.map((seq): Command => ["DELETE FROM action WHERE seq = ?", [seq]]),
       ...put.map(({ seq, wish, targets, folders, signIn, epoch, made, asked, answered, did, undoes }): Command => [
@@ -95,12 +96,13 @@ export class ActionRows {
         [seq, wish.kind, JSON.stringify(targets), JSON.stringify({ wish, folders, did }), made, asked ?? null, undoes ? 1 : null, signIn, epoch, answered ?? null],
       ]),
       ...(untold === undefined ? [] : [untold.length === 0 ? (["DELETE FROM meta WHERE key = ?", [UNTOLD]] as const) : (["INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [UNTOLD, JSON.stringify(untold)]] as const)]),
+      ...more,
     ];
     return commands.length === 0 ? Promise.resolve() : this.connection.batch(commands);
   }
 }
 
-function actionOf(row: Row): Action | undefined {
+export function actionOf(row: Row): Action | undefined {
   try {
     const { wish, folders, did } = JSON.parse(String(row.change)) as Pick<Action, "wish" | "folders" | "did">;
     const numberOf = (value: Row[string] | undefined): number | undefined => (value === null || value === undefined ? undefined : Number(value));
@@ -111,4 +113,14 @@ function actionOf(row: Row): Action | undefined {
   } catch {
     return undefined;
   }
+}
+
+const DAY = 86_400_000;
+
+/** The same thing of the same day is said once, with all of its messages. */
+export function withUntold(before: readonly Untold[], now: Untold): readonly Untold[] {
+  const at = Math.floor(now.at / DAY) * DAY;
+  const isIt = (one: Untold): boolean => one.kind === now.kind && one.undoing === now.undoing && Math.floor(one.at / DAY) * DAY === at;
+  if (!before.some(isIt)) return [...before, now];
+  return before.map((one) => (isIt(one) ? { ...one, messages: one.messages + now.messages } : one));
 }

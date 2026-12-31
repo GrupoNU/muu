@@ -529,3 +529,131 @@ it("what is let go of on a full disk stays in the file, and the rounds rest in b
   expect(mails.trouble(ANA)).toBeUndefined();
   await turn(() => said.some((sql) => sql.includes("incremental_vacuum")));
 }, 30_000);
+
+describe("what waits in a database that is damaged before anybody read it", () => {
+  const isOpening = (sql: string): boolean => /^PRAGMA (?!quick_check)|sqlite_schema|load_extension/.test(sql);
+  /** Archived, starred and archived without a connection, and the app closed. */
+  const waiting = async (): Promise<{ readonly desk: Desk; readonly own: string; readonly blobs: readonly (string | undefined)[] }> => {
+    const desk = await Desk.open(5).begin();
+    desk.offline();
+    const blobs = await desk.list();
+    await desk.act({ kind: "archive" });
+    await desk.act({ kind: "star" });
+    await desk.act({ kind: "archive" });
+    return { desk, own: [...desk.phone.stores.held.values()][0]!.accounts[0]!.own, blobs };
+  };
+  const again = async (desk: Desk): Promise<void> => {
+    await desk.phone.restart();
+    desk.source = await desk.phone.keep("ana", desk.server, false);
+    await desk.calm();
+    // The copy of the mail went with it, and comes back with a connection.
+    await desk.list().catch(() => undefined);
+    await desk.calm();
+  };
+  const online = async (desk: Desk): Promise<void> => {
+    desk.server.fault = () => undefined;
+    desk.phone.mails.networkChanged();
+    await desk.phone.equal("ana");
+  };
+  const wrong = (desk: Desk): readonly string[] => desk.phone.mails.waiting(ANA)?.wrong.map(({ kind }) => kind) ?? [];
+  const all = (blobs: readonly (string | undefined)[]) => [
+    { blob: blobs[0], what: "Inbox to Archive" },
+    { blob: blobs[1], what: "+$flagged" },
+    { blob: blobs[1], what: "Inbox to Archive" },
+  ];
+
+  it("goes on in the next one, whole and once, also without a connection and when the app is closed again", async () => {
+    const { desk, own, blobs } = await waiting();
+    // Only the pages of what was being written: somebody else finds it.
+    desk.phone.databases.fails = (_file, sql, _params, key) => (key === own && (sql.startsWith("PRAGMA quick_check") || sql.includes("draft")) ? DAMAGED : undefined);
+    await desk.phone.restart();
+    const { own: connection } = await desk.phone.keeper.open("ana", "a1");
+    await connection.all("SELECT id FROM draft").catch(() => undefined);
+    await desk.calm();
+    expect(desk.phone.stores.aside.size).toBe(1);
+    desk.source = await desk.phone.keep("ana", desk.server, false);
+    await desk.calm();
+    expect(desk.phone.mails.waiting(ANA)).toMatchObject({ unsent: 2, wrong: [] });
+    await again(desk);
+    expect(desk.phone.mails.waiting(ANA)).toMatchObject({ unsent: 2, wrong: [] });
+    await online(desk);
+    expect(desk.server.did).toEqual(all(blobs));
+    expect(wrong(desk)).toEqual([]);
+    await again(desk);
+    await online(desk);
+    expect(desk.server.did).toHaveLength(3);
+  });
+
+  it("is told when some of it cannot be read, and the rest goes on", async () => {
+    const { desk, own, blobs } = await waiting();
+    // The page of the second one: neither it nor the way past it.
+    desk.phone.databases.fails = (_file, sql, params, key) => {
+      if (key !== own || isOpening(sql)) return undefined;
+      return sql.startsWith("PRAGMA quick_check") || sql.startsWith("SELECT * FROM action ORDER") || (sql.includes("seq > ?") && params[0] === 1) || (sql.includes("seq = ?") && params[0] === 2) ? DAMAGED : undefined;
+    };
+    await again(desk);
+    await online(desk);
+    expect(desk.server.did).toEqual(all(blobs).filter((_one, n) => n !== 1));
+    expect(wrong(desk)).toEqual(["unread"]);
+    // Until the person says that they saw it.
+    await again(desk);
+    expect(wrong(desk)).toEqual(["unread"]);
+    await desk.phone.mails.saw(ANA, desk.phone.mails.waiting(ANA)!.wrong[0]!);
+    await again(desk);
+    expect(wrong(desk)).toEqual([]);
+  });
+
+  it("that does not open at all is told, and nothing of it is made up", async () => {
+    const { desk, own } = await waiting();
+    desk.phone.databases.fails = (_file, sql, _params, key) => (key === own && !/^PRAGMA (cipher_version|compile_options)/.test(sql) ? DAMAGED : undefined);
+    await again(desk);
+    expect(wrong(desk)).toEqual(["unread"]);
+    await online(desk);
+    expect(desk.server.did).toEqual([]);
+    expect(await desk.act({ kind: "star" })).toEqual(DONE);
+  });
+
+  it("is not lost when the app is closed between putting it aside and beginning the next one", async () => {
+    const { desk, own, blobs } = await waiting();
+    desk.phone.databases.fails = (_file, sql, _params, key) => (key === own && !isOpening(sql) && !/action|sqlite_sequence|meta/.test(sql) ? DAMAGED : undefined);
+    const { store } = desk.phone.owners[0]!;
+    await desk.phone.close();
+    await desk.phone.stores.setAside(store!, "a1", "damaged");
+    await again(desk);
+    await online(desk);
+    expect(desk.server.did).toEqual(all(blobs));
+  });
+
+  it("was asked for already, and is not done again when somebody put the message back", async () => {
+    const desk = await Desk.open(3).begin();
+    const [first] = await desk.list();
+    // The answer is lost.
+    desk.server.fault = () => (desk.server.requests.at(-1)?.includes("Email/set") === true ? "after" : undefined);
+    await desk.act({ kind: "star" });
+    await turn(() => desk.server.did.length === 1);
+    await turn(() => desk.phone.actions("ana")[0]?.asked !== null);
+    const [{ asked } = {}] = desk.phone.actions("ana");
+    desk.offline();
+    const own = [...desk.phone.stores.held.values()][0]!.accounts[0]!.own;
+    desk.phone.databases.fails = (_file, sql, _params, key) => (key === own && (sql.startsWith("PRAGMA quick_check") || sql.startsWith("SELECT * FROM action ORDER")) ? DAMAGED : undefined);
+    await again(desk);
+    expect(desk.phone.actions("ana")).toMatchObject([{ asked, seq: 1 }]);
+    await online(desk);
+    expect(desk.server.did).toEqual([{ blob: first, what: "+$flagged" }]);
+  });
+
+  it("does not come back from an older one when the next is damaged too", async () => {
+    const { desk, own, blobs } = await waiting();
+    const spoiled = new Set([own]);
+    desk.phone.databases.fails = (_file, sql, _params, key) => (spoiled.has(key) && (sql.startsWith("PRAGMA quick_check") || sql.startsWith("SELECT * FROM action ORDER")) ? DAMAGED : undefined);
+    await again(desk);
+    await online(desk);
+    expect(desk.server.did).toEqual(all(blobs));
+    await desk.phone.pass(1_000);
+    spoiled.add([...desk.phone.stores.held.values()][0]!.accounts[0]!.own);
+    await again(desk);
+    await online(desk);
+    expect(desk.phone.stores.aside.size).toBe(2);
+    expect(desk.server.did).toHaveLength(3);
+  });
+});

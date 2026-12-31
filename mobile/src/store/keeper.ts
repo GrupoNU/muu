@@ -1,5 +1,6 @@
 import { openDatabase, StoreError, type Connection, type Driver, type Kind } from "./db";
 import { within, type Timer } from "./limit";
+import { rescueActions, wasRescued } from "./rescue";
 import type { AccountStore, Aside, AsideReason, OpenedStore, Order, OrderReason, Stores, Targets } from "./stores";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -445,6 +446,36 @@ export class Keeper {
     this.copies.reopened?.(signInId, accountId, true);
   }
 
+  /** Of an account in use. The last one: what waited in those before went to the next, that was damaged too. */
+  private async lastDamaged(store: string, accountId: string): Promise<{ readonly aside: Aside; readonly account: AccountStore } | undefined> {
+    const damaged = (await this.stores.asides()).filter((aside) => aside.reason === "damaged" && aside.store === store).sort((a, b) => a.since - b.since);
+    for (const aside of damaged.reverse()) {
+      const opened = await this.stores.openAside(aside.name);
+      const account = opened.status === "open" ? opened.accounts.find(({ id }) => id === accountId) : undefined;
+      if (account !== undefined) return { aside, account };
+    }
+    return undefined;
+  }
+
+  /**
+   * What was done to the mail and waited in one that was damaged goes on in this one, before anybody
+   * has it. It is of the same account of the same sign-in, so it needs no answer of its server.
+   */
+  private async rescue(store: string, accountId: string, to: Connection): Promise<void> {
+    const { driver } = this.options;
+    const last = await this.lastDamaged(store, accountId).catch(() => undefined);
+    if (last === undefined || driver === undefined || (await wasRescued(to, last.aside.name))) return;
+    const { aside, account } = last;
+    const open = (): Promise<Connection> => openDatabase(driver, { folder: account.folder, key: account.own, kind: "own" });
+    // It stays there for its days, also when it does not open.
+    const from = await open().catch(open).catch(() => undefined);
+    try {
+      await rescueActions(from, to, aside);
+    } finally {
+      if (from !== undefined) await this.shut([from]);
+    }
+  }
+
   /** Whoever writes says the last of it, and forgets the connection. */
   private async sayClosing(signInId: string, accountId: string): Promise<void> {
     await this.limited((this.listener.closing?.(signInId, accountId) ?? Promise.resolve()).catch(() => undefined));
@@ -508,6 +539,7 @@ export class Keeper {
     }
     if (kind === "own") void this.inLine(() => attempt(() => (this.has(signInId, store) ? this.stores.keepReserve(store, accountId) : Promise.resolve())));
     try {
+      if (kind === "own") await this.rescue(store, accountId, first);
       const connections: Held["connections"] = kind === "own" ? [first] : [first, await one()];
       if (this.has(signInId, store)) return { signInId, account, connections };
       await this.shut(connections.slice(1));
@@ -526,7 +558,9 @@ export class Keeper {
     if (this.openNow(signInId, accountId) !== undefined) return true;
     return this.inLine(async () => {
       const { store } = this.active(signInId) ?? {};
-      return store !== undefined && (await this.stores.isWritten(store, accountId));
+      if (store === undefined) return false;
+      // One that was damaged may have left something for the one that is not there yet.
+      return (await this.stores.isWritten(store, accountId)) || (await this.lastDamaged(store, accountId).catch(() => undefined)) !== undefined;
     });
   }
 
