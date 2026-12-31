@@ -1,6 +1,6 @@
 # Spec L2 — Mail stored on the phone (epic M6)
 
-> **Status:** draft v2. Nothing of it is built. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
+> **Status:** draft v2. S1 to S8 are built and switched on: the app keeps mail, on Android and with a server that says exactly what changes (§7.1). It was seen on an emulator, and **not yet on the A01** (§17, §19). What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
 > **Level:** L2, reinforced review: it holds people's mail, their unsent writing, and the order to erase both.
 > **Base:** [mobile plan](L3-mobile-app-plan.md) M6, A-M7 to A-M11, D-M9 · [device sessions](L2-device-sessions.md) §5.14, §5.20 · [app contract](app-sign-in-contract.md) §4, §9 · [push](L2-push.md) §6.9 · [`mobile/README.md`](../../mobile/README.md), "How a message is sent".
 > **Measured by:** [`spikes/mobile-store`](../../spikes/mobile-store/README.md), 2026-12-25. Every number here says where it was taken.
@@ -85,6 +85,20 @@ Licences: SQLCipher Community Edition is BSD-style and asks to be credited insid
 
 The encryption costs 5% of file and about twice the time of what writes; on a page of the list it does not show.
 
+**On the Galaxy A01**, 2026-12-30 (Android 12, 32 bits, 8 cores, 1.8 GB), the same 100,000 messages. Milliseconds:
+
+| | expo-sqlite | op-sqlite |
+|---|---|---|
+| Page of the list, median and p95 | 38 and 45 | **13 and 15** |
+| The same while a delta is applied | 18 and 95 | **6 and 13** |
+| New process, three times: open + first list | — | 19, 21 and 14, and 26 to 50 for the key |
+| Search, the slowest of eleven shapes | 75 | 50 |
+| 2,000 rows, one by one | 1,395 | 291 |
+| Delta of 100 messages, median and worst | 226 and 871 | 182 and 664 |
+| — longest pause of the JavaScript thread | 133 | **143**, four times over 100 |
+| Everything, from nothing | 63 s | 62 s |
+| Memory over the app at rest | 14 MB | 26 MB |
+
 ### 3.3 What is chosen
 
 **op-sqlite 19.1.0, pinned.** Speed does not decide: both are well under what the screen needs. These do:
@@ -93,7 +107,7 @@ The encryption costs 5% of file and about twice the time of what writes; on a pa
 2. **It says what went wrong with a number.** Full, damaged and wrong key lead to opposite actions (§10), and one of them deletes. With the other they have to be read in a sentence in English.
 3. **A batch is one call.** In the other, `BEGIN`, each statement and `COMMIT` are separate trips, and anything else that uses the connection meanwhile gets inside. Its exclusive transaction opens a connection of its own, that does not have the key.
 
-What is against it is real: **one person maintains it**, it publishes a version every week or two, and it brings in its package engines that we do not use (they are compiled only if asked for). So: the interface below; exact versions, two weeks old except for security, which puts 19.1.0 at 2027-01-07; and the way back is known, because the file is SQLCipher 4 for both. If on the A01 it does not reach §15, the decision is made again with those numbers.
+What is against it is real: **one person maintains it**, it publishes a version every week or two, and it brings in its package engines that we do not use (they are compiled only if asked for). So: the interface below; exact versions, two weeks old except for security, which puts 19.1.0 at 2027-01-07; and the way back is known, because the file is SQLCipher 4 for both. **The A01 confirmed it** (2026-12-30): it reaches §15 with room to spare, but for the pause of a delta, which is the same with both libraries and is solved with smaller batches (§10.1).
 
 **A module of our own over SQLCipher** was left out. It is what the project did for the key and the WebView, but there the surface was a hundred lines; here it is threads, statements and conversions on two systems, for something both libraries do.
 
@@ -175,6 +189,8 @@ CREATE TABLE message (
   seen INTEGER NOT NULL);             -- the reconciliation that last found it (§7.4)
 CREATE INDEX message_thread ON message (thread, pk);
 CREATE INDEX message_blob ON message (blob);
+CREATE INDEX message_unread ON message (pk) WHERE flags & 1 = 0;
+CREATE INDEX message_files ON message (pk) WHERE flags & 32 <> 0;
 CREATE TABLE place (mailbox INTEGER NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (mailbox, pk)) WITHOUT ROWID;
 CREATE INDEX place_pk ON place (pk);
 CREATE TABLE label (keyword TEXT NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (keyword, pk)) WITHOUT ROWID;
@@ -186,8 +202,12 @@ CREATE TABLE convo (                  -- one for each conversation in each folde
 CREATE INDEX convo_thread ON convo (thread);
 CREATE TABLE base (                   -- only for messages with actions not sent yet: what the server last said
   id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE body (blob TEXT PRIMARY KEY, data TEXT NOT NULL, stored INTEGER NOT NULL, used INTEGER NOT NULL);
-CREATE TABLE file (blob TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL);
+CREATE TABLE body (                   -- by the bytes of its message; used: 0 until somebody opens it
+  blob TEXT PRIMARY KEY, policy TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL, used INTEGER NOT NULL,
+  files TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL);  -- text: its words, for searching
+CREATE INDEX body_rank ON body (used, received, size, policy, blob);
+CREATE TABLE file (                   -- owner: the message that brought it
+  blob TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, used INTEGER NOT NULL);
 CREATE VIRTUAL TABLE words USING fts5 (
   subject, people, content, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2");
 ```
@@ -216,7 +236,8 @@ CREATE TABLE action (
   kind TEXT NOT NULL, targets TEXT NOT NULL,                        -- [{id, blob, before}]
   change TEXT NOT NULL, made INTEGER NOT NULL,
   asked INTEGER,                                                    -- a request may have left
-  undoes INTEGER);
+  undoes INTEGER,
+  signin TEXT NOT NULL, epoch TEXT, answered INTEGER);              -- who did it, when its ids were true, and that its server has it
 CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 ```
 
@@ -339,17 +360,19 @@ If the app is closed, the order waits for the phone to talk to its server: at th
 
 | | It says | It offers |
 |---|---|---|
-| With that session | "Some messages you were writing with ana@example.com were kept apart." | **See them:** the list, and for each one: copy the text, take it to an account of this phone (as a draft, choosing the From), erase it. "Erase all" |
-| Without it | "There is something you were writing with ana@example.com on this phone. Sign in to see it." The address, when it can be read or the record is there; if not, "with another account" | "Sign in". "Erase it" |
+| With that session | "Some messages you were writing were kept apart." | **See them:** the list, and for each one: copy the text, take it to an account of this phone (as a draft, choosing the From), erase it. "Erase all" |
+| Without it | "There is something that was being written with another account." No name: whoever holds the phone may be somebody else | "Sign in". "Erase it" |
 | With it, and it does not open | "This phone cannot open something you were writing in Muu. It will go on trying until January 25." It does not say how many, because it cannot know | "Try now". "Erase it" |
 
 **How it ends.** Whichever comes first:
 
 - The person, or an order, erases it.
-- **Thirty days after the notice was shown** for the first time, if the app was opened on at least three different days since then. A week before, it says it again.
+- **Thirty days after the notice was shown to the person it belongs to**, with their session, for the first time, if the app was opened on at least three different days since then. A week before, it says it again.
 - **Ninety days after it was set aside**, shown or not, if the phone has no session that could hear an order about it. In a lost phone nobody sees notices, and it would stay for ever next to its key. It is by the phone's clock. Since a clock can be wrong, it has to be true on two starts of different days, and the date of an answer of any server, when there is one, corrects it: only backwards, because a server whose clock runs fast must not end anything either.
 
 **When the key is gone for good** the ending is the same, and it is only then that the writing is lost: the phone waits for a key that may come back, and what it holds meanwhile says nothing to anybody. At the end it says it once, plainly: "What you were writing on this phone could not be recovered. What had been saved in Drafts is there."
+
+That somebody else saw the notice begins nothing (decided on 2026-12-30). The ninety days do not depend on who saw it.
 
 ## 7. Keeping it equal to the server
 
@@ -499,6 +522,8 @@ An action names **messages**, the ones the person saw, not a conversation: an an
 
 ### 8.2 On the screen at once
 
+> Built in another way, that gives the same: nothing is written in `mail.db`, there is no `base`, and what waits is painted over each page as it is read. See "What building S5 changed".
+
 1. The action is committed in `own.db`. It is what counts.
 2. In `mail.db`, in one transaction: what the server had said of those messages goes to `base`, if it is not there, and the rows are painted as they will be.
 3. The line of the account sends it when it can.
@@ -539,7 +564,7 @@ With a server without the third, the first two are left. What they do not see is
 
 **From the sealed files to the database**, once, before the engine loads:
 
-1. For each `<sign-in>/<draft>.draft`: read it and its `.quote`, write both rows in one transaction, without `account` and with the files named from `outgoing/`, read them back, compare. Then the settings, the same way.
+1. For each `<sign-in>/<draft>.draft`: read it and its `.quote`, write both rows in one transaction, without `account` and with the files named from `outgoing/`, read back that they are there. The row and a mark that it was taken in are one transaction, so nothing is compared. Then the settings, the same way.
 2. Move the draft's folder of files to `outgoing/`, by renaming it. A row whose files are still in the old place finds them there: this step is done again on the next start. Only then erase the sealed files.
 3. If a draft is in both places, the row wins: from the moment it exists, only the row is written.
 4. A file that does not open stays where it is, and is counted. It is not a reason to stop the others.
@@ -563,7 +588,7 @@ The server's half has the opposite problem: what it let through in January stays
 
 ### 10.1 Two gigabytes
 
-The Galaxy A01 (Android 12, 32 bits, 2 GB) is the floor. "Small" is `isLowRamDevice` or less than 3 GB. On it: pages of 200 instead of 500, caches of 2 MB, one account's database open at a time besides the ones on screen, and no bodies in advance while somebody is scrolling. On `onTrimMemory` the databases that are not on screen are closed. Each account that is open has two connections to `mail.db`, one that writes and one that reads, so that a list never waits for a delta (on the emulator, 26 to 44 ms for 95 of each 100 pages, with a delta being written).
+The Galaxy A01 (Android 12, 32 bits, 2 GB) is the floor. "Small" is `isLowRamDevice` or less than 3 GB. On it: pages of 200 instead of 500, **deltas applied in smaller batches** (with 100 changes at once the A01 stopped the JavaScript thread for up to 143 ms; S4 finds the size that stays under 100), caches of 2 MB, one account's database open at a time besides the ones on screen, and no bodies in advance while somebody is scrolling. On `onTrimMemory` the databases that are not on screen are closed. Each account that is open has two connections to `mail.db`, one that writes and one that reads, so that a list never waits for a delta (on the emulator, 26 to 44 ms for 95 of each 100 pages, with a delta being written).
 
 ### 10.2 The disk is full
 
@@ -718,10 +743,10 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 30. Two accounts in a sign-in: when one leaves, the other's file is byte for byte the same.
 
 **Fast (S3, S8)** — phone, with 100,000 messages, on the A01
-31. From the tap to the list, without a network: under 2.5 s. From the open process: under 300 ms.
-32. A page of the list, p95 under 50 ms, also while a delta is applied. No pause of the JavaScript thread over 100 ms from the store.
-33. A search without a connection, p95 under 300 ms, with and without accents.
-34. Memory of the app with the store open: at most 60 MB more than without it.
+31. From the tap to the list, without a network: under 2.5 s. From the open process: under 300 ms. *(A01, the store alone: 45 to 70 ms with its key.)*
+32. A page of the list, p95 under 50 ms, also while a delta is applied. No pause of the JavaScript thread over 100 ms from the store. *(A01: 15 ms, and 13 with a delta. **Not met:** 143 ms of pause with deltas of 100. S4, smaller batches.)*
+33. A search without a connection, p95 under 300 ms, with and without accents. *(A01: under 60 ms; the first one, 50.)*
+34. Memory of the app with the store open: at most 60 MB more than without it. *(A01: 26.)*
 
 **Bad days (S8)** — phone
 35. A full disk while writing: the draft is stored thanks to the reserve; the mail gives room.
@@ -736,7 +761,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 | # | Question | Decided |
 |---|---|---|
-| **D-1** | The library | op-sqlite, if the A01 agrees, with extensions off and iOS decided before its first build (§3.3). OpenSSL, in D-10 |
+| **D-1** | The library | op-sqlite, **confirmed on the A01 on 2026-12-30**, with extensions off and iOS decided before its first build (§3.3). OpenSSL, in D-10 |
 | **D-2** | The server changes first | Yes, and the app asks for a minimum version |
 | **D-3** | Unsent writing when an order to erase arrives | Erased. **Only with `wipe: true`** or when the person takes the account off |
 | **D-4** | How much to download with mobile data | 5,000 headers and the bodies of 7 days; the rest with Wi-Fi or by asking |
@@ -749,7 +774,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 
 ## 17. What was not verified
 
-- **Any real phone.** Everything of §3.2 has to be repeated on the A01: how long it takes to fill, the first list from a new process, the pauses while a delta arrives, search, memory next to the rest of the app, and how long its Keystore takes. The benchmark is ready for it. The numbers of §15, 31 to 34, are goals until then.
+- **The app itself on a real phone.** §3.2 has the library on the A01, and not the app around it. The emulator has had all of it (§19, S8).
 - **iOS**, all of it. Nothing was compiled.
 - That a database written by one library opens with the other. It is the same format, and it was not tried.
 - The real size and compression of headers. 569 bytes each, 140 with gzip, is from the invented ones.
@@ -790,6 +815,211 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
 
+### What building S8 changed
+
+It is switched on, and has its bad days. The rules are in `mobile/src/store/keeper.ts`, what the rounds do in `sync.ts`, and `mobile/src/state/badDays.test.ts` has them all.
+
+| | |
+|---|---|
+| **A phone whose stores cannot be used** | Is the app of before, while there is a connection: the list, the reader and the search ask the server, news from it is read there, and what somebody does and cannot be stored is asked for at once, once, after looking where those messages are. It can be taken back. Without a connection nothing is done, and it is said. What waits of the same message and cannot leave holds it up: it would come afterwards, and win |
+| A Keystore that never answers | Is waited for 5 s, by whoever asks first. Nobody else waits until it answers, whatever they ask for. When it does, what waits goes out by itself |
+| **Full** | Every transaction is repeated once after making room. Room is `files/` of every account, that needs none to go. For `own.db`, also its reserve: `reserve`, 4 MB, made when the database opens if there are 64 MB left. For the copy, bodies that nobody opened, 50 at a time and with 5 s in between, with their words: their pages stay in the file, because what goes back to the phone is of any other app. If there is still none, the copy stays as it is, the list asks the server and a banner says it; it is tried again after a minute, and each time later, up to an hour |
+| With less than 200 MB | No page of a walk is asked for, and no body. What the phone has is still looked at again after another epoch: until then what waits could not leave |
+| **Damaged** | Whoever reads or writes finds it, and goes on with the server. The keeper closes the database, opens it again and runs `PRAGMA quick_check` over the whole of it: only that decides. Any other error, or none, erases nothing |
+| `mail.db` | Its times are in the record of the sign-in (`damaged`), that is encrypted. The third in seven days is not filled again until somebody taps the banner, or the seven days are over |
+| `own.db` | Is set aside whole (§6.5), with its keys, and the account begins another. Each row that can be read comes back by itself as soon as the session of its person answers; a message that was leaving goes on, if it is the same day. What cannot be read stays there for its days, and is said. **Not how many**: when the names cannot be read, nobody knows |
+| What was done to the mail and waits | Goes on. What is known in memory is written again in the new one. If nobody had read it yet, each action is read by itself from the damaged one, with its proof and whether it was asked for, before anybody has the new one, and once (`rescue.ts`). The marks that say which ones were taken go on from each database to the next. What was done before keeps its place before what came after, and never takes the number of another. While nobody can say which damaged ones there are, or one does not open for a moment, the new one does not open either: the app goes on with its server, and it is tried again by itself, five times in five minutes at least. Then it is told as lost. What cannot be read is said above the list, and that nobody knows how much it was; the same when the file does not open at all |
+| Several damaged ones | The newest is looked at first, and what was sent or thrown away since does not come back from an older one. Three of an account wait at the most. In one more the oldest goes, if all that can be read of it is in the one in use; and that something was lost is said until somebody sees it |
+| The copy, when `own.db` is damaged | Goes with it, because an account is set aside whole. Without a connection there is no mail until there is one. **Owed** (below) |
+| **A database that takes long to close** | Is not given to anybody from the moment it is asked to. Whoever wants it waits 2 s, once; until it ends nothing is opened over its files nor deleted, because SQLite writes there when it closes. If it never does, the app asks the server until the next start |
+| `words` alone | Is not looked at apart: the whole copy is filled again |
+| **Memory** | On `onTrimMemory`, of any phone, the copy of every account that is not on the screen closes. It opens again with its news, or when somebody looks |
+| `small` | Less than 3 GB, or what Android calls a phone with little memory. Not being able to ask counts as small, and as data that costs money |
+| A network that comes back | Ends the pause of the rounds at once |
+| **In clear, out of the stores** | React Native keeps an HTTP cache in `cache/http-cache`. A Muu forbids it in each answer; now the app asks for it too (`no-store`), because another server left there the session with the person's address |
+
+**Seen on an emulator** (Android 15, a release build, real SQLCipher and Keystore, `tools/kept-check`): opening without a network and reading; archiving, starring and deleting without one, with its notice and Undo; the process killed with that pending, and each thing done once when the network was back; searching, and a file opened before, without one; the disk without a free byte, where the reserve and the files went and what was done stayed; `mail.db` with 64 bytes changed in each page, three times; `own.db` with one page changed, whose drafts came back; what is not looked at closed by `send-trim-memory`; an account taken off, and one wiped by its server, with nothing left; and none of the words of the mail in any file of the app nor in its log.
+
+**Owed:**
+
+1. **To set aside only `own.db` and `outgoing/`,** and not the account whole, so that a damaged file of some kilobytes does not take the copy of the mail with it. The account needs new keys for `own.db` alone, and it is native work (`StoreFolders.kt`).
+2. **A limit to the size of an answer,** in the native half of the network. A very large one ends the process on a phone with 2 GB, and the next start asks for it again.
+
+**Not done here:** that limit, the second one above. The numbers of what it brings have limits (S4), and its bytes do not: counting them in JavaScript would make every answer cross the bridge in pieces, and nobody measured that on the A01. It belongs in the native half of the network. Nor "one account's database open at a time besides the ones on screen" (§10.1), only when Android asks; nor `quick_check` after three starts that were cut (§10.3): SQLCipher signs each page, so what is damaged is found when it is read.
+
+**To be measured on the A01:** criteria 31 to 34 with the app around the store, a file of 100 MB (S6), and how long `quick_check` takes with 150 MB.
+
+### What building S7 changed
+
+What a search finds here is in `mobile/src/store/question.ts` and `MailRows.search`, what can be found in `mobile/src/store/words.ts`, and where the list meets it in `mobile/src/state/storedPages.ts`. How it looks to the person is in [L2-mobile-search.md](L2-mobile-search.md) §4.
+
+| | |
+|---|---|
+| **One grammar** | The question is the filter that the server would get (`planSearch`), and not what was typed. What the server refuses, the phone refuses with the same words |
+| What it does not have | `cc:` and `bcc:`, because the list does not bring them. Such a search is not made, and says why |
+| **Spam** | Has nothing in `words`. Going there takes a message out of the index, and coming back puts it in again. So does a folder that becomes Spam, stops being it, arrives after its mail or goes away: its messages are noted with it (`meta`, `wordsBehind/…`) and followed 200 at a time, and meanwhile none in Spam is found. So its words are not searched for, and that is said; `in:spam is:unread` is answered, from the rows |
+| The text | Every text part of a message, with its markup taken out, and first the one that the reader shows. (The server leaves the HTML out when there is a plain part next to it.) Up to 32 KB of it in `body.text`, next to `data`: with it the words of a message are made in SQL, in the same transaction as the message, whichever of the two came first. When a text goes, the message is found by its preview again |
+| **Taking words out of the file** | `contentless_delete` only marks a row: the words stay in the file until FTS5 happens to rewrite that part, and FTS5's `secure-delete` does nothing in such a table. So `meta.wordsLeft` says that something is to go, and the index is rewritten 64 pages at a time ('merge'), when nothing is being downloaded, with six hours between two times **at least**. What was erased for good waits one hour, and not six (S8): who empties Trash one by one does not write the index each time. **The most is 24 hours of clock from when the open app first sees it**: then it goes on in turns with whatever else there is to do. It needs neither data nor a server. With the app closed nothing is done: what is late goes when it is opened. Never while a list moves. Until then the words are there, encrypted, and nothing finds them; with the key, the text could be put together again from them. `secure_delete` is on, so that a freed page is written over |
+| The other way | A table with its text and FTS5's `secure-delete` erases at once. Measured on the development server with 100,000 messages: 2.5 times as large, and 50 ms for each message whose text arrives, against 1. Taking everything out here is 4 s of work in 230 steps |
+| A walk for each branch | An OR is several walks down the dates, put together. Each goes by its words, or by the shortest list there is: its label, what is unread, what has a file, its folder |
+| One letter | Is a word, and not the beginning of one: half of all the messages have it. Not so in Chinese or Japanese |
+| What waits to be sent (S5) | Is on the results: a conversation that was read here is not in `is:unread`. On the server's results too, where nothing comes in that has only the beginning of a word |
+
+| **A network that hangs** | A search waits 5 s for its server (`SEARCH_PATIENCE_MS`), and then the phone answers, if it can answer that. A page is two or three requests one after another, which a bad mobile network does in some 2 s. No other list waits less than before |
+| The budget of texts (§7.7) | Counts each text two and a half times: as it is, and in the index |
+| When the phone fails | It is said to be so. It is not a lack of connection |
+
+**Accepted:** what comes after the first 32 KB of a message is not searched, and the screen does not say it; text that the design of a message hides is found, as on the server; a message taken out of Spam here is not found by its words until its server has it; a search with a size (`larger:`) goes through all that has the word.
+
+**Measured on the development server,** 100,000 messages and 10,000 texts: a page of results in 10 to 60 ms, 180 the worst (two letters, with 100 messages waiting to be sent), and 270 for a size that no message has. **On the A01 it has to be measured again** (criterion 33): the 60 ms of §3.2 were of the words alone, without folders, conversations nor what waits.
+
+**Not done here:** the names of files; letting go of texts when the disk fills (S8).
+
+### What building S5 changed
+
+What is done to the mail waits in `mobile/src/store/wishes.ts`, one line for each account, and `KeptSource` (`mobile/src/state/keptMail.ts`) is where the list meets it.
+
+| | |
+|---|---|
+| **The copy is not written** | §8.2 painted the rows in `mail.db` and kept what the server had said in `base`. Now `mail.db` has only what the server says, and every page is read with what waits painted on it (`MailRows.pageOver`): each conversation in its place, also when it left the folder, came into it, or an older message stands for it. There are not two databases to put in agreement after a cut, the rounds go on being the only ones that write there (S4), and nothing has to be put back. `base` stays in the schema, empty |
+| Pages that come from the server | Are painted too, and get what was put in that list here and the server does not have there. They always begin above the last row that there was, as at the seam of S4: the page before may have been of the phone, and counted what the phone has |
+| How long it is painted | Until its server answered **and a round that began afterwards ended**. Before that the copy may be from before it. Forgetting it with the answer shows again, for a moment, what was put away. While the phone looks at everything again (§7.4, §7.5) no round counts: it brings only what changed since the look began |
+| `settled` is for the disk | What was done is done for the person when it is in `own.db`. How it ended is told apart |
+| **Which message** | An action has, of each message, its id, its bytes, its date and its folders; and of each folder, its role or its name. With the epoch that its ids are of, they are used as they are. With another, nothing leaves until the copy looked at everything again; then each one is looked for by its id, that has to have the same bytes and date, and if it is not there, by its bytes **in the folder where it was**. The same bytes in another folder are another message. What is not found is let go, and said |
+| An epoch that nobody had heard of | The session is asked for its epoch before the first action that leaves each time that the app comes to the screen: what the rounds heard may be of hours ago. And "not found" is not believed until it was asked again |
+| Folders | The one with the same id and another name, in another epoch, is not trusted: the one with that role or name is, or none. In the same epoch a folder that was renamed is still the folder |
+| Snooze | The server takes a message from wherever it is. So where they are is asked for first, as every other move does (`carryOut`). One whose hour came before there was a connection is not asked for: the message is where it was |
+| Undoing a first snooze | Its folder may not be known yet. The action says "the folder of what is snoozed", and gets its id when it is sent |
+| What is never stored | Deleting for good, and waking. They wait for everything that was done before, and are refused if that cannot leave. For the same message, what waits for the person's yes was done before too. Before erasing, it asks where those messages are: one that another device took out of Trash is not touched |
+| Another sign-in | What the one before left is not painted nor sent. The person is asked, once for all of it, and if they say yes it is of the new sign-in. The same after thirty days. It leaves in its place, before what was done after it, and what was said again of the same message since then is taken out of it: an old yes never wins over something newer. An order to erase takes it with `own.db`, and what was set aside with a store is never sent |
+| A server that says that it cannot | `serverFail`, `rateLimit` and `stateMismatch` are asked for again up to eight times, each time later. A network that is not there does not count. **Only the messages that it could not do are asked for again**: the others were done, and somebody may have moved them back since. After that a message is said to be refused, and a request that nobody understands is said to be unknown |
+| One request | Has the actions that follow each other and want the same, up to 500 messages |
+| **What did not go well** | Stays on the disk, and above the list, until the person says that they saw it. Each thing apart: refused, a folder that is not there, nobody knows, or lost, that is let go because the message was not found again. Only the same thing of the same day is counted together. The bar at the bottom says it too, and goes by itself |
+| A server that does not keep the contract any more | What waits is not sent nor painted, and the list says that it waits. It leaves when the server does again |
+| Taking an account off | Says first how many messages have something that would be lost |
+| Behind | What was done with the app on the screen leaves although it is not on it any more. Nothing begins there |
+| `own.db` | Is made with the first thing that is done, reading a message included, and not only with the first letter. So a store that loses its record is set aside, instead of deleted, more often. With no draft in it, it goes as soon as the session of its person sees it |
+| **Opening without a network** | `MailStore` puts the accounts that are known over their copy before asking any server. The last that was heard of an account (labels, preferences, what is muted) is in `meta` of the copy. Nothing can be written from it until its session opens: the addresses to send from are not kept |
+
+**Accepted:**
+
+- An action whose answer was lost is asked for again. If another device had put the message back in between, it moves twice: the last to arrive stays, as the table of §8.1 says.
+- Between asking where a message is and snoozing it, or erasing it, there is an instant in which another device can move it. Only the server could close it: a snooze that says from where.
+- What is older than what the phone keeps (§7.7) is not found by its bytes: if its server gives everything another id before the action leaves, it is let go, and said. And taking back what left the copy meanwhile shows it when the server has it.
+- The same for a mark on a row that was read before its message moved: it is looked for where the person saw it.
+- Of a message that was only in a page of the server, and never on the phone, nobody knows the bytes. If its server gives everything another id before the action leaves, it is let go, and said.
+- The same with the Undo of this phone in the place of the other device: a request that arrives after its own Undo does it again. Only a name for each request, that the server remembers, could close it.
+- A snooze taken back when the server has no folder for them is nothing to take back, and is not said. When this phone does not know what that folder is called, it is said that nobody knows.
+- What another device moved or deleted, and a snooze whose hour came, end without saying it.
+- One process sends the actions of an account. Notifications (M11) will need a lock if theirs is another one.
+- After a backup is restored, what had been answered before it is not done again. The screen shows what the server has.
+- The counters of the menu are those that the server said last. What waits is not counted in them.
+- While the phone looks at everything again and its server is another one, a page that comes from the server is painted by the ids that are known so far.
+
+**Not done here:** an action on a message whose draft is open on this phone does not wait for it (end of §8.5); drafts after another epoch (§7.5); actions from a notification (M11).
+
+**Switched on** in `MailProvider`, and nowhere else (S8): `SignIns.keepMail` makes the one `KeptMails` with the keeper of the sign-ins, `sealed`, `isMetered` and `small`; `MailStore` takes it; `onHeard` goes to `MailStore.reread`, `onReport` to `MailStore.report`, `onWaiting` to `MailStore.waitingChanged` and `onTrouble` to `MailStore.copyChanged`; and it is told when the app comes to the screen and leaves it (`setFront`), when the network changes (`networkChanged`) and when Android asks for memory (`letGo`). `kept-app.test.tsx` breaks if one of them is missing.
+
+### What building S6 changed
+
+What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`, the files in `files.ts` and `folder/SealedFiles.kt`, and where the reader has it from in `mobile/src/state/reading.ts`.
+
+| | |
+|---|---|
+| **Who writes in `mail.db`** | The rounds, and now the text of messages too. It is safe because a body is of its bytes, that never change: written late, it brings back nothing. What could, is in the SQL: nothing goes in for a message that is not here or is Spam, nor under another policy than the last one heard |
+| `htmlPolicy` | Next to each body, and compared in the query that gives it. The new one is written before anything else is asked, and that is enough: the old bodies leave later, a few at a time |
+| **When it is heard** | With the session, that a server changes when its policy does. Whoever opens a message as the app starts, or comes back, waits up to 3 s for it, once. Who has one open is told, and it is read again. Without an answer, what is shown is of the last policy the phone was told. Then the app's own sanitizer and the WebView are what there is |
+| A server that says no policy | Has one that never changes. The day it says one, everything kept before goes |
+| In which order it downloads | The list of the last 90 days, the text of the last 30, and then what is old of the Inbox |
+| No room | What was received or opened last stays. With the 150 MB full, only what is newer than the least wanted is asked for. Without that rule, one would leave for the other for ever |
+| Not in advance | Without knowing how much room there is; while a list moves, on any phone; in battery saver. A message that makes the server fail is asked for alone, and then not again until the app starts. Three failures in a row are an hour without asking, and the rounds go on |
+| Larger than 1.5 MB | Is not kept, and it is remembered that it is so. Only the server has it |
+| The names of files in the list | Come from the body. A row that has none, as with mobile data after seven days, shows the clip and no name |
+| A conversation from the phone | Only when nothing is left to hear, or nobody answers. While a round is due, the server is asked as before |
+| Reading without its text | Does not mark the message as read |
+| Files | Kept when somebody opens them, and with them the pictures inside a message, as it is read. Whether one came whole is for its HTTP answer to say (`Content-Length`, or an end without an error). The size in the message can be of another version of the server: one that differs opens, and is not kept, and one that goes a tenth and 1 MB past it is cut. At most 125 MB each, with 500 MB left on the phone. They go when their message does |
+| **Pictures inside a message are in clear while it is read** (§5.4) | The WebView takes them from the folder of `MailFiles`, as before this epic. They go when the conversation is left, and when the process starts. Drawing them from the sealed file is native work, and has no slice yet |
+| `size` | Is that of the whole message, with its files, and the only thing known before asking. So few of the large ones go in each request |
+
+| A session that ended | Nothing of the phone is given from the moment the server says no, also when the network fails afterwards, and the open conversation leaves the screen |
+| What left, or went to Spam | Is not given either, although it is still on the disk until things are put in order |
+
+`KeptMails` (`mobile/src/state/keptMail.ts`) has all of it for each account, and `MailStore.reading` is where the reader gets it. **For who switches it on**, by handing one to `MailStore`:
+
+- `sealed` is the native module, and `sealed.random` gives the names of the files: from the phone's cryptographic generator (`device/random.ts`), in letters, digits, `-` and `_`.
+- `openBlock` brings 64 KB as text, and derives the key of the file for each block. To be measured on the A01 with a file of 100 MB before switching on.
+- With several accounts the limits are of each one: 650 MB, or 550 on a small phone. The 500 MB that are left free are of all.
+
+**Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; letting go of things when the disk fills (S8).
+
+### What building S4 changed
+
+The rounds are `mobile/src/store/sync.ts`. `docs/specs/L2-exact-changes.md` is what they ask of the server.
+
+| | |
+|---|---|
+| **S0: which server is enough** | One whose session has the capability `…/ns/sync` with an epoch. It came in the same release as exact changes, one `receivedAt` and ids that are never given twice, so no version number is compared. A Muu without it is said to be old (`status.oldServer`, `phone.sync.oldServer`); any other server is only treated with care |
+| **Who writes in `mail.db`** | Only the rounds. S3 wrote what a page of the list brought: one asked for before a round and written after it brings back what the round took away, and nobody tells again. The list only reads, and past what is kept it shows the server's pages without keeping them |
+| One thing at a time | What was asked is written before anything else is asked, for each account. It is what makes a page of a walk and a round safe with each other. Two requests at a time is for all the accounts together |
+| The state after a round | Is `newState`, and not the state S from before asking: the contract makes it exact. S is for a gap, for the first time, and for a server without the contract |
+| Pages of a walk | 200, and not 500: it is what a query of this server gives at most. It says so (`limit`), and "fewer than were asked for" is measured against that. The first one is of 50 |
+| The oldest second of a page | Is not asked for apart: the next page begins one second later than that, so it has it again, whole. Only a page that is all of one second goes on by position, with the overlap that was only for other servers |
+| A conversation | Its members are asked for in the same request (`Thread/get`), for everything that is heard. New mail is one request, unless its conversation has something old that the phone does not have |
+| Transactions | An answer is written in parts of 50 messages, 25 on a small phone, and never cuts a conversation in two. The state goes with the last part: after a cut, the old state tells of all of it again. The size is by the measure of 143 ms with 100, and **has to be measured on the A01** |
+| Flags and folders | Do not write the words again: it was most of the work of a change |
+| What is said to be here | `covered(walk)`: from which second a folder is complete. A message is let in down to there, also when it is older than the window by then, and `trim` raises it before anything leaves. With a clock that was wrong, the walk goes on from it |
+| Headers after a refill | Are taken from the row with the same bytes. Nothing is downloaded but the ids |
+| How many times it looks at everything | Three in a day, with 10 minutes and an hour between them, and then once a day. Without it, a server that always answers `cannotCalculateChanges` would make the phone download its list for ever. Meanwhile the list asks the server |
+| The count of a folder | Of each one that is said to be all here, and not only of the Inbox: compared after a round without news, twice in a row. If looking at everything did not make them equal, not again for a week. A folder with nothing older than the window goes on being all here, and counted |
+| A server with the contract | Is looked at whole once a month, with data that costs nothing. It is the only net against a defect of the contract that no count sees |
+| An answer and its session | It counts only if its `sessionState` is the one of the session read after it. With two stores behind one name, the epoch of the session said nothing of who had given the answer |
+| A round | Has a ceiling: 250 pages, or five in a row that say that there is more and bring nothing. What was heard stays, and the rest goes on after a pause |
+| More than anybody can walk | A second with more than 100,000 messages ends the walk of its folder there, and the list goes on with the server under it. The same for any folder at 100,000, and for a walk of 2,000 pages |
+| The seam of the list | The page of the server has to begin at the last row of the phone, or above it. If it does not, it is asked for from higher up: another device may have archived hundreds |
+| Metered data | The look at what no walk saw counts too, and looking at everything again does not begin the count again |
+| A server without the contract | Only a folder that was walked to its end is said to be complete, because its order may be by another date (SV-7). In practice, the Inbox; the others ask it for their list while there is a network |
+| What a server says and makes no sense | An answer of another account, an id that nobody says anything of, more changes from the same place: nothing of it is written, and it is asked less each time |
+
+**Not done here:** bodies (S6); actions after another epoch, which are the person's (S5), and drafts after one; the limits by free disk (S8); the setting "Days of mail to sync", that has its number in one place; and the limits by size of an answer (S8). An Inbox of more than 100,000 stops there, and what arrives afterwards is added to it.
+
+**Switching it on.** `KeptMails` (`mobile/src/state/keptMail.ts`) is the only place that makes the rounds of an account and that closes them: one for each account, and until the keeper says that something leaves, before it closes or erases anything. "What building S5 changed" says who hands it to `MailStore`. Nothing is kept of a server without the contract: an action goes with ids that may be of days ago, and nobody could check them (§7.1).
+
+### What building S2 changed
+
+| | |
+|---|---|
+| Entering again, when the store does not close | It is treated as an old session that did not answer: a new store begins, and what was written comes back from aside |
+| The old session, while it waits | Its record, its tokens and its key stay apart from the accounts (`former`), and it is asked again on each start and each hour. Until it answers, what it wrote is not listed: the screen says that it waits for its server, and offers to erase it |
+| An order for the new session | Reaches the old one that waits too: its writing, its key and its tokens |
+| Taking the account off the phone | The record says `ended`, with an order, before anything goes, and leaves the list last. So the next start finishes also when the order could not be written because the stores did not answer |
+| "It is the same session" (§6.5) | It is known by the name of the store. After a key that was lost the store has another name, so what comes back then comes as a draft, whatever time went by |
+| A draft that is brought in | Leaves a mark in `meta`, with the state it had where it was. Without it, a sealed file that could not be erased would be brought in again after its message had been sent. Another state of the same draft stays next to it, with nothing of the server: the copy in Drafts is of the first |
+| An account that the session does not list | Closes the first time. It is set aside the second |
+| Files to attach | `modules/muu-write` reaches `outgoing/` of an account and nothing else there, and never makes the folder of an account: a file that is still being copied when an order comes brings nothing back |
+| It is said | A message that was on its way and came back as a draft shows above the list until somebody opens it: it did not go out, and the person thinks that it did |
+| One that was sent | Can still have a row, while its earlier copies are taken away. It is never offered as something to write |
+| Orders that cannot be read (§6.3) | While the module of the stores does not say what orders there are, no store opens in that start: one could be of an order. What is written meanwhile is marked as not stored |
+| A clock set back by hand | Opens again what the ninety days had closed, as §6.3 admits: the phone's owner can move it, and an answer of the server puts it right only when it is ahead |
+| A draft that comes back as such | Keeps the Message-ID it was leaving under as its copy in Drafts. If it had been sent, the engine finds it out before sending it again, and says it |
+| Folders of sealed files without a sign-in | Were erased on starting. Now they stay: a record that is missing is not an order (ST-12). They end at ninety days, seen on two different days, by a clock that the servers correct: no order can reach them |
+| "As drafts" is done once (§6.4) | When the account opens. What was sealed and moves in later comes as a draft too, if the sign-in had another store before: the file can be an old state of a letter that went on there, and was called back |
+| Screenshots and the list of recent apps | Show what is on the screen, as any app that does not ask Android to hide it (`FLAG_SECURE`). Not asked for now: people share what they read |
+| A sealed draft of an account that is not listed | Has no database to move to. It is told with what was set aside, to who has the session, and nothing ends it |
+| A database for each account | Is made with its first letter. Whoever only reads has no `own.db`, and a store without one is deleted, and not set aside, when its record is lost. Once there was a letter the file stays, also empty: then a lost record is told although nothing is left to see |
+| The vault hangs too | It is the Keystore. Saying it in the record has the limit of §6.2, and an order stays written until the record says that it was carried out |
+| No request before everything was moved (§8.5) | It is so for each account, and not for all of them together: a draft can only be read from the database of its own |
+| Seven days before the end (§6.5) | The notice does not come back because it does not leave: it is on the first screen until there is nothing set aside |
+
+### What building S3 changed
+
+| | |
+|---|---|
+| The star | Is a bit of `flags` and a row of `label` too: "Starred" is a view, and is walked like a label |
+| `convo.unread`, `convo.starred` | Are of the whole conversation, like `count`, in each folder where it has a message |
+| `blob` | Is empty for what a page of the list brought: the list does not ask for `blobId`. An id that comes with other bytes, or with another date, is another message and takes nothing of the one there was. Rounds ask for it (§7.2) |
+| Before there are rounds (S4) | The server is asked for each page, and what it says is kept. Without an answer the list is what is on the phone. What a first page should have brought and did not is asked for by its id: not having come erases nothing |
+| Marks in the SQL | Each one gets its value in order. Not every library binds `?1` |
+
 ### What building S1 changed
 
 | | |
@@ -805,5 +1035,4 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | An empty store | One with nothing written in it is not set aside: it is deleted, key and all. It is what a cut while making it leaves |
 | The key of something set aside | It may be the one of a store that is in use. An order that erases one leaves the key while anything else needs it, and says that it is done by looking |
 | **The library makes the folder of a database that is not there** | Seen on the emulator, when the keeper set a folder aside under an open database: the next opening made another in its place. An opening that arrives after an order would bring back an account's folder. So S2 opens databases only in the keeper's line, after `open` said that the store is there, and an order closes them first. With a test |
-| Entering again, until S2 | The old store is set aside. Nothing is in it yet |
 | The three conditions of the library | Extensions off by a patch of two lines (`tools/patch-native.mjs`); OpenSSL by checksum, in Gradle and in the build script (`tools/openssl.json`); iOS has no native half, and nothing to fix yet |

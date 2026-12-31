@@ -77,7 +77,8 @@ export function UnsentBanners() {
   );
 }
 
-function UnsentBanner({
+/** Something that did not go well, there until the person says that they saw it. */
+export function UnsentBanner({
   retrying,
   words,
   onOpen,

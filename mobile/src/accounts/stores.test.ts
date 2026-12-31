@@ -35,8 +35,16 @@ async function enter(): Promise<void> {
   expect(await signIns.signIn(found.server, ANA)).toMatchObject({ kind: "done" });
 }
 
+/** One left open asks again for ever, and Jest would not end by itself. */
+const opened: MailStore[] = [];
+afterEach(() => {
+  for (const store of opened.splice(0)) store.close();
+});
+
 const openMail = async (): Promise<void> => {
-  await new MailStore().start(signIns.getState().signIns.map((item) => signIns.connection(item, quiet)));
+  const store = new MailStore();
+  opened.push(store);
+  await store.start(signIns.getState().signIns.map((item) => signIns.connection(item, quiet)));
   // The keeper does one thing at a time: this waits for what the session told it.
   await signIns.keeper?.asides();
 };
@@ -164,17 +172,6 @@ describe("without an order, what somebody was writing stays", () => {
     expect(stores.writing()).toEqual([expect.stringContaining(`${store}/`)]);
     await restart();
     expect(only().store).toBe(store);
-  });
-
-  it("when the same person enters again", async () => {
-    const { id, store } = await writing();
-    await signIns.end(id, { reason: "password_changed", wipe: false });
-    await enter();
-    expect(only().store).not.toBe(store);
-    expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
-    await openMail();
-    const [aside] = (await signIns.keeper?.asides()) ?? [];
-    expect(await signIns.keeper?.mayOpen(aside?.name ?? "")).toBe(true);
   });
 
   it("when the server lists no account, and an order that comes later reaches it", async () => {

@@ -5,17 +5,29 @@ import type { AccountKey } from "./accounts";
 import { mergePages, MailStore, PAGE_SIZE, type Connection } from "./mailStore";
 import { isRowStarred, isRowUnread, makeRow, type Row } from "./rows";
 
+/** Closed with its test. One whose server does not answer asks again for ever, and Jest would not end. */
+const stores: MailStore[] = [];
+class TestStore extends MailStore {
+  constructor(...options: ConstructorParameters<typeof MailStore>) {
+    super(...options);
+    stores.push(this);
+  }
+}
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+});
+
 const NOW = Date.now();
 
 async function start(olderCount = 60): Promise<{ store: MailStore; links: Connection[] }> {
   const links = [...demoConnections(NOW, olderCount)];
-  const store = new MailStore();
+  const store = new TestStore();
   await store.start(links);
   return { store, links };
 }
 
 /** Asks again at once. */
-const patient = (): MailStore => new MailStore(() => Promise.resolve());
+const patient = (): MailStore => new TestStore(() => Promise.resolve());
 const subjects = (store: MailStore, count = 4): (string | null | undefined)[] =>
   store.getState().list.rows.slice(0, count).map((row) => row.latest.subject);
 const unread = (store: MailStore): number | undefined => {
@@ -51,7 +63,7 @@ describe("starting", () => {
   });
 
   it("says so when a server cannot be reached", async () => {
-    const store = new MailStore();
+    const store = new TestStore();
     await store.start(
       demoConnections(NOW, 0).map((link) => ({
         ...link,
@@ -105,7 +117,7 @@ describe("one account in trouble", () => {
 describe("what sending needs of an account", () => {
   it("is its own, and nothing while it cannot be used", async () => {
     const links = demoConnections(Date.now(), 3);
-    const store = new MailStore();
+    const store = new TestStore();
     await store.start(links);
     const [first, second] = store.getState().accounts;
     expect(store.reach(first!.ref)?.identities.map(({ email }) => email)).toEqual([first!.address]);
@@ -702,6 +714,55 @@ describe("other views", () => {
   });
 });
 
+describe("with mail kept on the phone", () => {
+  it("each account gets its place when it opens, hears the news before it is read, and ends with it", async () => {
+    const calls: string[] = [];
+    const links = demoConnections(NOW, 0);
+    const store = new TestStore(undefined, {
+      recall: () => Promise.resolve(undefined),
+      remember: () => undefined,
+      waiting: () => undefined,
+      trouble: () => undefined,
+      keepAgain: () => Promise.resolve(),
+      saw: () => Promise.resolve(),
+      settleHeld: () => Promise.resolve(),
+      close: (signInId) => void calls.push(`close ${signInId ?? "all"}`),
+      reading: () => undefined,
+      setScrolling: () => undefined,
+      keep: ({ source, account }) => {
+        calls.push(`keep ${account.ref.signInId}`);
+        const page = source.page.bind(source);
+        return Object.assign(source, {
+          heed: () => Promise.resolve(calls.push("heed")),
+          page: (...asked: Parameters<typeof page>) => {
+            calls.push("page");
+            return page(...asked);
+          },
+        });
+      },
+    });
+    await store.start(links);
+    const [first, second] = links.map(({ signIn }) => signIn.id);
+    const { active } = store.getState();
+    expect(calls).toEqual(["close all", `keep ${first}`, `keep ${second}`, "page"]);
+    calls.length = 0;
+    await store.hear(active!);
+    expect(calls).toEqual(["heed", "page"]);
+    calls.length = 0;
+    await store.refresh();
+    expect(calls).toEqual(["heed", "page"]);
+    calls.length = 0;
+    // It heard already. Asking again would go on for ever.
+    await store.reread(active!);
+    expect(calls).toEqual(["page"]);
+    calls.length = 0;
+    store.drop(first!);
+    expect(calls[0]).toBe(`close ${first}`);
+    store.close();
+    expect(calls.at(-1)).toBe("close all");
+  });
+});
+
 describe("a search", () => {
   const search = async (store: MailStore, text: string): Promise<(string | null | undefined)[]> => {
     await store.search(store.searchFor(text));
@@ -782,7 +843,7 @@ describe("a search", () => {
   it("never shows the results of an older one", async () => {
     const links = [...demoConnections(NOW, 0)];
     const seen = gate(links, (body) => body.includes("ladrillo"));
-    const store = new MailStore();
+    const store = new TestStore();
     await store.start(links);
     const slow = store.search(store.searchFor("ladrillo"));
     await store.search(store.searchFor("contrato"));

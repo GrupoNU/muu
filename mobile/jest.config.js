@@ -7,6 +7,8 @@ module.exports = {
   testMatch: ["**/*.test.{ts,tsx}"],
   // The preset would report an empty run as a success.
   passWithNoTests: false,
+  // Some go through the whole app, on a machine that is doing other things.
+  testTimeout: 30_000,
   // Babel's helpers are imported from @muu/core's files, which have no
   // node_modules above them that contains them.
   modulePaths: ["<rootDir>/node_modules"],

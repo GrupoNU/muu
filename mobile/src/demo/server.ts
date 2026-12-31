@@ -140,7 +140,9 @@ export class DemoServer {
     if (method === "GET" && url.pathname === SESSION_ENDPOINT) answer = json(this.session());
     if (method === "GET" && url.pathname === "/branding") answer = json(this.data.branding);
     if (method === "GET" && url.pathname.startsWith("/jmap/download/")) {
-      answer = new Response(demoPart(url.searchParams.get("type") ?? ""));
+      const [, , , accountId = "", blobId = ""] = url.pathname.split("/").map(decodeURIComponent);
+      const parts = [...(this.accounts.get(accountId)?.emails.values() ?? [])].flatMap(({ attachments = [] }) => attachments);
+      answer = new Response(demoPart(url.searchParams.get("type") ?? "", parts.find((part) => part.blobId === blobId)?.size ?? 0));
     }
     if (method === "POST" && url.pathname.startsWith("/jmap/upload/")) {
       const state = this.accounts.get(decodeURIComponent(url.pathname.split("/")[3] ?? ""));

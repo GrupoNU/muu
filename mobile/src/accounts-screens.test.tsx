@@ -8,6 +8,7 @@ import ConversationScreen from "./app/conversation";
 import FirstScreen from "./app/index";
 import type { DemoServerData } from "./demo/server";
 import { inMemory, RecentSearches, type PrivatePlace } from "./settings/recentSearches";
+import { MailStore } from "./state/mailStore";
 import { renderWith } from "./test/render";
 import { companyMuu, TestPhone } from "./test/phone";
 
@@ -330,9 +331,13 @@ describe("the accounts on this phone", () => {
     await screen.unmount();
     signIns = new SignIns(phone);
     await renderWith(undefined, <AccountsScreen />, signIns, undefined, undefined, searches);
+    // Something that was done to the mail did not leave: it is said first, as with a message.
+    const undone = jest.spyOn(MailStore.prototype, "unsentOf").mockReturnValue(3);
     await waitFor(() => button(`Quitar ${ANA} de este teléfono`));
     await press(`Quitar ${ANA} de este teléfono`);
     await title("¿Quitamos esta cuenta?");
+    expect(screen.getByText("Lo que hiciste con 3 mensajes todavía no está en el servidor, y se perdería.")).toBeTruthy();
+    undone.mockRestore();
     expect(signIns.getState().signIns).toHaveLength(1);
     await press("Quitar");
     await waitFor(() => screen.getByText(`No queda nada de ${ANA} en este teléfono.`));

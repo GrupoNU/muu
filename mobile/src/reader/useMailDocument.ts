@@ -1,3 +1,4 @@
+import { ApiError, apiErrorFromThrown } from "@muu/core/api/errors";
 import { signImageProxyUrls } from "@muu/core/mail/api";
 import { partsToInline } from "@muu/core/mail/html/inlineImages";
 import { splitQuotedTail } from "@muu/core/mail/html/quotedTail";
@@ -40,7 +41,8 @@ export type MailDocument =
       readonly blockedImages: number;
       /** Where each picture is, as MailWebView wants it. */
       readonly places: Readonly<Record<string, string>>;
-      readonly imagesFailed: boolean;
+      /** Those from outside. "offline": there was nobody to ask. */
+      readonly imagesFailed: "offline" | "failed" | undefined;
       /** Parts already drawn in the message, by content-id. */
       readonly drawn: ReadonlySet<string>;
       readonly links: PhoneHtml["links"];
@@ -62,7 +64,7 @@ export function useMailDocument(input: MailDocumentInput): MailDocument {
   const { html, attachments, remoteImages, dark, source, server, near } = input;
   const [prepared, setPrepared] = useState<Prepared | "failed">();
   const [places, setPlaces] = useState<Readonly<Record<string, string>>>({});
-  const [imagesFailed, setImagesFailed] = useState(false);
+  const [imagesFailed, setImagesFailed] = useState<"offline" | "failed">();
 
   useEffect(() => {
     let left = false;
@@ -77,7 +79,7 @@ export function useMailDocument(input: MailDocumentInput): MailDocument {
     const work = async (): Promise<void> => {
       await pause();
       setPlaces({});
-      setImagesFailed(false);
+      setImagesFailed(undefined);
       const hasInline = (cid: string): boolean =>
         source !== undefined && partsToInline([cid], attachments, INLINE_LIMITS).length > 0;
       const result = await sanitizeInPieces(html, { remoteImages, dark, hasInline }, pause);
@@ -101,10 +103,10 @@ export function useMailDocument(input: MailDocumentInput): MailDocument {
     };
     void findRemote(prepared.images, source, server, cancel.signal).then(
       put,
-      () => {
+      (error: unknown) => {
         if (cancel.signal.aborted) return;
         put(nowhere(prepared.images, (image) => "remote" in image));
-        setImagesFailed(true);
+        setImagesFailed(apiErrorFromThrown(error).kind === "network" ? "offline" : "failed");
       },
     );
     void findInline(prepared.images, attachments, source, put, cancel.signal);
@@ -140,10 +142,11 @@ async function findRemote(
 ): Promise<Readonly<Record<string, string>>> {
   const urls = images.flatMap((image) => ("remote" in image ? [image.remote] : []));
   if (urls.length === 0) return {};
-  if (source === undefined) throw new Error("There is no server to ask.");
+  const client = source?.client;
+  if (client === undefined) throw new ApiError("network", "There is no server to ask.");
   const signed = new Map<string, string>();
   for (let at = 0; at < urls.length; at += SIGN_AT_ONCE) {
-    for (const [url, path] of await signImageProxyUrls(source.client, urls.slice(at, at + SIGN_AT_ONCE), signal)) {
+    for (const [url, path] of await signImageProxyUrls(client, urls.slice(at, at + SIGN_AT_ONCE), signal)) {
       signed.set(url, path);
     }
   }

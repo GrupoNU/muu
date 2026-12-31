@@ -16,8 +16,16 @@ describe("the build settings", () => {
       clientName: "Test build",
       commit: "abc1234",
       sourceUrl: DEFAULT_SOURCE_URL,
+      isOpen: false,
     });
     expect(DEFAULT_APP_ID).toBe("com.example.muu");
+  });
+
+  it("is open with any of what opens it, and with nothing else", () => {
+    for (const name of ["MUU_OPEN_BUILD", "EXPO_PUBLIC_MUU_STORE_CHECK", "EXPO_PUBLIC_MUU_ENGINE_CHECK", "EXPO_PUBLIC_MUU_TEST_TUNNEL"]) {
+      expect(resolveBuildInfo({ [name]: "1" }, () => "abc1234").isOpen).toBe(true);
+      expect(resolveBuildInfo({ [name]: "" }, () => "abc1234").isOpen).toBe(false);
+    }
   });
 
   it("lets a build bring its own id, and refuses a malformed one", () => {

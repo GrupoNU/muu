@@ -17,12 +17,20 @@
  *                            its 260 character paths.
  *   MUU_CXX_JOBS             C++ compilers running at once; default 2.
  *   MUU_GRADLE_HEAP          Gradle's heap; default 2g.
+ *   MUU_OPEN_BUILD           Its files can be looked at with `run-as`. For an emulator
+ *                            and invented mail: tools/kept-check.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
+import { isOpenBuild } from "../src/build/buildInfo.ts";
+import { apkFile } from "./apkFile.js";
+import { loadedDigest } from "./loadedDigest.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const android = join(root, "android");
@@ -62,6 +70,29 @@ for (const name of ["JAVA_HOME", "ANDROID_HOME"]) {
 }
 mkdirSync(out, { recursive: true });
 
+/**
+ * The library that encrypts the mail was built by somebody else. Gradle takes one file and
+ * no other (tools/withCheckedOpenssl.js). This looks again at what it has, because a
+ * check that somebody turned off says nothing.
+ */
+function checkOpenssl() {
+  const { group, name, version, sha256 } = JSON.parse(readFileSync(join(root, "tools", "openssl.json"), "utf8"));
+  const cache = join(process.env.GRADLE_USER_HOME ?? join(homedir(), ".gradle"), "caches", "modules-2", "files-2.1", group, name);
+  const versions = existsSync(cache) ? readdirSync(cache) : [];
+  const files = versions.includes(version) ? readdirSync(join(cache, version), { recursive: true }).map(String) : [];
+  const seen = [];
+  for (const file of files) {
+    const expected = sha256[file.split(/[\\/]/).at(-1)];
+    const path = join(cache, version, file);
+    if (!statSync(path).isFile()) continue;
+    if (createHash("sha256").update(readFileSync(path)).digest("hex") !== expected) throw new Error(`${path} is not the file of tools/openssl.json. Nothing was built with it.`);
+    seen.push(path);
+  }
+  return seen;
+}
+checkOpenssl();
+run("node", [join("tools", "patch-native.mjs"), "--check"]);
+
 const key = join(out, "debug.keystore");
 if (!existsSync(key)) {
   const keytool = join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "keytool.exe" : "keytool");
@@ -95,11 +126,38 @@ run(
     "--init-script",
     `"${join(root, "tools", "cxx.init.gradle")}"`,
     ...values.exclude.flatMap((task) => ["-x", `"${task}"`]),
+    // Their files have to be looked at from outside. Never one that somebody uses.
+    ...(process.env.EXPO_PUBLIC_MUU_STORE_CHECK || process.env.MUU_OPEN_BUILD ? ["-PmuuStoreCheck=1"] : []),
     ...(compileSdk ? [`-Pandroid.compileSdkVersion=${compileSdk}`] : []),
   ],
   android,
 );
 
-const apk = join(out, `muu-${values.abi.replaceAll(",", "+")}.apk`);
-copyFileSync(join(android, "app", "build", "outputs", "apk", "release", "app-release.apk"), apk);
+/** What was built, and not only what was there to build with: the library inside, against the one that was checked. */
+function checkInside(apk) {
+  const archive = checkOpenssl().find((path) => path.endsWith(".aar"));
+  if (archive === undefined) throw new Error("Gradle used an OpenSSL that is not where it keeps its files.");
+  const digest = (name, zip, path) => {
+    const folder = join(out, "openssl", name);
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    run(join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "jar.exe" : "jar"), ["xf", zip, path], folder);
+    if (!existsSync(join(folder, path))) throw new Error(`${zip} has no ${path}.`);
+    return loadedDigest(readFileSync(join(folder, path)));
+  };
+  for (const abi of values.abi.split(",")) {
+    const inside = digest(`apk-${abi}`, apk, `lib/${abi}/libcrypto.so`);
+    const checked = digest(`aar-${abi}`, archive, `prefab/modules/crypto/libs/android.${abi}/libcrypto.so`);
+    if (inside !== checked) throw new Error(`The libcrypto.so for ${abi} in the APK is not the one of tools/openssl.json. The APK was not kept.`);
+  }
+}
+
+const built = join(android, "app", "build", "outputs", "apk", "release", "app-release.apk");
+checkInside(built);
+const tools = join(process.env.ANDROID_HOME, "build-tools");
+const [newest] = readdirSync(tools).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+const { status, stdout } = spawnSync(join(tools, newest, process.platform === "win32" ? "aapt2.exe" : "aapt2"), ["dump", "xmltree", "--file", "AndroidManifest.xml", built], { encoding: "utf8", maxBuffer: 1 << 26 });
+if (status !== 0) throw new Error("The manifest of the APK cannot be read. The APK was not kept.");
+const apk = join(out, apkFile({ abi: values.abi, manifest: stdout, isSaid: isOpenBuild(process.env) }));
+copyFileSync(built, apk);
 console.log(`\n${apk}\n${(statSync(apk).size / 1024 / 1024).toFixed(1)} MB`);

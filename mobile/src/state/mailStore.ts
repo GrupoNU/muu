@@ -31,6 +31,7 @@ import { deletionOf, gathered, wishesFor, withoutNames, withWish, type Folders, 
 import { fetchIdentities, type Identity } from "@muu/core/mail/write";
 
 import type { Reach } from "../compose/writing";
+import type { Report, WishesStatus } from "../store/wishes";
 
 import {
   accountKey,
@@ -42,7 +43,10 @@ import {
   type SignIn,
   type Trouble,
 } from "./accounts";
+import { NetworkReading, type Reading } from "./reading";
 import { compareRows, type Row } from "./rows";
+import type { CopyTrouble, KeptMails } from "./keptMail";
+import { PhoneFailed, together, type OnPhone } from "./foundHere";
 import type { SearchView } from "./search";
 import { NetworkSource, type ActionId, type Known, type MailSource, type Outcome, type Page } from "./source";
 import { INBOX, mailboxOf, sameView, shownIn, type View } from "./view";
@@ -139,6 +143,12 @@ export interface ListState {
   readonly error?: ApiErrorKind | undefined;
   /** It failed because the server does not answer questions like this one: asking again is no use. */
   readonly refused?: boolean;
+  /** A search that a server did not answer: what the phone looked through instead. */
+  readonly onPhone?: OnPhone | undefined;
+  /** It failed, and not because of the network: the phone could not read what it keeps. */
+  readonly isPhoneBroken?: boolean;
+  /** Of several accounts, the servers of the others did. */
+  readonly isPartlyOnPhone?: boolean;
 }
 
 export interface MailState {
@@ -165,6 +175,10 @@ export interface MailState {
   readonly failure?: Failure | undefined;
   /** What was done lately, oldest first: for a screen that read its mail before. */
   readonly acts: readonly Act[];
+  /** What was done here and is not on its server yet, and why. Without an entry, or with zero, nothing that has to be said. */
+  readonly waiting: Readonly<Record<AccountKey, WishesStatus>>;
+  /** What the person has to know of the copy that the phone keeps of an account. Without an entry, nothing. */
+  readonly copies: Readonly<Record<AccountKey, CopyTrouble>>;
   /** How many actions did not go well: a screen with mail of its own reads it again. */
   readonly failedAction: number;
 }
@@ -241,6 +255,8 @@ export class MailStore {
     selection: NO_SELECTION,
     marks: NO_MARKS,
     acts: [],
+    waiting: {},
+    copies: {},
     failedAction: 0,
   };
   private readonly listeners = new Set<() => void>();
@@ -259,10 +275,18 @@ export class MailStore {
   private writing = 0;
   private news = new Set<AccountKey>();
   private uncounted = new Set<AccountKey>();
+  /** The phone heard something of these while something was being done. */
+  private unread = new Set<AccountKey>();
   private way: Way | undefined;
 
-  /** `wait`: how to let time go by before asking again. */
-  constructor(private readonly wait: Pause = pause) {}
+  /**
+   * `wait`: how to let time go by before asking again. `kept`: the mail kept on the phone, for
+   * the list to read from there. MailProvider hands it, on a phone that can.
+   */
+  constructor(
+    private readonly wait: Pause = pause,
+    private readonly kept?: Pick<KeptMails, "keep" | "close" | "reading" | "setScrolling" | "recall" | "remember" | "waiting" | "settleHeld" | "saw" | "trouble" | "keepAgain">,
+  ) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -299,9 +323,11 @@ export class MailStore {
       selection: NO_SELECTION,
       undo: undefined,
       acts: [],
+      waiting: {},
+      copies: {},
     });
     if (known.length > 0) {
-      await Promise.all(connections.map((connection) => this.open([connection])));
+      await Promise.all(connections.flatMap((connection) => [this.showKept(connection), this.open([connection])]));
     } else {
       await this.open(connections);
     }
@@ -311,14 +337,16 @@ export class MailStore {
   close(): void {
     for (const { timer } of this.retries.values()) clearTimeout(timer);
     this.retries.clear();
+    this.kept?.close();
     this.connections.clear();
     this.runtimes.clear();
     this.pages.clear();
     this.news.clear();
+    this.unread.clear();
     this.way = undefined;
     this.behind = undefined;
     this.listRequest += 1;
-    this.patch({ behind: undefined, marks: NO_MARKS, view: INBOX, ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, failure: undefined, acts: [], selection: NO_SELECTION });
+    this.patch({ behind: undefined, marks: NO_MARKS, view: INBOX, ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, failure: undefined, acts: [], waiting: {}, copies: {}, selection: NO_SELECTION });
   }
 
   /** Adds one sign-in to the others, and shows its inbox. */
@@ -351,6 +379,7 @@ export class MailStore {
     this.uncover();
     clearTimeout(this.retries.get(signInId)?.timer);
     this.retries.delete(signInId);
+    this.kept?.close(signInId);
     const gone = new Set<string>();
     for (const [key, { account }] of this.runtimes) {
       if (account.ref.signInId !== signInId) continue;
@@ -359,11 +388,11 @@ export class MailStore {
       this.news.delete(key);
       gone.add(key);
     }
-    const mail = Object.fromEntries(Object.entries(this.state.mail).filter(([key]) => !gone.has(key)));
+    const [mail, waiting, copies] = [this.state.mail, this.state.waiting, this.state.copies].map((all) => Object.fromEntries(Object.entries(all).filter(([key]) => !gone.has(key)))) as [MailState["mail"], MailState["waiting"], MailState["copies"]];
     // An undo may hold rows of this mail. The offer goes with it.
     this.way = undefined;
     this.listRequest += 1;
-    this.patch({ mail, undo: undefined, selection: NO_SELECTION });
+    this.patch({ mail, waiting, copies, undo: undefined, selection: NO_SELECTION });
     if (this.pages.size > 0) this.publish();
     else this.patch({ list: LOADING });
   }
@@ -413,9 +442,9 @@ export class MailStore {
       return;
     }
     for (const runtime of runtimes) this.runtimes.set(runtime.account.key, runtime);
-    // The way back of what was done through the connection before went with it.
+    // The way back of what was done through the connection before went with it, unless it is on the phone.
     const { way } = this;
-    if (way?.runs.some(({ account }) => runtimes.some((runtime) => runtime.account.key === account)) === true) this.dismissUndo(way.id);
+    if (way?.runs.some(({ account }) => runtimes.some(({ account: { key }, source }) => key === account && source.isKept !== true)) === true) this.dismissUndo(way.id);
     const mail = Object.fromEntries(runtimes.map(({ account, mail: folders }) => [account.key, folders]));
     // In the order of the sign-ins, whichever answered first.
     const accounts = [...this.connections.keys()].flatMap((id) => {
@@ -426,10 +455,38 @@ export class MailStore {
     });
     const active = this.stillActive(accounts);
     this.patch({ ready: true, startError: undefined, accounts, active, mail: { ...this.state.mail, ...mail } });
+    for (const { account } of runtimes) this.waitingChanged(account.key);
     const { view } = this.state;
     if (view.kind === "allInboxes" || (view.kind === "search" && view.everyAccount) || runtimes.some(({ account }) => account.key === active)) {
       await this.reload();
     }
+  }
+
+  /** The mail that is on the phone of accounts that are known: before their server answers, or without one. */
+  private async showKept(connection: Connection): Promise<void> {
+    const { kept } = this;
+    const { signIn, known = [], fetchImpl, token } = connection;
+    if (kept === undefined || signIn.status === "revoked") return;
+    await Promise.all(
+      known.map(async (account) => {
+        const { key, ref } = account;
+        const client = new JmapClient(token === undefined ? undefined : { token }, { baseUrl: signIn.server, fetchImpl });
+        const network = new NetworkSource(key, client, ref.accountId, () => this.known(key), this.wait);
+        const source = kept.keep({ account, client, source: network, known: () => this.known(key) });
+        const mail = await kept.recall(key).catch(() => undefined);
+        // Its server was faster, or it is not here any more.
+        if (this.runtimes.has(key) || this.connections.get(signIn.id) !== connection) return;
+        if (mail === undefined) {
+          kept.close(signIn.id, ref.accountId);
+          return;
+        }
+        // Until its session opens nothing can be sent from it, nor its news be heard.
+        this.runtimes.set(key, { account, client, fetchImpl, live: false, source });
+        this.patch({ mail: { ...this.state.mail, [key]: { ...NOTHING_KNOWN, ownName: account.address, ...mail.about, mailboxes: mail.mailboxes } } });
+        this.waitingChanged(key);
+        if (this.state.view.kind === "allInboxes" || key === this.state.active) await this.reload();
+      }),
+    );
   }
 
   /**
@@ -481,7 +538,15 @@ export class MailStore {
       this.retries.delete(id);
       this.setTrouble(id, undefined);
       onAccounts?.(accounts);
-      return runtimes;
+      const { kept } = this;
+      if (kept === undefined) return runtimes;
+      // Only now that it stays: what is kept is asked for until somebody says that it ends.
+      return runtimes.map((runtime) => {
+        const { account, mail } = runtime;
+        const source = kept.keep({ account, client, source: runtime.source, known: () => this.known(account.key) });
+        kept.remember(account.key, aboutOf(mail));
+        return { ...runtime, source, mail: source.triage?.(mail) ?? mail };
+      });
     } catch (thrown) {
       if (!current()) return [];
       const error = apiErrorFromThrown(thrown);
@@ -520,15 +585,94 @@ export class MailStore {
     if (this.writing > 0) return;
     const news = this.news;
     this.news = new Set();
+    const heard = [...news].flatMap((one) => this.runtimes.get(one) ?? []);
+    // What is on the phone is read once a round brought the news to it (reread).
+    await Promise.all([
+      this.readTops(heard.filter(({ source }) => source.isKept !== true)),
+      ...heard.map(async (runtime) => {
+        await runtime.source.heed?.();
+        if (runtime.source.isStuck === true) await this.readTops([runtime]);
+      }),
+    ]);
+  }
+
+  /** The mail kept on the phone has news, that it already heard: what is on the screen was read before. */
+  async reread(key: AccountKey): Promise<void> {
+    const runtime = this.runtimes.get(key);
+    if (runtime === undefined) return;
+    // Not while something is on its way: it ends in a moment.
+    if (this.writing > 0) this.unread.add(key);
+    else await this.readTops([runtime]);
+  }
+
+  /** What waits for its server is not the same, as {@link KeptMails} says. */
+  waitingChanged(key: AccountKey): void {
+    const status = this.kept?.waiting(key);
+    if (status === undefined || !this.runtimes.has(key)) return;
+    const waiting = same(this.state.waiting[key], status);
+    if (waiting !== this.state.waiting[key]) this.patch({ waiting: { ...this.state.waiting, [key]: waiting } });
+    const mail = this.state.mail[key];
+    if (mail !== undefined) this.patchMail(key, { ...this.runtimes.get(key)?.source.triage?.({ muted: mail.muted, snoozes: mail.snoozes }) });
+  }
+
+  /** The copy of an account has another trouble, or none, as {@link KeptMails} says. */
+  copyChanged(key: AccountKey): void {
+    const { [key]: _before, ...others } = this.state.copies;
+    const trouble = this.kept?.trouble(key);
+    this.patch({ copies: trouble === undefined ? others : { ...others, [key]: trouble } });
+  }
+
+  /** The person asks for the mail to be kept again, although its copy was damaged so many times. */
+  async keepAgain(key: AccountKey): Promise<void> {
+    await this.kept?.keepAgain(key);
+  }
+
+  /** The accounts whose mail is on the screen, or under it. */
+  shownAccounts(): ReadonlySet<AccountKey> {
+    return new Set([this.state.view, ...(this.state.behind === undefined ? [] : [this.state.behind.view])].flatMap((view) => this.activeRuntimes(view).map(({ account }) => account.key)));
+  }
+
+  /** Something that was stored did not go well, maybe another day. */
+  async report(key: AccountKey, { refused, done, folderGone, unknown, undoing, nothingOf }: Report): Promise<void> {
+    const { way } = this;
+    if (way?.runs.every(({ account, action }) => account === key && nothingOf.includes(action)) === true) this.dismissUndo(way.id);
+    // The screen has what the phone has, that now is without it.
+    this.fail(unknown ? "unknown" : folderGone ? "folderGone" : done > 0 ? "partly" : "refused", { done, refused, undoing, readAgain: true });
+    await this.reread(key);
+  }
+
+  /** What is not sent without asking: the person says whether it is done now. */
+  async settleHeld(key: AccountKey, isWanted: boolean): Promise<void> {
+    await this.kept?.settleHeld(key, isWanted);
+    await this.reread(key);
+  }
+
+  /** The person had this in front of them, and says so. */
+  async saw(key: AccountKey, one: WishesStatus["wrong"][number]): Promise<void> {
+    await this.kept?.saw(key, one);
+  }
+
+  /** How many messages of a sign-in have something that was done here and its server does not have. It would go with it. */
+  unsentOf(signInId: string): number {
+    return this.state.accounts.filter(({ ref }) => ref.signInId === signInId).reduce((sum, { key }) => sum + (this.state.waiting[key]?.unsent ?? 0), 0);
+  }
+
+  /** Messages that were read from somewhere else, with what was done here and their server does not have. */
+  async withWaiting(key: AccountKey, emails: readonly Email[]): Promise<readonly Email[]> {
+    return (await this.runtimes.get(key)?.source.painted?.(emails)) ?? emails;
+  }
+
+  private async readTops(heard: readonly AccountRuntime[]): Promise<void> {
     const request = this.listRequest;
     const { view } = this.state;
-    const heard = [...news].flatMap((one) => this.runtimes.get(one) ?? []);
     await this.reloadFolders(heard);
     await Promise.all(
       heard
         .filter((runtime) => this.activeRuntimes(view).includes(runtime))
         .map(async (runtime) => {
-          const top = await this.fetchPage(runtime, view).catch(() => undefined);
+          // What the phone found is read there again: the server's is another list, and nobody asked for it.
+          const isOnPhone = this.pages.get(runtime.account.key)?.onPhone !== undefined;
+          const top = await this.fetchPage(runtime, view, undefined, isOnPhone).catch(() => undefined);
           const before = this.pages.get(runtime.account.key);
           // A list that changed meanwhile has asked for itself.
           if (top === undefined || request !== this.listRequest || this.writing > 0) return;
@@ -538,9 +682,24 @@ export class MailStore {
           this.pages.set(runtime.account.key, kept.length === 0 ? next : { ...next, rows: [...next.rows, ...kept].sort(compareRows) });
           this.publish();
           const known = new Set(before?.rows.map(({ key }) => key));
-          void this.mark(runtime, view, top.rows.filter(({ key }) => !known.has(key)), request);
+          void this.mark(runtime, view, { ...top, rows: top.rows.filter(({ key }) => !known.has(key)) }, request);
         }),
     );
+  }
+
+  /** Where the reader has the messages of an account from. Undefined: there is no way to have them. */
+  reading(key: AccountKey): Reading | undefined {
+    const kept = this.kept?.reading(key);
+    const trouble = kept === undefined ? undefined : this.state.trouble[kept.ref.signInId]?.kind;
+    // A session that ended shows nothing of what it left on the phone.
+    if (kept !== undefined && (trouble === undefined || trouble === "unreachable")) return kept;
+    const runtime = this.runtimes.get(key);
+    return runtime === undefined ? undefined : new NetworkReading(runtime.account.ref, runtime.client);
+  }
+
+  /** Somebody is moving the list, or not any more. */
+  setScrolling(scrolling: boolean): void {
+    this.kept?.setScrolling(scrolling);
   }
 
   /**
@@ -574,7 +733,9 @@ export class MailStore {
   }
 
   account(key: AccountKey | undefined): Account | undefined {
-    return key === undefined ? undefined : this.runtimes.get(key)?.account;
+    if (key === undefined) return undefined;
+    // Before its server answers, an account whose mail is on the phone can be read.
+    return this.runtimes.get(key)?.account ?? (this.reading(key) === undefined ? undefined : this.state.accounts.find((account) => account.key === key));
   }
 
   /** A preference of the account, and so also of the webmail. True when the server took it. */
@@ -644,8 +805,16 @@ export class MailStore {
     const { view } = this.state.behind ?? this.state;
     const search = { kind: "search", text, at: Date.now(), everyAccount: view.kind === "allInboxes" } as const;
     // Of several servers, what all of them do: the screen says one thing.
-    const filtersAlone = this.activeRuntimes({ ...search, filtersAlone: false }).every(({ client }) => searchesFiltersAlone(client.currentSession));
+    // The phone does too, and one that keeps mail may not have heard of its server yet.
+    const filtersAlone = this.activeRuntimes({ ...search, filtersAlone: false }).every(
+      ({ client, source }) => searchesFiltersAlone(client.currentSession) || (source.isKept === true && client.currentSession === undefined),
+    );
     return { ...search, filtersAlone };
+  }
+
+  /** Whether there is somewhere to look without a connection. */
+  canSearchHere(view: SearchView): boolean {
+    return this.activeRuntimes(view).some(({ source }) => source.isKept === true);
   }
 
   /** Whether this one was made: a view that is not on the list any more was. */
@@ -688,9 +857,9 @@ export class MailStore {
   }
 
   /** Marks the words of a search in what it found. */
-  private async mark({ account: { key }, source }: AccountRuntime, view: View, rows: readonly Row[], request: number): Promise<void> {
+  private async mark({ account: { key }, source }: AccountRuntime, view: View, { rows, onPhone }: Pick<Page, "rows" | "onPhone">, request: number): Promise<void> {
     if (view.kind !== "search" || rows.length === 0) return;
-    const found = await source.marks(view, rows);
+    const found = await source.marks(view, rows, onPhone !== undefined);
     if (request !== this.listRequest || found.length === 0) return;
     this.patch({ marks: { ...this.state.marks, ...Object.fromEntries(found.map((one) => [markKey(key, one.emailId), one])) } });
   }
@@ -698,10 +867,12 @@ export class MailStore {
   async refresh(): Promise<void> {
     this.patch({ list: { ...this.state.list, refreshing: true } });
     await this.reopen();
-    await Promise.all([this.reload(), this.reloadFolders()]);
+    await Promise.all(this.activeRuntimes(this.state.view).map(async ({ source }) => await source.heed?.()));
+    await Promise.all([this.reload(true), this.reloadFolders()]);
   }
 
-  private async reload(): Promise<void> {
+  /** `isAsked`: by the person. Without it, a search that the phone answered is not changed for the server's. */
+  private async reload(isAsked = false): Promise<void> {
     const request = ++this.listRequest;
     const { view } = this.state;
     const runtimes = this.activeRuntimes(view);
@@ -712,7 +883,10 @@ export class MailStore {
       return;
     }
     const answers = await Promise.allSettled(
-      runtimes.map(async (runtime) => [runtime.account.key, await this.fetchPage(runtime, view)] as const),
+      runtimes.map(async (runtime) => {
+        const { key } = runtime.account;
+        return [key, await this.fetchPage(runtime, view, undefined, !isAsked && this.pages.get(key)?.onPhone !== undefined)] as const;
+      }),
     );
     if (request !== this.listRequest) return;
     const pages = answers.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
@@ -721,9 +895,9 @@ export class MailStore {
     if (pages.length > 0) {
       this.pages = new Map(pages);
       this.publish(failed === undefined ? undefined : apiErrorFromThrown(failed.reason).kind);
-      for (const [key, { rows }] of pages) {
+      for (const [key, page] of pages) {
         const runtime = this.runtimes.get(key);
-        if (runtime !== undefined) void this.mark(runtime, view, rows, request);
+        if (runtime !== undefined) void this.mark(runtime, view, page, request);
       }
     } else if (failed !== undefined) {
       const { kind } = apiErrorFromThrown(failed.reason);
@@ -737,6 +911,7 @@ export class MailStore {
           more: false,
           refreshing: false,
           error: kind,
+          isPhoneBroken: failed.reason instanceof PhoneFailed,
           refused: failed.reason instanceof MailApiError && refusalFor(failed.reason.methodError?.type ?? "") !== undefined,
         },
       });
@@ -770,7 +945,7 @@ export class MailStore {
         const fresh = page.rows.filter((row) => !known.has(row.key));
         this.pages.set(key, { ...page, position: page.position + before.position - asked.position, rows: [...before.rows, ...fresh] });
         const runtime = this.runtimes.get(key);
-        if (runtime !== undefined) void this.mark(runtime, view, fresh, request);
+        if (runtime !== undefined) void this.mark(runtime, view, { ...page, rows: fresh }, request);
       }
       this.publish();
     } catch {
@@ -781,9 +956,9 @@ export class MailStore {
   }
 
   /** The next ones after `page`, with what was done here and its server may not have done yet. */
-  private async fetchPage({ source }: AccountRuntime, view: View, page?: Page): Promise<Page> {
+  private async fetchPage({ source }: AccountRuntime, view: View, page?: Page, onPhone = page?.onPhone !== undefined): Promise<Page> {
     const asked = this.actCount;
-    const next = await source.page(view, page === undefined ? undefined : { row: page.rows.at(-1), position: page.position }, PAGE_SIZE);
+    const next = await source.page(view, page === undefined ? undefined : { row: page.rows.at(-1), position: page.position }, PAGE_SIZE, onPhone);
     return { ...next, rows: next.rows.flatMap((one) => this.withWhatFollows(one, asked, view) ?? []) };
   }
 
@@ -810,6 +985,8 @@ export class MailStore {
         more: pages.some((page) => page.more),
         refreshing: false,
         error,
+        onPhone: together(pages.flatMap((page) => page.onPhone ?? [])),
+        isPartlyOnPhone: pages.some((page) => page.onPhone !== undefined) && pages.some((page) => page.onPhone === undefined),
       },
     });
   }
@@ -819,7 +996,9 @@ export class MailStore {
       runtimes.map(async (runtime) => {
         try {
           const { key } = runtime.account;
-          return [key, same(this.state.mail[key], await loadAccountMail(runtime))] as const;
+          const mail = await loadAccountMail(runtime);
+          this.kept?.remember(key, aboutOf(mail));
+          return [key, same(this.state.mail[key], runtime.source.triage?.(mail) ?? mail)] as const;
         } catch {
           return undefined;
         }
@@ -973,8 +1152,12 @@ export class MailStore {
   private say(outcomes: readonly Outcome[], done: number, readAgain: boolean, undoing = false): void {
     const refused = new Set(outcomes.flatMap((outcome) => outcome.refused)).size;
     const kind = outcomes.some(({ lost }) => lost) ? "unknown" : outcomes.some(({ folderGone }) => folderGone) ? "folderGone" : done > 0 ? "partly" : "refused";
+    this.fail(kind, { undoing, done, refused, readAgain });
+  }
+
+  private fail(kind: Failure["kind"], about: Omit<Failure, "id" | "kind">): void {
     const id = this.state.failedAction + 1;
-    this.patch({ failedAction: id, failure: { id, kind, undoing, done, refused, readAgain } });
+    this.patch({ failedAction: id, failure: { id, kind, ...about } });
   }
 
   dismissFailure(id: number): void {
@@ -1016,9 +1199,13 @@ export class MailStore {
   private async settled(accounts: readonly AccountKey[]): Promise<void> {
     this.writing -= 1;
     const [key] = this.news;
-    for (const one of accounts) this.uncounted.add(one);
+    // What is stored here is counted when its server has it, and a round heard it.
+    for (const one of accounts) if (this.runtimes.get(one)?.source.isKept !== true) this.uncounted.add(one);
     // Not while another one is on its way: the answer would be from before it.
     if (this.writing > 0) return;
+    const unread = [...this.unread];
+    this.unread = new Set();
+    for (const one of unread) void this.reread(one);
     const uncounted = [...this.uncounted];
     this.uncounted = new Set();
     const counted = this.recount(uncounted);
@@ -1094,7 +1281,7 @@ export class MailStore {
     const outcomes = await Promise.all(
       way.runs.map(async ({ account, action }): Promise<Outcome> => (await this.runtimes.get(account)?.source.undo(action)) ?? FORGOTTEN),
     );
-    for (const { account } of way.runs) this.news.add(account);
+    for (const { account } of way.runs) if (this.runtimes.get(account)?.source.isKept !== true) this.news.add(account);
     if (outcomes.some((outcome) => wentWrong(outcome) || outcome.missed.length > 0)) {
       const readAgain = await this.readAgain(way.rows, way.place);
       if (outcomes.some(wentWrong)) this.say(outcomes, 0, readAgain, true);
@@ -1210,7 +1397,7 @@ function withNewTop(before: Page, top: Page): Page {
   const older = before.rows.filter((row) => !fresh.has(row.key) && compareRows(row, last) > 0);
   return older.length === 0
     ? top
-    : { rows: [...top.rows, ...older], position: top.position + older.length, more: before.more };
+    : { rows: [...top.rows, ...older], position: top.position + older.length, more: before.more, onPhone: top.onPhone };
 }
 
 async function fetchTriage({ account, client }: Pick<AccountRuntime, "account" | "client">): Promise<Pick<AccountMail, "muted" | "snoozes">> {
@@ -1260,6 +1447,11 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
   };
 }
 
+/** What is kept on the phone of an account, for when its server does not answer. */
+export type AboutMail = Omit<AccountMail, "mailboxes" | "identities" | "unsent" | "scheduled">;
+
+const aboutOf = ({ mailboxes: _mailboxes, identities: _identities, unsent: _unsent, scheduled: _scheduled, ...about }: AccountMail): AboutMail => about;
+
 /** The picture of a company, for a circle. Its address changes when it does: the phone keeps it by that. */
 export function pictureOf(server: string, { isDefault, avatar, logoUrl, iconUrl }: Branding): Pick<AccountBrand, "picture" | "plate"> {
   if (avatar !== undefined) return avatar.url === "" ? {} : { picture: `${server}${avatar.url}`, plate: avatar.plate };
@@ -1293,3 +1485,20 @@ const chosen = ({
   shortcuts: keyboardShortcuts,
   folderVisibility,
 });
+
+/** Of an account that nobody asked its server about. */
+const NOTHING_KNOWN: AccountMail = {
+  ...chosen(DEFAULT_PREFS),
+  // Nobody knows what the person chose: ask.
+  imagesPolicy: "ask",
+  mailboxes: [],
+  labels: [],
+  snoozeMailboxName: undefined,
+  scheduled: 0,
+  ownName: "",
+  identities: undefined,
+  triage: false,
+  muted: [],
+  snoozes: {},
+  unsent: [],
+};

@@ -3,6 +3,7 @@ import type { MuuServer } from "@muu/core/signin/discovery";
 
 import { readJson, type Vault } from "../device/vault";
 import type { Account } from "../state/accounts";
+import type { Damages } from "../store/keeper";
 
 /**
  * What the phone keeps of each sign-in, and where:
@@ -14,6 +15,8 @@ import type { Account } from "../state/accounts";
  *                 answers.
  *   tokens.<id>   what opens it, useless without the key of the same id.
  *   client.<host> the app's registration at that server. Nobody's in particular.
+ *   former        sign-ins that were entered again and still have to be asked something.
+ *   unclaimed     folders of sealed drafts that no sign-in here is of, and since when.
  *   farewells     sessions left here whose servers do not know it yet.
  *   pending       a sign-in waiting for the browser. On a phone with little
  *                 memory the system closes the app behind the page.
@@ -43,6 +46,29 @@ export interface SignInRecord {
   readonly store?: string;
   /** The last time its server answered that the session was valid. */
   readonly validAt?: number;
+  /** When the copy of each account was found damaged, this week (store/keeper.ts). */
+  readonly damaged?: Damages;
+  /** It had another store, that was lost. A sealed draft that goes into this one may be an old state of one that went on there. */
+  readonly again?: true;
+  /** Earlier sign-ins of the same person whose sealed drafts may still be here (compose/ownDrafts.ts). */
+  readonly formerly?: readonly string[];
+  /** Accounts whose unsent writing came from a session that could not be asked: it comes back as drafts. */
+  readonly asDrafts?: readonly string[];
+}
+
+/**
+ * A sign-in that was entered again before its server said whether there was an order to
+ * erase. Its writing waits aside, and it goes on being asked with its own tokens.
+ */
+export interface FormerRecord {
+  readonly record: SignInRecord;
+  readonly verdict?: "answered" | "unknown" | "wipe";
+}
+
+/** When a folder of nobody was first seen, and the first day on which it was there for too long. 0: it was not. */
+export interface Unclaimed {
+  readonly since: number;
+  readonly overdue: number;
 }
 
 export interface PendingRecord {
@@ -61,6 +87,8 @@ export interface Farewell {
 
 const LIST = "signins";
 const FAREWELLS = "farewells";
+const FORMER = "former";
+const UNCLAIMED = "unclaimed";
 const PENDING = "pending";
 const record = (id: string): string => `signin.${id}`;
 const tokens = (id: string): string => `tokens.${id}`;
@@ -113,6 +141,26 @@ export class Records {
   async saveFarewells(items: readonly Farewell[]): Promise<void> {
     if (items.length === 0) await this.vault.erase(FAREWELLS);
     else await this.vault.set(FAREWELLS, JSON.stringify(items));
+  }
+
+  async former(): Promise<readonly FormerRecord[]> {
+    const value = await readJson(this.vault, FORMER);
+    return Array.isArray(value) ? (value as FormerRecord[]).filter(({ record: item }) => isObject(item) && typeof item.id === "string") : [];
+  }
+
+  async saveFormer(items: readonly FormerRecord[]): Promise<void> {
+    if (items.length === 0) await this.vault.erase(FORMER);
+    else await this.vault.set(FORMER, JSON.stringify(items));
+  }
+
+  async unclaimed(): Promise<Readonly<Record<string, Unclaimed>>> {
+    const value = await readJson(this.vault, UNCLAIMED);
+    return isObject(value) ? (value as Record<string, Unclaimed>) : {};
+  }
+
+  async saveUnclaimed(folders: Readonly<Record<string, Unclaimed>>): Promise<void> {
+    if (Object.keys(folders).length === 0) await this.vault.erase(UNCLAIMED);
+    else await this.vault.set(UNCLAIMED, JSON.stringify(folders));
   }
 
   eraseTokens(id: string): Promise<void> {

@@ -2,7 +2,7 @@
  * Breaks the rules of the folders one at a time, where somebody's writing could be lost
  * or an order not obeyed, and expects a test to notice each one.
  *
- *   node modules/muu-store/jvm-test/mutate.mjs [--match key]
+ *   node modules/muu-store/jvm-test/mutate.mjs [--match key | --match SealedFiles]
  *
  * `GRADLE` says how to call Gradle. Default: gradle.
  */
@@ -57,6 +57,25 @@ const MUTATIONS = {
   "orders all done, without what could not be found": ["&& it.whole", ""],
   "an order that reaches what came after it": [`.filter { long(about(it), "since") <= made }`, ""],
   "orders that wait for somebody to ask": ["orders().map { carryOut(it.targets) && it.whole }.all { it }", "true"],
+  "a reserve that counts as writing": ["file == RESERVE || ", ""],
+  "a reserve that brings an account back": [`if (!disk.exists(folder) || disk.exists("$folder/$RESERVE")) return`, `disk.makeFolder(folder)`],
+  "room for the copy out of the reserve of what somebody writes": ["if (name != null && id != null) {", "for (id in accountsIn(\"one\")) { val name = \"one\""],
+  "room made of what somebody attached": [`give("$store/$account/$FILES")`, `give("$store/$account/$OUTGOING")`],
+};
+/** The same, of the files that messages bring: opened by whoever should not, or changed without anybody knowing. */
+const SEALED = {
+  "a cut file passes for a whole one": ["number == count - 1)", "false)"],
+  "the last block is like any other": ["if (last) 1 else 0", "0"],
+  "one file in the place of another": [" + about.toByteArray()", ""],
+  "blocks in any order": ["putInt(8, number)", "putInt(8, 0)"],
+  "the same key for every file": ["doFinal(salt)", "doFinal(ByteArray(SALT))"],
+  "a block that is sealed twice": ["if (it.length() != placeOf(number)) {", "if (false) {"],
+  "an erased account that comes back": ["!folder.mkdir()", "!folder.mkdirs()"],
+  "an empty file that stays": ["if (it.length() == 0L) file.delete()", ""],
+  "a link to another place": ["if (folder.canonicalFile != folder) throw", "if (false) throw"],
+  "a name that leaves the folder": ["if (!NAME.matches(name)) throw", "if (false) throw"],
+  "any folder of the phone": ["folder.parentFile?.parentFile != root.canonicalFile", "false"],
+  "what was set aside": [`folder.parentFile!!.name.startsWith(".")`, "false"],
 };
 
 const work = join(here, "build", "mutants");
@@ -66,7 +85,7 @@ function failing(name, folder) {
   const { status, stdout, stderr } = spawnSync(process.env.GRADLE ?? "gradle", ["-p", here, "test", "--console=plain", `-Psources=${folder}`], {
     encoding: "utf8", shell: process.platform === "win32", maxBuffer: 1 << 28,
   });
-  const failed = [...stdout.matchAll(/^StoreFoldersTest > (.+) FAILED/gm)].map(([, test]) => test);
+  const failed = [...stdout.matchAll(/^(?:StoreFolders|SealedFiles)Test > (.+) FAILED/gm)].map(([, test]) => test);
   if (status !== 0 && failed.length === 0) throw new Error(`${name}: it does not build\n${stdout}\n${stderr}`);
   return failed;
 }
@@ -76,11 +95,15 @@ const before = failing("unchanged", sources);
 if (before.length > 0) throw new Error(`It fails with nothing changed: ${before.join(", ")}`);
 
 let survived = 0;
-for (const [name, [from, to]] of Object.entries(MUTATIONS).filter(([name]) => name.includes(values.match))) {
+const all = [
+  ...Object.entries(MUTATIONS).map(([name, change]) => [name, change, "StoreFolders.kt"]),
+  ...Object.entries(SEALED).map(([name, change]) => [name, change, "SealedFiles.kt"]),
+];
+for (const [name, [from, to], source] of all.filter(([name, , source]) => `${source} ${name}`.includes(values.match))) {
   rmSync(work, { recursive: true, force: true });
   mkdirSync(dirname(work), { recursive: true });
   cpSync(sources, work, { recursive: true });
-  const file = join(work, "StoreFolders.kt");
+  const file = join(work, source);
   const text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
   if (!text.includes(from)) throw new Error(`There is no "${from}" to change any more.`);
   writeFileSync(file, text.replace(from, () => to));

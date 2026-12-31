@@ -68,4 +68,19 @@ export function impatient(fetchImpl: Fetch, ms = PATIENCE_MS): Fetch {
   };
 }
 
-export const platformFetch: Fetch = impatient(standardErrors(wire));
+/**
+ * Nothing of what is asked stays in the cache of the system's HTTP library: it is a folder of
+ * files in clear, that nothing of the app erases. A Muu says so in its own answers. Another
+ * server may not, and what it says of a session has the person's address.
+ */
+export function unstored(fetchImpl: Fetch): Fetch {
+  return (input, init) => {
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((value, name) => {
+      headers[name] = value;
+    });
+    return fetchImpl(input, { ...init, headers: { ...headers, "cache-control": "no-store" } });
+  };
+}
+
+export const platformFetch: Fetch = unstored(impatient(standardErrors(wire)));

@@ -9,6 +9,7 @@ import { MARGIN } from "../theme/tokens";
 import { Icon } from "../ui/Icon";
 import type { IconName } from "../ui/iconPaths";
 import { Text } from "../ui/Text";
+import { KeptBanner } from "./KeptBanner";
 import { namesOf, outgoingOf, reasonKey, takeBack, type Outgoing } from "./outgoing";
 
 /** Above the list: messages that did not leave yet, and why. */
@@ -20,6 +21,7 @@ export function OutgoingBanners() {
   const others = items.filter(({ kind }) => kind !== "waiting");
   return (
     <>
+      <KeptBanner />
       {others.map((item) => (
         <OutgoingBanner key={item.draft.id} item={item} />
       ))}
@@ -76,6 +78,8 @@ function OutgoingBanner({ item, count = 1 }: { readonly item: Outgoing; readonly
           action: t("phone.out.fix"),
         };
       }
+      case "cameBack":
+        return { icon: "error", title: format("phone.out.cameBack", people), body: t("phone.out.cameBackBody"), action: t("phone.out.fix") };
       case "unfinished":
         return { icon: "edit", title: t("phone.out.unfinished"), body: format("phone.out.unfinishedBody", draft.subject), action: t("phone.out.fix") };
     }

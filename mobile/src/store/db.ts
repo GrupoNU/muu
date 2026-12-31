@@ -29,6 +29,12 @@ export type Trouble =
   | "busy"
   /** The build has no encryption, or a setting that has to be there is not. */
   | "unsafe"
+  /** A newer version of the app wrote it. This one neither reads nor touches it. */
+  | "newer"
+  /** It is not to be opened now: its session ended, or nobody confirmed it for too long. */
+  | "closed"
+  /** The copy was damaged again and again: it is not filled any more until somebody asks for it. */
+  | "failing"
   /** Anything else. Nobody knows, so nothing is erased nor moved. */
   | "unknown";
 
@@ -65,6 +71,7 @@ const FULL = 2;
 const NORMAL = 1;
 const MEMORY = 2;
 const INCREMENTAL = 2;
+const ON = 1;
 
 /** Settings, and what they have to answer afterwards. What a library compiles in is not taken for granted. */
 function settings(kind: Kind, small: boolean): readonly (readonly [name: string, value: string, answer: Value | undefined])[] {
@@ -80,6 +87,8 @@ function settings(kind: Kind, small: boolean): readonly (readonly [name: string,
     ["synchronous", kind === "own" ? "FULL" : "NORMAL", kind === "own" ? FULL : NORMAL],
     // Temporary files are not encrypted.
     ["temp_store", "MEMORY", MEMORY],
+    // What is erased is written over, and does not wait in a free page for somebody with the key.
+    ["secure_delete", "ON", ON],
     ["cache_size", `-${cache}`, -cache],
     ["busy_timeout", "5000", undefined],
     ["journal_size_limit", "4194304", undefined],
@@ -119,12 +128,21 @@ async function openOnce(driver: Driver, folder: string, key: string, kind: Kind,
     }
     // The first page, that says whether the key is the one.
     await connection.all("SELECT count(*) AS n FROM sqlite_schema");
+    // After it: with a page that does not open, the answer to this is about the page.
+    if (!(await loadsNoCode(connection))) throw new StoreError("unsafe");
     return guarded(connection);
   } catch (error) {
     await connection?.close().catch(() => undefined);
     throw storeError(error);
   }
 }
+
+/** Without tools/patch-native.mjs the library lets any SQL load a file of code. Seen here, no build gets around it. */
+const loadsNoCode = (connection: Connection): Promise<boolean> =>
+  connection.all("SELECT load_extension('none')").then(
+    () => false,
+    (error: unknown) => error instanceof Error && error.message.includes("not authorized"),
+  );
 
 async function ask(connection: Connection, pragma: string): Promise<Value | undefined> {
   const [row] = await connection.all(`PRAGMA ${pragma}`);

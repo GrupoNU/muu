@@ -91,6 +91,7 @@ export function TroubleView({ account, trouble }: TroubleViewProps) {
   switch (trouble.kind) {
     case "ended": {
       const { reason, erased } = trouble;
+      const wipe = record?.ended?.wipe === true;
       const host = record?.server.host ?? new URL(account.ref.server).host;
       return (
         <Statement
@@ -100,6 +101,7 @@ export function TroubleView({ account, trouble }: TroubleViewProps) {
             t(closedWords(reason)),
             // Only after erasing, and only if there was an order to.
             erased ? format("phone.closedErased", account.name) : undefined,
+            !erased && !wipe && signIns?.own !== undefined ? t("phone.kept.ended") : undefined,
             reason === "user_revoked" ? t("phone.closedNotYou") : undefined,
           ]}
           buttons={

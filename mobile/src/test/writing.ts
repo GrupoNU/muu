@@ -4,7 +4,7 @@ import { fetchIdentities, type Identity } from "@muu/core/mail/write";
 import type { Mailbox } from "@muu/core/mail/types";
 
 import type { LocalDraft } from "../compose/draft";
-import { DraftFiles } from "../compose/draftFiles";
+import { DraftFiles, type DraftFolder } from "../compose/draftFiles";
 import { fileBody } from "../compose/fileBody";
 import { MemoryWriting } from "../compose/memoryWriting";
 import { newMessage } from "../compose/quote";
@@ -73,10 +73,28 @@ const company = (ref: AccountRef, address: string): DemoServerData => ({
 
 export type Moment = "before" | "after";
 
+/** What a test sees and does of the phone's disk. */
+export interface BenchDisk {
+  readonly held: Map<string, string>;
+  /** No room, or no key. */
+  broken: boolean;
+  seal: (path: string, text: string) => Promise<void>;
+  start(signIns: readonly string[]): Promise<BenchFiles>;
+}
+export type BenchFiles = DraftFolder & Pick<DraftFiles, "erase" | "adopt">;
+
+class SealedDisk extends MemoryWriting implements BenchDisk {
+  start(): Promise<BenchFiles> {
+    return Promise.resolve(new DraftFiles(this));
+  }
+}
+
 /** Two accounts on two servers, a phone, and a connection that fails when told. */
 export class SendingBench {
   readonly clock = new Clock();
-  readonly disk = new MemoryWriting();
+  /** Where a phone keeps what is being written: sealed files, or databases (ownBench.ts). */
+  static disks: (bench: SendingBench) => BenchDisk = () => new SealedDisk();
+  readonly disk: BenchDisk = SendingBench.disks(this);
   readonly servers = new Map(
     [
       [ANA, "ana@example.com"] as const,
@@ -97,7 +115,7 @@ export class SendingBench {
   private readonly reaches = new Map<string, Reach>();
   private names = 0;
   writing!: Writing;
-  files!: DraftFiles;
+  files!: BenchFiles;
 
   static async open(): Promise<SendingBench> {
     const bench = new SendingBench();
@@ -146,7 +164,7 @@ export class SendingBench {
 
   /** The app starts, on whatever the last one left. */
   async start(signIns: readonly string[] = [...this.servers.keys()]): Promise<void> {
-    this.files = new DraftFiles(this.disk);
+    this.files = await this.disk.start(signIns);
     this.writing = new Writing({
       files: this.files,
       reach: ({ signInId }) => this.reaches.get(signInId),

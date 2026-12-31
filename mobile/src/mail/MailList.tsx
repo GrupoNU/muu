@@ -1,11 +1,11 @@
 import { FlashList } from "@shopify/flash-list";
-import { useCallback, useMemo, type ReactElement } from "react";
-import { ActivityIndicator, RefreshControl, StyleSheet, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { ActivityIndicator, RefreshControl, StyleSheet, View, type ScrollViewProps } from "react-native";
 
 import { useStrings } from "../i18n/useStrings";
 import { useCursorInSight } from "../keyboard/cursor";
 import { swipeOf } from "../settings/phoneSettings";
-import { markKey, snoozedFolder } from "../state/mailStore";
+import { markKey, snoozedFolder, type MailStore } from "../state/mailStore";
 import type { Row } from "../state/rows";
 import { mailboxOf } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
@@ -46,6 +46,8 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
   const { list, view, accounts, mail, selection, marks } = useMail((state) => (search === undefined ? (state.behind ?? state) : state));
   const selecting = selection.size > 0;
   const { cursor, place } = useCursorInSight(list.rows);
+
+  const scrolling = useScrolling(store);
 
   // The handlers never change, so that a row redraws only when its own mail does.
   const handleSelect = useCallback(
@@ -153,6 +155,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
       }
       contentContainerStyle={{ paddingBottom: bottomSpace }}
       maintainVisibleContentPosition={STAY}
+      {...scrolling}
       onEndReached={() => void store.loadMore()}
       onEndReachedThreshold={1}
       refreshControl={
@@ -166,6 +169,34 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
       }
     />
   );
+}
+
+/** After the finger leaves, the list may go on by itself, and that is told a moment later. */
+const SETTLE_MS = 250;
+
+/** While the list moves, nothing competes with it for the phone (docs/specs/L2-mobile-store.md §10.1). */
+function useScrolling(store: MailStore): Pick<ScrollViewProps, "onScrollBeginDrag" | "onScrollEndDrag" | "onMomentumScrollBegin" | "onMomentumScrollEnd"> {
+  const [handlers] = useState(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const begin = (): void => {
+      clearTimeout(timer);
+      store.setScrolling(true);
+    };
+    const end = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        store.setScrolling(false);
+      }, SETTLE_MS);
+    };
+    const leave = (): void => {
+      clearTimeout(timer);
+      store.setScrolling(false);
+    };
+    return { on: { onScrollBeginDrag: begin, onScrollEndDrag: end, onMomentumScrollBegin: begin, onMomentumScrollEnd: end }, leave };
+  });
+  // Off the screen, nobody says that it ended.
+  useEffect(() => handlers.leave, [handlers]);
+  return handlers.on;
 }
 
 export function SectionTitle({ children }: { readonly children: string }) {

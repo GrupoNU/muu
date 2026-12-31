@@ -25,6 +25,10 @@ export class MemoryStores implements Stores {
   /** Something resists being deleted. */
   stuck = false;
   now: () => number = () => 0;
+  /** What is in the folders and is not here goes with them. */
+  onMove: (from: string, to: string) => void = () => undefined;
+  onDelete: (folder: string) => void = () => undefined;
+  onEraseCopy: (folder: string) => void = () => undefined;
   private count = 0;
 
   /** What somebody was writing, wherever it is: "store/account/file" or "aside:name/account/file". */
@@ -79,15 +83,59 @@ export class MemoryStores implements Stores {
       return known;
     }
     this.count += 1;
-    const made = { id, address, folder: `/${name}/${id}`, mail: `m${this.count}`, own: `o${this.count}`, files: `f${this.count}` };
+    const key = (kind: string): string => `${kind}${this.count}`.padStart(64, "0");
+    const made = { id, address, folder: `/phone/mail/${name}/${id}`, mail: key("a"), own: key("b"), files: key("c") };
     held.accounts.push(made);
     return Promise.resolve(made);
+  };
+
+  isWritten = async (name: string, id: string): Promise<boolean> => {
+    this.step("isWritten");
+    return Promise.resolve([...(this.held.get(name)?.files.get(id) ?? [])].some((file) => file !== "mail.db"));
   };
 
   eraseCopy = async (name: string, id: string | null): Promise<void> => {
     this.step("eraseCopy");
     for (const [account, files] of this.held.get(name)?.files ?? []) if (id === null || id === account) files.delete("mail.db");
+    for (const { id: account, folder } of this.held.get(name)?.accounts ?? []) if (id === null || id === account) this.onEraseCopy(folder);
     return Promise.resolve();
+  };
+
+  /** Accounts with their reserve, by store and id. */
+  readonly reserves = new Set<string>();
+  /** Making room does not help. */
+  isPacked = false;
+
+  keepReserve = async (name: string, id: string): Promise<void> => {
+    this.step("keepReserve");
+    if (this.held.get(name)?.accounts.some((account) => account.id === id) === true) this.reserves.add(`${name} ${id}`);
+    return Promise.resolve();
+  };
+
+  makeRoom = async (name: string | null, id: string | null): Promise<boolean> => {
+    this.step("makeRoom");
+    if (this.isPacked) return Promise.resolve(false);
+    this.onMakeRoom();
+    const had = name !== null && this.reserves.delete(`${name} ${id ?? ""}`);
+    return Promise.resolve(had || name === null);
+  };
+  /** The files of messages go. */
+  onMakeRoom: () => void = () => undefined;
+
+  openAside = async (name: string): Promise<OpenedStore> => {
+    this.step("openAside");
+    const held = this.aside.get(name);
+    if ([...this.ordered.values()].some(({ asides }) => asides.includes(name))) return Promise.resolve({ status: "erasing" });
+    if (held === undefined) return Promise.resolve({ status: "absent" });
+    if (!this.keys.has(held.key)) return Promise.resolve({ status: "lost" });
+    const accounts = held.accounts.map((account) => ({ ...account, folder: `/phone/mail/.aside/${name}/${account.id}` }));
+    return Promise.resolve({ status: "open", server: held.server, address: held.address, accounts });
+  };
+
+  /** Whether an account has its folder, by the name that modules/muu-store gives it. */
+  readonly isThere = (folder: string): boolean => {
+    const [, first = "", second = "", third = ""] = /\/mail\/([^/]+)\/([^/]+)(?:\/([^/]+))?$/.exec(folder) ?? [];
+    return first === ".aside" ? this.aside.get(second)?.accounts.some(({ id }) => id === third) === true : this.held.get(first)?.accounts.some(({ id }) => id === second) === true;
   };
 
   setAside = async (name: string, id: string | null, reason: AsideReason): Promise<string | null> => {
@@ -106,7 +154,9 @@ export class MemoryStores implements Stores {
     if (id !== null) held.accounts = held.accounts.filter((account) => account.id !== id);
     if (taken.size === 0) return Promise.resolve(null);
     const aside = `aside${(this.count += 1)}`;
-    const about = { name: aside, reason, since: this.now(), shown: 0, days: 0, lastDay: 0, overdue: 0 };
+    const about = { name: aside, reason, store: held.key, since: this.now(), shown: 0, days: 0, lastDay: 0, overdue: 0 };
+    if (id === null) this.onMove(`mail/${name}`, `mail/.aside/${aside}`);
+    else this.onMove(`mail/${name}/${id}`, `mail/.aside/${aside}/${id}`);
     this.aside.set(aside, { ...held, accounts, files: taken, about });
     return Promise.resolve(aside);
   };
@@ -146,8 +196,11 @@ export class MemoryStores implements Stores {
     this.step("carryOut");
     for (const name of stores) this.keys.delete(name);
     if (this.stuck) return Promise.resolve(false);
+    const keys = asides.map((name) => this.aside.get(name)?.key ?? "");
     for (const name of stores) this.held.delete(name);
     for (const name of asides) this.aside.delete(name);
+    for (const key of keys) if (![...this.held.values(), ...this.aside.values()].some((held) => held.key === key)) this.keys.delete(key);
+    for (const folder of [...stores, ...asides.map((name) => `.aside/${name}`)]) this.onDelete(`mail/${folder}`);
     return Promise.resolve(true);
   };
 

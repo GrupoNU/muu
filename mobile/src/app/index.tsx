@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AddAccount } from "../accounts/AddAccount";
 import { wordsFor } from "../accounts/problems";
 import { TroubleView } from "../accounts/TroubleView";
+import { KeptBanner } from "../compose/KeptBanner";
 import { OutgoingBanners } from "../compose/OutgoingBanners";
 import { UnsentBanners } from "../compose/UnsentBanners";
 import { useSendBar } from "../compose/SendBar";
@@ -13,9 +14,11 @@ import { useStrings } from "../i18n/useStrings";
 import { useListKeys } from "../keyboard/listKeys";
 import { AccountSwitcher } from "../mail/AccountSwitcher";
 import { ComposeButton } from "../mail/ComposeButton";
+import { CopyBanner } from "../mail/CopyBanner";
 import { MailList, SectionTitle } from "../mail/MailList";
 import {
   useActiveAccount,
+  useKept,
   useMail,
   useMailStore,
   useOffline,
@@ -31,6 +34,7 @@ import { useBack } from "../mail/useBack";
 import { useOpenRow } from "../mail/useOpenRow";
 import { useTriage } from "../mail/useTriage";
 import { viewTitle } from "../mail/labels";
+import { WaitingBanner } from "../mail/WaitingBanner";
 import { Banner, Empty, NotUpdatedBanner, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import { INBOX, type View as MailView } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
@@ -43,7 +47,12 @@ export default function FirstScreen() {
   const { t } = useStrings();
   switch (stage) {
     case "welcome":
-      return <AddAccount />;
+      return (
+        <View style={[styles.fill, { backgroundColor: colors.background }]}>
+          <KeptOnly />
+          <AddAccount />
+        </View>
+      );
     case "storageFailed":
       return (
         <View style={[styles.fill, styles.centre, { backgroundColor: colors.background }]}>
@@ -55,6 +64,17 @@ export default function FirstScreen() {
     case "mail":
       return <ListScreen />;
   }
+}
+
+/** Without any account there may still be something that somebody was writing. */
+function KeptOnly() {
+  const { top } = useSafeAreaInsets();
+  const { apart } = useKept();
+  return apart.length === 0 ? null : (
+    <View style={{ paddingTop: top }}>
+      <KeptBanner />
+    </View>
+  );
 }
 
 /** The list, which everything returns to. */
@@ -182,6 +202,8 @@ function ListScreen() {
                     onPress={() => void store.switchAccount(key)}
                   />
                 ))}
+                <CopyBanner account={together ? undefined : account.key} />
+                <WaitingBanner account={together ? undefined : account.key} />
                 <OutgoingBanners />
                 <UnsentBanners />
                 <SectionTitle>{viewTitle(view, mail, strings)}</SectionTitle>

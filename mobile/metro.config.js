@@ -23,6 +23,16 @@ if (process.env.EXPO_PUBLIC_MUU_ENGINE_CHECK) {
       : context.resolveRequest(context, name, platform);
 }
 
+// A test build that puts the databases and their folders to the test on this phone
+// (tools/store-check).
+if (process.env.EXPO_PUBLIC_MUU_STORE_CHECK) {
+  const check = path.resolve(__dirname, "tools/store-check/wire.ts");
+  config.resolver.resolveRequest = (context, name, platform) =>
+    /\/wire$/.test(name) && !context.originModulePath.includes("node_modules") && context.originModulePath !== check
+      ? { type: "sourceFile", filePath: check }
+      : context.resolveRequest(context, name, platform);
+}
+
 // A test build reaches a server without a public name (tools/test-tunnel).
 if (process.env.EXPO_PUBLIC_MUU_TEST_TUNNEL) {
   const tunnel = path.resolve(__dirname, "tools/test-tunnel/wire.ts");

@@ -1,0 +1,10 @@
+{
+  "group": "io.github.ronickg",
+  "name": "openssl",
+  "version": "3.5.10-1",
+  "sha256": {
+    "openssl-3.5.10-1.aar": "9b1b92af54257af838911e10d3a34becc9a7ad06aa9ba018f3e48bef4ce5a4a9",
+    "openssl-3.5.10-1.module": "a12d96ca997bf1eb0dca017bd2af8a76db201da71c8502f783b6d969b5b0c1e8",
+    "openssl-3.5.10-1.pom": "f6d0af7b88772979c2b9c029205a82fd2ad0c3f4fbbb0c9c1b166d682b4e038e"
+  }
+}

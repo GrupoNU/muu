@@ -5,6 +5,7 @@ import { StyleSheet, View } from "react-native";
 import { useStrings, type Translator } from "../i18n/useStrings";
 import { formatMailbox } from "../mail/labels";
 import { Banner, Empty, NotUpdatedBanner } from "../mail/notices";
+import type { OnPhone } from "../state/foundHere";
 import type { ListState } from "../state/mailStore";
 import { canIncludeEverything, type SearchPlan, type SearchView } from "../state/search";
 import { MARGIN } from "../theme/tokens";
@@ -13,16 +14,25 @@ import { Text } from "../ui/Text";
 import type { Mailbox } from "@muu/core/mail/types";
 
 /** Where it was looked for, and what of the search is not as it was written. */
-export function SearchNotes({ view, plan, mailboxes, failed }: { readonly view: SearchView; readonly plan: SearchPlan; readonly mailboxes: readonly Mailbox[]; readonly failed: boolean }) {
+export function SearchNotes({ view, plan, mailboxes, list, onServer }: { readonly view: SearchView; readonly plan: SearchPlan; readonly mailboxes: readonly Mailbox[]; readonly list: ListState; readonly onServer: () => void }) {
   const strings = useStrings();
   const { t, format } = strings;
+  const { onPhone, isPartlyOnPhone } = list;
   const folder = mailboxes.find(({ id }) => id === plan.scopedMailboxId);
   const refused = plan.unsupported.filter(({ reason }) => reason !== "incomplete");
   // The server has one index for all the words of a message.
   const wide = [...new Set(parseSearchQuery(view.text).groups.flatMap(({ fields }) => TEXT_FIELDS.filter((field) => fields[field] !== undefined && field !== "cc" && field !== "bcc")))];
   return (
     <View accessibilityLiveRegion="polite">
-      {failed && <NotUpdatedBanner />}
+      {list.error !== undefined && list.rows.length > 0 && <NotUpdatedBanner />}
+      {onPhone !== undefined && list.rows.length > 0 && (
+        <View>
+          <Banner icon="cloud_off" title={t(isPartlyOnPhone === true ? "phone.search.herePartly" : "phone.search.here")} body={whereItLooked(onPhone, strings)} />
+          <View style={styles.ask}>
+            <Button outlined label={t("phone.search.hereAsk")} onPress={onServer} />
+          </View>
+        </View>
+      )}
       {plan.inboxOnly && <Banner icon="inbox" title={t("phone.search.inboxOnly")} body={t("phone.search.inboxOnlyBody")} />}
       {refused.length > 0 && <Banner icon="error" title={t("search.refused.title")} body={refused.map((term) => whyNot(term, strings)).join("\n")} />}
       {!plan.inboxOnly && (
@@ -46,6 +56,25 @@ const FIELDS: Record<TextField, Parameters<Translator["t"]>[0]> = {
   bcc: "search.options.to",
   subject: "search.options.subject",
 };
+
+/** Since when, with or without the text, and what else was left out. */
+function whereItLooked({ since, textSince, leavesSpamOut }: OnPhone, { t, format, region }: Translator): string {
+  const day = (second: number): string => new Intl.DateTimeFormat(region, { day: "numeric", month: "short", year: "numeric" }).format(new Date(second * 1000));
+  const isTextWhole = textSince === null || (textSince !== undefined && typeof since === "number" && textSince <= since);
+  return [
+    since === undefined ? t("phone.search.hereFilling") : since === null ? t("phone.search.hereAll") : format("phone.search.hereSince", day(since)),
+    ...(isTextWhole ? [] : [textSince === undefined ? t("phone.search.hereNoText") : format("phone.search.hereTextSince", day(textSince))]),
+    ...(leavesSpamOut ? [t("phone.search.hereNoSpam")] : []),
+  ].join(" ");
+}
+
+function whyNotHere({ cannot }: OnPhone, { t }: Translator): string {
+  return [
+    ...(cannot.includes("cc") || cannot.includes("bcc") ? [t("phone.search.hereCannotCopied")] : []),
+    ...(cannot.includes("spam") ? [t("phone.search.hereCannotSpam")] : []),
+    ...(cannot.includes("other") ? [t("phone.search.hereCannotOther")] : []),
+  ].join(" ");
+}
 
 function whyNot({ operator, raw, reason }: UnsupportedTerm, { format }: Translator): string {
   switch (reason) {
@@ -75,11 +104,15 @@ export function NoResults({ list, plan, view, onRetry, onMore, onEverything }: {
   if (problem !== undefined) return <Said title={t("phone.search.cannot")} body={whatIsWrong(problem, strings)} />;
   if (plan.filter === undefined) return <Said title={t("phone.search.cannot")} body={plan.unsupported.map((term) => whyNot(term, strings)).join("\n")} />;
   if (list === undefined || (list.status === "failed" && list.error === "network")) {
-    // Slice S7 of docs/specs/L2-mobile-store.md: what is on the phone answers here.
     return <Said title={t("phone.search.needsConnection")} body={t("phone.search.needsConnectionBody")} button={list === undefined ? undefined : t("phone.tryAgain")} onPress={onRetry} />;
   }
   if (list.status === "failed") {
-    return list.refused === true ? <Said title={t("search.unsupported")} body={t("phone.search.refusedBody")} /> : <Said title={t("phone.search.failed")} body={t("phone.search.failedBody")} button={t("phone.tryAgain")} onPress={onRetry} />;
+    return list.refused === true ? <Said title={t("search.unsupported")} body={t("phone.search.refusedBody")} /> : <Said title={t("phone.search.failed")} body={t(list.isPhoneBroken === true ? "phone.search.hereFailedBody" : "phone.search.failedBody")} button={t("phone.tryAgain")} onPress={onRetry} />;
+  }
+  const { onPhone } = list;
+  if (onPhone !== undefined && !list.more) {
+    const isAnswered = onPhone.cannot.length === 0;
+    return <Said title={t(isAnswered ? "phone.search.hereNone" : "phone.search.hereCannot")} body={isAnswered ? whereItLooked(onPhone, strings) : whyNotHere(onPhone, strings)} button={t("phone.search.hereAsk")} onPress={onRetry} />;
   }
   if (list.more) return <Said title={t("phone.search.soFar")} body={t("phone.search.soFarBody")} button={t("phone.search.goOn")} onPress={onMore} />;
   const wider = canIncludeEverything(view);
@@ -129,6 +162,7 @@ export function IncludeEverything({ onPress }: { readonly onPress: () => void })
 const styles = StyleSheet.create({
   where: { paddingTop: 10, paddingBottom: 6, paddingHorizontal: MARGIN },
   wide: { paddingHorizontal: MARGIN, paddingBottom: 6 },
+  ask: { alignSelf: "center", marginBottom: 8 },
   button: { alignSelf: "center", marginTop: -92, marginBottom: 40 },
   foot: { alignItems: "center", gap: 12, paddingVertical: 24, paddingHorizontal: 32 },
   centred: { textAlign: "center" },

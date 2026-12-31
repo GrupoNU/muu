@@ -1,10 +1,16 @@
 import { JmapClient } from "@muu/core/api/jmap";
 import { NEVER_OPENED, OPENED_FAMILIES, OPENED_TYPES } from "@muu/core/mail/openingFiles";
 import type { EmailBodyPart } from "@muu/core/mail/types";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { openDatabase, type Connection } from "../store/db";
+import { KeptFiles } from "../store/files";
+import { MailRows, prepareMail } from "../store/mail";
+import { nodeDriver } from "../test/database";
 import { MemoryFiles } from "../test/files";
+import { DiskSealed } from "../test/sealed";
 import { download, fileName, isBlocked, isOnlyShared, safe } from "./files";
 
 const part = (change: Partial<EmailBodyPart> = {}): EmailBodyPart => ({
@@ -23,6 +29,8 @@ function server(answer: () => Response): { readonly client: JmapClient; readonly
   });
   return { client, asked };
 }
+
+const saying = (headers: Record<string, string>, ...chunks: readonly string[]): Response => new Response(chunked(...chunks).body, { headers });
 
 const chunked = (...chunks: readonly (string | Error)[]): Response => {
   const left = [...chunks];
@@ -62,6 +70,42 @@ describe("downloading a part", () => {
     expect(files.text(await download(part(), source))).toBe("abcdef");
   });
 
+  it("opens a whole file whose size is not the one of its message", async () => {
+    for (const [answer, text] of [
+      [() => chunked("abc"), "abc"],
+      [() => saying({ "Content-Length": "8" }, "abcd", "efgh"), "abcdefgh"],
+      // The length of what traveled, and not of what it is.
+      [() => saying({ "Content-Length": "3", "Content-Encoding": "gzip" }, "abcdef"), "abcdef"],
+    ] as const) {
+      const files = new MemoryFiles();
+      expect(files.text(await download(part(), { client: server(answer).client, files, signInId: "s1", accountId: "a1" }))).toBe(text);
+    }
+  });
+
+  it("takes no file that is not as large as its answer said, and stops one that does not end", async () => {
+    const files = new MemoryFiles();
+    let sent = 0;
+    const endless = (): Response =>
+      new Response(new ReadableStream<Uint8Array>({ pull: (controller) => { sent += 1; controller.enqueue(new Uint8Array(300_000)); } }));
+    for (const answer of [endless, () => saying({ "Content-Length": "6" }, "abc"), () => saying({ "Content-Length": "6" }), () => saying({ "Content-Length": "2" }, "abc")]) {
+      await expect(download(part(), { client: server(answer).client, files, signInId: "s1", accountId: "a1" })).rejects.toThrow();
+    }
+    expect(files.paths()).toEqual([]);
+    expect(sent).toBeLessThan(8);
+    const empty = part({ blobId: "b0", size: 0 });
+    expect(files.text(await download(empty, { client: server(() => chunked()).client, files, signInId: "s1", accountId: "a1" }))).toBe("");
+  });
+
+  it("the same picture twice in a message, at the same instant, is not mixed", async () => {
+    jest.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const files = new MemoryFiles();
+    const { client } = server(() => chunked("abc", "def"));
+    const paths = await Promise.all([1, 2].map(() => download(part(), { client, files, signInId: "s1", accountId: "a1" })));
+    jest.restoreAllMocks();
+    expect(paths.map(files.text)).toEqual(["abcdef", "abcdef"]);
+    expect(files.paths()).toHaveLength(1);
+  });
+
   it("stops when the person says so", async () => {
     const files = new MemoryFiles();
     const { client } = server(() => chunked("abc", "def"));
@@ -73,7 +117,7 @@ describe("downloading a part", () => {
 
   it("never mixes two accounts, nor two parts with one name", async () => {
     const files = new MemoryFiles();
-    const { client } = server(() => chunked("x"));
+    const { client } = server(() => chunked("abcdef"));
     const paths = [
       await download(part(), { client, files, signInId: "s1", accountId: "a1" }),
       await download(part(), { client, files, signInId: "s2", accountId: "a1" }),
@@ -82,6 +126,45 @@ describe("downloading a part", () => {
     ];
     expect(new Set(paths).size).toBe(4);
     expect(safe("a/../b")).not.toMatch(/[/.]/);
+  });
+});
+
+describe("a part that the phone keeps", () => {
+  const FOLDER = mkdtempSync(join(tmpdir(), "muu-parts-"));
+  let mail: Connection;
+  afterAll(async () => {
+    await mail.close();
+    rmSync(FOLDER, { recursive: true, force: true });
+  });
+  const keeping = async (): Promise<KeptFiles> => {
+    mail = await openDatabase(nodeDriver(), { folder: FOLDER, key: "cd".repeat(32), kind: "mail" });
+    await prepareMail(mail);
+    const rows = new MailRows(mail);
+    await rows.write({ emails: [{ id: "m1", blobId: "message", mailboxIds: { inbox: true }, receivedAt: "2026-12-29T12:00:00Z" }] });
+    return new KeptFiles({ sealed: new DiskSealed(), open: () => Promise.resolve({ rows, account: { folder: FOLDER, files: "11".repeat(32) } }), random: () => `f${Math.random().toString(36).slice(2)}`, now: Date.now });
+  };
+
+  it("is opened later without its server, and only what came whole is kept", async () => {
+    const kept = await keeping();
+    const whole = server(() => chunked("abc", "def"));
+    const here = { signInId: "s1", accountId: "a1", kept, message: "message" };
+    await download(part(), { ...here, client: whole.client, files: new MemoryFiles() });
+    const files = new MemoryFiles();
+    expect(files.text(await download(part(), { ...here, client: undefined, files }))).toBe("abcdef");
+    // Its message says six bytes, and they are three: it is shown, and not kept.
+    const short = part({ blobId: "b2" });
+    const shown = new MemoryFiles();
+    expect(shown.text(await download(short, { ...here, client: server(() => chunked("abc")).client, files: shown }))).toBe("abc");
+    await expect(download(short, { ...here, client: undefined, files })).rejects.toMatchObject({ kind: "network" });
+    // One that is of no message, as in Spam.
+    const loose = part({ blobId: "b3" });
+    await download(loose, { ...here, message: undefined, client: whole.client, files: new MemoryFiles() });
+    await expect(download(loose, { ...here, client: undefined, files })).rejects.toMatchObject({ kind: "network" });
+    // Damaged on the disk: the server has it, and nothing in clear is left of the first try.
+    for (const name of readdirSync(join(FOLDER, "files"))) writeFileSync(join(FOLDER, "files", name), Buffer.alloc(200));
+    const again = new MemoryFiles();
+    expect(again.text(await download(part(), { ...here, client: whole.client, files: again }))).toBe("abcdef");
+    expect(again.paths()).toHaveLength(1);
   });
 });
 

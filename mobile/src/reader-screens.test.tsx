@@ -82,6 +82,7 @@ async function read(change: Partial<Email> & { readonly html?: string }, prefs: 
       signed.push(...urls);
       return new Response(JSON.stringify({ urls: Object.fromEntries(urls.map((one, i) => [one, `/jmap/imgproxy?u=${i}&s=x`])) }));
     }
+    if (url.pathname.startsWith("/jmap/download/")) return new Response(new Uint8Array((rest.attachments ?? []).find(({ blobId }) => url.pathname.includes(`/${blobId ?? ""}/`))?.size ?? 0));
     const answer = await first!.fetchImpl(input, init);
     if (url.pathname !== "/jmap/api") return answer;
     const body = (await answer.json()) as { methodResponses: [string, { list?: unknown[]; ids?: string[] }, string][] };

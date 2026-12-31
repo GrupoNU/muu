@@ -8,6 +8,7 @@ import { carryOut, inverseOf, isFolderGone, isRepeatable, type Wish } from "@muu
 import { refetchEmails } from "@muu/core/mail/write";
 
 import type { AccountKey } from "./accounts";
+import type { OnPhone } from "./foundHere";
 import { makeRow, type Row } from "./rows";
 import { planOf, type SearchView } from "./search";
 import { filterFor, hiddenMailboxes, shownIn, type View } from "./view";
@@ -18,6 +19,8 @@ export interface Page {
   /** Conversations asked for so far, hidden ones included. */
   readonly position: number;
   readonly more: boolean;
+  /** Of a search: its server did not answer, and the phone did. What it looked through. */
+  readonly onPhone?: OnPhone | undefined;
 }
 
 export type ActionId = number;
@@ -45,18 +48,30 @@ export interface Acted {
  * Where the list of one account reads from, and where its actions go.
  *
  * Today it is the network. Epic M6 puts the store of the phone behind the same
- * three calls (docs/specs/L2-mobile-store.md §12.1), and a row then comes from
- * the disk with the pending actions already on it.
+ * calls (keptMail.ts, docs/specs/L2-mobile-store.md §12.1): a row then comes from
+ * the disk, with what was done here already on it.
  */
 export interface MailSource {
   /**
    * After the last row there is; `position` is for who counts instead of looking for it.
    *
-   * A view of kind "search" always asks the server, and rejects without one. Slice S7 of
-   * docs/specs/L2-mobile-store.md goes here: it answers from what is on the phone, and has
-   * to say so in {@link Page}, for the screen to tell the person.
+   * A search is for the server, and for the phone when nobody answers: then the page says so,
+   * and whoever goes on asks for the next ones with `onPhone`. Two answers are never mixed.
    */
-  page(view: View, after: { readonly row: Row | undefined; readonly position: number } | undefined, count: number): Promise<Page>;
+  page(view: View, after: { readonly row: Row | undefined; readonly position: number } | undefined, count: number, onPhone?: boolean): Promise<Page>;
+  /**
+   * It reads from the phone and stores what is done: `settled` is for the disk and not for its
+   * server, that may have it days later.
+   */
+  readonly isKept?: boolean;
+  /** There is news on the server, or the person asks: what is read once this resolves has it, if it answered. */
+  heed?(): Promise<unknown>;
+  /** The phone cannot follow its server now: whoever has news asks the server for them. */
+  readonly isStuck?: boolean;
+  /** Messages that came from somewhere else, with what was done here and their server does not have. */
+  painted?(emails: readonly Email[]): Promise<readonly Email[]>;
+  /** The same for what a server says of the whole account. */
+  triage?<T extends Triage>(said: T): T;
   /** In the order they were made. `before`: the messages as the person saw them. */
   act(wishes: readonly Wish[], before: readonly Email[]): Acted;
   /** Undefined: there is no way back, or it is too late to know it. */
@@ -64,7 +79,7 @@ export interface MailSource {
   /** These conversations as they are now, each undefined if this view has nothing of it any more. Rejects when nobody answers. */
   again(view: View, rows: readonly Row[]): Promise<ReadonlyMap<string, Row | undefined>>;
   /** Where the words of a search are in these. Never rejects: without them a result is still a result. */
-  marks(view: SearchView, rows: readonly Row[]): Promise<readonly SearchSnippet[]>;
+  marks(view: SearchView, rows: readonly Row[], onPhone?: boolean): Promise<readonly SearchSnippet[]>;
 }
 
 /** Pages in a row where nothing can be shown, before giving what there is. */
@@ -73,6 +88,11 @@ const EMPTY_PAGES = 4;
 const PAUSES_MS = [1_000, 4_000];
 /** Actions whose way back is remembered. The bar offers one, and reading mail is an action too. */
 const REMEMBERED = 100;
+
+export interface Triage {
+  readonly muted: readonly string[];
+  readonly snoozes: Readonly<Record<string, string>>;
+}
 
 /** What the account has at a moment. */
 export interface Known {

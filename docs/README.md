@@ -148,7 +148,7 @@ them.
   contract it needs from device sessions, and the decisions awaiting the
   maintainers. Audited and approved to build.
 - **[L2 — Mail stored on the phone](specs/L2-mobile-store.md)** — Epic M6 of the
-  mobile plan. **Draft, not built:** the encrypted copy of the mail and, apart from
+  mobile plan. Built, for Android: the encrypted copy of the mail and, apart from
   it, what the person wrote and has not left yet; the keys, and erasing so that it
   can be checked; following the server with `Email/changes`, and what the server has
   to change first; actions without a connection. Its numbers come from

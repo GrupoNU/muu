@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Whether the network costs money. -->
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <application>
     <!-- Android makes the providers of an app before anything else of it, whatever starts
          the process. This one gives nothing to anybody: it finishes what an order to erase

@@ -16,19 +16,20 @@ import { nativeMail } from "../../modules/muu-mail";
 import { Mailroom } from "../accounts/mailroom";
 import type { SignInOutcome, SignIns } from "../accounts/signIns";
 import { AddressBook } from "../compose/addressBook";
-import { DraftFiles } from "../compose/draftFiles";
-import { fileBody } from "../compose/fileBody";
+import { deskFor } from "../compose/desk";
+import { DraftFiles, type DraftFolder } from "../compose/draftFiles";
 import { MemoryWriting } from "../compose/memoryWriting";
-import { drafts, forgetPlaceOf } from "../compose/phoneFiles";
+import type { KeptState, OwnDrafts } from "../compose/ownDrafts";
+import { drafts } from "../compose/phoneFiles";
 import { Writing, type WritingState } from "../compose/writing";
 import { demoConnections } from "../demo/connections";
 import { LiveMail } from "../live/liveMail";
-import { newName } from "../device/random";
 import { KEEP_MS, type MailFiles } from "../reader/files";
 import type { PhoneSettings, PhoneSettingsStore } from "../settings/phoneSettings";
 import { inMemory, RecentSearches } from "../settings/recentSearches";
 import { thisPhonesSearches, thisPhonesSettings } from "../settings/thisPhone";
 import { accountKey, type Account, type Trouble } from "../state/accounts";
+import type { KeptMails } from "../state/keptMail";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
 import { BarClock } from "./BarClock";
@@ -52,7 +53,7 @@ interface MailContextValue {
   readonly signIns: SignIns | undefined;
   readonly files: MailFiles | undefined;
   readonly writing: Writing;
-  readonly drafts: DraftFiles;
+  readonly drafts: DraftFolder;
   readonly book: AddressBook;
   readonly settings: PhoneSettingsStore;
   readonly searches: RecentSearches;
@@ -73,7 +74,7 @@ export interface MailProviderProps {
   /** Where attachments go; tests bring a folder in memory. */
   readonly files?: MailFiles | undefined;
   /** Where what somebody writes is kept. */
-  readonly drafts?: DraftFiles;
+  readonly drafts?: DraftFolder;
   /** What is set on this phone, for every account. */
   readonly settings?: PhoneSettingsStore;
   /** What was looked for in each account. */
@@ -83,9 +84,25 @@ export interface MailProviderProps {
 const NO_SIGN_INS = { loaded: true, signIns: [] } as const;
 const never = (): (() => void) => () => undefined;
 
+/** The mail of every account, with what the phone keeps of it when it can. Each one tells the other. */
+function openStore(signIns: SignIns | undefined): { readonly store: MailStore; readonly kept?: KeptMails | undefined } {
+  const kept = signIns?.keepMail({
+    onHeard: (key) => void store.reread(key),
+    onReport: (key, report) => void store.report(key, report),
+    onWaiting: (key) => {
+      store.waitingChanged(key);
+    },
+    onTrouble: (key) => {
+      store.copyChanged(key);
+    },
+  });
+  const store = new MailStore(undefined, kept);
+  return { store, kept };
+}
+
 /** Holds the mail of every account, real or invented. */
-export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = drafts, settings = thisPhonesSettings, searches: keptSearches }: MailProviderProps) {
-  const [store] = useState(() => given ?? new MailStore());
+export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = signIns?.drafts ?? drafts, settings = thisPhonesSettings, searches: keptSearches }: MailProviderProps) {
+  const [{ store, kept: keptMail }] = useState(() => (given === undefined ? openStore(signIns) : { store: given }));
   const [demoOn, setDemoOn] = useState(signIns === undefined);
   const [offline, setOffline] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -134,15 +151,15 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
     if (signIns === undefined && given === undefined) reset();
   }, [signIns, given, reset]);
 
-  useLive(store, signIns, signIns !== undefined && !demoOn);
+  useLive(store, signIns, signIns !== undefined && !demoOn, keptMail);
   useClearFiles(files);
   const [book] = useState(() => new AddressBook(store));
   // The demonstration writes in memory, apart from the real drafts, and leaves nothing.
   const [desks] = useState(() => {
     const invented = new DraftFiles(new MemoryWriting());
     return {
-      real: { folder: kept, writing: writingFor(store, kept) },
-      demo: { folder: invented, writing: writingFor(store, invented) },
+      real: { folder: kept, writing: new Writing(deskFor(store, kept)) },
+      demo: { folder: invented, writing: new Writing(deskFor(store, invented)) },
     };
   });
   const { writing, folder } = demoOn ? desks.demo : desks.real;
@@ -213,16 +230,23 @@ function useClearFiles(files: MailFiles | undefined): void {
   }, [files]);
 }
 
-/** Listens to the servers while the app is in front, and again when the network is back. */
-function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): void {
-  const { isConnected } = useNetworkState();
+/** Listens to the servers while the app is in front, and again when the network is back. With it goes what the phone keeps. */
+function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean, kept: KeptMails | undefined): void {
+  const { isConnected, isInternetReachable, type } = useNetworkState();
   useEffect(() => {
     if (!on) return undefined;
     const live = new LiveMail(store);
-    live.setFront(AppState.currentState !== "background");
+    const setFront = (front: boolean): void => {
+      kept?.setFront(front);
+      live.setFront(front);
+    };
+    setFront(AppState.currentState !== "background");
+    const forgetting = signIns?.onMemory(() => {
+      kept?.letGo(store.shownAccounts());
+    });
     const subscription = AppState.addEventListener("change", (state) => {
       // "inactive" is iOS showing something on top for a moment.
-      if (state !== "inactive") live.setFront(state === "active");
+      if (state !== "inactive") setFront(state === "active");
       if (state === "active") void signIns?.askAboutEnded();
     });
     // It decides by itself whether an hour went by.
@@ -230,9 +254,15 @@ function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): v
     return () => {
       clearInterval(hourly);
       subscription.remove();
+      forgetting?.();
       live.close();
+      kept?.setFront(false);
     };
-  }, [store, signIns, on]);
+  }, [store, signIns, on, kept]);
+  useEffect(() => {
+    // Another network, or none: what it costs changed too.
+    if (on) kept?.networkChanged();
+  }, [on, kept, isConnected, isInternetReachable, type]);
   useEffect(() => {
     if (!on || isConnected !== true) return;
     void store.reopen();
@@ -241,9 +271,6 @@ function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): v
 }
 
 const DEMO_SIGN_INS: readonly { readonly id: string }[] = [];
-
-const writingFor = (store: MailStore, folder: DraftFiles): Writing =>
-  new Writing({ files: folder, reach: (ref) => store.reach(ref), random: newName, upload: fileBody, forgetPlace: forgetPlaceOf });
 
 /**
  * Reads what was being written once the accounts are known, and goes on with it
@@ -311,7 +338,14 @@ export const useMailStore = (): MailStore => useMailContext().store;
 export const useMailFiles = (): MailFiles | undefined => useMailContext().files;
 export const useWriting = (): Writing => useMailContext().writing;
 /** What the person set for writing on this phone. */
-export const useDraftFiles = (): DraftFiles => useMailContext().drafts;
+export const useDraftFiles = (): DraftFolder => useMailContext().drafts;
+/** What somebody was writing and is kept apart. Undefined on a phone without stores. */
+export const useOwnDrafts = (): OwnDrafts | undefined => useMailContext().signIns?.own;
+const NOTHING_KEPT: KeptState = { apart: [], shut: new Map(), isLost: false };
+export function useKept(): KeptState {
+  const own = useOwnDrafts();
+  return useSyncExternalStore(own?.subscribeKept ?? never, own?.getKept ?? (() => NOTHING_KEPT));
+}
 export const useAddressBook = (): AddressBook => useMailContext().book;
 /** The part of what is being written that a component draws. `select` must return stable values. */
 export function useWritten<T>(select: (state: WritingState) => T): T {

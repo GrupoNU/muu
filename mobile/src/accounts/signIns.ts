@@ -21,16 +21,21 @@ import { discoverMuu, type DiscoveryResult, type MuuServer, type SrvResolver } f
 import type { DeviceCrypto } from "@muu/core/signin/proof";
 import type { Pause } from "@muu/core/api/patience";
 
-import type { DraftFiles } from "../compose/draftFiles";
+import type { DraftFiles, DraftFolder } from "../compose/draftFiles";
+import { OwnDrafts } from "../compose/ownDrafts";
 import type { HeldKey, KeyRing } from "../device/keys";
 import type { Vault } from "../device/vault";
 import { addressOf } from "../net/fetchAdapter";
 import { safe, type MailFiles } from "../reader/files";
 import { accountKey, type Account } from "../state/accounts";
+import { KeptMails, type KeptMailsOptions } from "../state/keptMail";
 import type { Connection } from "../state/mailStore";
-import { Keeper, type Erasure, type Owner } from "../store/keeper";
-import type { OrderReason, Stores } from "../store/stores";
-import { Records, type Ended, type Farewell, type SignInRecord } from "./records";
+import type { Driver } from "../store/db";
+import type { SealedFiles } from "../store/files";
+import { Keeper, MOST_DAYS, type Erasure, type Owner } from "../store/keeper";
+import { within, type Timer } from "../store/limit";
+import type { Order, OrderReason, Stores } from "../store/stores";
+import { Records, type Ended, type Farewell, type FormerRecord, type SignInRecord, type Unclaimed } from "./records";
 
 /** The parts of the phone a sign-in needs. Tests bring their own. */
 export interface Phone {
@@ -42,9 +47,13 @@ export interface Phone {
   /** Attachments and pictures of the mail somebody opened, by sign-in. */
   readonly files?: Pick<MailFiles, "erase" | "clean"> | undefined;
   /** What somebody was writing, by sign-in. */
-  readonly drafts?: Pick<DraftFiles, "erase" | "adopt"> | undefined;
-  /** The folders and the keys of the mail that is kept. */
+  readonly drafts?: DraftFiles | undefined;
+  /** The folders and the keys of the mail that is kept, and how a database is opened in them. */
   readonly stores?: Stores | undefined;
+  readonly driver?: Driver | undefined;
+  /** What keeping the mail needs besides. Without it, none is. */
+  readonly keeping?: Keeping | undefined;
+  readonly setTimer?: Timer | undefined;
   /** The system's browser sheet. Resolves to the address it came back with, or undefined when it was closed. */
   readonly openPage: (url: string, redirectUri: string) => Promise<string | undefined>;
   readonly resolveSrv?: SrvResolver;
@@ -57,6 +66,17 @@ export interface Phone {
    */
   readonly isNewInstall?: () => boolean;
   readonly now?: () => number;
+}
+
+export interface Keeping {
+  /** The files that messages bring. */
+  readonly sealed: SealedFiles;
+  /** Data that costs money, or that nobody knows whether it does. */
+  readonly isMetered: () => boolean;
+  /** A phone with little memory (docs/specs/L2-mobile-store.md §10.1). */
+  readonly isSmall: boolean;
+  /** Tells when the phone is short of memory, until what it gives is called. */
+  readonly onMemory?: (listener: () => void) => () => void;
 }
 
 /** What stopped a sign-in, as codes: the server's, or one of these. */
@@ -90,6 +110,24 @@ const ASK_AGAIN_MS = 60 * 60_000;
 /** Renewed this long before it expires, when it is in use. */
 const EARLY_MS = 5 * 60_000;
 
+/**
+ * What is on the phone without the stores is erased this long after an order, whether or not
+ * they answer (docs/specs/L2-mobile-store.md §6.2). Nor does the app wait longer to open.
+ */
+const LIMIT_MS = 5_000;
+/** Of them, for the record to say it too. */
+const TELL_MS = 1_000;
+/** For an old session to say if there was an order, before the same person enters again. */
+const ASK_OLD_MS = 30_000;
+
+/** `removed` is this app's own, and no server's: the person took the account off the phone. */
+const REMOVED = "removed";
+
+/** What a server says of a session that may have ended. `silent`: nothing. */
+type Verdict = "wipe" | "over" | "open" | "unknown" | "silent";
+
+const DAY_MS = 24 * 60 * 60_000;
+
 /** A code is good for ten minutes; so is waiting for one. */
 const PENDING_MS = 10 * 60_000;
 
@@ -114,9 +152,18 @@ export class SignIns {
   /** What the mail store wants to know about each one. */
   private readonly watchers = new Map<string, Watcher>();
   private farewell: Promise<void> | undefined;
+  /** Being erased: nothing writes a token of theirs any more. */
+  private readonly leaving = new Set<string>();
   private readonly asked = new Map<string, number>();
   /** What becomes of the mail that is kept, and of what somebody was writing. */
   readonly keeper: Keeper | undefined;
+  /** What somebody was writing, in the stores. Undefined on a phone without them. */
+  readonly own: OwnDrafts | undefined;
+  /** The same, wherever this phone keeps it. */
+  readonly drafts: DraftFolder | undefined;
+  private former: readonly FormerRecord[] = [];
+  private askingFormer: Promise<void> | undefined;
+  private endingUnclaimed: Promise<void> | undefined;
 
   constructor(private readonly phone: Phone) {
     this.records = new Records(phone.vault);
@@ -125,11 +172,61 @@ export class SignIns {
         ? undefined
         : new Keeper({
             stores: phone.stores,
+            driver: phone.driver,
+            setTimer: phone.setTimer,
+            small: phone.keeping?.isSmall === true,
             random: () => phone.crypto.random(12),
             now: () => this.now(),
             owners: () => this.state.signIns.map(ownerOf),
             remember: (id, change) => this.change(id, change, true),
           });
+    this.own =
+      this.keeper === undefined || phone.driver === undefined || phone.drafts === undefined
+        ? undefined
+        : new OwnDrafts({
+            keeper: this.keeper,
+            old: phone.drafts,
+            now: () => this.now(),
+            setTimer: phone.setTimer,
+            writer: (id) => {
+              const item = this.find(id);
+              return item === undefined
+                ? undefined
+                : {
+                    server: item.server.issuer,
+                    store: item.store,
+                    accounts: item.accounts.map(({ ref }) => ref.accountId),
+                    formerly: item.formerly ?? [],
+                    asDrafts: item.asDrafts ?? [],
+                    isAgain: item.again === true,
+                  };
+            },
+            areDrafts: (id, accountId) => this.change(id, { asDrafts: this.find(id)?.asDrafts?.filter((one) => one !== accountId) ?? [] }, true),
+            former: (store) => {
+              const found = this.former.find(({ record }) => record.store === store);
+              return found === undefined ? undefined : found.verdict === undefined || found.verdict === "wipe" ? "waiting" : found.verdict === "answered" ? "answered" : undefined;
+            },
+          });
+    this.drafts = this.own ?? phone.drafts;
+  }
+
+  /** The mail of every sign-in, kept on the phone. Undefined on one that cannot. There is one: two would write over each other. */
+  keepMail(told: Pick<KeptMailsOptions, "onHeard" | "onReport" | "onWaiting" | "onTrouble">): KeptMails | undefined {
+    const { keeper } = this;
+    const { driver, keeping, crypto, setTimer } = this.phone;
+    if (keeper === undefined || driver === undefined || keeping === undefined) return undefined;
+    const { sealed, isMetered, isSmall } = keeping;
+    return new KeptMails({ ...told, keeper, sealed: { files: sealed, random: () => crypto.random(16) }, isMetered, small: isSmall, now: () => this.now(), ...(setTimer === undefined ? {} : { timer: setTimer }) });
+  }
+
+  /** Told when the phone is short of memory. Gives how to stop listening. */
+  onMemory(listener: () => void): (() => void) | undefined {
+    return this.phone.keeping?.onMemory?.(listener);
+  }
+
+  /** The answer, or `late`. What was asked goes on by itself. */
+  private limited<T, L>(work: Promise<T>, late: L, ms = LIMIT_MS): Promise<T | L> {
+    return within(work, ms, late, this.phone.setTimer);
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -161,35 +258,95 @@ export class SignIns {
     if (this.phone.isNewInstall?.() === true) {
       for (const item of signIns) {
         await this.leaveBehind(item);
+        // The record first: this is the only start that knows that it is a new installation.
+        await this.records.remove(item.id).catch(() => undefined);
         await this.erase(item.id);
       }
       await this.records.erasePending();
       signIns = [];
     }
+    // Without them something set aside could come back without its server having been asked.
+    // One that is still a sign-in of the phone was being replaced when the app was closed.
+    const here = new Set(signIns.map(({ id }) => id));
+    const former = await this.records.former();
+    this.former = former.filter(({ record }) => !here.has(record.id));
+    if (this.former.length < former.length) await this.records.saveFormer(this.former);
     this.publish(signIns);
-    await this.endOrders();
-    for (const item of this.state.signIns) {
-      if (item.ended?.wipe === true && !item.ended.erased) await this.end(item.id, item.ended);
+    // A phone whose Keystore hangs opens the app all the same, and asks its servers.
+    const asked = this.keeper?.orders().catch(() => []) ?? Promise.resolve([]);
+    const orders = await this.limited(asked, undefined);
+    await this.endOrders(orders ?? []);
+    for (const { id, ended } of this.state.signIns) {
+      if (ended?.wipe !== true || ended.erased) continue;
+      if (ended.reason === REMOVED) await this.remove(id);
+      else await this.end(id, ended);
     }
     await this.sweep();
     // Now that it is known who is here.
-    await this.keeper?.start();
+    const start = (): Promise<void> => this.startStores().catch(() => undefined);
+    if (orders !== undefined) await this.limited(start(), undefined);
+    // Late, and obeyed all the same: before anything of the stores is put in order.
+    else void asked.then((late) => this.endOrders(late)).then(start, start);
     void this.sayGoodbye();
     void this.askAboutEnded();
+  }
+
+  /**
+   * Drafts sealed before there were databases, whose sign-in is not here. A record that is
+   * missing is not an order, so they stay; but no order can reach them, and in a lost phone
+   * they would stay for ever next to their key. They end as what was set aside does: at
+   * ninety days, if that is true on two different days, by a clock that the servers correct.
+   */
+  private endUnclaimed(): Promise<void> {
+    this.endingUnclaimed ??= this.endUnclaimedOnce()
+      .catch(() => undefined)
+      .finally(() => {
+        this.endingUnclaimed = undefined;
+      });
+    return this.endingUnclaimed;
+  }
+
+  private async endUnclaimedOnce(): Promise<void> {
+    const { drafts: old } = this.phone;
+    if (this.own === undefined || this.keeper === undefined || old === undefined) return;
+    const names = await old.files.list("");
+    const before = await this.records.unclaimed();
+    if (names.length === 0 && Object.keys(before).length === 0) return;
+    const pending = await this.records.pending();
+    const now = this.keeper.time();
+    const day = Math.floor(now / DAY_MS);
+    const left: Record<string, Unclaimed> = {};
+    // After every wait: a sign-in that enters meanwhile has its folder.
+    const known = new Set(["camera", ...[...this.state.signIns, ...this.former.map(({ record }) => record)].flatMap(({ id, formerly = [] }) => [id, ...formerly]), pending?.id ?? ""].map(safe));
+    for (const name of names) {
+      if (known.has(name)) continue;
+      const { since, overdue } = before[name] ?? { since: now, overdue: 0 };
+      const isTooLong = now - since >= MOST_DAYS * DAY_MS;
+      const first = isTooLong ? overdue || day : 0;
+      if (isTooLong && first !== day && (await old.files.erase(name))) continue;
+      left[name] = { since, overdue: first };
+    }
+    if (JSON.stringify(left) !== JSON.stringify(before)) await this.records.saveUnclaimed(left);
+  }
+
+  private async startStores(): Promise<void> {
+    // The app was closed before it could be set aside. Not as one that lost its record.
+    for (const { record } of this.former) if (record.store !== undefined) await this.keeper?.leave(record.store, "enteredAgain");
+    await this.keeper?.start();
   }
 
   /**
    * Orders that were written down and not finished, as when the power went. The record may
    * not know of them: the order is what counts.
    */
-  private async endOrders(): Promise<void> {
-    for (const order of (await this.keeper?.orders().catch(() => [])) ?? []) {
+  private async endOrders(orders: readonly Order[]): Promise<void> {
+    for (const order of orders) {
       const item = this.state.signIns.find(({ store }) => store !== undefined && order.stores.includes(store));
       if (order.reason === "removed" && item !== undefined) await this.remove(item.id);
       else if (item !== undefined) await this.end(item.id, { reason: item.ended?.reason ?? "unknown", wipe: true });
       // It goes when no record is left that could bring anything back.
       const left = item === undefined ? undefined : this.find(item.id);
-      if (left === undefined || left.ended?.erased === true) await this.keeper?.finish(order);
+      if (left === undefined || left.ended?.erased === true) await this.limited(this.keeper?.finish(order) ?? Promise.resolve(), undefined);
     }
   }
 
@@ -199,7 +356,7 @@ export class SignIns {
       const pending = await this.records.pending();
       const waiting = pending !== undefined && this.now() - pending.startedAt < PENDING_MS;
       if (pending !== undefined && !waiting) await this.records.erasePending();
-      const wanted = new Set(this.state.signIns.map(({ id }) => id));
+      const wanted = new Set([...this.state.signIns, ...this.former.map(({ record }) => record)].map(({ id }) => id));
       if (waiting) wanted.add(pending.id);
       for (const name of await this.phone.keys.names()) {
         if (!wanted.has(name)) await this.phone.keys.erase(name);
@@ -360,32 +517,139 @@ export class SignIns {
     const same = this.state.signIns.find(
       (item) => item.server.issuer === server.issuer && item.login.toLowerCase() === granted.login.toLowerCase(),
     );
+    // What they were writing when the session ended is still theirs, unless the
+    // server said to erase it. Before the old sign-in leaves the list.
+    const inherited = same === undefined ? undefined : await this.inherit(same, id).catch((error: unknown) => this.giveBack(same, error));
     const item: SignInRecord = {
       id,
       server,
       client,
       login: granted.login || pending.address,
       accounts: same?.accounts.map((account) => rekey(account, id)) ?? [],
+      ...inherited?.record,
     };
-    // What they were writing when the session ended is still theirs, unless the
-    // server said to erase it. Before the old sign-in leaves the list: what belongs
-    // to one that is not there is erased on starting.
-    if (same !== undefined && same.ended?.wipe !== true) await this.phone.drafts?.adopt(same.id, id).catch(() => undefined);
-    await this.records.add(item, granted, same?.id);
+    try {
+      await this.records.add(item, granted, same?.id);
+    } catch (error) {
+      if (same !== undefined) await this.giveBack(same, error);
+      throw error;
+    }
     this.publish(
       same === undefined
         ? [...this.state.signIns, item]
-        : this.state.signIns.map((other) => (other === same ? item : other)),
+        : this.state.signIns.map((other) => (other.id === same.id ? item : other)),
     );
     if (same !== undefined) {
-      await this.leaveBehind(same);
-      await this.erase(same.id);
-      // What it kept is not erased because somebody entered again: nobody ordered it.
-      if (same.store !== undefined) await this.keeper?.leave(same.store, "enteredAgain");
-      void this.sayGoodbye();
+      // One that is still to be asked keeps what it is asked with.
+      if (inherited?.isOver === true) {
+        await this.leaveBehind(same);
+        await this.erase(same.id, true);
+        void this.sayGoodbye();
+      } else if (same.store !== undefined) {
+        await this.limited(this.keeper?.leave(same.store, "enteredAgain") ?? Promise.resolve(), undefined);
+      }
     }
-    await this.keeper?.entered(id);
+    await this.limited(this.keeper?.entered(id) ?? Promise.resolve(), undefined);
     return { kind: "done", id };
+  }
+
+  /**
+   * What a new sign-in takes from the one of the same person before it (§6.4 of the spec).
+   * The old session is asked first: an order that the phone had not heard is not undone by
+   * entering again.
+   */
+  private async inherit(same: SignInRecord, id: string): Promise<{ readonly record: Partial<SignInRecord>; readonly isOver: boolean }> {
+    const { own, keeper } = this;
+    if (own === undefined || keeper === undefined) {
+      if (same.ended?.wipe !== true) await this.phone.drafts?.adopt(same.id, id).catch(() => undefined);
+      return { record: {}, isOver: true };
+    }
+    const verdict = same.ended?.wipe === true ? "wipe" : await this.limited(this.question(same), "silent", ASK_OLD_MS);
+    if (verdict === "wipe") {
+      await this.end(same.id, { reason: same.ended?.reason ?? "unknown", wipe: true });
+      const erased = this.find(same.id)?.ended?.erased === true;
+      if (!erased) await this.addFormer({ record: same, verdict });
+      return { record: {}, isOver: erased };
+    }
+    const formerly = [...(same.formerly ?? []), same.id];
+    // With what was being typed on the disk, and nothing of it open.
+    const isFree = await this.limited(keeper.release(same.id, verdict !== "unknown").catch(() => false), false);
+    if (verdict === "silent" || !isFree) {
+      await this.addFormer({ record: same, ...(verdict === "silent" ? {} : { verdict: verdict === "unknown" ? verdict : "answered" }) });
+      return { record: {}, isOver: false };
+    }
+    return {
+      record: {
+        ...(same.store === undefined ? {} : { store: same.store, validAt: this.now() }),
+        formerly,
+        ...(same.again === true ? { again: true } : {}),
+        ...(verdict === "unknown" || (same.asDrafts ?? []).length > 0 ? { asDrafts: verdict === "unknown" ? same.accounts.map(({ ref }) => ref.accountId) : (same.asDrafts ?? []) } : {}),
+      },
+      isOver: true,
+    };
+  }
+
+  /** Entering again failed: the sign-in there was goes on, with its store, and nobody asks it for anything. */
+  private async giveBack({ id }: SignInRecord, error: unknown): Promise<never> {
+    this.keeper?.reclaim(id);
+    if (this.former.some(({ record }) => record.id === id)) await this.setFormer(this.former.filter(({ record }) => record.id !== id)).catch(() => undefined);
+    void this.own?.settled(id);
+    throw error;
+  }
+
+  private async addFormer(item: FormerRecord): Promise<void> {
+    await this.setFormer([...this.former.filter(({ record }) => record.id !== item.record.id), item]);
+  }
+
+  private async setFormer(items: readonly FormerRecord[]): Promise<void> {
+    await this.records.saveFormer(items);
+    this.former = items;
+  }
+
+  /** Asks the sessions that did not answer when somebody entered again, until each one does. */
+  private askFormer(): Promise<void> {
+    this.askingFormer ??= this.askFormerOnce()
+      .catch(() => undefined)
+      .finally(() => {
+        this.askingFormer = undefined;
+      });
+    return this.askingFormer;
+  }
+
+  private async askFormerOnce(): Promise<void> {
+    const { keeper, own } = this;
+    if (keeper === undefined || own === undefined) return;
+    for (const { record, verdict: known } of this.former) {
+      let verdict = known;
+      if (verdict === undefined) {
+        const said = await this.limited(this.question(record), "silent", ASK_OLD_MS);
+        if (said === "silent") continue;
+        verdict = said === "wipe" || said === "unknown" ? said : "answered";
+        await this.addFormer({ record, verdict });
+      }
+      if (verdict === "wipe") {
+        const erasure = await keeper.order(ownerOf(record), "wipe");
+        const gone = await keeper.carryOut(erasure);
+        const sealed = await Promise.all([record.id, ...(record.formerly ?? [])].map((id) => this.phone.drafts?.erase(id) ?? Promise.resolve(true)));
+        if (!gone || sealed.includes(false) || !(await this.erase(record.id, true))) continue;
+        await keeper.finish(erasure);
+        await this.setFormer(this.former.filter((one) => one.record.id !== record.id));
+        await own.lookApart();
+        continue;
+      }
+      const next = this.state.signIns.find(({ server, login, ended }) => ended === undefined && server.issuer === record.server.issuer && login.toLowerCase() === record.login.toLowerCase());
+      if (next !== undefined && !(next.formerly ?? []).includes(record.id)) {
+        await this.change(next.id, { formerly: [...(next.formerly ?? []), ...(record.formerly ?? []), record.id], again: true }, true);
+      }
+      await this.leaveBehind(record);
+      if (!(await this.erase(record.id, true))) continue;
+      void this.sayGoodbye();
+      if (next !== undefined) await own.settled(next.id);
+      // The answer is worth something for as long as there is something it is about.
+      if (next !== undefined && !(await keeper.asides()).some(({ store }) => store === record.store)) {
+        await this.setFormer(this.former.filter((one) => one.record.id !== record.id));
+      }
+    }
   }
 
   /** Leaves nothing of a sign-in that did not happen. */
@@ -484,6 +748,7 @@ export class SignIns {
     const running = this.renewals.get(id);
     if (running !== undefined) return running;
     // Somebody may have finished one between reading the token and getting here.
+    if (this.leaving.has(id)) return Promise.reject(new ApiError("invalid-credentials", "The session is being erased."));
     const latest = this.tokens.get(id);
     if (latest !== undefined && latest !== held) return Promise.resolve(latest);
     const renewal = this.renewOnce(id, held).finally(() => this.renewals.delete(id));
@@ -511,6 +776,8 @@ export class SignIns {
         throw this.verdict(id, again);
       }
     }
+    // An order came meanwhile, and did not wait for this.
+    if (this.leaving.has(id)) throw new ApiError("invalid-credentials", "The session is being erased.");
     // On the phone before it is used for anything. If that fails, this answer is
     // dropped and the next renewal gets the same one again.
     await this.records.saveTokens(id, next);
@@ -546,6 +813,8 @@ export class SignIns {
    * first, and that alone ends the session. At every start, and once an hour.
    */
   async askAboutEnded(): Promise<void> {
+    if (this.former.length > 0) void this.askFormer();
+    void this.endUnclaimed();
     const waiting = this.state.signIns.filter(
       ({ id, ended }) =>
         ended !== undefined &&
@@ -557,35 +826,69 @@ export class SignIns {
   }
 
   private async askAbout(item: SignInRecord): Promise<void> {
-    const { id, server } = item;
+    const { id } = item;
     this.asked.set(id, this.now());
-    const [key, held] = await Promise.all([
-      this.phone.keys.open(id).catch(() => undefined),
-      this.records.tokens(id).catch(() => undefined),
-    ]);
-    if (key === undefined || held === undefined) return;
-    const obey = async (over: SessionOver): Promise<void> => {
-      if (over.wipe) await this.end(id, over);
+    let reason = "unknown";
+    const verdict = await this.question(item, (said) => {
+      reason = said;
+    });
+    if (verdict === "wipe") await this.end(id, { reason, wipe: true });
+    const { ended } = this.find(id) ?? {};
+    if (verdict === "unknown" && ended !== undefined) await this.change(id, { ended: { ...ended, forgotten: true } });
+  }
+
+  /**
+   * Whether a session is still open, and if it is not, whether there is an order to erase:
+   * with the last access token, and once with the refresh token. `unknown`: the server does
+   * not know it any more, or there is nothing to ask with.
+   */
+  private async question(item: SignInRecord, onReason?: (reason: string) => void): Promise<Verdict> {
+    const { id, server } = item;
+    await this.renewals.get(id)?.catch(() => undefined);
+    let key: HeldKey | undefined;
+    let held: DeviceTokens | undefined;
+    try {
+      [key, held] = await Promise.all([this.phone.keys.open(id), this.records.tokens(id)]);
+    } catch {
+      return "silent";
+    }
+    if (key === undefined || held === undefined) return "unknown";
+    const tokens = held;
+    const signer = key;
+    let verdict: Verdict = "silent";
+    const say = ({ reason, wipe }: SessionOver): void => {
+      onReason?.(reason);
+      verdict = wipe ? "wipe" : "over";
     };
     const ask = deviceFetch({
       issuer: server.issuer,
-      key,
+      key: signer,
       crypto: this.phone.crypto,
       fetchImpl: this.phone.fetchImpl,
       now: () => this.now(),
-      onOver: (over) => void obey(over),
+      onOver: say,
+      onAccepted: () => {
+        verdict = "open";
+      },
+      onBlocked: () => {
+        // The mailbox cannot be used, and the session is good.
+        verdict = "open";
+      },
       tokens: {
-        current: () => Promise.resolve(held.accessToken),
+        current: () => Promise.resolve(tokens.accessToken),
         renew: async () => {
           try {
-            await this.records.saveTokens(id, await refreshSession(server, item.client, held, key, this.transport));
+            const next = await refreshSession(server, item.client, tokens, signer, this.transport);
+            verdict = "open";
+            if (!this.leaving.has(id)) {
+              await this.records.saveTokens(id, next);
+              if (this.tokens.has(id)) this.tokens.set(id, next);
+            }
           } catch (error) {
             if (error instanceof SignInError && error.error === "invalid_grant") {
-              await obey({ reason: error.reason ?? error.code, wipe: error.wipe });
-              const { ended } = this.find(id) ?? {};
-              if (error.code === "token_invalid" && ended !== undefined) {
-                await this.change(id, { ended: { ...ended, forgotten: true } });
-              }
+              if (error.code === "account_unavailable") verdict = "open";
+              else say({ reason: error.reason ?? error.code, wipe: error.wipe });
+              if (error.code === "token_invalid" && !error.wipe) verdict = "unknown";
             }
           }
           // Whatever it said, this was only a question.
@@ -595,6 +898,7 @@ export class SignIns {
     });
     // The refusal is the answer.
     await ask(server.jmapSessionUrl).catch(() => undefined);
+    return verdict;
   }
 
   /** `strict`: rejects, and changes nothing, when it cannot be stored. */
@@ -635,44 +939,87 @@ export class SignIns {
 
   private async endOnce(id: string, over: SessionOver): Promise<void> {
     const publish = (ended: Ended): Promise<void> => this.change(id, { ended });
-    this.keeper?.ended(id);
-    const erasure = over.wipe ? await this.order(id, "wipe") : undefined;
-    await publish({ reason: over.reason, wipe: over.wipe, erased: false });
-    if (over.wipe && (await this.eraseSecrets(id, erasure))) {
-      await publish({ reason: over.reason, wipe: over.wipe, erased: true });
-      if (erasure !== undefined) await this.keeper?.finish(erasure);
+    if (!over.wipe) {
+      const closed = this.keeper?.ended(id) ?? Promise.resolve();
+      await publish({ reason: over.reason, wipe: false, erased: false });
+      await this.limited(closed, undefined);
+      void this.own?.lookApart();
+      return;
+    }
+    const isDone = await this.carryOut(id, "wipe", () => publish({ reason: over.reason, wipe: true, erased: false }));
+    if (isDone) {
+      const told = this.change(id, { ended: { reason: over.reason, wipe: true, erased: true } }, true);
+      // Without the record saying so, the order stays: it is what the next start would know it by.
+      if (await this.limited(told.then(() => true, () => false), false)) await isDone();
+      void this.own?.lookApart();
     }
   }
 
-  /** On the disk before anything else says it: a power cut must not leave a key gone and a record as it was. */
-  private async order(id: string, reason: OrderReason): Promise<Erasure | undefined> {
+  /**
+   * Does what an order says. The stores go first, since from there on nothing can be read;
+   * but what is outside of them does not wait for a Keystore or a disk that may never
+   * answer. Resolves to what is left to do once the record says it, or to undefined when
+   * something stays: the next start finishes, from the record or from the order.
+   */
+  private async carryOut(id: string, reason: OrderReason, tell: () => Promise<void>): Promise<(() => Promise<void>) | undefined> {
+    this.leaving.add(id);
     const item = this.find(id);
-    return item === undefined ? undefined : this.keeper?.order(ownerOf(item), reason);
+    const until = this.now() + LIMIT_MS;
+    const { keeper } = this;
+    let erasure: Erasure | undefined;
+    const written = item === undefined || keeper === undefined ? Promise.resolve() : keeper.order(ownerOf(item), reason).then((one) => {
+      erasure = one;
+    });
+    // On the disk before anything else says it: a power cut must not leave a key gone and a record as it was.
+    await this.limited(written.catch(() => undefined), undefined, LIMIT_MS - TELL_MS);
+    // What is in memory says it at once. The vault is the Keystore too, and may never answer.
+    await this.limited(tell().catch(() => undefined), undefined, TELL_MS);
+    const mail = written.then(() => (erasure === undefined || keeper === undefined ? true : keeper.carryOut(erasure))).catch(() => false);
+    const isMailGone = await this.limited(mail, false, Math.max(0, until - this.now()));
+    const areSecretsGone = await this.eraseSecrets(id);
+    if (!isMailGone || !areSecretsGone) return undefined;
+    return async () => {
+      if (erasure !== undefined) await this.limited(keeper?.finish(erasure) ?? Promise.resolve(), undefined);
+    };
   }
 
-  private async eraseSecrets(id: string, erasure?: Erasure): Promise<boolean> {
+  /** `isWritingKept`: what somebody was writing belongs to their new sign-in. */
+  private async eraseSecrets(id: string, isWritingKept = false): Promise<boolean> {
+    this.leaving.add(id);
     try {
-      // First the mail and what opens it: whatever fails later, nothing can be read.
-      const mail = erasure === undefined || (await this.keeper?.carryOut(erasure)) !== false;
-      // A renewal under way would write tokens where they were just erased.
-      await this.renewals.get(id)?.catch(() => undefined);
       this.tokens.delete(id);
-      await this.phone.keys.erase(id);
-      await this.records.eraseTokens(id);
-      const erased = await Promise.all([this.phone.files?.erase(safe(id)), this.phone.drafts?.erase(id)]);
-      if (erased.includes(false) || !mail) return false;
-      return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
+      const item = this.find(id);
+      const former = isWritingKept || item === undefined ? [] : this.former.filter(({ record }) => isSamePerson(record, item));
+      const ids = [id, ...former.map(({ record }) => record.id)];
+      // At the same time: one that does not answer holds up none of the others.
+      const erased = await this.limited(
+        Promise.all([
+          ...ids.flatMap((one) => [this.phone.keys.erase(one), this.records.eraseTokens(one), this.phone.files?.erase(safe(one))]),
+          ...(isWritingKept ? [] : [this.own?.erase(id) ?? this.phone.drafts?.erase(id), ...former.map(({ record }) => this.phone.drafts?.erase(record.id))]),
+        ]),
+        [false],
+      );
+      if (erased.includes(false)) return false;
+      const look = async (): Promise<boolean> => {
+        if (former.length > 0) await this.setFormer(this.former.filter((one) => !former.includes(one)));
+        return !(await this.phone.keys.names()).includes(id) && !(await this.records.remains(id)).tokens;
+      };
+      return await this.limited(look(), false);
     } catch {
       return false;
     }
   }
 
   /** Erases everything of a sign-in and checks. True when nothing is left. */
-  private async erase(id: string, erasure?: Erasure): Promise<boolean> {
+  private async erase(id: string, isWritingKept = false): Promise<boolean> {
     try {
-      await this.records.remove(id);
-      const gone = await this.eraseSecrets(id, erasure);
-      return gone && !(await this.records.remains(id)).record;
+      const gone = await this.eraseSecrets(id, isWritingKept);
+      // Last: until here it is what brings the next start back to this.
+      const look = async (): Promise<boolean> => {
+        await this.records.remove(id);
+        return !(await this.records.remains(id)).record;
+      };
+      return gone && (await this.limited(look(), false));
     } catch {
       return false;
     }
@@ -685,16 +1032,19 @@ export class SignIns {
   async remove(id: string): Promise<boolean> {
     const item = this.find(id);
     if (item === undefined) return true;
-    const erasure = await this.order(id, "removed");
-    await this.renewals.get(id)?.catch(() => undefined);
-    await this.leaveBehind(item);
-    const gone = await this.erase(id, erasure);
+    const isDone = await this.carryOut(id, "removed", async () => {
+      const told = this.change(id, { ended: { reason: REMOVED, wipe: true, erased: false } });
+      await this.leaveBehind(item);
+      await told;
+    });
+    const gone = isDone !== undefined && (await this.erase(id));
     if (gone) {
-      if (erasure !== undefined) await this.keeper?.finish(erasure);
+      await isDone();
       this.watchers.delete(id);
       this.publish(this.state.signIns.filter((other) => other.id !== id));
     }
     void this.sayGoodbye();
+    void this.own?.lookApart();
     return gone;
   }
 
@@ -732,13 +1082,18 @@ export class SignIns {
   }
 }
 
-const ownerOf = ({ id, store, server, login, validAt, ended }: SignInRecord): Owner => ({
+const isSamePerson = (one: SignInRecord, other: SignInRecord): boolean =>
+  one.server.issuer === other.server.issuer && one.login.toLowerCase() === other.login.toLowerCase();
+
+const ownerOf = ({ id, store, server, login, validAt, ended, accounts, damaged }: SignInRecord): Owner => ({
   id,
   store,
   server: server.issuer,
   address: login,
   validAt,
+  damaged,
   ended: ended !== undefined,
+  accounts: accounts.map(({ ref, address }) => ({ id: ref.accountId, address })),
   canHear: ended === undefined || (ended.forgotten !== true && !ended.erased),
 });
 

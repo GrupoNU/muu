@@ -7,8 +7,8 @@ server.
 
 **In development.** It adds real accounts, reads their mail and puts it in
 order, with undo, live while the app is open, with its design, images and attachments,
-searches it, and writes, answers, passes on and schedules it. Of the mail it reads it keeps
-nothing on the phone: storage and notifications arrive epic by epic, following
+searches it, and writes, answers, passes on and schedules it. On Android it keeps
+the mail on the phone, encrypted, and works without a connection. Notifications come next, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
 in Settings.
@@ -75,7 +75,7 @@ take in.
 | `src/app/` | One file per screen (Expo Router) |
 | `src/accounts/` | Adding an account, its session, what can go wrong, taking it off the phone |
 | `src/device/`, `modules/muu-device/` | The key in the phone's security chip, the keychain, SRV records. The module is ours, in Kotlin and Swift |
-| `src/store/`, `modules/muu-store/` | The folders, keys and databases for mail that is kept. Not switched on yet |
+| `src/store/`, `modules/muu-store/` | The folders, keys and databases of what is kept on the phone: the mail, what somebody is writing, and what was done and its server does not have |
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |
@@ -106,9 +106,9 @@ the protocol is in `@muu/core` (`signin/`). In the app:
 
 ### What is kept, and what erases it
 
-[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design; so far there are the
-folders, the keys and the way to a database, and **none of it is switched on**: `phone.ts` gives
-the app no stores, so it makes no folder and no key.
+[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) is the design.
+`SignIns.keepMail` makes what keeps the mail, and `MailProvider` puts it in front of the servers. On iOS
+nothing is kept yet, and with a server that does not say exactly what changes neither is the mail.
 
 - **What somebody was writing is erased by an order and by nothing else**: `wipe: true` from
   its server, the person, or the terms the person was told. A key, a record or an account that
@@ -116,7 +116,19 @@ the app no stores, so it makes no folder and no key.
   `src/store/keeper.ts` decides it.
 - **An order is on the disk before the first thing goes.** `EraseFirst` finishes it when the
   process starts, before anything else of the app.
+- **What is outside of the stores does not wait for them**: tokens, keys and copied files are gone
+  five seconds after an order, although the Keystore never answers. Nothing says that it is done
+  until all of it is, and the next start finishes.
 - **A call that fails decides nothing.** `Stores` never answers "none" for "I cannot say".
+
+- **The text of a message is kept as the server gave it, and never cleaned.** Whatever gives one says
+  so, and there is one way to the screen: `useMailDocument.ts`, that cleans it each time.
+- **What a message brought is sealed** (`SealedFiles.kt`), and in clear only where another app or the
+  WebView takes it from (`MailFiles`), for a while.
+
+- **What fails in the stores never stops the app.** With a connection it goes on as on a phone that keeps
+  nothing: a store that does not open, a Keystore that never answers, a full disk. Only damage seen twice
+  erases a copy, and only an order erases what somebody wrote (`src/state/badDays.test.ts`).
 
 The rules of the folders have tests with a disk that stops at each step, as when the app is
 closed and as when the power goes, and a script that breaks them one by one. Then, on a phone:
@@ -127,8 +139,33 @@ node modules/muu-store/jvm-test/mutate.mjs         # breaks each rule, and expec
 node modules/muu-store/android-test/run.mjs        # the real Keystore; kills the process at each step
 ```
 
-`src/store/db.ts` is the one way to open a database. The library behind it is not chosen
-yet, and nothing in the app opens one.
+`tools/store-check` puts the library to the test inside the app, with invented data, on an
+emulator that can be thrown away:
+
+```sh
+EXPO_PUBLIC_MUU_STORE_CHECK=1 npm run apk -- --abi x86_64
+node tools/store-check/run.mjs --serial emulator-5554
+```
+
+`tools/kept-check` is a Muu with invented mail, for the app itself: what it does without a connection,
+when it is closed halfway and when the disk is full is seen from the other side.
+
+```sh
+MUU_KEPT_LISTEN=8099 npx jest tools/kept-check     # says what to ask it, at the top of the file
+MUU_OPEN_BUILD=1 EXPO_PUBLIC_MUU_TEST_TUNNEL="mail.example.com=8099" npm run apk -- --abi x86_64
+adb -s emulator-5554 reverse tcp:8099 tcp:8099
+```
+
+Sign in with `ana@example.com`. Airplane mode does not cut `adb reverse`: take it off too
+(`adb reverse --remove tcp:8099`). That build can be looked into with `run-as`, so it is for nobody's mail: `OPEN-not-for-real-mail` is in the
+name of its file, and it says so on the screen.
+
+The library of the databases is in `src/store/opSqlite.ts` and nowhere else. `npm ci` changes
+two places of its native code (`tools/patch-native.mjs`), so that no database can load code,
+and OpenSSL, which encrypts, is one file by its checksum (`tools/openssl.json`). Both are looked
+at again in what was built: `db.ts` opens nothing where SQL can load code, and `npm run apk`
+keeps no APK whose `libcrypto.so` loads anything else than that file does. To change
+either version, look at what changed first; then the checksums are the ones of Maven Central.
 
 ### How the demonstration works
 
@@ -149,6 +186,11 @@ same bar takes back what was done. A new verb needs its line in `wishesFor`, `wi
 `inverseOf`, and in `VERBS`: the gestures, the menus and the actions for a screen reader
 come from there.
 
+With the mail kept on the phone (`src/state/keptMail.ts`) a wish waits in
+`own.db` until its server has it (`src/store/wishes.ts`), also with the app closed, and is
+painted over what the phone shows until then. *What building S5 changed* in
+[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) has the rules.
+
 ### How a search works
 
 [L2-mobile-search.md](../docs/specs/L2-mobile-search.md) is the design. The text of the
@@ -156,7 +198,9 @@ box is the whole search: a filter only writes its operator there. A search is a 
 list, and what was on the list waits in `MailState.behind`: the screen under the search goes
 on drawing that. **What somebody looks for is private.** It is in the body of a request, in
 memory, and in the encrypted storage of the phone, by sign-in. Never put it in a route, in a
-log or in the text of an error.
+log or in the text of an error. When the server does not answer, the mail kept on the phone does
+(`src/state/foundHere.ts`, `src/store/question.ts`), and says what it looked through.
+What was typed is only ever a value in SQL, and between quotes in the language of FTS5.
 
 ### How a message is drawn
 
@@ -273,7 +317,15 @@ more than its code:
   screen says that it does not know.
 - **A draft belongs to one account**, by its full name, and goes with it: when the
   account is removed or erased from afar, its folder and its key go, and nothing
-  can write there again. When the same person enters again, it is theirs again.
+  can write there again. When the same person enters again, it is theirs again,
+  once the old session said that there was no order to erase it.
+- **It is in `own.db` of that account** (`src/compose/ownDrafts.ts`), and only the
+  keeper opens it (`src/store/keeper.ts`): a database opened after an order would
+  make its folder again. A draft that a database does not take is marked as not
+  stored, and nothing is asked of the server for it.
+- **Only an order erases it.** Whatever is only deduced, such as an account that is not
+  listed or a key that is missing, sets it aside. The first screen says so, and only
+  somebody with a session of the same mailbox can see what it is.
 - **The time to undo, and the date of a scheduled message, are the server's.** The
   clock of the phone only decides how long the button is on the screen. But it is on
   that clock that a date is chosen. When it is two minutes or more from the
@@ -416,6 +468,7 @@ React's version so that `npm ci` accepts it.
 | `react-native-svg` | Icons and logos, sharp at any size and in any colour |
 | `expo-localization` | The phone's languages and region |
 | `parse5` | The HTML parser of the sanitizer: the standard's algorithm, the same one a browser runs. MIT, with `entities` (BSD-2-Clause) |
+| `@op-engineering/op-sqlite` | SQLite with SQLCipher, for the mail that is kept. MIT; it brings SQLCipher (BSD-3-Clause) and OpenSSL (Apache-2.0) |
 | `expo-network` | Whether there is a connection |
 | `expo-secure-store` | The tokens, in the Keychain or encrypted with the Android Keystore |
 | `expo-web-browser` | The sign-in page in the system's own browser sheet, which the app cannot read |

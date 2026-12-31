@@ -4,7 +4,7 @@ import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
 
 import { onlyHere } from "../../compose/outgoing";
 import { useStrings } from "../../i18n/useStrings";
-import { useDemo, useMail, useMailStore, useSignIns, useWritten } from "../../mail/MailProvider";
+import { useDemo, useKept, useMail, useMailStore, useSignIns, useWritten } from "../../mail/MailProvider";
 import { Banner } from "../../mail/notices";
 import type { Account } from "../../state/accounts";
 import { useTheme } from "../../theme/ThemeProvider";
@@ -25,8 +25,10 @@ export default function AccountsScreen() {
   const accounts = useMail((state) => state.accounts);
   const active = useMail((state) => state.active);
   const written = useWritten((state) => state);
+  const { shut } = useKept();
   const [leaving, setLeaving] = useState<Account>();
   const [result, setResult] = useState<string>();
+  const undone = useMail(() => (leaving === undefined ? 0 : store.unsentOf(leaving.ref.signInId)));
   // One sign-in may open several accounts, and they leave together.
   const addresses = (account: Account): string =>
     accounts
@@ -110,7 +112,10 @@ export default function AccountsScreen() {
       </View>
       <RemoveDialog
         addresses={leaving === undefined ? undefined : addresses(leaving)}
+        // What is closed cannot be counted.
+        isClosed={leaving !== undefined && signIns?.own !== undefined && (signIns.find(leaving.ref.signInId)?.ended !== undefined || shut.has(leaving.ref.signInId))}
         lost={leaving === undefined ? 0 : onlyHere(written, leaving.ref.signInId)}
+        undone={undone}
         onCancel={() => {
           setLeaving(undefined);
         }}
@@ -124,13 +129,18 @@ export default function AccountsScreen() {
 
 function RemoveDialog({
   addresses,
+  isClosed,
   lost,
+  undone,
   onCancel,
   onRemove,
 }: {
   readonly addresses: string | undefined;
+  readonly isClosed: boolean;
   /** Messages that would be gone with it. */
   readonly lost: number;
+  /** Messages with something done to them that would be lost with it. */
+  readonly undone: number;
   readonly onCancel: () => void;
   readonly onRemove: () => void;
 }) {
@@ -143,7 +153,9 @@ function RemoveDialog({
           {t("phone.removeTitle")}
         </Text>
         <Text color="muted">{format("phone.removeBody", addresses ?? "")}</Text>
+        {isClosed && lost === 0 && <Text color="danger">{t("phone.out.maybeLostWithAccount")}</Text>}
         {lost > 0 && <Text color="danger">{format("phone.out.lostWithAccount", lost)}</Text>}
+        {undone > 0 && <Text color="danger">{format("phone.waitingLost", undone)}</Text>}
         <View style={styles.answers}>
           <Button label={t("phone.remove")} onPress={onRemove} />
           <Button outlined label={t("phone.cancel")} onPress={onCancel} />

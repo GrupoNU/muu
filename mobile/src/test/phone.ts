@@ -2,15 +2,19 @@ import type { AppIdentity } from "@muu/core/signin/authorization";
 import { FakeMuu } from "@muu/core/testing/fakeMuu";
 import { nodeCrypto, softwareKey } from "@muu/core/testing/softwareKey";
 
-import type { Phone } from "../accounts/signIns";
+import type { Keeping, Phone } from "../accounts/signIns";
 import { DraftFiles } from "../compose/draftFiles";
 import { MemoryWriting } from "../compose/memoryWriting";
 import { demoServers } from "../demo/data";
 import { DemoServer, type DemoServerData } from "../demo/server";
 import type { HeldKey } from "../device/keys";
 import { addressOf } from "../net/fetchAdapter";
+import { overHttp, SERVER, START } from "./actingPhone";
+import { ActingServer } from "./actingServer";
 import { MemoryFiles } from "./files";
-import type { MemoryStores } from "./stores";
+import { StoreSealed } from "./keptPhone";
+import { Databases, StoreWriting } from "./ownDatabases";
+import { MemoryStores } from "./stores";
 
 const APP: AppIdentity = {
   clientName: "Test build",
@@ -31,10 +35,13 @@ export class TestPhone implements Phone {
   person: (url: string) => Promise<string | undefined> = () => Promise.resolve(undefined);
   readonly pages: string[] = [];
   readonly files = new MemoryFiles();
-  readonly writing = new MemoryWriting();
-  /** As the real phone, that has none yet. A test that wants them brings them. */
+  writing = new MemoryWriting();
+  /** Without them it is a phone without the native half. */
   stores: MemoryStores | undefined;
-  readonly drafts = new DraftFiles(this.writing);
+  driver: Phone["driver"];
+  keeping: Phone["keeping"];
+  setTimer: Phone["setTimer"];
+  drafts = new DraftFiles(this.writing);
   online = true;
   private readonly servers: readonly FakeMuu[];
 
@@ -90,6 +97,46 @@ export class TestPhone implements Phone {
 
   readonly isOnline = (): Promise<boolean> => Promise.resolve(this.online);
   readonly pauseImpl = (): Promise<void> => Promise.resolve();
+}
+
+/** A phone that keeps mail. Its waits are twenty times shorter. */
+export class KeepingPhone extends TestPhone {
+  override readonly stores = new MemoryStores();
+  readonly databases = new Databases(this.stores);
+  override readonly writing = new StoreWriting(this.stores);
+  override readonly drafts = new DraftFiles(this.writing);
+  override readonly driver = this.databases.driver;
+  override readonly setTimer = (work: () => void, ms: number): unknown => setTimeout(work, ms / 20);
+}
+
+/** The same, and it keeps mail too, as the app of a phone does. Its clock is the one of the servers of {@link exactMuu}. */
+export class MailPhone extends KeepingPhone {
+  readonly sealed = new StoreSealed(this.stores.isThere);
+  override readonly keeping: Keeping = { sealed: this.sealed, isMetered: () => false, isSmall: false };
+  time = START;
+  readonly now = (): number => this.time;
+
+  constructor(...servers: FakeMuu[]) {
+    super(...servers);
+    this.stores.onEraseCopy = (folder) => {
+      this.sealed.erase(folder);
+      const account = [...this.stores.held.values()].flatMap(({ accounts }) => accounts).find((one) => one.folder === folder);
+      if (account !== undefined) this.databases.forgetMail(account.mail);
+    };
+  }
+}
+
+/** A Muu that says exactly what changed, behind a real sign-in: what is kept of its mail can be trusted. */
+export function exactMuu(count: number): { readonly muu: FakeMuu; readonly server: ActingServer } {
+  const server = new ActingServer();
+  server.now = () => START;
+  const inbox = server.folder("Inbox", "inbox");
+  server.folder("Archive", "archive");
+  server.folder("Trash", "trash");
+  for (let n = 0; n < count; n += 1) server.add(inbox, START / 1000 - n);
+  const muu = new FakeMuu({ host: new URL(SERVER).host, domains: ["example.com"], resource: overHttp(server, "ana@example.com") });
+  muu.now = START;
+  return { muu, server };
 }
 
 /** A Muu with one of the demonstration's companies behind a real sign-in. */

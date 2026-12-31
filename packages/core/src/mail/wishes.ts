@@ -60,7 +60,7 @@ export interface Folders {
 const roleId = ({ mailboxes }: Folders, role: MailboxRole): string | undefined =>
   mailboxes.find((mailbox) => mailbox.role === role)?.id;
 
-const isIn = (email: Email, mailboxId: string): boolean => email.mailboxIds?.[mailboxId] === true;
+const isIn = (email: Pick<Email, "mailboxIds">, mailboxId: string): boolean => email.mailboxIds?.[mailboxId] === true;
 
 /** Where nothing is taken from unless the person is looking at it. */
 const APART: ReadonlySet<string | null> = new Set(["sent", "drafts", "trash", "junk"]);
@@ -300,7 +300,7 @@ async function carryOutPart(client: JmapClient, accountId: string, wish: Wish, n
     case "move":
       return move(client, accountId, names, wish);
     case "snooze":
-      return snooze(client, accountId, names, wish.until, again);
+      return snooze(client, accountId, names, wish, again);
     case "wake":
       return outcomeOf((await unsnoozeMessages(client, accountId, names)).failed);
     case "mute":
@@ -352,8 +352,7 @@ async function move(client: JmapClient, accountId: string, ids: readonly string[
   if (unsure.length === 0) return outcomeOf(failed);
   // Why is only in words, and "not found" is the message or the folder it had to go
   // to. Where they are says it better.
-  const found = await client.call([["Email/get", { accountId, ids: unsure, properties: ["id", "mailboxIds"] }, "g"]], MAIL_CAPS);
-  const list = (answerOf(found.methodResponses, "g").list ?? []) as readonly Email[];
+  const list = await placesOf(client, accountId, unsure);
   const elsewhere: string[] = [];
   const still: Record<string, SetError> = {};
   for (const email of list) {
@@ -365,12 +364,20 @@ async function move(client: JmapClient, accountId: string, ids: readonly string[
   return { refused: still, elsewhere, gone: unsure.filter((id) => !there.has(id)) };
 }
 
+async function placesOf(client: JmapClient, accountId: string, ids: readonly string[]): Promise<readonly Pick<Email, "id" | "mailboxIds">[]> {
+  const found = await client.call([["Email/get", { accountId, ids, properties: ["id", "mailboxIds"] }, "g"]], MAIL_CAPS);
+  return (answerOf(found.methodResponses, "g").list ?? []) as readonly Email[];
+}
+
 /**
  * Told twice, a server may answer that it is snoozed already as if it were an error.
  * And it may take one without keeping its hour: it woke in that same moment, or it has
  * the Message-ID of another one. So what counts is the list of what is snoozed.
+ *
+ * It takes a message from wherever it is, so where they are is asked for before: a wish may
+ * be of days ago, and what somebody moved since stays there, as with any other move.
  */
-async function snooze(client: JmapClient, accountId: string, ids: readonly string[], until: string, again: boolean): Promise<Outcome> {
+async function snooze(client: JmapClient, accountId: string, ids: readonly string[], { from, until }: { readonly from: string; readonly until: string }, again: boolean): Promise<Outcome> {
   const done = async (): Promise<ReadonlySet<string>> => {
     const moment = Date.parse(until);
     return new Set((await fetchSnoozes(client, accountId)).filter((one) => Date.parse(one.until) === moment).map(({ id }) => id));
@@ -381,8 +388,12 @@ async function snooze(client: JmapClient, accountId: string, ids: readonly strin
     left = ids.filter((id) => !there.has(id));
   }
   if (left.length === 0) return outcomeOf({});
+  const places = new Map((await placesOf(client, accountId, left)).map((email) => [email.id, isIn(email, from)]));
+  const missed = { elsewhere: left.filter((id) => places.get(id) === false), gone: left.filter((id) => !places.has(id)) };
+  left = left.filter((id) => places.get(id) === true);
+  if (left.length === 0) return { refused: {}, ...missed };
   const { gone, refused } = outcomeOf(byName((await snoozeMessages(client, accountId, left, until)).failed, left, "s"));
   const there = await done();
   const missing = left.filter((id) => !there.has(id) && !gone.includes(id));
-  return { refused: Object.fromEntries(missing.map((id) => [id, refused[id] ?? { type: "notSnoozed" }])), elsewhere: [], gone };
+  return { refused: Object.fromEntries(missing.map((id) => [id, refused[id] ?? { type: "notSnoozed" }])), elsewhere: missed.elsewhere, gone: [...missed.gone, ...gone] };
 }

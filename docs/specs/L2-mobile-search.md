@@ -25,7 +25,13 @@ Ten for each account, in the phone's own encrypted storage. Only what was search
 
 ## 4. Without a connection
 
-The screen says that a search needs one, and searches when it is back. Slice S7 of [L2-mobile-store.md](L2-mobile-store.md) §12.1 answers from the phone instead: it plugs in at `MailSource.page`, for a view of kind `search`.
+With the mail kept on the phone ([L2-mobile-store.md](L2-mobile-store.md), slice S7) the phone answers. On one that keeps none, the screen says that a search needs a connection, and searches when it is back.
+
+- **The server first, always.** The phone answers when nobody else does: no network, a server that fails, or one that takes more than five seconds. One that says no, or a session that ended, is an answer.
+- **Two answers are never mixed.** A search that began on the phone goes on there, page after page, also when the connection is back. The screen offers "Search on the server". One that the server began goes on with the phone if the connection goes, and says so.
+- **It says what it looked through:** since when, whether the text of the messages was among it, and that Spam was not.
+- **What it cannot answer has its reason:** `cc:`, `bcc:`, and words in Spam. Nothing is looked for then, because an answer to a part of the question looks like one to all of it.
+- **It finds the beginning of a word** and the server does not, so the phone may find more. A word between quotes is whole for both, and so is one letter alone.
 
 ## 5. Acceptance
 
@@ -47,3 +53,4 @@ The screen says that a search needs one, and searches when it is back. Slice S7 
 - **Order by relevance** (canon 9.5): the server cannot page a list of conversations by it.
 - **Kinds of attachment** (canon 9.3): the server has no index of the names of files.
 - **Marks for a word found only in an address or in a file name**: the server marks the subject and the text.
+- **What the phone finds, shown while the server is asked.** The two lists have different messages (beginnings of words, old mail, a text that is not here), and both go by date: when the server answers, rows would appear between those that somebody is about to touch. It can be done without a jump if what the phone has stays as it is and the server's answer waits behind a button ("12 more on the server"). That is another screen, and it is worth it only if the server's answer is slow to arrive.

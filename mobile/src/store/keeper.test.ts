@@ -1,3 +1,8 @@
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { nodeDriver } from "../test/database";
 import { MemoryStores } from "../test/stores";
 import { comesBackAs, Keeper, type Owner } from "./keeper";
 
@@ -48,6 +53,24 @@ async function writing(): Promise<string> {
 }
 
 const setAside = (): string => stores.writing()[0]?.match(/^aside:([^/]+)/)?.[1] ?? "";
+
+/**
+ * The library makes the folder of a database that is not there. So one is opened in the line
+ * of the keeper, or what an order erased could come back.
+ */
+it("nothing outside of the keeper opens a database", () => {
+  const root = join(__dirname, "..");
+  const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((name) => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
+  const withWords = (words: RegExp): string[] =>
+    files.filter((name) => words.test(readFileSync(join(root, name), "utf8"))).map((name) => name.replaceAll("\\", "/")).sort();
+  expect(files.length).toBeGreaterThan(100);
+  expect(withWords(/\bopenDatabase\b/)).toEqual(["store/db.ts", "store/keeper.ts"]);
+  expect(withWords(/op-engineering/).filter((name) => name !== "store/opSqlite.ts")).toEqual([]);
+  expect(withWords(/\bopSqlite\b/).filter((name) => !["store/opSqlite.ts", "store/db.ts", "accounts/phone.ts"].includes(name))).toEqual([]);
+  // Inside of it, only what runs in its line does.
+  const source = readFileSync(join(root, "store", "keeper.ts"), "utf8");
+  expect(source.match(/openDatabase\(/g)).toHaveLength(4);
+});
 
 describe("each sign-in has a store", () => {
   it("makes it once, and finds it again", async () => {
@@ -123,7 +146,7 @@ describe("what is only deduced does not erase what somebody was writing", () => 
     await keeper.listed("s1", [{ id: "a1", address: "help@example.com" }]);
     expect(stores.writing()).toEqual([expect.stringMatching(/^aside:/)]);
     const opened = await stores.open(store);
-    expect(opened.status === "open" && opened.accounts).toMatchObject([{ id: "a1", address: "help@example.com", own: "o3" }]);
+    expect(opened.status === "open" && opened.accounts).toMatchObject([{ id: "a1", address: "help@example.com", own: expect.stringMatching(/b3$/) }]);
   });
 
   it("erases nothing of a session that ended", async () => {
@@ -352,7 +375,7 @@ describe("what was set aside", () => {
     owners = [owner({ id: "s2", ended: true })];
     expect(await keeper.mayOpen(name)).toBe(false);
     owners = [owner({ id: "s2" })];
-    keeper.ended("s2");
+    await keeper.ended("s2");
     expect(await keeper.mayOpen(name)).toBe(false);
   });
 
@@ -374,6 +397,7 @@ describe("what was set aside", () => {
   it("ends thirty days after telling, with three days of use, and not before", async () => {
     const name = await lostRecord();
     owners = [owner({ id: "s2" })];
+    await keeper.listed("s2", []);
     await keeper.told(name);
     await keeper.told(name);
     await useOn(0, 1, 2, 29);
@@ -382,9 +406,23 @@ describe("what was set aside", () => {
     expect(stores.writing()).toEqual([]);
   });
 
+  it("does not begin to end because somebody else saw the notice, who is told no name", async () => {
+    const name = await lostRecord();
+    for (const others of [[], [owner({ id: "s2", ended: true })], [owner({ id: "s2" })], [owner({ id: "s3", address: "eva@example.com" })]]) {
+      owners = others;
+      await keeper.told(name);
+      expect(await keeper.access(name)).not.toHaveProperty("address");
+    }
+    expect([...stores.aside.values()].map(({ about }) => about.shown)).toEqual([0]);
+    owners = [owner({ id: "s2" })];
+    await useOn(0, 1, 2, 40);
+    expect(stores.writing()).toHaveLength(1);
+  });
+
   it("does not count days on which nobody opened the app", async () => {
     const name = await lostRecord();
     owners = [owner({ id: "s2" })];
+    await keeper.listed("s2", []);
     await keeper.told(name);
     await useOn(40, 41);
     expect(stores.writing()).toHaveLength(1);
@@ -457,5 +495,218 @@ describe("what was set aside", () => {
     expect(comesBackAs(aside, START + DAY + 60_000, true)).toBe("draft");
     expect(comesBackAs(aside, START + 1, false)).toBe("draft");
     expect(comesBackAs(aside, START - 1, true)).toBe("draft");
+  });
+});
+
+it("a clock that was ahead does not stretch the ninety days once the server says the time", async () => {
+  now = START + 365 * DAY;
+  owners = [owner({ validAt: undefined })];
+  await restart();
+  expect(owners[0]?.validAt).toBe(now);
+  keeper.heardDate("s1", START);
+  await keeper.listed("s1", [{ id: "a1", address: ANA }]);
+  expect(owners[0]?.validAt).toBe(START);
+  // And with the clock put right, the silence counts from when it was.
+  now = START + 91 * DAY;
+  await restart();
+  expect(keeper.locked("s1")).toBe(true);
+});
+
+describe("opening a database", () => {
+  /** Folders that were opened, and connections that are open. */
+  let opened: string[];
+  let open: number;
+  /** While the library opens one. */
+  let meanwhile: () => void;
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "muu-keeper-"));
+    [opened, open] = [[], 0];
+    meanwhile = () => undefined;
+  });
+
+  let beforeClose: Promise<void> | undefined;
+  afterEach(() => {
+    beforeClose = undefined;
+  });
+
+  const withDriver = async (): Promise<void> => {
+    keeper = new Keeper({
+      stores,
+      driver: (folder, file, key) => {
+        opened.push(folder);
+        open += 1;
+        meanwhile();
+        return nodeDriver()(root, `${opened.length}.${file}`, key).then((connection) => ({
+          ...connection,
+          close: async () => {
+            await beforeClose;
+            open -= 1;
+            return connection.close();
+          },
+        }));
+      },
+      random: () => "another",
+      now: () => now,
+      owners: () => owners,
+      remember: (id, change) => {
+        owners = owners.map((one) => (one.id === id ? { ...one, ...change } : one));
+        return Promise.resolve();
+      },
+    });
+    await keeper.start();
+  };
+
+  it("is for an account of a sign-in that is there, and once", async () => {
+    await writing();
+    await withDriver();
+    const first = await keeper.open("s1", "a1");
+    expect((await keeper.open("s1", "a1")).own).toBe(first.own);
+    expect(open).toBe(1);
+    await expect(keeper.open("s1", "a9")).rejects.toMatchObject({ trouble: "closed" });
+    await expect(keeper.open("s9", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect(opened).toHaveLength(1);
+  });
+
+  it("the copy opens twice, and goes and begins again without touching what was written", async () => {
+    await writing();
+    await withDriver();
+    const { own } = await keeper.open("s1", "a1");
+    const mail = await keeper.openMail("s1", "a1");
+    expect(mail.reader).not.toBe(mail.writer);
+    expect(open).toBe(3);
+    expect(stores.copies()).toHaveLength(1);
+    await keeper.eraseMail("s1", "a1");
+    expect(stores.copies()).toEqual([]);
+    expect(open).toBe(1);
+    expect(keeper.openNow("s1", "a1")).toBe(own);
+    await keeper.openMail("s1", "a1");
+    await keeper.ended("s1");
+    expect(open).toBe(0);
+    await expect(keeper.openMail("s9", "a1")).rejects.toMatchObject({ trouble: "closed" });
+  });
+
+  it("a copy that was asked to close while somebody waited for it is not opened next to it", async () => {
+    await writing();
+    await withDriver();
+    let end: () => void = () => undefined;
+    beforeClose = new Promise((resolve) => {
+      end = resolve;
+    });
+    const told: string[] = [];
+    keeper.watchCopies({ leaving: () => undefined, available: (...account) => told.push(account.join("/")) });
+    const first = keeper.openMail("s1", "a1");
+    // It is in the line, and not open yet.
+    await Promise.resolve();
+    await Promise.resolve();
+    const [, , next] = await Promise.allSettled([first, keeper.closeMail("s1", "a1"), keeper.openMail("s1", "a1")]);
+    expect(next).toMatchObject({ status: "rejected", reason: { trouble: "busy" } });
+    expect(opened).toHaveLength(2);
+    expect(told).toEqual([]);
+    end();
+    for (let n = 0; n < 1_000 && told.length === 0; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    // Whoever went on without it is told, or it would wait for a pause to end.
+    expect(told).toEqual(["s1/a1"]);
+  });
+
+  it("says that one that took long to close ended, to whoever got tired of waiting", async () => {
+    await writing();
+    await withDriver();
+    let end: () => void = () => undefined;
+    beforeClose = new Promise((resolve) => {
+      end = resolve;
+    });
+    const told: string[] = [];
+    keeper.watchCopies({ leaving: () => undefined, available: (...account) => told.push(account.join("/")) });
+    await keeper.openMail("s1", "a1");
+    await keeper.closeMail("s1", "a1");
+    await expect(keeper.openMail("s1", "a1")).rejects.toMatchObject({ trouble: "busy" });
+    expect(told).toEqual([]);
+    end();
+    for (let n = 0; n < 1_000 && told.length === 0; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(told).toEqual(["s1/a1"]);
+    await keeper.openMail("s1", "a1");
+    expect(told).toHaveLength(1);
+  }, 15_000);
+
+  it("says once that it opens, when it did not the last time", async () => {
+    await writing();
+    await withDriver();
+    const told: string[] = [];
+    keeper.watchCopies({ leaving: () => undefined, available: (...account) => told.push(account.join("/")) });
+    stores.failing.add("asides");
+    for (const _ of [1, 2]) await expect(keeper.open("s1", "a1")).rejects.toMatchObject({ trouble: "unknown" });
+    expect(told).toEqual([]);
+    stores.failing.clear();
+    for (const _ of [1, 2]) await keeper.open("s1", "a1");
+    expect(told).toEqual(["s1/a1"]);
+  });
+
+  it("a copy that cannot close is not deleted, and is not given to anybody again", async () => {
+    await writing();
+    await withDriver();
+    const mail = await keeper.openMail("s1", "a1");
+    const close = mail.reader.close.bind(mail.reader);
+    Object.assign(mail.reader, { close: () => Promise.reject(new Error("busy")) });
+    await expect(keeper.eraseMail("s1", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect(stores.copies()).toHaveLength(1);
+    // It ended, and will not touch the files any more.
+    expect((await keeper.openMail("s1", "a1")).writer).not.toBe(mail.writer);
+    expect(opened).toHaveLength(4);
+    Object.assign(mail.reader, { close });
+    await mail.reader.close();
+  });
+
+  it("does not happen when the id is of another address by now", async () => {
+    await writing();
+    owners = [owner({ store: owners[0]?.store, accounts: [{ id: "a1", address: "help@example.com" }] })];
+    await withDriver();
+    await expect(keeper.open("s1", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect(opened).toEqual([]);
+  });
+
+  it("does not happen when the account was taken off while its keys were made", async () => {
+    await writing();
+    const store = owners[0]?.store ?? "";
+    owners = [owner({ store, accounts: [{ id: "a2", address: "help@example.com" }] })];
+    await withDriver();
+    const { account } = stores;
+    stores.account = (...what) => {
+      owners = [];
+      return account(...what);
+    };
+    await expect(keeper.open("s1", "a2")).rejects.toMatchObject({ trouble: "closed" });
+    expect(opened).toEqual([]);
+  });
+
+  it("leaves nothing open when the session ended while it opened", async () => {
+    await writing();
+    await withDriver();
+    meanwhile = () => {
+      owners = owners.map((one) => ({ ...one, ended: true }));
+    };
+    await expect(keeper.open("s1", "a1")).rejects.toMatchObject({ trouble: "closed" });
+    expect([opened.length, open]).toEqual([1, 0]);
+    expect(keeper.openNow("s1", "a1")).toBeUndefined();
+  });
+
+  it("never touches what was set aside for whoever has no right to see it, not even to count", async () => {
+    await writing();
+    await withDriver();
+    await keeper.listed("s1", [{ id: "a1", address: "help@example.com" }]);
+    const name = setAside();
+    const look = jest.fn(() => Promise.resolve(true));
+    const mine = owners;
+    for (const others of [[], [owner({ ended: true })], [owner({ address: "eva@example.com" })], [owner({ server: "https://other.example.com" })], [owner({ id: "s2" })]]) {
+      owners = others;
+      await expect(keeper.withAside(name, look)).rejects.toMatchObject({ trouble: "closed" });
+      expect((await keeper.access(name)).access).not.toBe("open");
+    }
+    expect(opened).toEqual([]);
+    expect(look).not.toHaveBeenCalled();
+    owners = mine;
+    expect(await keeper.withAside(name, look)).toBe(true);
+    expect([opened.length, open]).toEqual([1, 0]);
   });
 });

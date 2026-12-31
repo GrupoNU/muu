@@ -42,6 +42,26 @@ it("does not go on with a library that lets two threads into one connection", as
   expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("unsafe");
 });
 
+it.each([
+  ["looks for the file", () => Promise.reject(new Error("dlopen failed: library not found"))],
+  ["loads it", () => Promise.resolve([])],
+])("does not go on with a library where SQL loads code, when it %s", async (_name, answer) => {
+  const driver: Driver = async (...where) => {
+    const connection = await nodeDriver()(...where);
+    return { ...connection, all: (sql, params) => (sql.includes("load_extension") ? answer() : connection.all(sql, params)) };
+  };
+  expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("unsafe");
+});
+
+it("does not take a damaged file, or another key, for a library where SQL loads code", async () => {
+  // SQLCipher reads the first page for whatever is asked, that included.
+  const driver: Driver = async (...where) => {
+    const connection = await nodeDriver()(...where);
+    return { ...connection, all: (sql, params) => (sql.startsWith("SELECT") ? Promise.reject(Object.assign(new Error("file is not a database"), { code: 26 })) : connection.all(sql, params)) };
+  };
+  expect(await troubleOf(openDatabase(driver, { folder, key: KEY, kind: "own" }))).toBe("damaged");
+});
+
 it("writes nothing with a library that has no encryption", async () => {
   expect(await troubleOf(openDatabase(nodeDriver({ cipher: false }), { folder, key: KEY, kind: "own" }))).toBe("unsafe");
   expect(existsSync(join(folder, "own.db")) ? statSync(join(folder, "own.db")).size : 0).toBe(0);
