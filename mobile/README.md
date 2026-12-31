@@ -381,7 +381,7 @@ A plain build has none of it, nor anything of Google's. For one that does:
 |---|---|
 | `MUU_PUSH_RELAY` | The relay ([deploy/relay](../deploy/relay/README.md)) that serves this app id: `https://relay.example.com` |
 | `MUU_GOOGLE_SERVICES` | The file of the Firebase project, for this app id. Default: `google-services.json` here, that git ignores. It is not the service account, which is a secret and goes to the relay |
-| `MUU_PUSH_DOOR` | Test builds: `adb` can put a notice in, and without a Firebase project the phone gets an invented name |
+| `MUU_PUSH_DOOR` | Test builds: `adb` can put a notice in, and without a Firebase project the phone gets an invented name. Gradle makes no other build with it: only one that can be debugged, that no store takes |
 
 `com.google.firebase:firebase-messaging` comes in only then. It brings libraries of Google Play
 services that are **not free software**: whoever distributes that build needs the additional
