@@ -7,7 +7,9 @@ class TakingTest {
   private val now = 100 * 86_400_000L
   private var ids = 0
   private val shelf = MemoryShelf()
+  private val box = MemoryShelf()
   private val all = Subscriptions(shelf, MemorySeal(), { "s${ids++}" }, { WebPush.makeKeys(random) })
+  private val acts = Acts(box, MemorySeal())
   private val info = AccountInfo("a1", "https://mail.example.com", "ana@example.com", true)
   private val ana = all.create("ana", listOf(info))
   /** What the phone was asked for, in order. */
@@ -31,7 +33,7 @@ class TakingTest {
   /** What it brought about. */
   private fun take(json: JSONObject, isVisible: Boolean = true, isErasing: Boolean = false, renewAt: Long = Long.MAX_VALUE, of: Subscription = ana): List<String> {
     did.clear()
-    Taking(all, host) { now }.take("1", Base64Url.encode(sealFor(of.keys, json.toString().toByteArray())), isVisible, isErasing, renewAt)
+    Taking(all, acts, host) { now }.take("1", Base64Url.encode(sealFor(of.keys, json.toString().toByteArray())), isVisible, isErasing, renewAt)
     return did.toList()
   }
 
@@ -60,14 +62,28 @@ class TakingTest {
       override fun write(name: String, bytes: ByteArray) = throw java.io.IOException("full")
     }
     val same = Subscriptions(full, object : Seal by MemorySeal() { override fun open(name: String, sealed: ByteArray) = sealed.copyOfRange(1, sealed.size) }, { "" }, { throw AssertionError() })
-    Taking(same, host) { now }.take("1", sealed, true, false, Long.MAX_VALUE)
+    Taking(same, acts, host) { now }.take("1", sealed, true, false, Long.MAX_VALUE)
     assertEquals(listOf("show Hola"), did)
   }
 
   @Test fun `a session that may be over is asked about, also when nothing could be shown`() {
     broken = setOf("show")
-    assertEquals(listOf("neutral", "now"), take(revoked))
+    // And later too: whatever began now may be closed.
+    assertEquals(listOf("neutral", "now", "later"), take(revoked))
     assertTrue(all.one(ana.id)!!.isRevoked)
+    broken = emptySet()
+    // Until the server answers, whatever arrives is a reason to ask.
+    assertEquals(listOf("show Hola", "later"), take(mail(seq = 10, subjects = arrayOf("Hola"))))
+    all.change(ana.id) { it.with(isRevoked = false) }
+    assertEquals(listOf("show Otro"), take(mail(seq = 11, subjects = arrayOf("Otro"))))
+  }
+
+  @Test fun `what was done and is not taken yet runs the app again, also after the phone was turned off`() {
+    acts.add(Act("x", Act.ARCHIVE, "ana", "a1", emptyList(), null, 1))
+    assertEquals(listOf("show Hola", "later"), take(mail(subjects = arrayOf("Hola"))))
+    assertEquals(listOf("later"), take(JSONObject().put("@type", "Tomorrow"), false))
+    acts.done("x")
+    assertEquals(emptyList<String>(), take(JSONObject().put("@type", "Tomorrow"), false))
   }
 
   @Test fun `so does a subscription whose time came`() {

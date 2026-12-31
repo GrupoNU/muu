@@ -17,7 +17,7 @@ object Arrivals {
   @Synchronized
   fun take(context: Context, version: String?, sealed: String?, isVisible: Boolean) {
     val push = Push.of(context)
-    Taking(push.subscriptions, Screen(context, push), System::currentTimeMillis)
+    Taking(push.subscriptions, push.acts, Screen(context, push), System::currentTimeMillis)
       .take(version, sealed, isVisible, isErasing(context), push.settings.getLong("renewAt", Long.MAX_VALUE))
   }
 
@@ -45,7 +45,7 @@ private class Screen(private val context: Context, private val push: Push) : Hos
   }
 
   override fun neutral() = push.notices.neutral()
-  override fun later() = LaterJob.schedule(context)
+  override fun later() = LaterJob.ensure(context)
   override fun now() = ActService.start(context)
   override fun verified(id: String) = MuuPushModule.tell("onVerification", mapOf("id" to id))
 

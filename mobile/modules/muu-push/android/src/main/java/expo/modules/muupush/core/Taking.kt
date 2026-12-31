@@ -27,7 +27,7 @@ interface Host {
  * Whatever fails on the way, what was sent to be shown ends with something on the screen, and
  * the process goes on: Google brings less and less to an app that shows nothing (docs/specs/L2-push.md §6.9).
  */
-class Taking(private val subscriptions: Subscriptions, private val host: Host, private val clock: () -> Long) {
+class Taking(private val subscriptions: Subscriptions, private val acts: Acts, private val host: Host, private val clock: () -> Long) {
   private val incoming = Incoming(subscriptions)
 
   /** `isErasing`: an order to erase is not finished, and whose mail this is nobody has to see. `renewAt`: when the app has to look at its subscriptions. */
@@ -44,8 +44,14 @@ class Taking(private val subscriptions: Subscriptions, private val host: Host, p
     // one that was seen; but a session that may be over is asked about in any case.
     if (isShown || verdict is Verdict.Revoked) trying { remember(verdict) }
     if (verdict is Verdict.Revoked) trying(host::now)
-    trying { if (renewAt < clock()) host.later() }
+    trying { if (renewAt < clock() || isAppNeeded()) host.later() }
   }
+
+  /**
+   * What only the app can do, and that nobody else would ask it for: after the phone was turned
+   * off, the system has forgotten that it was to be run.
+   */
+  private fun isAppNeeded(): Boolean = !acts.isEmpty || subscriptions.all().any { it.isRevoked }
 
   private fun tell(verdict: Verdict, isVisible: Boolean) = when (verdict) {
     is Verdict.Nothing, is Verdict.Verify -> Unit

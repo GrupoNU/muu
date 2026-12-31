@@ -44,6 +44,8 @@ export interface SignatureText {
 export type Sending = {
   /** UTC, for a message with a date. */
   readonly sendAt?: string;
+  /** Not asked for by then, it does not leave: it is a draft again. By this phone's clock. */
+  readonly until?: number;
   /** The person wants it back. What has not left does not leave. */
   readonly stop?: true;
 } & (

@@ -21,6 +21,9 @@ export interface Doing {
 
 export const PATIENCE_MS = 15_000;
 
+/** An answer that waited longer than this may not be what the person would say now. */
+export const LATE_MS = 12 * 60 * 60_000;
+
 /** What was done from notices, one after another, by the only one who does it. */
 export class NoticeActs {
   private running: Promise<boolean> | undefined;
@@ -82,14 +85,15 @@ export class NoticeActs {
     await mail.write();
     if (writing.find(act.id) === undefined) {
       if (!(await this.until(() => store.reach(ref) !== undefined))) {
-        await native.say(text, "waiting").catch(() => undefined);
+        // One that is late will not be sent, whenever that is.
+        if (!isLate(act)) await native.say(text, "waiting").catch(() => undefined);
         return false;
       }
       const account = store.account(accountKey(ref));
       if (account === undefined) return false;
       if (!(await this.write(act, account))) {
         await this.gone(act);
-        await native.say(text, "failed").catch(() => undefined);
+        await native.say(text, isLate(act) ? "late" : "failed").catch(() => undefined);
         return true;
       }
     }
@@ -105,7 +109,7 @@ export class NoticeActs {
     return this.doing.native.actDone(act.id);
   }
 
-  /** The draft, on its way. False: there is nothing to answer, or nobody to answer to, and what was typed is a draft. */
+  /** The draft, on its way. False: there is nothing to answer, nobody to answer to, or it is late, and what was typed is a draft. */
   private async write(act: Act, account: Account): Promise<boolean> {
     const { mail, strings } = this.doing;
     const { store, writing, signIns } = mail;
@@ -124,9 +128,10 @@ export class NoticeActs {
       signature: signIns.drafts === undefined ? undefined : await signatureFor(store, signIns.drafts, account, "reply"),
     };
     const { draft, quote } = isIt ? answer(email, false, beginning, quoteWords(strings())) : newMessage(beginning);
-    // With one change made, or it would be an empty draft that nobody touched.
-    await writing.begin({ ...draft, body: plain(act.text ?? ""), edits: 1 }, quote);
-    const isSent = isIt && !account.readOnly && writing.send(act.id, { seed: act.id }) === undefined;
+    const late = isLate(act);
+    // With one change made, or it would be an empty draft that nobody touched. One that is late is told on the list until somebody opens it.
+    await writing.begin({ ...draft, body: plain(act.text ?? ""), edits: 1, ...(late ? { cameBack: true } : {}) }, quote);
+    const isSent = isIt && !late && !account.readOnly && writing.send(act.id, { seed: act.id, until: act.at + LATE_MS }) === undefined;
     if (!isSent) writing.leave(act.id);
     return isSent;
   }
@@ -150,6 +155,9 @@ export class NoticeActs {
     return until(is, subscribe, this.doing.patienceMs ?? PATIENCE_MS);
   }
 }
+
+/** Also with a clock that went back: nobody knows then how long it waited. */
+const isLate = ({ at }: Act): boolean => Math.abs(Date.now() - at) > LATE_MS;
 
 /** The account of an act, if it is on this phone and its session is good. */
 export function refOf({ signIns }: Pick<PhoneMail, "signIns">, { signIn, account }: Pick<Act, "signIn" | "account">): AccountRef | undefined {

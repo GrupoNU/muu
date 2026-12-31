@@ -66,6 +66,49 @@ describe("sending", () => {
     expect(bench.writing.find(id)).toBeUndefined();
   });
 
+  it.each(["queued", "creating", "submitting"])("does not send late what had an hour to leave by (%s)", async (stage) => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    const until = bench.clock.now + 60 * MINUTE;
+    if (stage === "queued") bench.disconnect(ANA);
+    else {
+      const method = stage === "creating" ? "Email/set" : "EmailSubmission/set";
+      let seen = false;
+      bench.lose = (methods) => (seen ||= methods.includes(method));
+    }
+    bench.writing.send(id, { seed: "act", until });
+    await bench.clock.pass(30 * MINUTE);
+    expect(bench.writing.find(id)?.sending?.stage).toBe(stage);
+    await bench.kill();
+    await bench.clock.pass(31 * MINUTE);
+    if (stage === "queued") await bench.connect(ANA);
+    bench.lose = () => false;
+    bench.writing.resume();
+    await bench.clock.pass(5 * MINUTE);
+    expect(bench.writing.find(id)).toMatchObject({ cameBack: true });
+    expect(bench.writing.find(id)?.sending).toBeUndefined();
+    expect(await bench.left(ANA)).toBe(0);
+    // And it can still be sent, once.
+    expect(bench.writing.send(id)).toBeUndefined();
+    await bench.clock.pass(MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+  });
+
+  it("does not call back, nor give back, what left in time without this phone knowing", async () => {
+    const bench = await SendingBench.open();
+    const id = await bench.write(ANA);
+    let seen = false;
+    bench.lose = (methods, moment) => seen || (seen = moment === "after" && methods.includes("EmailSubmission/set"));
+    bench.writing.send(id, { seed: "act", until: bench.clock.now + 60 * MINUTE });
+    await bench.clock.pass(61 * MINUTE);
+    bench.lose = () => false;
+    bench.writing.resume();
+    await bench.clock.pass(5 * MINUTE);
+    expect(await bench.left(ANA)).toBe(1);
+    expect(bench.writing.find(id)).toBeUndefined();
+    expect(bench.writing.getState().event).toMatchObject({ kind: "sent", id });
+  });
+
   it("asks nothing of an account that cannot be used, and goes on when it can", async () => {
     const bench = await SendingBench.open();
     bench.disconnect(ANA);

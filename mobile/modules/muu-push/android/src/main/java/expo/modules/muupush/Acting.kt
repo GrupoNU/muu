@@ -257,15 +257,22 @@ class LaterJob : JobService() {
   companion object {
     private const val ID = 0x4d757501
 
+    private fun scheduler(context: Context) = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+
+    /** One that waits, or that is running, stays as it is: with another in its place, mail that keeps arriving would put it off for ever. */
+    fun ensure(context: Context) {
+      if (scheduler(context).getPendingJob(ID) == null) schedule(context)
+    }
+
     fun schedule(context: Context) {
       val job = JobInfo.Builder(ID, ComponentName(context, LaterJob::class.java))
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
         .setMinimumLatency(60_000)
         .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
         .build()
-      (context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler).schedule(job)
+      scheduler(context).schedule(job)
     }
 
-    fun cancel(context: Context) = (context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler).cancel(ID)
+    fun cancel(context: Context) = scheduler(context).cancel(ID)
   }
 }

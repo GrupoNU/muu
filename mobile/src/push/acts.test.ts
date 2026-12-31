@@ -8,6 +8,7 @@ import { PhoneSettingsStore } from "../settings/phoneSettings";
 import type { Message } from "../test/mailServer";
 import { companyMuu, KeepingPhone, MailPhone, type TestPhone } from "../test/phone";
 import { APP, FakeNative, pushWorld, RELAY } from "../test/push";
+import { LATE_MS } from "./acts";
 import type { Act } from "./native";
 import { Notices } from "./notices";
 import type { NoticesPhone } from "./pusher";
@@ -271,7 +272,7 @@ describe("an answer", () => {
     const row = before.mail.store.getState().list.rows.find(({ latest }) => latest.from?.[0]?.email !== address)!;
     before.kill();
     const { id, threadId = "", mailboxIds, receivedAt } = row.latest;
-    one = { id: "reply1", verb: "reply", signIn: signInId, account: accountId, text: "Voy en camino\n¡gracias!", at: 1, emails: [{ id, threadId, mailboxIds: Object.keys(mailboxIds ?? {}), ...(receivedAt === undefined ? {} : { receivedAt }) }] };
+    one = { id: "reply1", verb: "reply", signIn: signInId, account: accountId, text: "Voy en camino\n¡gracias!", at: Date.now(), emails: [{ id, threadId, mailboxIds: Object.keys(mailboxIds ?? {}), ...(receivedAt === undefined ? {} : { receivedAt }) }] };
     native.box.set(one.id, one);
   });
   afterEach(() => {
@@ -285,6 +286,36 @@ describe("an answer", () => {
     const [line, ...others] = await sent();
     expect(others).toEqual([]);
     expect(line).toMatch(/^Re: .* \| \S+@\S+ \| true \| true$/);
+  });
+
+  it.each([["waited too long", -LATE_MS - 60_000], ["has an hour that nobody can believe", LATE_MS + 60_000]])("that %s does not leave: it is a draft, and it is told", async (_name, gap) => {
+    native.box.set(one.id, { ...one, at: Date.now() + gap });
+    // And until its account can be asked nobody says that it will leave.
+    phone.online = false;
+    expect(await run().notices.work()).toBe(true);
+    expect(native.said).toEqual([]);
+    phone.online = true;
+    const process = run();
+    await process.notices.work();
+    expect(native.said).toEqual(["reply1 late"]);
+    expect(native.box.size).toBe(0);
+    const draft = process.mail.writing.find("reply1");
+    expect(draft?.body.text).toBe(one.text);
+    expect(draft?.to).toHaveLength(1);
+    // The list says it until somebody opens it.
+    expect(draft?.cameBack).toBe(true);
+    process.kill();
+    const again = run();
+    await again.notices.work();
+    expect(again.mail.writing.find("reply1")?.cameBack).toBe(true);
+    expect(await sent()).toEqual([]);
+  });
+
+  it("has until then to leave, also once it is in the line of the app", async () => {
+    const process = run();
+    const send = jest.spyOn(process.mail.writing, "send");
+    await process.notices.work();
+    expect(send).toHaveBeenCalledWith("reply1", { seed: "reply1", until: one.at + LATE_MS });
   });
 
   it("leaves once when the app closes before the box knows", async () => {

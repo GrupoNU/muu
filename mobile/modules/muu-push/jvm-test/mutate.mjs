@@ -64,6 +64,8 @@ const MUTATIONS = {
     "one that nobody saw is seen": ["if (isShown || verdict is Verdict.Revoked)", "if (true)"],
     "a session that may be over is forgotten": ["if (isShown || verdict is Verdict.Revoked)", "if (isShown)"],
     "nobody asks the server": ["if (verdict is Verdict.Revoked) trying(host::now)", ""],
+    "what was done waits for the app": ["!acts.isEmpty || ", ""],
+    "a session that waits to be asked about": ["subscriptions.all().any { it.isRevoked }", "false"],
     "noise for what is silent": ["is Verdict.Neutral -> if (isVisible)", "is Verdict.Neutral -> if (true)"],
   },
   "Acts.kt": {

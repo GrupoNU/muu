@@ -19,6 +19,7 @@
   <string name="muu_push_sending">Your reply is on its way…</string>
   <string name="muu_push_waiting">Your reply will be sent when there is a connection</string>
   <string name="muu_push_reply_failed">Your reply was not sent. Open the app to see it</string>
+  <string name="muu_push_reply_late">Your reply waited for more than 12 hours and was not sent. It is in Drafts</string>
   <string name="muu_push_act_failed">It could not be done. Open the app to see the message</string>
   <string name="muu_push_locked">Unlock the phone to do that</string>
   <string name="muu_push_send_failed">A message was not sent</string>

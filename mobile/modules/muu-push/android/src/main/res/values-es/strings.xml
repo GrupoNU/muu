@@ -21,6 +21,7 @@
   <string name="muu_push_sending">Tu respuesta está saliendo…</string>
   <string name="muu_push_waiting">Tu respuesta se va a enviar cuando haya conexión</string>
   <string name="muu_push_reply_failed">Tu respuesta no se envió. Abrí la app para verla</string>
+  <string name="muu_push_reply_late">Tu respuesta esperó más de 12 horas y no se envió. Está en Borradores</string>
   <string name="muu_push_act_failed">No se pudo hacer. Abrí la app para ver el mensaje</string>
   <string name="muu_push_locked">Desbloqueá el teléfono para hacer eso</string>
   <string name="muu_push_send_failed">Un mensaje no se envió</string>

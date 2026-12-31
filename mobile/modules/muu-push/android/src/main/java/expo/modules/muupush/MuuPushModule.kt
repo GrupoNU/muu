@@ -143,7 +143,7 @@ class MuuPushModule : Module() {
     AsyncFunction("actDone").Coroutine { id: String ->
       onDisk { push.acts.done(id) }
     }
-    /** How an answer goes, on its notice: `sent`, `waiting` or `failed`. And of anything else, `failed`. */
+    /** How an answer goes, on its notice: `sent`, `waiting`, `late` or `failed`. And of anything else, `failed`. */
     AsyncFunction("say").Coroutine { act: String, how: String ->
       onDisk {
         val one = requireNotNull(Act.read(act.toByteArray()))
@@ -151,6 +151,7 @@ class MuuPushModule : Module() {
         val note = when {
           how == "sent" -> null
           how == "waiting" -> R.string.muu_push_waiting
+          how == "late" -> R.string.muu_push_reply_late
           one.verb == Act.REPLY -> R.string.muu_push_reply_failed
           else -> R.string.muu_push_act_failed
         }
