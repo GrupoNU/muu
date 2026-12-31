@@ -17,21 +17,11 @@ struct DeviceFailure: Error {
   }
 }
 
-/// One P-256 key for each sign-in, made inside the Secure Enclave, that signs and never leaves.
-///
-/// The simulator has nothing to keep one in, so there it is a common key, and says so. Every
-/// iPhone and iPad this app runs on has an enclave: when it does not answer, there is no key,
-/// and not a weaker one.
+/// One key of the Secure Enclave for each sign-in, that signs and never leaves.
 enum DeviceKeys {
   /// Only names of ours are listed or touched.
   private static let prefix = "muu.device."
   private static let tokenId = kSecAttrTokenIDSecureEnclave as String
-
-  #if targetEnvironment(simulator)
-    static let hasEnclave = false
-  #else
-    static let hasEnclave = true
-  #endif
 
   struct Described {
     let x: Data
@@ -41,26 +31,7 @@ enum DeviceKeys {
 
   static func create(_ name: String) throws -> Described {
     try delete(name)
-    var error: Unmanaged<CFError>?
-    // After the first unlock, so that a notification can be fetched with the
-    // phone locked; never on another device, not even from a backup.
-    guard
-      let access = SecAccessControlCreateWithFlags(
-        nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, hasEnclave ? .privateKeyUsage : [], &error)
-    else { throw DeviceFailure.key(words(error)) }
-    var attributes: [CFString: Any] = [
-      kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-      kSecAttrKeySizeInBits: 256,
-      kSecPrivateKeyAttrs: [
-        kSecAttrIsPermanent: true,
-        kSecAttrApplicationTag: Data((prefix + name).utf8),
-        kSecAttrAccessControl: access,
-      ] as [CFString: Any],
-    ]
-    if hasEnclave { attributes[kSecAttrTokenID] = kSecAttrTokenIDSecureEnclave }
-    guard SecKeyCreateRandomKey(attributes as CFDictionary, &error) != nil else {
-      throw DeviceFailure.key(words(error))
-    }
+    _ = try EnclaveKeys.make(prefix + name)
     guard let key = try read(name) else { throw DeviceFailure.missing }
     return key
   }
@@ -71,7 +42,7 @@ enum DeviceKeys {
     // 0x04, then both coordinates at their full length (SEC 1 §2.3.3).
     guard let point = SecKeyCopyPublicKey(key).flatMap({ SecKeyCopyExternalRepresentation($0, &error) }) as Data?,
       point.count == 65
-    else { throw DeviceFailure.key(words(error)) }
+    else { throw DeviceFailure.key(EnclaveKeys.words(error)) }
     let attributes = SecKeyCopyAttributes(key) as? [CFString: Any]
     return Described(
       x: point.subdata(in: 1..<33),
@@ -84,15 +55,12 @@ enum DeviceKeys {
     guard let key = try find(name) else { throw DeviceFailure.missing }
     var error: Unmanaged<CFError>?
     guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, text as CFData, &error)
-    else { throw DeviceFailure.key(words(error)) }
+    else { throw DeviceFailure.key(EnclaveKeys.words(error)) }
     return signature as Data
   }
 
   static func delete(_ name: String) throws {
-    let status = SecItemDelete(query(name) as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw DeviceFailure.key("delete \(status)")
-    }
+    try EnclaveKeys.delete(prefix + name)
   }
 
   /// Throws when it cannot say: "none" is an answer too.
@@ -117,29 +85,6 @@ enum DeviceKeys {
     }
   }
 
-  private static func query(_ name: String) -> [CFString: Any] {
-    [
-      kSecClass: kSecClassKey,
-      kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-      kSecAttrApplicationTag: Data((prefix + name).utf8),
-    ]
-  }
-
-  /// Nil when it is not there. A phone that was not unlocked since it started, or a Keychain
-  /// that does not answer, is not that: it throws.
-  static func find(_ name: String) throws -> SecKey? {
-    var item: CFTypeRef?
-    let wanted = query(name).merging([kSecReturnRef: true]) { current, _ in current }
-    let status = SecItemCopyMatching(wanted as CFDictionary, &item)
-    if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let item, CFGetTypeID(item) == SecKeyGetTypeID() else {
-      throw DeviceFailure.key("read \(status)")
-    }
-    return (item as! SecKey)
-  }
-
-  private static func words(_ error: Unmanaged<CFError>?) -> String {
-    guard let error = error?.takeRetainedValue() else { return "unknown" }
-    return "\(CFErrorGetDomain(error) as String) \(CFErrorGetCode(error))"
-  }
+  /// Nil when it is not there, and nothing else.
+  static func find(_ name: String) throws -> SecKey? { try EnclaveKeys.find(prefix + name) }
 }

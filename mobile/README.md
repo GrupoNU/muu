@@ -431,6 +431,8 @@ sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be i
 - SQLCipher encrypts with Apple's CommonCrypto (`tools/patch-native.mjs`), and not with OpenSSL. `db.ts`
   opens nothing where it says another thing, and CI looks for the invented mail in everything that the app
   left on the disk (`tools/clearOnDisk.js`), after putting there a database in clear that it has to find.
+- **The keys of the stores are closed with one of the Secure Enclave** (`SealingKeys`), that has no keys of
+  that kind. One that cannot be opened loses no writing: §12.3 of L2-mobile-store.md.
 - A simulator has no Secure Enclave, takes no photo, and closes no file when it is locked. Those need an iPhone.
 
 **What it does not have yet.** Each of these is another program inside the app, with an identifier, a

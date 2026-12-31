@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 
 /// The rules of the folders on Apple's own disk and Keychain, and the files that are sealed.
@@ -76,6 +77,84 @@ final class PhoneStoreTests: XCTestCase {
     XCTAssertTrue(try keys.has("one"))
     try keys.delete("one")
     XCTAssertFalse(try keys.has("one"))
+  }
+
+  private func query(_ name: String) -> [CFString: Any] {
+    [kSecClass: kSecClassGenericPassword, kSecAttrService: "muu.store.tests", kSecAttrAccount: name]
+  }
+
+  private func item(_ name: String) throws -> Data {
+    var found: CFTypeRef?
+    XCTAssertEqual(SecItemCopyMatching(query(name).merging([kSecReturnData: true]) { $1 } as CFDictionary, &found), errSecSuccess)
+    return try XCTUnwrap(found as? Data)
+  }
+
+  /// What the Keychain has opens nothing without the key that never leaves the Enclave.
+  func testTheKeychainHasTheKeyClosed() throws {
+    try keys.create("one")
+    try keys.create("two")
+    let made = try keys.seal("one", Data("x".utf8), "one")
+    let one = try item("one")
+    // The version, a point of the curve, 32 bytes and their tag.
+    XCTAssertEqual(one.count, 1 + 65 + 32 + 16)
+    for at in 0...(one.count - 32) {
+      let key = SymmetricKey(data: one.dropFirst(at).prefix(32))
+      XCTAssertNil(try? AES.GCM.open(AES.GCM.SealedBox(combined: made), using: key, authenticating: Data("one".utf8)))
+    }
+    XCTAssertNotEqual(one, try item("two"))
+    let own = try XCTUnwrap(EnclaveKeys.find(keys.closing))
+    let about = try XCTUnwrap(SecKeyCopyAttributes(own) as? [CFString: Any])
+    #if targetEnvironment(simulator)
+      XCTAssertNil(about[kSecAttrTokenID])
+    #else
+      XCTAssertEqual(about[kSecAttrTokenID] as? String, kSecAttrTokenIDSecureEnclave as String)
+      XCTAssertNil(SecKeyCopyExternalRepresentation(own, nil))
+    #endif
+  }
+
+  func testAKeyThatDoesNotOpenIsSaidToBeWrongAndIsStillThere() throws {
+    try keys.create("one")
+    let made = try keys.seal("one", Data("x".utf8), "one")
+    let good = try item("one")
+    func put(_ data: Data) { XCTAssertEqual(SecItemUpdate(query("one") as CFDictionary, [kSecValueData: data] as CFDictionary), errSecSuccess) }
+    // Changed, cut, of another version, and a key as it is, that nobody of ours writes.
+    var changed = good
+    changed[good.count - 1] &+= 1
+    var newer = good
+    newer[0] = 2
+    let all: [Data] = [changed, Data(good.dropLast()), newer, Data(count: 32), Data()]
+    for bad in all {
+      put(bad)
+      XCTAssertThrowsError(try keys.open("one", made, "one")) { XCTAssertEqual($0 as? KeyFailure, .wrong) }
+      XCTAssertTrue(try keys.has("one"))
+    }
+    put(good)
+    XCTAssertEqual(try keys.open("one", made, "one"), Data("x".utf8))
+    // The one that closes it is gone, and another one takes its place.
+    try EnclaveKeys.delete(keys.closing)
+    XCTAssertThrowsError(try keys.open("one", made, "one")) { XCTAssertEqual($0 as? KeyFailure, .wrong) }
+    try keys.create("two")
+    XCTAssertEqual(try keys.open("two", keys.seal("two", Data("y".utf8), "two"), "two"), Data("y".utf8))
+    XCTAssertThrowsError(try keys.open("one", made, "one")) { XCTAssertEqual($0 as? KeyFailure, .wrong) }
+  }
+
+  /// The copy of the mail goes, and is brought again. What somebody wrote is set aside, whole, and said.
+  func testWithoutTheKeyOfTheEnclaveNoWritingIsLost() throws {
+    try folders.create("one", "https://mail.example.com", "ana@example.com")
+    _ = try folders.account("one", "a1", "ana@example.com")
+    let own = Data("sealed with a key that nobody has".utf8)
+    try own.write(to: root.appendingPathComponent("one/a1/own.db"))
+    try Data("a copy".utf8).write(to: root.appendingPathComponent("one/a1/mail.db"))
+    try EnclaveKeys.delete(keys.closing)
+    XCTAssertEqual(try folders.open("one"), .lost)
+    XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("one/a1/own.db")), own)
+    let aside = try XCTUnwrap(folders.setAside("one", "keyLost"))
+    XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(".aside/\(aside)/a1/own.db")), own)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".aside/\(aside)/a1/mail.db").path))
+    XCTAssertEqual(try folders.asides().map(\.reason), ["keyLost"])
+    // And the person goes on, with another store.
+    try folders.create("two", "https://mail.example.com", "ana@example.com")
+    XCTAssertNotNil(try folders.open("two").keys)
   }
 
   func testTheDiskDoesNotReplaceNorFollow() throws {

@@ -36,7 +36,7 @@ final class DeviceTests: XCTestCase {
     let query: [CFString: Any] = [kSecClass: kSecClassKey, kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitAll]
     XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &found), errSecSuccess)
     let items = try XCTUnwrap(found as? [[CFString: Any]])
-    XCTAssertEqual(items.count, 1)
+    XCTAssertFalse(items.isEmpty)
     for item in items {
       XCTAssertEqual(item[kSecAttrAccessible] as? String, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
       XCTAssertNotEqual(item[kSecAttrSynchronizable] as? Bool, true)

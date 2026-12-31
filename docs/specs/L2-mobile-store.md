@@ -249,7 +249,7 @@ CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
 ### 5.1 Which
 
-- `muu.store.<store>`: AES-256-GCM, made in the phone's security hardware (the TEE on Android, and not StrongBox: D-8; the Keychain on iOS), not exportable. Its only job is to open `keys`.
+- `muu.store.<store>`: AES-256-GCM, made in the phone's security hardware and not exportable on Android (the TEE, and not StrongBox: D-8). The Secure Enclave has no keys of this kind, so on iOS it is an item of the Keychain, closed with a key of the Enclave that never leaves it, and in the app's memory while it is used (§12.3). Its only job is to open `keys`.
 - `keys`: for each account, 32 random bytes for `mail.db`, 32 for `own.db`, 32 for `files/`. It also says whose they are (server, address that signed in, and the address of each account), for the day when the record is not there. Written whole or not at all (`AtomicFile`), with the store's name as associated data, and twice, one after the other: a few damaged bytes must not cost the writing of a sign-in. SQLCipher gets them as raw keys, so that it does not stretch them: stretching a pass phrase took 270 to 640 ms on the emulator, and adds nothing to 256 random bits.
 
 `expo-secure-store` is not the place for them. On Android it seals every value of the app with one key: erasing a value there forgets where it was, and does not make what the disk still has unreadable.
@@ -653,7 +653,8 @@ The folder and the native half of §5 and §6, in Swift. Two differences: the ha
 
 *What building it changed.* The Swift half is `modules/muu-store/ios`, and `folder/` is the Kotlin one step by step, with the same tests on a disk that stops at each of them.
 
-- The key is 32 random bytes in an item of the Keychain, and the app reads them to seal and open `keys`. **It is not in the chip**, as the TEE's is on Android: what T1 rests on is the Keychain, that the Enclave protects, and "this device only". A key of the Enclave that wraps the other is possible, and is left for a decision.
+- The key is 32 random bytes, closed with a P-256 key made in the Secure Enclave (ECIES, AES-256-GCM) before they go to an item of the Keychain. A copy of the Keychain opens nothing without that phone. Both are "after first unlock, this device only", and ask for no finger. **It is still not the same as on Android**: to seal and open `keys` the Enclave gives the 32 bytes to the app, that has them in memory for that moment. A simulator has no Enclave, and there the closing key is a common one; a phone whose Enclave does not answer gets no key, and not a weaker one.
+- A key that cannot be opened is "lost" only when it is sure: its closing key is not there, or it opens other things and not this. Then it is as in §6: the copy is brought again, `own.db` is set aside whole, and the person is told. While the Enclave opens nothing nobody knows, and nothing is moved nor erased.
 - A new installation is told by a setting that iOS deletes with the app, **and** by the folder not being there. With only one of the two no key goes: a phone that nobody has unlocked yet does not read its settings.
 - A file is on the disk after `F_FULLFSYNC`, and not after `fsync`. SQLite does the same for `own.db` (`fullfsync = ON`).
 - "Metered" is what iOS calls expensive or constrained. Before the system says, it is metered.
