@@ -731,6 +731,12 @@ func TestConformanceFilterRulesAndScriptActive(t *testing.T) {
 // it.
 func TestConformanceFilterForwardRequiresVerifiedAddress(t *testing.T) {
 	f := newE6Fixture()
+	// A label that no message could carry is refused by name.
+	long := f.e6Call(t, "FilterRule/set", fmt.Sprintf(
+		`{"accountId":%q,"create":{"k1":{"from":["a@b.example"],"labels":["Contrataciones de años añejísimos"]}}}`, testAccountJMAPID()))
+	if refused, _ := json.Marshal(long["notCreated"]); !strings.Contains(string(refused), "too long") {
+		t.Errorf("a label that is too long: %s, want it refused", refused)
+	}
 	_, errName, errArgs := f.e6CallRaw(t, "FilterRule/set", fmt.Sprintf(
 		`{"accountId":%q,"create":{"n":{"type":"filter","from":["a@b.c"],"forward":"dest@x.example"}}}`,
 		testAccountJMAPID()))

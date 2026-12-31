@@ -60,11 +60,16 @@ export interface Branding {
   readonly logoDarkUrl: string;
   /**
    * The brand's square mark, or "" when it has none apart from the logo. The
-   * phone app draws the company as a square and only needs to know whether there
-   * is a picture: it asks for the server's own rendering of it, which already
-   * has a ground the mark can be seen on (/branding/icons/).
+   * phone app does not draw it: it asks for the server's own rendering, `avatar`.
    */
   readonly iconUrl?: string;
+  /**
+   * The company in a circle, as a person's picture would be. What has to be shown of
+   * it is its inner circle, of {@link AVATAR_CIRCLE} of its side. `url` is "" when
+   * the brand's picture would not be read at that size: then the initials are.
+   * Undefined for a brand without a picture, and from a server older than this.
+   */
+  readonly avatar?: { readonly url: string; readonly plate: string };
   readonly splashUrl: string;
   /**
    * Whether the login panel draws the name, the tagline and the logo OVER the
@@ -227,6 +232,16 @@ export function brandShortName(brand: Branding): string {
   return brand.shortName ?? deriveShortName(brand.name);
 }
 
+/** `maskableSafe` of `internal/jmaphttp/branding_mark.go`. */
+export const AVATAR_CIRCLE = 0.8;
+
+function avatarOf(raw: unknown): Pick<Branding, "avatar"> {
+  if (typeof raw !== "object" || raw === null) return {};
+  const { url, plate } = raw as Record<string, unknown>;
+  if (url === "") return { avatar: { url, plate: "" } };
+  return isSafeAssetUrl(url) && isHexColor(plate) ? { avatar: { url, plate } } : {};
+}
+
 /**
  * Merges an unknown server response onto the defaults, field by field.
  *
@@ -264,6 +279,7 @@ export function mergeBranding(raw: unknown): Branding {
     logoUrl: isSafeAssetUrl(doc.logoUrl) ? doc.logoUrl : defaults.logoUrl,
     logoDarkUrl: isSafeAssetUrl(doc.logoDarkUrl) ? doc.logoDarkUrl : defaults.logoDarkUrl,
     ...(isSafeAssetUrl(doc.iconUrl) ? { iconUrl: doc.iconUrl } : {}),
+    ...avatarOf(doc.avatar),
     splashUrl: isSafeAssetUrl(doc.splashUrl) ? doc.splashUrl : defaults.splashUrl,
     // Only an explicit `false` turns it off. Absent, null, a string, a number
     // — anything that is not the boolean false — leaves the text on, which is

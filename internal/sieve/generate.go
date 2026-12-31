@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/GrupoNU/muu/internal/label"
 )
 
 // The script generator: model -> Sieve, deterministically. Determinism is a
@@ -197,8 +200,17 @@ func writeRuleActions(b *strings.Builder, a Actions, env GenerateEnv) {
 	if a.Star {
 		flags = append(flags, `\Flagged`)
 	}
+	// The metadata keeps the names as they were typed; this is what a message carries.
 	for _, l := range a.Labels {
-		flags = append(flags, "$label:"+l)
+		keyword := label.Keyword(l)
+		switch {
+		case env.typedLabels:
+			flags = append(flags, label.Prefix+l)
+		case len(keyword) > label.MaxKeyword:
+			// Pigeonhole would put none of the flags of the message for it.
+		case !slices.Contains(flags, keyword):
+			flags = append(flags, keyword)
+		}
 	}
 	if len(flags) > 0 {
 		// quoteSieve escapes the flags' backslashes into the "\\Seen" the

@@ -20,7 +20,7 @@ package store
 // cannot leak into the package's API.
 
 // BuildAccountListSQL exposes AccountListQuery.build to the package's tests.
-func BuildAccountListSQL(q AccountListQuery) (string, []any) { return q.build() }
+func BuildAccountListSQL(q AccountListQuery) (string, []any) { return q.build(joinedSource) }
 
 // BuildSearchSQL exposes SearchQuery.build to the package's tests, for the same
 // reason: the text path carries the same address predicates.

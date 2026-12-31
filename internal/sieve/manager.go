@@ -1,11 +1,14 @@
 package sieve
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+
+	"github.com/GrupoNU/muu/internal/label"
 )
 
 // The manager: the takeover-safe orchestration of the ONE Muu-managed
@@ -42,6 +45,11 @@ type ManagedState struct {
 	// Drifted reports that the stored managed script was edited outside
 	// Muu (parse.go's byte comparison).
 	Drifted bool
+
+	// Outdated reports that the stored script is, to the byte, the one that an earlier
+	// Muu wrote from this same model, with the labels as they were typed. Nobody edited
+	// it, and Push writes it again.
+	Outdated bool
 
 	// ActiveScript is the name of the currently active script, "" when none.
 	ActiveScript string
@@ -108,8 +116,67 @@ func (m *Manager) Read(ctx context.Context, env GenerateEnv) (*ManagedState, err
 	default:
 		state.Model = model
 		state.Drifted = drifted
+		if drifted {
+			earlier := env
+			earlier.typedLabels = true
+			if then, gerr := Generate(model, earlier, nil); gerr == nil && bytes.Equal(then, raw) {
+				state.Drifted, state.Outdated = false, true
+			}
+		}
 	}
 	return state, nil
+}
+
+// LabelsLost reports that a filter of an outdated script names a label that never got to
+// a message: its name could not be a keyword.
+func (s *ManagedState) LabelsLost() bool {
+	if !s.Outdated {
+		return false
+	}
+	for _, r := range s.Model.Rules {
+		for _, l := range r.Actions.Labels {
+			if r.Enabled && label.Escaped(l) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CorrectLabels writes again a script whose labels never got to a message, for muud to
+// do without anybody asking: only what an earlier Muu wrote, to the byte, and only while
+// it is the active one. written is false when there was nothing to correct, or when the
+// script changed meanwhile.
+//
+// It is not Push. It imports nothing and activates nothing: the script it replaces is
+// the active one, and if somebody activates another, that is what they want. It looks
+// again just before writing, because ManageSieve cannot write on a condition; what is
+// left is the time between that answer and the write.
+func (m *Manager) CorrectLabels(ctx context.Context, env GenerateEnv) (written bool, err error) {
+	env = env.withDefaults()
+	state, err := m.Read(ctx, env)
+	if err != nil || !state.OursActive || !state.LabelsLost() {
+		return false, err
+	}
+	caps := m.c.Capabilities()
+	content, err := Generate(state.Model, env, &caps)
+	if err != nil {
+		return false, err
+	}
+	if _, err := m.c.CheckScript(ctx, content); err != nil {
+		return false, fmt.Errorf("the corrected script failed the server's validation: %w", err)
+	}
+	if err := m.backup(ctx, ManagedScriptName+"-labels", state.Raw); err != nil {
+		return false, err
+	}
+	now, err := m.Read(ctx, env)
+	if err != nil || !now.OursActive || !bytes.Equal(now.Raw, state.Raw) {
+		return false, err
+	}
+	if _, err := m.c.PutScript(ctx, ManagedScriptName, content); err != nil {
+		return false, fmt.Errorf("storing the corrected script: %w", err)
+	}
+	return true, nil
 }
 
 // Push regenerates and stores the managed script from model, then makes it
@@ -144,6 +211,14 @@ func (m *Manager) Push(ctx context.Context, model *Script, env GenerateEnv) (war
 		}
 		if _, _, perr := ParseManaged(state.Raw, env); errors.Is(perr, ErrNotManaged) {
 			ImportForeign(model, ManagedScriptName, state.Raw)
+		}
+	}
+
+	// Written by an earlier Muu. Its copy has a name of its own: the other one may be
+	// something that a person edited.
+	if state.Outdated {
+		if err := m.backup(ctx, ManagedScriptName+"-labels", state.Raw); err != nil {
+			return "", err
 		}
 	}
 

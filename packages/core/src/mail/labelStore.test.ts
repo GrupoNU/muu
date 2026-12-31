@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { applyPatch, inverseFor } from "./actions";
 import { DEFAULT_LABEL_COLOR_ID } from "./labelPalette";
+import { labelStateFor } from "./labels";
 import {
   DEFAULT_LABEL_METADATA,
   DEFAULT_LABEL_VISIBILITY,
   EMPTY_LABEL_STATE,
   deriveLabels,
+  labelMetadataMigration,
+  labelsFor,
   loadLabelState,
+  metadataFromPrefs,
   parseLabelState,
   renamedLabel,
   saveLabelState,
@@ -17,6 +22,7 @@ import {
   type LabelState,
 } from "./labelStore";
 import type { KeyValueStore } from "../storage";
+import type { Email } from "./types";
 
 /** An in-memory store: all that the module asks of its host. */
 function memoryStorage(): KeyValueStore {
@@ -33,6 +39,33 @@ let storage: KeyValueStore;
 
 beforeEach(() => {
   storage = memoryStorage();
+});
+
+describe("a label with accents, spaces or an emoji", () => {
+  // What the preferences kept before names were escaped, and still keep.
+  const metadata = metadataFromPrefs({
+    "$label:Facturación": { color: "teal", visibility: "show" },
+    "$label:Clientes nuevos": { color: "amber", visibility: "hide" },
+  });
+  const onMessage = { "$label:facturaci^c3^b3n": true, "$label:^f0^9f^92^a1^20ideas": true };
+
+  it("has the name and the colour of the preferences on a message", () => {
+    const labels = deriveLabels(Object.keys(onMessage), { known: Object.keys(metadata), metadata });
+    expect(labels.map(({ name }) => name).sort()).toEqual(["Clientes nuevos", "Facturación", "💡 ideas"]);
+    expect(labelsFor(onMessage, labels).find(({ name }) => name === "Facturación")?.colorId).toBe("teal");
+  });
+
+  it("says its own name where nobody chose one", () => {
+    expect(labelsFor(onMessage, []).map(({ name }) => name)).toEqual(["facturación", "💡 ideas"]);
+  });
+
+  it("is one with the keyword that another client discovered", () => {
+    const both = metadataFromPrefs({
+      "$label:facturaci^c3^b3n": { color: "red", visibility: "show" },
+      "$label:Facturación": { color: "teal", visibility: "show" },
+    });
+    expect(Object.keys(both)).toEqual(["$label:Facturación"]);
+  });
 });
 
 describe("persistence", () => {
@@ -235,5 +268,44 @@ describe("visibleLabels — Gmail's labelListVisibility", () => {
   it("keeps 'hide' hidden even when it has unread mail", () => {
     const shown = visibleLabels(labels, () => true).map((label) => label.name);
     expect(shown).not.toContain("never");
+  });
+});
+
+/*
+ * A server returns keywords in lower case (RFC 8621 §4.1.1), whatever the label is
+ * called. For months every double here returned them as they were sent, and nobody
+ * saw that a label called "Obras" had lost its name and its colour.
+ */
+describe("a label with capital letters, and messages that say it in lower case", () => {
+  const OBRAS = { colorId: "amber", visibility: "show" } as const;
+  const state: LabelState = { known: [], metadata: { "$label:Obras": OBRAS } };
+
+  it("is one label, with its name and its colour", () => {
+    const labels = deriveLabels(["$label:obras"], state);
+    expect(labels).toEqual([{ keyword: "$label:Obras", name: "Obras", ...OBRAS }]);
+    expect(labelsFor({ "$label:obras": true, $seen: true }, labels)).toEqual(labels);
+    expect(labelStateFor("$label:Obras", [{ "$label:obras": true }, {}])).toBe("some");
+  });
+
+  it("keeps what somebody called it, over the copy that the mistake made", () => {
+    const labels = { "$label:obras": { color: "slate", visibility: "hide" }, "$label:Obras": { color: "amber", visibility: "show" } } as const;
+    expect(metadataFromPrefs(labels)).toEqual({ "$label:Obras": OBRAS });
+    expect(metadataFromPrefs({ "$label:Obras": labels["$label:Obras"], "$label:obras": labels["$label:obras"] })).toEqual({ "$label:Obras": OBRAS });
+    // One that was always written in lower case stays as it is.
+    expect(Object.keys(metadataFromPrefs({ "$label:obras": labels["$label:obras"] }))).toEqual(["$label:obras"]);
+  });
+
+  it("takes both spellings away with it, and is not two after a change", () => {
+    const both: LabelState = { known: ["$label:obras"], metadata: state.metadata };
+    expect(withoutLabel(both, "$label:OBRAS")).toEqual({ known: [], metadata: {} });
+    expect(withLabel(both, "$label:OBRAS", OBRAS)).toEqual({ known: ["$label:OBRAS"], metadata: { "$label:OBRAS": OBRAS } });
+    expect(labelMetadataMigration({ "$label:obras": OBRAS }, { "$label:Obras": { color: "blue", visibility: "show" } })).toBeUndefined();
+  });
+
+  it("is painted once when it is put on, and goes when it is taken off", () => {
+    const email = { id: "1", keywords: { "$label:obras": true } } as unknown as Email;
+    expect(applyPatch(email, { keywords: { "$label:Obras": true } }).keywords).toEqual({ "$label:obras": true });
+    expect(applyPatch(email, { keywords: { "$label:Obras": false } }).keywords).toEqual({});
+    expect(inverseFor({ keywords: { "$label:Obras": true } }, email, undefined)).toEqual({ keywords: { "$label:Obras": true } });
   });
 });

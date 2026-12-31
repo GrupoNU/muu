@@ -44,3 +44,10 @@ func TruncateForTest(value string, maxOctets uint64) (string, bool) {
 func UndoWindowForTest(ctx context.Context, d *Deps, accountID int64) time.Duration {
 	return d.undoWindowFor(ctx, accountID)
 }
+
+// CorrectionPatienceForTest shortens how long CorrectLabels waits for one account.
+func CorrectionPatienceForTest(d time.Duration) (restore func()) {
+	was := correctionPatience
+	correctionPatience = d
+	return func() { correctionPatience = was }
+}

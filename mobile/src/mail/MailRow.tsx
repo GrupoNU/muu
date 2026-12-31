@@ -241,7 +241,7 @@ export function FileIcon({ type, size }: { readonly type: string; readonly size:
 const styles = StyleSheet.create({
   row: { flexDirection: "row", gap: 14, paddingVertical: 10, paddingLeft: MARGIN },
   avatar: { marginTop: 4, alignSelf: "flex-start" },
-  badge: { position: "absolute", right: -8, bottom: -7, padding: 2, borderRadius: 7 },
+  badge: { position: "absolute", right: -8, bottom: -7, padding: 2, borderRadius: 11 },
   body: { flex: 1, minWidth: 0 },
   fill: { flex: 1, minWidth: 0 },
   line: { flexDirection: "row", alignItems: "center", gap: 8, paddingRight: MARGIN },

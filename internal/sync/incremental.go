@@ -390,7 +390,7 @@ func (s *Syncer) applyFlagChanges(
 			// Not stored yet: the new-message path owns it.
 			continue
 		}
-		keywords := sanitizeAll(ch.keywords)
+		keywords := storedKeywords(ch.keywords)
 		if st.Flags == ch.flags && sameKeywords(st.Keywords, keywords) {
 			// No observable change. Writing it would tell every client that the
 			// message changed (store migration 0021), and they would fetch it.

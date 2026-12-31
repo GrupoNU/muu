@@ -76,14 +76,14 @@ import {
   type MailFilter,
 } from "@muu/core/mail/api";
 import { deleteIsPermanent, deletion, resolveToggle, type MessageAction } from "@muu/core/mail/actions";
-import { encodeLabelKeyword } from "@muu/core/mail/labels";
+import { encodeLabelKeyword, foldKeyword, hasKeyword } from "@muu/core/mail/labels";
 import type { Label } from "@muu/core/mail/labelStore";
 import { visibleLabels } from "@muu/core/mail/labelStore";
 import { mailboxSegment, resolveMailbox } from "@muu/core/mail/mailboxes";
 import { effectiveVisibility } from "@muu/core/mail/railCuration";
 import { isSearchable, normalizeQuery, refusalFor } from "@muu/core/mail/search";
 import { parseSearchQuery, type UnsupportedTerm } from "@muu/core/mail/searchQuery";
-import { planFilter, type FilterPlan, type FilterProblem } from "@muu/core/mail/searchFilter";
+import { planFilter, searchesFiltersAlone, type FilterPlan, type FilterProblem } from "@muu/core/mail/searchFilter";
 import {
   DROPPED_CRITERION_LABELS,
   type FilterDraftFromSearch,
@@ -972,10 +972,11 @@ export function MailScreen(): React.JSX.Element {
    * mailboxes are an input: `in:<name>` resolves against them, so the plan is
    * recomputed when they arrive.
    */
+  const filtersAlone = searchesFiltersAlone(client?.currentSession);
   const searchPlan = useMemo<FilterPlan | undefined>(() => {
     if (route.kind !== "search") return undefined;
-    return planFilter(parseSearchQuery(route.query), mailboxes);
-  }, [route, mailboxes]);
+    return planFilter(parseSearchQuery(route.query), mailboxes, { filtersAlone });
+  }, [route, mailboxes, filtersAlone]);
 
   /** What the current route asks the server for. */
   const filter = useMemo<MailFilter | undefined>(() => {
@@ -1735,7 +1736,7 @@ export function MailScreen(): React.JSX.Element {
         const keyword = encodeLabelKeyword(route.name);
         const headers = await cache.allHeaders();
         if (cancelled) return;
-        setCachedEmails(headers.filter((email) => email.keywords?.[keyword] === true));
+        setCachedEmails(headers.filter((email) => hasKeyword(email.keywords, keyword)));
       }
     })();
 
@@ -2755,10 +2756,10 @@ export function MailScreen(): React.JSX.Element {
     for (const email of projected) {
       if (email.keywords?.[KEYWORD_SEEN] === true) continue;
       for (const [keyword, value] of Object.entries(email.keywords ?? {})) {
-        if (value) unread.add(keyword);
+        if (value) unread.add(foldKeyword(keyword));
       }
     }
-    return visibleLabels(labelsApi.labels, (label) => unread.has(label.keyword));
+    return visibleLabels(labelsApi.labels, (label) => unread.has(foldKeyword(label.keyword)));
   }, [labelsApi.labels, projected]);
 
   // --- E1: the conversation reader ------------------------------------------
@@ -3103,7 +3104,7 @@ export function MailScreen(): React.JSX.Element {
   const previewSearch = useCallback(
     async (query: string, signal: AbortSignal): Promise<readonly SearchPreviewRow[]> => {
       if (client === undefined || accountId === "") return [];
-      const plan = planFilter(parseSearchQuery(query), mailboxes);
+      const plan = planFilter(parseSearchQuery(query), mailboxes, { filtersAlone });
       if (plan.filter === undefined) return [];
       const page = await queryEmails(
         client,
@@ -3126,7 +3127,7 @@ export function MailScreen(): React.JSX.Element {
         date: formatListDate(email.receivedAt, locale),
       }));
     },
-    [client, accountId, mailboxes, t, locale],
+    [client, accountId, mailboxes, t, locale, filtersAlone],
   );
 
   /**

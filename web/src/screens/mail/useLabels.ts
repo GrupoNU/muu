@@ -5,6 +5,7 @@ import { queryEmails } from "@muu/core/mail/api";
 import {
   encodeLabelKeyword,
   labelBudget,
+  sameKeyword,
   type LabelBudget,
 } from "@muu/core/mail/labels";
 import {
@@ -14,7 +15,9 @@ import {
   metadataToPrefs,
   renamedLabel,
   saveLabelState,
+  withKeyword,
   withLabel,
+  withoutKeyword,
   withoutLabel,
   type Label,
   type LabelMetadata,
@@ -137,10 +140,10 @@ export function useLabels({
     (keyword: string, meta: LabelMetadata): void => {
       setState((current) => withLabel(current, keyword, meta));
       if (!isAvailable) return;
-      void setPref("labels", {
-        ...metadataToPrefs(metadata),
-        [keyword]: { color: meta.colorId, visibility: meta.visibility },
-      });
+      void setPref(
+        "labels",
+        withKeyword(metadataToPrefs(metadata), keyword, { color: meta.colorId, visibility: meta.visibility }),
+      );
     },
     [isAvailable, setPref, metadata],
   );
@@ -287,7 +290,10 @@ export function useLabels({
   const rename = useCallback(
     async (label: Label, newName: string): Promise<MigrateResult> => {
       const to = encodeLabelKeyword(newName);
-      const result = await migrate(label.keyword, to);
+      // Only the capitals change: the messages carry the same keyword as before.
+      const result = sameKeyword(label.keyword, to)
+        ? summarizeMigration([])
+        : await migrate(label.keyword, to);
       /*
        * The local metadata moves even when the migration was INCOMPLETE, and
        * that is deliberate: the new label now exists on some messages, so it
@@ -306,8 +312,7 @@ export function useLabels({
           color: label.colorId,
           visibility: label.visibility,
         };
-        const { [label.keyword]: _dropped, ...rest } = next;
-        void setPref("labels", { ...rest, [to]: moved });
+        void setPref("labels", withKeyword(withoutKeyword(next, label.keyword), to, moved));
       }
       return result;
     },
@@ -330,8 +335,7 @@ export function useLabels({
           // leaves the keyword on hundreds of messages, and stripping its
           // colour everywhere would make a still-present label look like a
           // stranger on every device.
-          const { [label.keyword]: _dropped, ...rest } = metadataToPrefs(metadata);
-          void setPref("labels", rest);
+          void setPref("labels", withoutKeyword(metadataToPrefs(metadata), label.keyword));
         }
       }
       return result;

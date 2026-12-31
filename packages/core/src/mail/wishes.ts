@@ -13,6 +13,7 @@
 import { CAP_CORE, CAP_MAIL, type JmapClient, type JmapInvocation } from "../api/jmap";
 import { applyPatch } from "./actions";
 import { isMethodError, MailApiError } from "./api";
+import { hasKeyword } from "./labels";
 import { fetchSnoozes, setThreadsMuted, snoozeMessages, unsnoozeMessages } from "./triage";
 import { isFlagged, isSeen, KEYWORD_FLAGGED, KEYWORD_SEEN, type Email, type Mailbox, type MailboxRole } from "./types";
 import { destroyMessages, readSetResponse, setKeywords, type SetError } from "./write";
@@ -135,7 +136,7 @@ export function wishesFor(verb: Verb, conversation: Conversation, folders: Folde
       return keywords(messages.filter(isFlagged), { [KEYWORD_FLAGGED]: false });
     case "label":
       return Object.entries(verb.set).flatMap(([keyword, value]) =>
-        keywords(messages.filter((email) => (email.keywords?.[keyword] === true) !== value), { [keyword]: value }),
+        keywords(messages.filter((email) => hasKeyword(email.keywords, keyword) !== value), { [keyword]: value }),
       );
     case "mute":
     case "unmute": {
@@ -228,7 +229,7 @@ export function inverseOf(
     switch (wish.kind) {
       case "keywords":
         for (const [keyword, value] of Object.entries(wish.set)) {
-          const ids = wish.ids.filter((id) => (known.get(id)?.keywords?.[keyword] === true) !== value);
+          const ids = wish.ids.filter((id) => hasKeyword(known.get(id)?.keywords, keyword) !== value);
           if (ids.length > 0) out.push({ kind: "keywords", ids, set: { [keyword]: !value } });
         }
         break;

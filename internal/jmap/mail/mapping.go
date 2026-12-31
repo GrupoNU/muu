@@ -1,9 +1,11 @@
 package mail
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/GrupoNU/muu/internal/label"
 	"github.com/GrupoNU/muu/internal/store"
 )
 
@@ -116,13 +118,9 @@ func systemFlagForKeyword(keyword string) (store.Flags, bool) {
 // both the \Seen flag and a literal "$seen" keyword, and reporting it twice
 // would be a malformed set.
 //
-// Custom keywords pass through with their case preserved except for the
-// standard "$"-prefixed ones, which RFC 8621 §4.1.1 requires lowercase
-// ("Keywords are case-insensitive... servers MUST preserve the case of the
-// first use, but the standard keywords are always lowercase"). Lowercasing
-// only the "$" family is the conservative reading: it normalizes what the
-// standard fixes and preserves what belongs to the user, including the
-// "$MuuL7" label shape A6 stores.
+// All of them are in lower case: they are case-insensitive, and RFC 8621 §4.1.1
+// has servers return them so. The name of a label, with its capitals, is in the
+// preferences (Prefs.Labels).
 func jmapKeywords(flags uint64, stored []string) []string {
 	set := make(map[string]bool, len(stored)+len(systemFlagKeywords))
 
@@ -147,10 +145,7 @@ func jmapKeywords(flags uint64, stored []string) []string {
 			}
 			continue
 		}
-		if strings.HasPrefix(k, "$") {
-			k = strings.ToLower(k)
-		}
-		set[k] = true
+		set[store.FoldKeyword(k)] = true
 	}
 
 	out := make([]string, 0, len(set))
@@ -186,14 +181,8 @@ func imapFlagKeyword(k string) (string, bool) {
 // imapNameForKeyword maps a JMAP keyword to the flag vocabulary the sync
 // engine writes to Dovecot: the four system keywords of RFC 8621 §4.1.1
 // become the bare flag names internal/imap re-attaches the backslash to
-// ("$seen" -> "seen"), and everything else travels verbatim as an IMAP user
-// keyword — which is exactly how it will come back through splitFlags and be
-// re-rendered by jmapKeywords, closing the round trip.
-//
-// "$"-prefixed keywords are lowercased, mirroring what jmapKeywords does on
-// the way out (RFC 8621 §4.1.1 keeps the standard keywords lowercase);
-// user-cased keywords are preserved, since IMAP matches flags
-// case-insensitively anyway (RFC 3501 §2.3.2).
+// ("$seen" -> "seen"), and everything else is an IMAP user keyword, in the one
+// spelling the store and jmapKeywords give it (store.FoldKeyword).
 func imapNameForKeyword(k string) string {
 	switch strings.ToLower(k) {
 	case KeywordSeen:
@@ -205,34 +194,24 @@ func imapNameForKeyword(k string) string {
 	case KeywordDraft:
 		return "draft"
 	}
-	if strings.HasPrefix(k, "$") {
-		return strings.ToLower(k)
-	}
-	return k
+	return store.FoldKeyword(k)
 }
 
-// validKeyword enforces the RFC 8621 §4.1.1 keyword grammar: "The IANA
-// 'IMAP and JMAP Keywords' registry... keywords... MUST be at least 1
-// character in length and MUST NOT be larger than 255 octets", and "MUST NOT
-// contain any of the following characters: ( ) { ] % * \" \\" nor control
-// characters — the IMAP atom-specials a flag can never carry (RFC 3501
-// §9). A keyword this refuses could never reach Dovecot as a flag, so
-// refusing it here with invalidProperties beats a protocol error later.
-func validKeyword(k string) bool {
-	if len(k) == 0 || len(k) > 255 {
-		return false
-	}
-	for i := 0; i < len(k); i++ {
-		c := k[i]
-		if c <= 0x1f || c == 0x7f || c == ' ' {
-			return false
+// keywordProblem says why a client's keyword cannot be put on a message, "" when it can.
+// Dovecot would refuse it too, with a BAD for the whole command or a NO that names
+// nothing; this is the sentence for whoever wrote the client.
+func keywordProblem(k string, add bool) string {
+	if !label.Valid(k) {
+		why := fmt.Sprintf("%q cannot be a keyword: 1 to 255 ASCII characters, without spaces nor any of ( ) { ] %% * \" \\ (RFC 8621 §4.1.1)", k)
+		if name, ok := label.Name(k); ok {
+			why += fmt.Sprintf("; a label with that name is %q", label.Keyword(name))
 		}
-		switch c {
-		case '(', ')', '{', ']', '%', '*', '"', '\\':
-			return false
-		}
+		return why
 	}
-	return true
+	if add && len(k) > label.MaxKeyword {
+		return fmt.Sprintf("%q is too long: the mail server keeps keywords of %d characters", k, label.MaxKeyword)
+	}
+	return ""
 }
 
 // KeywordSet is the Email "keywords" object (RFC 8621 §4.1.1) of a stored

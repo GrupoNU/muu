@@ -533,6 +533,8 @@ export const en = {
   "filters.edit": "Edit",
   "filters.delete": "Delete",
   "filters.none": "No filters yet.",
+  "filters.labelTooLong": (name: string): string =>
+    `This filter does not put the label “${name}”: its name is too long for the mail server. Rename the label or choose another one.`,
   "filters.deleteConfirm": (name: string): string =>
     `Delete the filter “${name}”? Mail already filed stays where it is; new mail stops being filtered.`,
   "filters.enabled": "Active",
@@ -1563,7 +1565,7 @@ export const en = {
 
   // Validation, one sentence per refusal.
   "label.error.empty": "Give the label a name.",
-  "label.error.tooLong": "That name is too long.",
+  "label.error.tooLong": "That name is too long. Accents, spaces and emoji take up more room than plain letters: try a shorter one.",
   "label.error.reserved": "That name is reserved by the mail system.",
   "label.error.duplicate": "A label with that name already exists.",
   "label.error.control": "That name contains characters a mail server cannot store.",
@@ -2264,6 +2266,8 @@ export const es: Strings = {
   "filters.edit": "Editar",
   "filters.delete": "Eliminar",
   "filters.none": "Todavía no hay filtros.",
+  "filters.labelTooLong": (name: string): string =>
+    `Este filtro no pone la etiqueta «${name}»: su nombre es muy largo para el servidor de correo. Cambiale el nombre o elegí otra.`,
   "filters.deleteConfirm": (name: string): string =>
     `¿Eliminar el filtro «${name}»? El correo ya archivado queda donde está; el correo nuevo deja de filtrarse.`,
   "filters.enabled": "Activo",
@@ -3124,7 +3128,7 @@ export const es: Strings = {
   "label.createFolderInstead": "Crear una carpeta en su lugar",
 
   "label.error.empty": "Poné un nombre para la etiqueta.",
-  "label.error.tooLong": "Ese nombre es demasiado largo.",
+  "label.error.tooLong": "Ese nombre es demasiado largo. Los acentos, los espacios y los emojis ocupan más lugar que una letra común: probá con uno más corto.",
   "label.error.reserved": "Ese nombre está reservado por el sistema de correo.",
   "label.error.duplicate": "Ya existe una etiqueta con ese nombre.",
   "label.error.control": "Ese nombre tiene caracteres que un servidor de correo no puede guardar.",

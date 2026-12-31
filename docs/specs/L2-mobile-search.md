@@ -15,7 +15,7 @@ Plan: [L3-mobile-app-plan.md](L3-mobile-app-plan.md) M10. Canon:
 - **The text of the box is the whole search.** A filter writes its operator there and reads itself from there. No filter has a state of its own.
 - **A search is a view of the list** (`state/view.ts`), so selecting, gestures, undo and what does not go well are those of every list. The list behind is set aside whole and comes back as it was, with what was done meanwhile already on it.
 - **Which accounts.** The one on screen. From "All inboxes", every account that can be used; the screen says so.
-- **What the server cannot answer.** It has one index for words, and none for flags, dates or attachments across an account (`internal/jmap/mail/query.go`, `answerable`). A search with filters only is made in the Inbox, and the screen says it and how to reach the rest. An operator that cannot be used is named, never dropped in silence.
+- **What the server cannot answer.** Filters alone (unread, starred, with an attachment, dates) are searched over the account since migration 0028, and a session says so (`…/ns/search`, `filtersAlone`). An older server refuses, and so does this one for what can be true of nothing at all, such as a size. Then the search is made in the Inbox, and the screen says it and how to reach the rest. An operator that cannot be used is named, never dropped in silence.
 - **Marks** come after the rows, in a request of their own: finding the words costs the server more than finding the messages. They are split into text and never read as HTML.
 - **News from the server does not take a result away** because it was read: only what left where it was looked for goes.
 

@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/blob"
+	"github.com/GrupoNU/muu/internal/label"
 	"github.com/GrupoNU/muu/internal/sieve"
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -40,6 +42,9 @@ type SieveAdapter struct {
 
 	// observer, when set, feeds the E6 metrics.
 	observer SieveObserver
+
+	// writing has a lock for each account whose script is being written.
+	writing sync.Map
 
 	log *slog.Logger
 }
@@ -481,6 +486,7 @@ func (a *SieveAdapter) readManaged(ctx context.Context, accountID int64) (*sieve
 // mutate, push (with the manager's takeover-and-backup ladder), reconcile
 // the ledger, notify.
 func (a *SieveAdapter) pushManaged(ctx context.Context, accountID int64, mutate func(model *sieve.Script) error) error {
+	defer a.writingScript(accountID)()
 	env, err := a.generateEnv(ctx, accountID)
 	if err != nil {
 		return err
@@ -506,20 +512,43 @@ func (a *SieveAdapter) pushManaged(ctx context.Context, accountID int64, mutate 
 			a.log.Warn("sieve: server warnings on the managed script push",
 				"account_id", accountID, "warnings", warnings)
 		}
-		// Reconcile the ledger so the SieveScript state moves (the push may
-		// have created the managed script and backups).
-		scripts, lerr := c.ListScripts(ctx)
-		if lerr == nil {
-			names := make([]string, 0, len(scripts))
-			for _, s := range scripts {
-				names = append(names, s.Name)
-			}
-			if _, serr := a.store.SyncSieveScripts(ctx, accountID, names); serr != nil {
-				a.log.Warn("sieve: ledger reconcile after push failed", "error", serr)
-			}
-		}
+		a.reconcileLedger(ctx, accountID, c)
 		return nil
 	})
+	a.scriptPushed(accountID, err)
+	return err
+}
+
+// writingScript keeps the writes of one account's script one after the other: each reads
+// it first. What it returns ends the turn.
+func (a *SieveAdapter) writingScript(accountID int64) (done func()) {
+	lock, _ := a.writing.LoadOrStore(accountID, &sync.Mutex{})
+	mu, ok := lock.(*sync.Mutex)
+	if !ok {
+		return func() {}
+	}
+	mu.Lock()
+	return mu.Unlock
+}
+
+// reconcileLedger moves the SieveScript state after a write, which may have created the
+// managed script and backups.
+func (a *SieveAdapter) reconcileLedger(ctx context.Context, accountID int64, c sieve.Client) {
+	scripts, err := c.ListScripts(ctx)
+	if err != nil {
+		return
+	}
+	names := make([]string, 0, len(scripts))
+	for _, s := range scripts {
+		names = append(names, s.Name)
+	}
+	if _, err := a.store.SyncSieveScripts(ctx, accountID, names); err != nil {
+		a.log.Warn("sieve: ledger reconcile after push failed", "error", err)
+	}
+}
+
+// scriptPushed counts a write, and tells the clients of the account.
+func (a *SieveAdapter) scriptPushed(accountID int64, err error) {
 	if a.observer != nil {
 		result := "ok"
 		if err != nil {
@@ -530,7 +559,76 @@ func (a *SieveAdapter) pushManaged(ctx context.Context, accountID int64, mutate 
 	if err == nil {
 		a.notify(accountID)
 	}
-	return err
+}
+
+// correctionPatience is how long the correction of one account may take: a mail server
+// that does not answer must not keep the rest waiting.
+var correctionPatience = time.Minute
+
+// CorrectLabels writes again, once, the script of whoever has a filter with a label that
+// never got to a message: Muu wrote "$label:Órdenes" as it was typed, and Pigeonhole
+// drops that. Only a script that is to the byte what Muu wrote, and is the active one;
+// the one before stays stored beside it. A script that is right is only read, so there
+// is nothing to remember between two starts.
+//
+// Only the accounts that keep such a label in their preferences are looked at, which is
+// where the picker of a filter takes them from. For any other it is the next save.
+func (a *SieveAdapter) CorrectLabels(ctx context.Context) error {
+	accounts, err := a.store.ListAccounts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, account := range accounts {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if account.State != store.AccountActive || account.DeletingSince != nil {
+			continue
+		}
+		rec, err := a.store.GetPrefs(ctx, account.ID)
+		if err != nil {
+			a.log.Warn("sieve: reading the labels of an account failed", "account_id", account.ID, "error", err)
+			continue
+		}
+		lost := false
+		for keyword := range rec.Prefs.Labels {
+			name, ok := strings.CutPrefix(keyword, label.Prefix)
+			lost = lost || ok && label.Escaped(name)
+		}
+		if !lost {
+			continue
+		}
+		switch written, err := a.correctLabels(ctx, account.ID); {
+		case err != nil:
+			// The next start tries again, and so does the next save.
+			a.log.Warn("sieve: correcting the labels of a script failed", "account_id", account.ID, "error", err)
+		case written:
+			a.log.Info("sieve: the filters of an account put their labels now",
+				"account_id", account.ID, "backup", sieve.BackupPrefix+sieve.ManagedScriptName+"-labels")
+		}
+	}
+	return nil
+}
+
+func (a *SieveAdapter) correctLabels(ctx context.Context, accountID int64) (written bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, correctionPatience)
+	defer cancel()
+	defer a.writingScript(accountID)()
+	env, err := a.generateEnv(ctx, accountID)
+	if err != nil {
+		return false, err
+	}
+	err = a.withClient(ctx, accountID, func(c sieve.Client) error {
+		written, err = sieve.NewManager(c, a.log).CorrectLabels(ctx, env)
+		if written {
+			a.reconcileLedger(ctx, accountID, c)
+		}
+		return err
+	})
+	if written || err != nil {
+		a.scriptPushed(accountID, err)
+	}
+	return written, err
 }
 
 // ---------------------------------------------------------------------------

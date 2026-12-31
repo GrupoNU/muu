@@ -1,4 +1,5 @@
 import type { MailFilter } from "@muu/core/mail/api";
+import { hasKeyword } from "@muu/core/mail/labels";
 import type { Email, Mailbox, MailboxRole } from "@muu/core/mail/types";
 
 import type { Row } from "./rows";
@@ -86,7 +87,7 @@ export function shownIn(view: View, mailboxes: readonly Mailbox[], row: Row): Ro
   const isHere = (email: Email): boolean => {
     if (folder !== undefined) return isIn(email, folder);
     if (Object.keys(email.mailboxIds ?? {}).length === 0 || isApart(email)) return false;
-    return view.kind !== "label" || email.keywords?.[view.keyword] === true;
+    return view.kind !== "label" || hasKeyword(email.keywords, view.keyword);
   };
   const current = row.messages.find(({ id }) => id === row.latest.id) ?? row.latest;
   const latest = isHere(current) ? current : row.messages.findLast(isHere);

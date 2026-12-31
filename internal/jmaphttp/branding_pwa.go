@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	// The decoders the logo may arrive in. Registering them is what lets
 	// image.DecodeConfig and image.Decode recognize JPEG and GIF; PNG is
@@ -66,8 +65,9 @@ import (
 //
 // Maskable and Apple DO need an opaque plate (a launcher masks onto its own
 // background; iOS discards alpha and composites onto black), and its color is
-// chosen from the MARK rather than fixed: white behind a dark mark, the brand's
-// primary behind a light one. That is what keeps a black glyph visible on a
+// chosen from the MARK rather than fixed: its own ground when it brings one (an
+// opaque image with a border of one color, which then fills every icon to its
+// edges), white behind a dark mark, the brand's primary behind a light one. That is what keeps a black glyph visible on a
 // maskable icon AND on the tab, which the single-color plate could not do.
 // See iconPlateColor.
 //
@@ -78,7 +78,7 @@ import (
 //
 // The chosen source (PNG, JPEG or GIF; dimensions capped before decoding) is
 // rendered into every icon size on demand and cached by host, source digest,
-// which source it was, accent color and name for the document cache's TTL. A source that cannot be
+// which source it was, accent color and name. A source that cannot be
 // rendered — WebP, undecodable, oversized, missing — falls through to the next
 // link AND is declared: one log line per host per TTL naming the file that
 // failed and where the icons are coming from instead, and a line in `muuctl
@@ -107,6 +107,14 @@ const (
 	manifestContentType = "application/manifest+json"
 )
 
+// avatarIcon is the icon the phone app shows a company with, in a circle.
+const avatarIcon = "icon-maskable-192"
+
+// iconRevision is the version of what this file and branding_mark.go draw. It is part
+// of the address of the avatar: phones keep a picture by its address, whatever the
+// headers say. Raise it when the same file would be drawn differently.
+const iconRevision = 2
+
 //go:embed brandassets/manifest.webmanifest brandassets/icons/*.png
 var brandAssets embed.FS
 
@@ -122,6 +130,9 @@ type iconSpec struct {
 	// opaque paints the accent color behind the logo instead of leaving the
 	// canvas transparent.
 	opaque bool
+	// maskable composes the icon for the circle that is seen of it (mark.inCircle),
+	// and pad is not used.
+	maskable bool
 }
 
 // brandingIconSpecs is the complete set of icons the server renders. The
@@ -134,9 +145,10 @@ type iconSpec struct {
 //   - icon-*: the "any" purpose icons — the logo on a transparent square with
 //     a little breathing room, as a desktop or Android launcher shows them.
 //   - icon-maskable-*: launchers that mask (Android adaptive icons) keep only
-//     the inner 80% circle, so the logo is contained inside that safe zone and
-//     the whole plate is painted in the accent color — a transparent plate
-//     would be masked onto whatever the launcher chooses, usually white.
+//     the inner 80% circle, so the mark is placed inside that circle, as large as
+//     it allows, and the whole plate is painted — a transparent plate would be
+//     masked onto whatever the launcher chooses, usually white. The phone app
+//     shows that same circle and nothing else of it.
 //   - apple-touch-icon: iOS discards alpha and composites onto BLACK, so it
 //     is opaque on the accent color, at the 180 px iOS asks for.
 //   - favicon-32, favicon-16: the tab icon, transparent, no padding — at
@@ -145,8 +157,8 @@ type iconSpec struct {
 var brandingIconSpecs = []iconSpec{
 	{name: "icon-192", size: 192, pad: 0.10},
 	{name: "icon-512", size: 512, pad: 0.10},
-	{name: "icon-maskable-192", size: 192, pad: 0.20, opaque: true},
-	{name: "icon-maskable-512", size: 512, pad: 0.20, opaque: true},
+	{name: avatarIcon, size: 192, opaque: true, maskable: true},
+	{name: "icon-maskable-512", size: 512, opaque: true, maskable: true},
 	{name: "apple-touch-icon", size: 180, pad: 0.10, opaque: true},
 	{name: "favicon-32", size: 32, pad: 0},
 	{name: "favicon-16", size: 16, pad: 0},
@@ -164,9 +176,8 @@ func iconSpecByName(name string) (iconSpec, bool) {
 
 // iconEntry is one rendered icon in the store's cache.
 type iconEntry struct {
-	body    []byte
-	etag    string
-	expires time.Time
+	body []byte
+	etag string
 }
 
 // --- the manifest route ------------------------------------------------------
@@ -324,34 +335,35 @@ func (b *brandingStore) icon(host string, spec iconSpec) ([]byte, string) {
 		return defaultIcon(spec)
 	}
 	key := iconCacheKey(host, e.iconSum, e.iconSource, e.doc.Colors.Primary, spec.name)
-	now := b.now()
-	b.mu.Lock()
-	if cached, ok := b.icons[key]; ok && now.Before(cached.expires) {
+	var made iconEntry
+	b.once(key, func() (ok bool) {
+		made, ok = b.icons[key]
+		return ok
+	}, func() {
+		made.body, made.etag = defaultIcon(spec)
+		sourceBytes, _, err := b.openAsset(host, e.iconFile)
+		if err != nil || hex.EncodeToString(sha256sum(sourceBytes)) != e.iconSum {
+			// The file changed since the entry was read. The next TTL will re-check, and
+			// declare it if it cannot be rendered; until then nothing is kept.
+			return
+		}
+		// Pixels that cannot be decoded behind a good header get Muu's icon, and that is
+		// kept as well: reading them again would end the same.
+		if source, err := decodeBrandingLogo(sourceBytes); err == nil {
+			if body, err := b.render(source, spec, e.doc.Colors.Primary); err == nil {
+				made.body, made.etag = body, bytesETag(body)
+			}
+		}
+		b.mu.Lock()
+		for old := range b.icons {
+			if strings.HasPrefix(old, host+"\x00") && strings.HasSuffix(old, "\x00"+spec.name) {
+				delete(b.icons, old)
+			}
+		}
+		b.icons[key] = made
 		b.mu.Unlock()
-		return cached.body, cached.etag
-	}
-	b.mu.Unlock()
-
-	sourceBytes, _, err := b.openAsset(host, e.iconFile)
-	if err != nil {
-		return defaultIcon(spec)
-	}
-	source, err := decodeBrandingLogo(sourceBytes)
-	if err != nil {
-		// The entry said it was usable a moment ago; the file changed
-		// underneath. The next TTL will re-check and declare it.
-		return defaultIcon(spec)
-	}
-	body, err := renderBrandingIcon(source, spec, e.doc.Colors.Primary)
-	if err != nil {
-		return defaultIcon(spec)
-	}
-	etag := bytesETag(body)
-
-	b.mu.Lock()
-	b.icons[key] = iconEntry{body: body, etag: etag, expires: now.Add(brandingCacheTTL)}
-	b.mu.Unlock()
-	return body, etag
+	})
+	return made.body, made.etag
 }
 
 // iconCacheKey joins the inputs an icon depends on. NUL-separated: none of the
@@ -428,31 +440,51 @@ func decodeBrandingLogo(data []byte) (*image.RGBA, error) {
 	return rgba, nil
 }
 
-// renderBrandingIcon composes one icon: the logo, contained inside the
-// spec's padded square with its aspect ratio preserved and centered, over a
-// transparent canvas or an opaque plate of the accent color.
+// renderBrandingIcon composes one icon.
+//
+//   - An image that brings its own ground (mark.hasGround) and is about as wide as
+//     it is high fills the canvas to its edges, in every icon.
+//   - The maskable ones are composed for the circle that is seen of them.
+//   - Any other is contained inside the spec's padded square, centered, over a
+//     transparent canvas or an opaque plate.
 func renderBrandingIcon(logo *image.RGBA, spec iconSpec, primaryHex string) ([]byte, error) {
 	size := spec.size
 	canvas := image.NewRGBA(image.Rect(0, 0, size, size))
-	if spec.opaque {
-		draw.Draw(canvas, canvas.Bounds(), image.NewUniform(iconPlateColor(logo, primaryHex)),
-			image.Point{}, draw.Src)
+	lw, lh := logo.Bounds().Dx(), logo.Bounds().Dy()
+	m := measure(logo)
+	fills := m.hasGround && branding.IsRoughlySquare(lw, lh)
+	if spec.opaque || fills {
+		var plate color.NRGBA
+		if spec.maskable {
+			plate = m.circlePlate(logo, primaryHex)
+			logo = m.onlyRound(logo)
+		} else {
+			plate = m.plate(logo, primaryHex)
+		}
+		draw.Draw(canvas, canvas.Bounds(), image.NewUniform(plate), image.Point{}, draw.Src)
 	}
 
-	pad := int(math.Round(float64(size) * spec.pad))
-	inner := size - 2*pad
-	if inner < 1 {
-		inner = 1
-	}
-	lw, lh := logo.Bounds().Dx(), logo.Bounds().Dy()
 	if lw > 0 && lh > 0 {
-		scale := math.Min(float64(inner)/float64(lw), float64(inner)/float64(lh))
-		dw := clampInt(int(math.Round(float64(lw)*scale)), 1, inner)
-		dh := clampInt(int(math.Round(float64(lh)*scale)), 1, inner)
-		scaled := resampleRGBA(logo, dw, dh)
-		x := (size - dw) / 2
-		y := (size - dh) / 2
-		draw.Draw(canvas, image.Rect(x, y, x+dw, y+dh), scaled, image.Point{}, draw.Over)
+		var scale, left, top float64
+		if spec.maskable {
+			scale, left, top = m.inCircle(logo, size, float64(size)*maskableSafe)
+		} else {
+			inner := float64(size)
+			if !fills {
+				inner = math.Max(1, inner-2*math.Round(inner*spec.pad))
+			}
+			scale = math.Min(inner/float64(lw), inner/float64(lh))
+		}
+		dw, dh := max(1, int(math.Round(float64(lw)*scale))), max(1, int(math.Round(float64(lh)*scale)))
+		x, y := int(math.Round(left)), int(math.Round(top))
+		if !spec.maskable {
+			x, y = (size-dw)/2, (size-dh)/2
+		}
+		// Only what is seen is made: a mark that fills the circle can bring a much larger
+		// image around it.
+		at := image.Pt(x, y)
+		seen := image.Rect(0, 0, dw, dh).Add(at).Intersect(canvas.Bounds())
+		draw.Draw(canvas, seen, resampleWindow(logo, dw, dh, seen.Sub(at)), image.Point{}, draw.Over)
 	}
 
 	var buf bytes.Buffer
@@ -508,16 +540,6 @@ func parseHexColor(s string) (color.NRGBA, bool) {
 		return color.NRGBA{}, false
 	}
 	return color.NRGBA{R: raw[0], G: raw[1], B: raw[2], A: 255}, true
-}
-
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }
 
 // bytesETag is a strong validator over a response body.

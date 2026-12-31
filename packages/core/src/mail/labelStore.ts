@@ -56,7 +56,7 @@
 
 import type { KeyValueStore } from "../storage";
 import { DEFAULT_LABEL_COLOR_ID, isLabelColorId } from "./labelPalette";
-import { decodeLabelName, isLabelKeyword } from "./labels";
+import { decodeLabelName, foldKeyword, hasKeyword, isLabelKeyword, sameKeyword } from "./labels";
 import { MAX_LABEL_PREFS, type LabelPrefs, type Prefs } from "./prefs";
 
 /**
@@ -109,6 +109,34 @@ export interface LabelState {
   readonly metadata: LabelMetadataMap;
 }
 
+/**
+ * One entry for each label, whatever the capitals of its keyword.
+ *
+ * Two that differ only in that are one label (RFC 8621 §4.1.1). A client that did
+ * not know showed the messages' spelling, in lower case, as a second label, and
+ * whoever gave it a colour stored it beside their own. The one with capitals is the
+ * one a person made: it stays, with its name and its colour.
+ */
+function oneSpelling<T>(entries: Readonly<Record<string, T>>): Record<string, T> {
+  const kept = new Map<string, string>();
+  for (const keyword of Object.keys(entries)) {
+    const folded = foldKeyword(keyword);
+    const other = kept.get(folded);
+    if (other === undefined || (other === folded && keyword !== folded)) kept.set(folded, keyword);
+  }
+  return Object.fromEntries(Object.entries(entries).filter(([keyword]) => kept.get(foldKeyword(keyword)) === keyword));
+}
+
+/** The map without a label, in any spelling. */
+export function withoutKeyword<T>(entries: Readonly<Record<string, T>>, keyword: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(entries).filter(([one]) => !sameKeyword(one, keyword)));
+}
+
+/** The map with a label, spelled like this and only like this. */
+export function withKeyword<T>(entries: Readonly<Record<string, T>>, keyword: string, value: T): Record<string, T> {
+  return { ...withoutKeyword(entries, keyword), [keyword]: value };
+}
+
 export const EMPTY_LABEL_STATE: LabelState = { known: [], metadata: {} };
 
 const STORAGE_KEY = "muu.labels.v1";
@@ -133,7 +161,7 @@ export function parseLabelState(raw: unknown): LabelState {
   const known: string[] = [];
   if (Array.isArray(record.known)) {
     for (const entry of record.known) {
-      if (typeof entry === "string" && isLabelKeyword(entry) && !known.includes(entry)) {
+      if (typeof entry === "string" && isLabelKeyword(entry) && !known.some((one) => sameKeyword(one, entry))) {
         known.push(entry);
       }
     }
@@ -156,7 +184,7 @@ export function parseLabelState(raw: unknown): LabelState {
     }
   }
 
-  return { known, metadata };
+  return { known, metadata: oneSpelling(metadata) };
 }
 
 /** Reads the local label state. Never throws — a blocked storage is empty. */
@@ -207,7 +235,7 @@ export function metadataFromPrefs(labels: Prefs["labels"]): LabelMetadataMap {
       visibility: entry.visibility,
     };
   }
-  return out;
+  return oneSpelling(out);
 }
 
 /** This module's metadata shape, rendered as the prefs `labels` map. */
@@ -266,7 +294,7 @@ export function labelMetadataMigration(
   const merged: Record<string, LabelPrefs> = { ...metadataToPrefs(metadataFromPrefs(prefsLabels)) };
   let added = 0;
   for (const [keyword, meta] of Object.entries(local)) {
-    if (keyword in merged) continue;
+    if (Object.keys(merged).some((one) => sameKeyword(one, keyword))) continue;
     if (Object.keys(merged).length >= MAX_LABEL_PREFS) break;
     merged[keyword] = { color: meta.colorId, visibility: meta.visibility };
     added += 1;
@@ -295,14 +323,17 @@ export function deriveLabels(
   state: LabelState,
   locale?: string,
 ): readonly Label[] {
-  const keywords = new Set<string>();
-  for (const keyword of observedKeywords) {
-    if (isLabelKeyword(keyword)) keywords.add(keyword);
+  const spelled = new Map(Object.keys(state.metadata).map((keyword) => [foldKeyword(keyword), keyword]));
+  const keywords = new Map<string, string>();
+  // The messages last: they say it in lower case.
+  for (const keyword of [...state.known, ...observedKeywords]) {
+    if (!isLabelKeyword(keyword)) continue;
+    const folded = foldKeyword(keyword);
+    if (!keywords.has(folded)) keywords.set(folded, spelled.get(folded) ?? keyword);
   }
-  for (const keyword of state.known) keywords.add(keyword);
 
   const labels: Label[] = [];
-  for (const keyword of keywords) {
+  for (const keyword of keywords.values()) {
     const name = decodeLabelName(keyword);
     if (name === undefined) continue;
     const meta = state.metadata[keyword] ?? DEFAULT_LABEL_METADATA;
@@ -330,24 +361,10 @@ export function labelsFor(
   known: readonly Label[],
 ): readonly Label[] {
   if (keywords === undefined) return [];
-  const present = new Set(
-    Object.entries(keywords)
-      .filter(([, value]) => value)
-      .map(([keyword]) => keyword),
-  );
-  if (present.size === 0) return [];
-
-  const out: Label[] = [];
-  const claimed = new Set<string>();
-  for (const label of known) {
-    if (present.has(label.keyword)) {
-      out.push(label);
-      claimed.add(label.keyword);
-    }
-  }
+  const out: Label[] = known.filter((label) => hasKeyword(keywords, label.keyword));
   // Anything labelled but unknown: keep it, with the defaults.
-  for (const keyword of present) {
-    if (claimed.has(keyword)) continue;
+  for (const [keyword, value] of Object.entries(keywords)) {
+    if (!value || out.some((label) => sameKeyword(label.keyword, keyword))) continue;
     const name = decodeLabelName(keyword);
     if (name === undefined) continue;
     out.push({ keyword, name, ...DEFAULT_LABEL_METADATA });
@@ -361,19 +378,18 @@ export function withLabel(
   keyword: string,
   metadata: LabelMetadata,
 ): LabelState {
-  const known = state.known.includes(keyword) ? state.known : [...state.known, keyword];
-  return { known, metadata: { ...state.metadata, [keyword]: metadata } };
+  const known = state.known.includes(keyword)
+    ? state.known
+    : [...state.known.filter((one) => !sameKeyword(one, keyword)), keyword];
+  return { known, metadata: withKeyword(state.metadata, keyword, metadata) };
 }
 
 /** Removes a label from the remembered set and drops its metadata. */
 export function withoutLabel(state: LabelState, keyword: string): LabelState {
-  // Rebuilt by filtering rather than by copy-then-delete: the same discipline
-  // `applyPatch` uses on keywords, and it avoids a dynamic `delete` on a map
-  // whose keys are user-supplied strings.
-  const metadata = Object.fromEntries(
-    Object.entries(state.metadata).filter(([entry]) => entry !== keyword),
-  );
-  return { known: state.known.filter((entry) => entry !== keyword), metadata };
+  return {
+    known: state.known.filter((entry) => !sameKeyword(entry, keyword)),
+    metadata: withoutKeyword(state.metadata, keyword),
+  };
 }
 
 /**

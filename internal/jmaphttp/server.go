@@ -522,7 +522,7 @@ func fillLimitDefaults(l jmap.Limits) jmap.Limits {
 // advertised == registered rule, applied uniformly (Submission, Prefs,
 // Triage, and E6's Sieve/Vacation/Quota/Filters).
 func supportedCapabilities(cfg *Config) []string {
-	caps := []string{jmap.CapCore, jmap.CapMail}
+	caps := []string{jmap.CapCore, jmap.CapMail, jmap.CapSearch}
 	if cfg.Submission {
 		caps = append(caps, jmap.CapSubmission)
 	}

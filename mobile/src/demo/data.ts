@@ -1,4 +1,4 @@
-import { encodeLabelKeyword } from "@muu/core/mail/labels";
+import { encodeLabelKeyword, foldKeyword } from "@muu/core/mail/labels";
 import type { EmailAddress, EmailBodyPart } from "@muu/core/mail/types";
 
 import { HOUSE_ID, NEWSLETTER } from "./parts";
@@ -72,7 +72,7 @@ function build(prefix: string, me: Person, drafts: readonly Draft[], now: number
     if (draft.unread !== true) keywords.$seen = true;
     if (draft.star === true) keywords.$flagged = true;
     if (draft.box === "drafts") keywords.$draft = true;
-    for (const label of draft.labels ?? []) keywords[encodeLabelKeyword(label)] = true;
+    for (const label of draft.labels ?? []) keywords[foldKeyword(encodeLabelKeyword(label))] = true;
     const at = `${new Date(now - draft.ago * 60_000).toISOString().slice(0, 19)}Z`;
     return {
       id,

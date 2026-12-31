@@ -351,6 +351,7 @@ describe("every verb, and back", () => {
   it.each([
     [{ kind: "move", to: "proveedores" } as const],
     [{ kind: "label", set: { [LABEL]: true } } as const],
+    [{ kind: "label", set: { "$label:Facturación": true, "$label:Clientes nuevos": true } } as const],
     [{ kind: "snooze", until: "2100-01-01T11:00:00Z" } as const],
     [{ kind: "mute" } as const],
     [{ kind: "spam" } as const],
@@ -853,7 +854,7 @@ describe("a search", () => {
 
   it("keeps a result that was unread until it was opened", async () => {
     const { store } = await start(0);
-    await store.search(store.searchFor("is:unread"));
+    await store.search(store.searchFor("is:unread in:inbox"));
     const [row, ...others] = store.getState().list.rows;
     await store.markRead(row!.account, row!.messages);
     await store.hear(row!.account);

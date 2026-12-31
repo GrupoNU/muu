@@ -765,7 +765,14 @@ Recommended:
 - **icon**: square, at least 512 px, PNG with alpha, with some dark in it (the
   favicon and the "any" icons are drawn on a transparent canvas, so an all-light
   glyph can vanish on a light tab; you get a warning). `muuctl` warns when an
-  icon is more than 10% off square.
+  icon is more than 10% off square. **An opaque image whose border is one
+  colour** (a logo on its own flat ground) goes edge to edge in every icon, and
+  that colour is the ground.
+- **In the phone app** the company is shown in a circle, made from the same
+  image: a round logo fills it, a flat ground fills it with its colour, and
+  nothing of the logo is cut. A wordmark longer than about four times its
+  height would not be read there, and the initials are shown instead. Add an
+  `icon` to choose what is seen.
 - **splash**: a photograph at least 1600 px wide. It is cropped to the panel
   (`object-fit: cover`) and shown exactly as uploaded: no tint, no scrim. The
   lettering switches to dark ink over a bright image by itself.
@@ -1853,6 +1860,26 @@ docker compose logs -f muud                  # "database migrations applied", th
   they are removed, with `a folder was deleted by another program` in the log for
   each one. Nothing changes on the mail server, which is asked about each folder
   first.
+- **From migration 0027 on, keywords are said in lower case**, as RFC 8621 §4.1.1 asks:
+  `NonJunk` comes over JMAP as `nonjunk`, `$Forwarded` as `$forwarded` and
+  `$label:Clients` as `$label:clients`. Nothing changes in Dovecot, for which they are
+  the same. A client of yours that compares them has to do it without regard to
+  capitals.
+- **Labels can have any name.** Those with accents, spaces or an emoji never got to a
+  message: IMAP has no such keywords. Now "Facturación" is `$label:facturaci^c3^b3n` on
+  the server, and that is what another mail program shows; Muu shows the name. Labels
+  that worked keep their keyword, and nobody has to do anything:
+  - The label that a person had made is right as soon as they put it on a message.
+  - A filter with such a label is corrected once, when muud starts (`the filters of an
+    account put their labels now` in the log), and any other script at the next save of a
+    filter or of the vacation reply. The one before stays beside it as
+    `muu-backup-muu-labels`. A script that somebody edited by hand is not touched at the
+    start.
+  - What those filters let through before has no label, and is not looked for. A name
+    with a space may have left pieces: "Clientes nuevos" put `$label:clientes` and
+    `nuevos`.
+  - Dovecot keeps keywords of 50 characters (`mail_max_keyword_length`): 43 plain
+    letters, of which an accent takes six and a space three. A longer name is refused.
 - **Downtime**: compose recreates muud and web. muud drains in-flight
   requests (up to 30 s), then the new one migrates and starts; the webmail is
   unavailable for that time plus the migration — usually seconds. Sync resumes
@@ -1893,7 +1920,8 @@ docker compose logs -f muud                  # "database migrations applied", th
   says that anything is wrong; but every portal sign-in (section 4.6) answers
   `503` (`relation "delegated_sessions" does not exist` in the log), and an
   account with a portal session cannot be deleted. Undo 0018 first. The
-  query below says which ones go before it: 0026 is what a folder that another
+  query below says which ones go before it: 0028 only adds two indexes, 0027 gave
+  every keyword one spelling and undoing it changes nothing, 0026 is what a folder that another
   program deleted waits by, 0025 holds the messages that waited to be sent when a
   backup was made (undoing it cancels those that are held; their drafts stay), 0024
   is for a restore with the clock behind, 0023 notes which messages have a date, 0022 and 0021 are what tells a client
@@ -1907,7 +1935,11 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   ```bash
   docker compose stop muud
-  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0026_missing_mailboxes.sql
+  { sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0028_filters_alone.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 28;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0027_keyword_case.sql
+    echo 'DELETE FROM goose_db_version WHERE version_id = 27;'
+    sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0026_missing_mailboxes.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 26;'
     sed -n '/^-- +goose Down/,$p' ../internal/store/migrations/0025_held_sends.sql
     echo 'DELETE FROM goose_db_version WHERE version_id = 25;'
@@ -1931,6 +1963,20 @@ docker compose logs -f muud                  # "database migrations applied", th
 
   Then set `MUU_VERSION` back, `git checkout` the old tag and `docker compose
   up -d`. Portal sessions stay open; phones have to sign in again.
+
+- **If an older muud did run against the migrated database**, by changing nothing but
+  the image, it stored again the keywords of the messages whose flags changed as Dovecot
+  spells them, and views of a label do not find those. Migration 0027 does not run a
+  second time by itself. Back on the newer release, repeat it by hand; it touches only
+  what needs it, and a second time does nothing:
+
+  ```bash
+  docker compose stop muud
+  sed -n '/^-- +goose Up/,/^-- +goose Down/p' ../internal/store/migrations/0027_keyword_case.sql |
+    docker compose exec -T postgres sh -c \
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 -f -'
+  docker compose start muud
+  ```
 
 To see whether a release added migrations, compare
 `internal/store/migrations/` between the two tags, or the schema version in the

@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useStrings } from "../i18n/useStrings";
 import { useTheme } from "../theme/ThemeProvider";
+import { BottomVeil } from "./BottomVeil";
 
 export interface DialogProps {
   readonly open: boolean;
@@ -49,6 +50,7 @@ export function Dialog({ open, onClose, from, children }: DialogProps) {
         >
           {children}
         </ScrollView>
+        {from === "bottom" && <BottomVeil color="sunk" />}
       </View>
     </Modal>
   );

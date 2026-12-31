@@ -198,8 +198,8 @@ func TestQueryUnsupportedFiltersAreRefusedByName(t *testing.T) {
 		mustName:  "someInThreadHaveKeyword",
 		errorCode: jmap.CodeUnsupportedFilter,
 	}, {
-		name:      "a date-only filter cannot be enumerated",
-		filter:    `{"after":"2026-01-01T00:00:00Z"}`,
+		name:      "a size can be true of nothing, and finding out reads the account",
+		filter:    `{"after":"2026-01-01T00:00:00Z","minSize":5000000}`,
 		mustName:  "inMailbox",
 		errorCode: jmap.CodeUnsupportedFilter,
 	}, {
@@ -207,7 +207,7 @@ func TestQueryUnsupportedFiltersAreRefusedByName(t *testing.T) {
 		// OR branch that would scan the account alone scans it inside the OR
 		// too, because a disjunction only ever widens.
 		name:      "an OR branch that is not answerable alone is refused by branch",
-		filter:    `{"operator":"OR","conditions":[{"text":"a"},{"hasAttachment":true}]}`,
+		filter:    `{"operator":"OR","conditions":[{"text":"a"},{"minSize":5000000}]}`,
 		mustName:  "branch 1",
 		errorCode: jmap.CodeUnsupportedFilter,
 	}, {
@@ -285,16 +285,25 @@ func TestQueryNullFilterEnumeratesTheAccount(t *testing.T) {
 	}
 }
 
+// No message can have it, and an empty list would say that nobody labeled anything.
+func TestQueryRefusesWhatCannotBeAKeyword(t *testing.T) {
+	merr := queryError(t, newFakeReaders(), fmt.Sprintf(
+		`{"accountId":%q,"filter":{"hasKeyword":"$label:Órdenes"}}`, testAccountJMAPID()))
+	if merr.Code != jmap.CodeInvalidArguments {
+		t.Errorf("code = %q, want invalidArguments", merr.Code)
+	}
+}
+
 // The account-wide path must not become a hole through which unservable
 // conditions pass unapplied. A filter that names a condition the account-wide
 // listing has no parameter for is still refused, rather than answered with the
 // condition silently dropped.
 func TestQueryAccountWideStillRefusesUnservableConditions(t *testing.T) {
 	f := newFakeReaders()
-	// A date-only filter reaches translateCondition (not the null path), so it
-	// is NOT account-wide and stays refused.
+	// A date is served over the account, and a size is not (answersAlone): together
+	// they are not answered with the size dropped.
 	merr := queryError(t, f, fmt.Sprintf(
-		`{"accountId":%q,"filter":{"after":"2026-01-01T00:00:00Z"}}`, testAccountJMAPID()))
+		`{"accountId":%q,"filter":{"after":"2026-01-01T00:00:00Z","minSize":5000000}}`, testAccountJMAPID()))
 	if merr.Code != jmap.CodeUnsupportedFilter {
 		t.Errorf("code = %q, want unsupportedFilter", merr.Code)
 	}

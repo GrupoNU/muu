@@ -1,3 +1,4 @@
+import { sameKeyword } from "@muu/core/mail/labels";
 import { normalizeQuery } from "@muu/core/mail/search";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
@@ -20,6 +21,7 @@ import { usePeople } from "../search/usePeople";
 import { canIncludeEverything, canSearch, planOf, type SearchView } from "../state/search";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
+import { BottomVeil } from "../ui/BottomVeil";
 import { IconButton } from "../ui/IconButton";
 
 const NOTHING: readonly never[] = [];
@@ -52,7 +54,7 @@ export default function SearchScreen() {
   const everyAccount = useMail((state) => (state.behind ?? state).view.kind === "allInboxes");
   const mail = useMail((state) => state.mail);
   const mine = useMemo(() => accounts.filter(({ key }) => everyAccount || key === active), [accounts, active, everyAccount]);
-  const labels = useMemo(() => mine.flatMap(({ key }) => mail[key]?.labels ?? []).filter(({ keyword }, at, all) => all.findIndex((one) => one.keyword === keyword) === at), [mine, mail]);
+  const labels = useMemo(() => mine.flatMap(({ key }) => mail[key]?.labels ?? []).filter(({ keyword }, at, all) => all.findIndex((one) => sameKeyword(one.keyword, keyword)) === at), [mine, mail]);
   const [first] = mine;
   const mailboxes = (first === undefined ? undefined : mail[first.key]?.mailboxes) ?? NOTHING;
   const { recent, store: searches } = useRecentSearches(mine);
@@ -177,7 +179,7 @@ export default function SearchScreen() {
             }}
           />
         ) : plan === undefined ? null : !isOn || plan.filter === undefined ? (
-          <NoResults list={undefined} plan={plan} text={text} />
+          <NoResults list={undefined} plan={plan} view={asked} />
         ) : (
           <MailList
             header={<SearchNotes view={asked} plan={plan} mailboxes={mailboxes} failed={list.error !== undefined && list.rows.length > 0} />}
@@ -189,17 +191,18 @@ export default function SearchScreen() {
                 <NoResults
                   list={list}
                   plan={plan}
-                  text={text}
+                  view={asked}
                   onRetry={() => void store.refresh()}
                   onMore={() => void store.loadMore()}
                   onEverything={everything}
                 />
               ),
-              foot: canIncludeEverything(text) ? <IncludeEverything onPress={everything} /> : null,
+              foot: canIncludeEverything(asked) ? <IncludeEverything onPress={everything} /> : null,
             }}
           />
         )}
       </View>
+      <BottomVeil />
       <UndoBar bottom={insets.bottom + 8} />
       {triage.sheet}
     </View>

@@ -13,6 +13,7 @@ import { accountKey, type Account } from "../state/accounts";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
 import { Card, GroupTitle } from "../ui/Card";
+import { BottomVeil } from "../ui/BottomVeil";
 import { CompanyLogo } from "../ui/CompanyLogo";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
@@ -276,6 +277,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
           <Note text={notice} />
         </Pressable>
       )}
+      {!keyboard && <BottomVeil />}
       {canStyle && inBody && <FormatBar onToggle={toggle} state={styled} bottom={keyboard ? 0 : insets.bottom} />}
 
       <AttachSheet open={sheet === "attach"} draft={draft} onClose={() => { setSheet(undefined); }} onNotice={say} />

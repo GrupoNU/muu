@@ -115,7 +115,18 @@ describe("the filters", () => {
     expect(button("Lucía Ferreyra, lucia@example.com")).toBeTruthy();
   });
 
-  it("alone look in the Inbox, and say so", async () => {
+  it("alone look everywhere", async () => {
+    await open();
+    await fireEvent.press(button("Filtrar: Sin leer"));
+    await waitFor(() => { expect(button(/Presupuesto de imprenta/)).toBeTruthy(); });
+    expect(screen.queryByText("Solo en Recibidos")).toBeNull();
+    expect(screen.getByRole("header", { name: "En todo tu correo" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Usted ha sido elegido/ })).toBeNull();
+  });
+
+  it("alone look in the Inbox of a server that knows no more, and say so", async () => {
+    const make = store.searchFor.bind(store);
+    jest.spyOn(store, "searchFor").mockImplementation((text) => ({ ...make(text), filtersAlone: false }));
     await open();
     await fireEvent.press(button("Filtrar: Sin leer"));
     await waitFor(() => { expect(screen.getByText("Solo en Recibidos")).toBeTruthy(); });

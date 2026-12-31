@@ -37,6 +37,7 @@ import {
   KEYWORD_SEEN,
   type Email,
 } from "./types";
+import { foldKeyword, hasKeyword } from "./labels";
 
 /** What a user can ask of one or more messages. */
 export type MessageActionKind =
@@ -227,7 +228,7 @@ export function inverseFor(
   if (patch.keywords !== undefined) {
     const restored: Record<string, boolean> = {};
     for (const keyword of Object.keys(patch.keywords)) {
-      restored[keyword] = email.keywords?.[keyword] === true;
+      restored[keyword] = hasKeyword(email.keywords, keyword);
     }
     inverse.keywords = restored;
   }
@@ -354,16 +355,17 @@ export function applyPatch(email: Email, patch: MessagePatch): Email {
     if (patch.seen === false) cleared.add(KEYWORD_SEEN);
     if (patch.flagged === false) cleared.add(KEYWORD_FLAGGED);
     for (const [name, value] of Object.entries(patch.keywords ?? {})) {
-      if (!value) cleared.add(name);
+      if (!value) cleared.add(foldKeyword(name));
     }
 
     const keywords: Record<string, boolean> = Object.fromEntries(
-      Object.entries(email.keywords ?? {}).filter(([name]) => !cleared.has(name)),
+      Object.entries(email.keywords ?? {}).filter(([name]) => !cleared.has(foldKeyword(name))),
     );
     if (patch.seen === true) keywords[KEYWORD_SEEN] = true;
     if (patch.flagged === true) keywords[KEYWORD_FLAGGED] = true;
     for (const [name, value] of Object.entries(patch.keywords ?? {})) {
-      if (value) keywords[name] = true;
+      // As the server will say it.
+      if (value) keywords[foldKeyword(name)] = true;
     }
     next = { ...next, keywords };
   }

@@ -82,6 +82,9 @@ it. Your Mailcow is never modified.
   copy of the disk. State strings of earlier builds get `cannotCalculateChanges`
   once. Migrations 0021 and
   0022 take five seconds for a million messages.
+- **Keywords in lower case**, as RFC 8621 §4.1.1 has servers return them, whoever
+  wrote them: `NonJunk` comes as `nonjunk`. A client must not compare them by their
+  capitals.
 - **One date for a message.** Lists, `before`, `after` and conversations go by the
   date a message arrived (`receivedAt`), the one that is shown. They went by the
   one its sender wrote, and mail from a computer with the wrong year stayed on top.
@@ -112,7 +115,9 @@ it. Your Mailcow is never modified.
 - Server-side filters, vacation responder and verified forwarding, compiled to
   Sieve on your own Dovecot. Scripts Muu did not write are preserved byte for
   byte.
-- Labels stored as IMAP keywords, so other mail clients see them.
+- Labels stored as IMAP keywords, so other mail clients see them. A name can have
+  accents, spaces or an emoji: what a keyword cannot carry is written as `^` and the
+  bytes in hexadecimal, `$label:facturaci^c3^b3n`.
 - The full Gmail keyboard map, matched by physical key position
   (`KeyboardEvent.code`) rather than by the character a layout produces.
 - Installable PWA with real offline use: read and search what you have seen,

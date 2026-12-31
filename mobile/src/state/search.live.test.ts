@@ -98,6 +98,13 @@ const RUN = `m10${Date.now().toString(36)}`;
     expect(await look(text)).toEqual(expected);
   });
 
+  it("searches everything by filters alone, where the server does", async () => {
+    const everywhere = store.searchFor("is:read newer_than:7d").filtersAlone;
+    expect(await look("is:read newer_than:7d")).toEqual(everywhere ? ["Archivada", "Patio"] : ["Patio"]);
+    expect(await look("is:unread newer_than:7d")).toEqual(["Escalera"]);
+    if (everywhere) expect(await look("is:read newer_than:7d in:anywhere")).toEqual(["Archivada", "Basura", "Patio"]);
+  });
+
   it("marks the words, and shows markup as text", async () => {
     await look(`escalera corrida ${RUN}`);
     const [row] = store.getState().list.rows;

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { parseSearchQuery } from "./searchQuery";
-import { SCOPE_ANYWHERE, planFilter, resolveScope } from "./searchFilter";
+import { VENDOR_NS, type JmapSession } from "../api/jmap";
+import { SCOPE_ANYWHERE, planFilter, resolveScope, searchesFiltersAlone } from "./searchFilter";
 import { KEYWORD_FLAGGED, KEYWORD_SEEN, type Mailbox } from "./types";
 
 /**
@@ -277,6 +278,13 @@ describe("labels", () => {
     expect(plan("label:Clientes").filter).toEqual({ hasKeyword: "$label:clientes" });
   });
 
+  it.each([
+    ["label:Facturación", "$label:facturaci^c3^b3n"],
+    ['label:"Clientes nuevos"', "$label:clientes^20nuevos"],
+  ])("%s asks for the keyword that messages carry", (query, hasKeyword) => {
+    expect(plan(query).filter).toEqual({ hasKeyword });
+  });
+
   it("a label with text is the AND the server serves on the text path", () => {
     expect(plan("label:Clientes informe").filter).toEqual({
       operator: "AND",
@@ -487,5 +495,24 @@ describe("is:muted — the client-side narrowing", () => {
       raw: "is:muted",
       reason: "deferredOperator",
     });
+  });
+});
+
+describe("filters without words, on a server that searches them over the account", () => {
+  const alone = (query: string) => planFilter(parseSearchQuery(query, NOW), [], { filtersAlone: true });
+
+  it.each(["is:unread", "is:starred", "has:attachment", "after:2026/08/01", "-has:attachment", "is:read newer_than:7d", "is:unread larger:5M", "is:unread OR has:attachment"])("%s", (query) => {
+    expect(alone(query).problems).toEqual([]);
+    expect(planFilter(parseSearchQuery(query, NOW), []).problems).not.toEqual([]);
+  });
+
+  it.each(["larger:5M", "cc:ana", "is:read", "newer_than:7d larger:5M"])("not %s, that can be true of nothing", (query) => {
+    expect(alone(query).filter).toBeUndefined();
+  });
+
+  it("knows it from the session, and from nothing else", () => {
+    const session = (capabilities: Record<string, unknown>) => ({ capabilities }) as unknown as JmapSession;
+    expect(searchesFiltersAlone(session({ [`${VENDOR_NS}search`]: { filtersAlone: true } }))).toBe(true);
+    expect([session({}), session({ [`${VENDOR_NS}search`]: {} }), undefined].map(searchesFiltersAlone)).toEqual([false, false, false]);
   });
 });
