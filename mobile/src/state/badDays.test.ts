@@ -723,7 +723,7 @@ describe("what waited in databases that were damaged one after another", () => {
     expect(desk.server.live().find(({ blob }) => blob === first)?.keywords).toEqual({});
   });
 
-  it.each(["asides", "openAside"] as const)("waits for %s to answer, and nothing new takes its place", async (call) => {
+  it.each(["asides", "openAside", "its key"] as const)("waits for %s to answer, and nothing new takes its place", async (call) => {
     const desk = await Desk.open().begin();
     desk.offline();
     const [first] = await desk.list();
@@ -732,7 +732,10 @@ describe("what waited in databases that were damaged one after another", () => {
     // Put aside, and the app closed.
     await desk.phone.close();
     await desk.phone.stores.setAside(desk.phone.owners[0]!.store!, "a1", "damaged");
-    desk.phone.stores.failing.add(call);
+    const { stores } = desk.phone;
+    const { failing, openAside } = stores;
+    if (call === "its key") stores.openAside = () => Promise.resolve({ status: "lost" });
+    else failing.add(call);
     desk.server.fault = () => undefined;
     await again(desk, true);
     // With a connection it is the app of before.
@@ -740,7 +743,8 @@ describe("what waited in databases that were damaged one after another", () => {
     expect(await desk.act({ kind: "archive" })).toEqual(DONE);
     expect(did).toEqual([{ blob: first, what: "Inbox to Archive" }]);
     expect(kinds(desk)).toEqual([]);
-    desk.phone.stores.failing.clear();
+    failing.clear();
+    stores.openAside = openAside;
     await desk.phone.pass(61_000);
     await desk.phone.equal("ana");
     await turn(() => did.length === 2);
