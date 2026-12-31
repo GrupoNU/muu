@@ -17,6 +17,8 @@
  *                            its 260 character paths.
  *   MUU_CXX_JOBS             C++ compilers running at once; default 2.
  *   MUU_GRADLE_HEAP          Gradle's heap; default 2g.
+ *   MUU_OPEN_BUILD           Its files can be looked at with `run-as`. For an emulator
+ *                            and invented mail: tools/kept-check.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -122,7 +124,8 @@ run(
     "--init-script",
     `"${join(root, "tools", "cxx.init.gradle")}"`,
     ...values.exclude.flatMap((task) => ["-x", `"${task}"`]),
-    ...(process.env.EXPO_PUBLIC_MUU_STORE_CHECK ? ["-PmuuStoreCheck=1"] : []),
+    // Their files have to be looked at from outside. Never one that somebody uses.
+    ...(process.env.EXPO_PUBLIC_MUU_STORE_CHECK || process.env.MUU_OPEN_BUILD ? ["-PmuuStoreCheck=1"] : []),
     ...(compileSdk ? [`-Pandroid.compileSdkVersion=${compileSdk}`] : []),
   ],
   android,
