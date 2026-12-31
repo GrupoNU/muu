@@ -2,6 +2,7 @@ package mail
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -131,6 +132,35 @@ func TestEmailSetInvalidKeywordGrammarIsRejected(t *testing.T) {
 	}
 	if len(f.flagCalls) != 0 {
 		t.Error("an invalid keyword reached the writer")
+	}
+}
+
+// A keyword that IMAP cannot carry is refused here with the reason, and for a label with
+// the keyword it should have been.
+func TestEmailSetSaysWhyAKeywordCannotBe(t *testing.T) {
+	long := "$label:" + strings.Repeat("a", 44)
+	for keyword, why := range map[string]string{
+		"$label:Facturación":     `"$label:facturaci^c3^b3n"`,
+		"$label:Clientes nuevos": `"$label:clientes^20nuevos"`,
+		"año":                    "cannot be a keyword",
+		long:                     "too long",
+	} {
+		for _, patch := range []string{`{"keywords/` + keyword + `":true}`, `{"keywords":{"` + keyword + `":true}}`} {
+			f, d := setFixture()
+			e := setErrorOf(t, callGet(t, d.handleEmailSet, setArgs(`"update":{"`+emailID(10)+`":`+patch+`}`)), "notUpdated", emailID(10))
+			if said, _ := e["description"].(string); e["type"] != setErrInvalidProperties || !strings.Contains(said, why) {
+				t.Errorf("%s: %v, want invalidProperties and %s", patch, e, why)
+			}
+			if len(f.flagCalls) != 0 {
+				t.Errorf("%s reached the writer", patch)
+			}
+		}
+	}
+	// One that is there already, from a server with more room, can be taken off.
+	f, d := setFixture()
+	callGet(t, d.handleEmailSet, setArgs(`"update":{"`+emailID(10)+`":{"keywords/`+long+`":null}}`))
+	if len(f.flagCalls) != 1 {
+		t.Error("a long keyword cannot be taken off")
 	}
 }
 

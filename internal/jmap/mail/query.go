@@ -1485,6 +1485,10 @@ func translateCondition(props map[string]json.RawMessage) (searchFilter, *jmap.M
 // FlagsNone), which is what makes `is:starred` — a CORE Gmail search operator
 // (canon §2.5) — answerable at all.
 func (f *searchFilter) applyHasKeyword(kw string) *jmap.MethodError {
+	if why := keywordProblem(kw, false); why != "" {
+		// No message can have it, and an empty list would not say so.
+		return jmap.NewMethodError(jmap.CodeInvalidArguments).WithDescription("hasKeyword: %s", why)
+	}
 	// A system flag becomes a bit in the mask rather than an entry in the
 	// keyword field. systemFlagForKeywordBit is the same table jmapKeywords
 	// renders WITH, so the two directions cannot disagree.
