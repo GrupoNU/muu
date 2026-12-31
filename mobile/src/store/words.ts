@@ -57,6 +57,20 @@ export function wordsOfTexts(blobs: string, change: readonly Command[]): readonl
   ];
 }
 
+/**
+ * The messages of folders that became Spam, stopped being it or went away. They may be very
+ * many, so they are noted with the folders, and followed some at a time ({@link FOLLOWED}).
+ */
+const BEHIND = "wordsBehind/";
+const IS_BEHIND = `key >= '${BEHIND}' AND key < 'wordsBehind0'`;
+const AT_ONCE = 200;
+
+export const behind = (pks: readonly number[], from: number): readonly Command[] =>
+  Array.from({ length: Math.ceil(pks.length / AT_ONCE) }, (_, n): Command => ["INSERT INTO meta (key, value) VALUES (?, ?)", [`${BEHIND}${from + n}`, JSON.stringify(pks.slice(n * AT_ONCE, (n + 1) * AT_ONCE))]]);
+export const LAST_BEHIND = `SELECT coalesce(max(CAST(substr(key, ${BEHIND.length + 1}) AS INTEGER)), 0) AS last FROM meta WHERE ${IS_BEHIND}`;
+export const NEXT_BEHIND = `SELECT key, value FROM meta WHERE ${IS_BEHIND} LIMIT 1`;
+export const followed = (key: string): Command => ["DELETE FROM meta WHERE key = ?", [key]];
+
 /** Some pages of the index are written again without what is not there any more. It goes on where it was. */
 export const FORGET: Command = ["INSERT INTO words (words, rank) VALUES ('merge', -64)"];
 

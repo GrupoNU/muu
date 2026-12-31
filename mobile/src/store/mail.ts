@@ -5,7 +5,7 @@ import { secondOf } from "./dates";
 import { StoreError, type Command, type Connection, type Row, type Value } from "./db";
 import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
 import { isInBranch, QUESTION_INDEXES, walkOfBranch, wordsOnly, type Branch, type Question } from "./question";
-import { FORGET, FORGET_EVERY, forgotten, WHAT_IS_LEFT, wordsOfMessages } from "./words";
+import { behind, followed, FORGET, FORGET_EVERY, forgotten, LAST_BEHIND, NEXT_BEHIND, WHAT_IS_LEFT, wordsOfMessages } from "./words";
 
 export { secondOf };
 
@@ -163,6 +163,8 @@ export const WALKS = {
 export class MailRows {
   /** One change at a time: the numbers of new messages are looked for before they are written. */
   private line: Promise<unknown> = Promise.resolve();
+  /** No folder changed since it was looked at. */
+  private isFollowed = false;
   /** What was left when it began to go. */
   private forgetting: Value | undefined;
   /** What is inside of these messages. */
@@ -221,9 +223,10 @@ export class MailRows {
     const threads = JSON.stringify([...new Set([...[...known.values()].map(({ thread }) => thread), ...placed.map(({ email }) => threadOf(email))])]);
     const places = placed.flatMap(({ email, pk }) => Object.entries(email.mailboxIds ?? {}).flatMap(([id, isIn]) => (isIn ? [[pk, id] as const] : [])));
     const labels = placed.flatMap(({ email, pk }) => filterKeywords(email.keywords).map((keyword) => [pk, keyword] as const));
+    if (mailboxes !== undefined) this.isFollowed = false;
     const around: Command[] = [
       ...(renamed === undefined ? [] : renameCommands(renamed)),
-      ...(mailboxes === undefined ? [] : mailboxCommands(mailboxes)),
+      ...(mailboxes === undefined ? [] : [...(await this.leftBehind(mailboxes, renamed)), ...mailboxCommands(mailboxes)]),
       ...Object.entries(meta).map(([key, value]): Command => ["INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [key, value]]),
     ];
     if (placed.length === 0 && leaving.length === 0) {
@@ -294,6 +297,28 @@ export class MailRows {
   /** Gives the disk back the room of what left. */
   async shrink(): Promise<void> {
     await this.writer.all("PRAGMA incremental_vacuum(1000)");
+  }
+
+  /** Whether a message has words depends on its folders: of these, some may be Spam now, or not any more, or not be there. */
+  private async leftBehind(mailboxes: readonly Mailbox[], renamed?: ReadonlyMap<string, string>): Promise<readonly Command[]> {
+    const isSpam = new Map(mailboxes.map(({ id, role }) => [id, role === "junk"]));
+    const others = (await this.writer.all("SELECT n, id, role FROM mailbox")).flatMap(({ n, id, role }) => (isSpam.get(renamed?.get(String(id)) ?? String(id)) === (role === "junk") ? [] : [Number(n)]));
+    if (others.length === 0) return [];
+    const pks = await this.writer.all("SELECT DISTINCT pk FROM place WHERE mailbox IN (SELECT value FROM json_each(?))", [JSON.stringify(others)]);
+    const [row] = await this.writer.all(LAST_BEHIND);
+    return behind(pks.map(({ pk }) => Number(pk)), Number(row?.last ?? 0) + 1);
+  }
+
+  /** The words of some messages whose folder is not what it was. False: there are none. */
+  followFolders(): Promise<boolean> {
+    if (this.isFollowed) return Promise.resolve(false);
+    return this.inLine(async () => {
+      const [next] = await this.writer.all(NEXT_BEHIND);
+      this.isFollowed = next === undefined;
+      if (next === undefined) return false;
+      await this.writer.batch([...wordsOfMessages([], JSON.parse(String(next.value)) as number[]), followed(String(next.key))]);
+      return true;
+    });
   }
 
   /**

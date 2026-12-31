@@ -1053,6 +1053,11 @@ export class MailSync {
   /** One page, or one look at what no walk saw. False when nothing is missing. */
   private async fill(): Promise<boolean> {
     const state = this.known;
+    if ((await this.rows?.followFolders()) === true) {
+      // Their texts go too.
+      this.bodies.news();
+      return true;
+    }
     const walk = this.nextWalk(state);
     this.isWaiting = (walk !== undefined || state.checking) && state.metered >= MOST_METERED && !this.evenIfMetered && this.options.isMetered?.() === true;
     // First the list of what is recent, then its text, and then the rest of the Inbox.

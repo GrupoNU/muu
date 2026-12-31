@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { nodeDriver } from "../test/database";
 import { openDatabase, type Connection } from "./db";
 import { MailRows, prepareMail } from "./mail";
+import { questionOf } from "./question";
 import { FORGET_EVERY } from "./words";
 
 let folder: string;
@@ -101,6 +102,67 @@ it.each(["whole", "light"] as const)("a message that goes to Spam has nothing in
   await move("trash");
   expect(await find("zorzal")).toEqual(["m1"]);
   expect(await count()).toBe(1);
+});
+
+describe("a folder", () => {
+  const box = (id: string, role: string | null) => ({ id, name: id, role }) as unknown as Mailbox;
+  const INBOX = box("inbox", "inbox");
+  const JUNK = box("spam", "junk");
+  const anywhere = questionOf({ operator: "AND", conditions: [{ text: "zorzal" }, { inMailboxOtherThan: [] }] }, { hidden: [], junk: "old" });
+  const follow = async (): Promise<number> => {
+    let steps = 0;
+    while (await rows.followFolders()) steps += 1;
+    return steps;
+  };
+  const isLeft = async (): Promise<boolean> => (await rows.meta("wordsLeft")) !== undefined;
+
+  it("that becomes Spam takes the words of its mail out, and from the first moment none is found by them", async () => {
+    const email = row("m1", { mailboxIds: { old: true }, subject: "zorzal" });
+    await rows.write({ emails: [email, row("m2")] });
+    await rows.setMailboxes([INBOX, box("old", "junk")]);
+    expect((await rows.search(anywhere, undefined, 9)).conversations).toEqual([]);
+    expect(await follow()).toBe(1);
+    expect([await find("zorzal"), await count(), await isLeft()]).toEqual([[], 1, true]);
+    // And when it is no Spam any more, they are back.
+    await rows.setMailboxes([INBOX, box("old", null)]);
+    await follow();
+    expect([await find("zorzal"), await count()]).toEqual([["m1"], 2]);
+  });
+
+  it("that arrives later than its mail", async () => {
+    await rows.write({ emails: [row("m1", { mailboxIds: { new: true } })] });
+    expect(await count()).toBe(1);
+    await rows.setMailboxes([INBOX, box("new", "junk")]);
+    await follow();
+    expect([await count(), await isLeft()]).toEqual([0, true]);
+  });
+
+  it("that goes away, with mail that is nowhere else", async () => {
+    await rows.write({ emails: [row("m1", { mailboxIds: { old: true } }), row("m2", { mailboxIds: { old: true, inbox: true } })] });
+    await rows.setMailboxes([INBOX, JUNK]);
+    await follow();
+    expect([await find("principio"), await count(), await isLeft()]).toEqual([["m2"], 1, true]);
+  });
+
+  it("that has another id and is the same, or another name, changes nothing", async () => {
+    await rows.write({ emails: [row("m1", { mailboxIds: { old: true } }), row("m2", { mailboxIds: { spam: true } })] });
+    await rows.write({ renamed: new Map([["old", "older"], ["spam", "junk2"]]), mailboxes: [INBOX, box("older", null), box("junk2", "junk")] });
+    expect([await follow(), await count(), await isLeft()]).toEqual([0, 1, false]);
+  });
+
+  it("with much mail is followed some at a time, also after a cut, and two folders at once", async () => {
+    const many = Array.from({ length: 700 }, (_, n) => row(`o${n}`, { mailboxIds: { [n % 2 === 0 ? "old" : "older"]: true } }));
+    await rows.setMailboxes([INBOX, box("old", null), box("older", null)]);
+    await rows.write({ emails: many });
+    await rows.setMailboxes([INBOX, box("old", "junk"), box("older", null)]);
+    await rows.setMailboxes([INBOX, box("old", "junk"), box("older", "junk")]);
+    expect(await rows.followFolders()).toBe(true);
+    expect(await count()).toBeGreaterThan(0);
+    rows = new MailRows(connection, reader);
+    expect(await follow()).toBeGreaterThan(1);
+    expect(await count()).toBe(0);
+    expect(await rows.followFolders()).toBe(false);
+  });
 });
 
 describe("what left is not in the file", () => {

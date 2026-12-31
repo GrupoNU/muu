@@ -124,7 +124,8 @@ function branchOf(filters: readonly Filter[], hidden: readonly string[], junk: s
     }
 
   if (folder === undefined) {
-    const apart = isEverywhere ? [] : hidden;
+    // Those of Spam leave the index a moment after a folder becomes that. None is found meanwhile.
+    const apart = !isEverywhere ? hidden : texts.length > 0 && junk !== undefined ? [junk] : [];
     conditions.push({
       sql: "EXISTS (SELECT 1 FROM place v WHERE v.pk = {pk})",
       params: [],
