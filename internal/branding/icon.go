@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"sync"
 
 	// The decoders an icon source may arrive in. Registering them is what
 	// lets image.DecodeConfig recognize PNG, JPEG and GIF. WebP is
@@ -166,6 +167,9 @@ const DarkMarkLuminanceMax = 0.5
 // Returns (0, false) when the image has no visible pixels at all, so a caller
 // cannot mistake "entirely transparent" for "black".
 func MeanIconLuminance(img image.Image) (float64, bool) {
+	if rgba, ok := img.(*image.RGBA); ok {
+		return meanLuminanceRGBA(rgba)
+	}
 	bounds := img.Bounds()
 	var sum, weight float64
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
@@ -193,19 +197,58 @@ func MeanIconLuminance(img image.Image) (float64, bool) {
 	return sum / weight, true
 }
 
+// linear8 is linearize for a channel of 8 bits over its alpha, both as image.RGBA has
+// them: linear8()[alpha<<8|channel].
+var linear8 = sync.OnceValue(func() *[1 << 16]float64 {
+	var table [1 << 16]float64
+	for a := 1; a < 256; a++ {
+		for c := range a + 1 {
+			table[a<<8|c] = linearize(float64(c) / float64(a))
+		}
+	}
+	return &table
+})
+
+// meanLuminanceRGBA is MeanIconLuminance, to the last bit, for the kind of image the
+// icons are drawn from: three powers for each of 16 million pixels took six seconds.
+func meanLuminanceRGBA(img *image.RGBA) (float64, bool) {
+	table := linear8()
+	bounds := img.Bounds()
+	var sum, weight float64
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		row := img.Pix[img.PixOffset(bounds.Min.X, y):][:4*bounds.Dx()]
+		for ; len(row) > 0; row = row[4:] {
+			if row[3] == 0 {
+				continue
+			}
+			of := func(c uint8) float64 { return table[int(row[3])<<8|int(min(c, row[3]))] }
+			a := float64(row[3]) / 255
+			sum += weigh(of(row[0]), of(row[1]), of(row[2])) * a
+			weight += a
+		}
+	}
+	if weight == 0 {
+		return 0, false
+	}
+	return sum / weight, true
+}
+
 // relativeLuminance is WCAG 2.x relative luminance for channels already
 // normalized to 0..1. Written out rather than pulled from a color library so
 // the number this package decides on is the number the contrast rules in the
 // PWA are defined against.
 func relativeLuminance(r, g, b float64) float64 {
-	lin := func(c float64) float64 {
-		if c <= 0.04045 {
-			return c / 12.92
-		}
-		return math.Pow((c+0.055)/1.055, 2.4)
-	}
-	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
+	return weigh(linearize(r), linearize(g), linearize(b))
 }
+
+func linearize(c float64) float64 {
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func weigh(r, g, b float64) float64 { return 0.2126*r + 0.7152*g + 0.0722*b }
 
 // HexLuminance is the WCAG relative luminance of a #rgb or #rrggbb color; ok is
 // false for anything else.
