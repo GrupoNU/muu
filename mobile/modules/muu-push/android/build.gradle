@@ -11,6 +11,11 @@ version = '0.1.0'
 def hasFirebase = rootProject.findProperty('muu.push.firebase') == 'true'
 // A way in for tests. tools/withPush.js only lets a build have it that says it is not for real mail.
 def hasDoor = rootProject.findProperty('muu.push.door') == 'true'
+// Every build passes through here, whoever makes it. An app with the door is one that can be
+// debugged (tools/cxx.init.gradle), and no store takes that one; any other is not made.
+if (hasDoor && !gradle.startParameter.projectProperties.containsKey('muuStoreCheck')) {
+  throw new GradleException('MUU_PUSH_DOOR leaves a way in for tests, and this build is not one of those: npm run apk makes them. Without it, generate android/ again.')
+}
 
 android {
   namespace "expo.modules.muupush"
