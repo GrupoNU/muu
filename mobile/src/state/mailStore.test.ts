@@ -74,6 +74,44 @@ describe("starting", () => {
   });
 });
 
+describe("somebody signs in and its server does not answer", () => {
+  const known = (link: Connection): Connection => {
+    const ref = { server: link.signIn.server, signInId: link.signIn.id, accountId: "" };
+    return { ...link, known: [{ key: `new|${link.signIn.id}` as AccountKey, ref, name: "ana@x", address: "ana@x", ownAddresses: ["ana@x"], isPersonal: true, readOnly: false, brand: { primary: "#000000" } }] };
+  };
+
+  it.each([1, 0])("is there all the same, says why, and opens in its place (with %i others)", async (others) => {
+    const links = demoConnections(NOW, 0);
+    const [first, second] = [links[0]!, links[1]!];
+    const store = new TestStore();
+    if (others === 1) await store.start([first]);
+    else await store.start([]);
+    let isDown = true;
+    await store.add(known({ ...second, fetchImpl: (input, init) => (isDown ? Promise.reject(new TypeError("offline")) : second.fetchImpl(input, init)) }));
+    const { accounts, active, trouble } = store.getState();
+    expect(accounts.map(({ ref }) => ref.signInId)).toEqual([...(others === 1 ? [first.signIn.id] : []), second.signIn.id]);
+    expect(active).toBe(`new|${second.signIn.id}`);
+    expect(trouble[second.signIn.id]).toMatchObject({ kind: "unreachable" });
+    expect(store.getState().ready).toBe(true);
+    isDown = false;
+    await store.reopen();
+    const now = store.getState();
+    expect(now.accounts.some(({ key }) => key.startsWith("new|"))).toBe(false);
+    expect(now.accounts.find(({ key }) => key === now.active)?.ref.signInId).toBe(second.signIn.id);
+    expect(now.list.rows.length).toBeGreaterThan(0);
+  });
+
+  it("takes the place of the one it was before", async () => {
+    const [first, second] = demoConnections(NOW, 0) as [Connection, Connection];
+    const store = new TestStore();
+    await store.start([first, second]);
+    await store.add(known({ ...first, signIn: { ...first.signIn, id: "again" }, fetchImpl: () => Promise.reject(new TypeError("offline")) }), first.signIn.id);
+    expect(store.getState().accounts.map(({ ref }) => ref.signInId)).toEqual(expect.arrayContaining(["again", second.signIn.id]));
+    expect(store.getState().accounts[0]?.ref.signInId).toBe("again");
+    expect(store.getState().accounts.some(({ ref }) => ref.signInId === first.signIn.id)).toBe(false);
+  });
+});
+
 describe("news from the server", () => {
   it("draws again only what changed, and leaves the older rows where they were", async () => {
     const { store } = await start(120);

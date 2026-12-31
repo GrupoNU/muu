@@ -358,7 +358,15 @@ export class MailStore {
     if (replacing !== undefined) this.forget(replacing);
     this.connections = new Map(before.map((item) => [item.signIn.id, item]));
     await this.open([connection]);
-    const mine = this.state.accounts.find((account) => account.ref.signInId === connection.signIn.id);
+    const isMine = (account: Account): boolean => account.ref.signInId === connection.signIn.id;
+    // Its server did not answer. The account is there all the same, as when the app starts, and says so until it opens.
+    if (!this.state.accounts.some(isMine) && this.connections.get(connection.signIn.id) === connection) {
+      const accounts = [...this.connections.values()].flatMap(({ signIn, known = [] }) =>
+        signIn.id === connection.signIn.id ? known : this.state.accounts.filter(({ ref }) => ref.signInId === signIn.id),
+      );
+      this.patch({ ready: accounts.length > 0, accounts });
+    }
+    const mine = this.state.accounts.find(isMine);
     if (mine !== undefined) await this.switchAccount(mine.key);
   }
 
