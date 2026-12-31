@@ -18,6 +18,14 @@ export interface OnPhone {
   readonly cannot: readonly Missing[];
 }
 
+/** Its server did not answer, and the phone could not read what it keeps. Without what the library said: it may repeat what was searched for. */
+export class PhoneFailed extends Error {
+  constructor() {
+    super("The phone could not search");
+    this.name = "PhoneFailed";
+  }
+}
+
 /** Of several accounts, what is true of all of them. */
 export function together(some: readonly OnPhone[]): OnPhone | undefined {
   const [first, ...others] = some;

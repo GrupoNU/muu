@@ -1,5 +1,8 @@
 import type { Account } from "../state/accounts";
 import { MailStore, type Connection } from "../state/mailStore";
+import type { MailSource } from "../state/source";
+import type { MailRows } from "../store/mail";
+import type { MailSync } from "../store/sync";
 import { ActingPhone, keyOf, overHttp, refOf, SERVER, START } from "./actingPhone";
 import { ActingServer } from "./actingServer";
 import { DiskSealed } from "./sealed";
@@ -7,6 +10,10 @@ import { DiskSealed } from "./sealed";
 export const KEY = keyOf("ana");
 const ANA = "ana@example.com";
 const account: Account = { key: KEY, ref: refOf("ana"), name: "Aurora", address: ANA, ownAddresses: [ANA], isPersonal: true, readOnly: false, brand: { primary: "#000000", onPrimary: "#ffffff" } };
+
+const notOpen = (): never => {
+  throw new Error("It is not open");
+};
 
 /** The store behind the screens, over a phone that keeps its mail, as MailProvider will put them together. */
 export class KeptApp {
@@ -40,6 +47,20 @@ export class KeptApp {
     this.store.close();
     await this.phone.close();
     await this.open();
+  }
+
+  /** What the list asks, and what is under it. */
+  get source(): MailSource {
+    return (this.store as unknown as { readonly runtimes: ReadonlyMap<string, { readonly source: MailSource }> }).runtimes.get(KEY)?.source ?? notOpen();
+  }
+
+  get sync(): MailSync {
+    return (this.phone.mails as unknown as { readonly all: ReadonlyMap<string, { readonly sync: MailSync }> }).all.get(KEY)?.sync ?? notOpen();
+  }
+
+  /** Once it is open. */
+  get copy(): MailRows {
+    return (this.sync as unknown as { readonly rows: MailRows }).rows;
   }
 
   offline(): void {

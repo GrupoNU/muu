@@ -159,6 +159,7 @@ export class KeptMails {
       shown: (view, row) => shownIn(view, known(), row),
       muted: () => said().muted,
       isShut: () => sync.isShut,
+      timer: options.timer,
     });
     sync.setScrolling(this.scrolling);
     this.all.set(key, { copy, signInId, accountId, sync, wishes, reading: new KeptReading({ ref, sync, copy, client, files }) });

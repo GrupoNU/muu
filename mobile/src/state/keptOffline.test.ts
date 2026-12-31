@@ -1,5 +1,7 @@
 import { START, turn } from "../test/actingPhone";
+import { StoreError } from "../store/db";
 import { KEY, KeptApp } from "../test/keptApp";
+import { SEARCH_PATIENCE_MS } from "./storedPages";
 import { INBOX } from "./view";
 
 const benches: KeptApp[] = [];
@@ -181,6 +183,86 @@ describe("a search", () => {
     bench.phone.mails.close("ana");
     await bench.store.search(bench.store.searchFor("about "));
     expect(found(bench)).toMatchObject({ status: "failed", rows: [] });
+  });
+
+  it("that began on the phone gives nothing more of it when the session ends, nor the words of its texts", async () => {
+    const bench = await all(70);
+    bench.offline();
+    const source = bench.source;
+    const view = bench.store.searchFor("about");
+    const first = await source.page(view, undefined, 20);
+    expect([first.rows.length, first.onPhone === undefined, (await source.marks(view, first.rows, true)).length]).toEqual([20, false, 20]);
+    const next = { row: first.rows.at(-1), position: first.position };
+    // It ends while the disk is being read.
+    const { copy } = bench;
+    const search = copy.search.bind(copy);
+    const texts = copy.contents.texts.bind(copy.contents);
+    const isShut = jest.spyOn(bench.sync, "isShut", "get");
+    const searching = jest.spyOn(copy, "search").mockImplementation(async (...asked) => {
+      const found = await search(...asked);
+      isShut.mockReturnValue(true);
+      return found;
+    });
+    await expect(source.page(view, next, 20, true)).rejects.toMatchObject({ kind: "network" });
+    isShut.mockReturnValue(false);
+    await expect(source.page(view, next, 20)).rejects.toMatchObject({ kind: "network" });
+    const reading = jest.spyOn(copy.contents, "texts").mockImplementation(async (...asked) => {
+      const found = await texts(...asked);
+      isShut.mockReturnValue(true);
+      return found;
+    });
+    isShut.mockReturnValue(false);
+    expect(await source.marks(view, first.rows, true)).toEqual([]);
+    // And before.
+    searching.mockClear();
+    reading.mockClear();
+    await expect(source.page(view, next, 20, true)).rejects.toMatchObject({ kind: "network" });
+    expect(await source.marks(view, first.rows, true)).toEqual([]);
+    expect([searching.mock.calls, reading.mock.calls]).toEqual([[], []]);
+  });
+
+  it("that the phone could not make is not said to be a lack of connection", async () => {
+    const bench = await all(2);
+    bench.offline();
+    const searching = jest.spyOn(bench.copy, "search").mockRejectedValue(new StoreError("unknown"));
+    await bench.store.search(bench.store.searchFor("about"));
+    expect(found(bench)).toMatchObject({ status: "failed", rows: [], isPhoneBroken: true });
+    // A copy that is not there any more is not broken: there is nothing here.
+    searching.mockRejectedValue(new StoreError("closed"));
+    await bench.store.search(bench.store.searchFor("about "));
+    expect(found(bench)).toMatchObject({ status: "failed", error: "network", isPhoneBroken: false });
+  });
+
+  describe("with a network that does not end", () => {
+    const hang = (bench: KeptApp): void => {
+      bench.server.before = () => new Promise(() => undefined);
+    };
+
+    it("is answered by the phone after a while, and a late answer of the server changes nothing", async () => {
+      const bench = await all(3);
+      let go = (): void => undefined;
+      bench.server.before = () => new Promise((resolve) => { go = resolve; });
+      const asked = bench.store.search(bench.store.searchFor("abou"));
+      await turn();
+      await bench.phone.pass(SEARCH_PATIENCE_MS - 1);
+      expect(found(bench).status).toBe("loading");
+      await bench.phone.pass(1);
+      await asked;
+      expect([bench.rows.length, found(bench).onPhone !== undefined]).toEqual([3, true]);
+      go();
+      await turn();
+      expect([bench.rows.length, found(bench).onPhone !== undefined]).toEqual([3, true]);
+    });
+
+    it("goes on waiting for what only the server can answer, and for a folder that is not a search", async () => {
+      const bench = await all(3);
+      hang(bench);
+      void bench.store.search(bench.store.searchFor("about cc:bea"));
+      await turn();
+      await bench.phone.pass(2 * SEARCH_PATIENCE_MS);
+      await turn();
+      expect(found(bench).status).toBe("loading");
+    });
   });
 
   it("with what was done here on what the server found", async () => {

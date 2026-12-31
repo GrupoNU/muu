@@ -107,7 +107,7 @@ export function NoResults({ list, plan, view, onRetry, onMore, onEverything }: {
     return <Said title={t("phone.search.needsConnection")} body={t("phone.search.needsConnectionBody")} button={list === undefined ? undefined : t("phone.tryAgain")} onPress={onRetry} />;
   }
   if (list.status === "failed") {
-    return list.refused === true ? <Said title={t("search.unsupported")} body={t("phone.search.refusedBody")} /> : <Said title={t("phone.search.failed")} body={t("phone.search.failedBody")} button={t("phone.tryAgain")} onPress={onRetry} />;
+    return list.refused === true ? <Said title={t("search.unsupported")} body={t("phone.search.refusedBody")} /> : <Said title={t("phone.search.failed")} body={t(list.isPhoneBroken === true ? "phone.search.hereFailedBody" : "phone.search.failedBody")} button={t("phone.tryAgain")} onPress={onRetry} />;
   }
   const { onPhone } = list;
   if (onPhone !== undefined && !list.more) {

@@ -2,10 +2,12 @@ import { apiErrorFromThrown } from "@muu/core/api/errors";
 import type { SearchSnippet } from "@muu/core/mail/snippet";
 import type { Mailbox } from "@muu/core/mail/types";
 
+import { StoreError } from "../store/db";
+import { within, type Timer } from "../store/limit";
 import { secondOf, type Conversation, type MailRows, type Over, type Walk } from "../store/mail";
 import type { MailSync } from "../store/sync";
 import type { AccountKey } from "./accounts";
-import { inWholeWords, marksIn, questionFor, type OnPhone } from "./foundHere";
+import { inWholeWords, marksIn, PhoneFailed, questionFor, type OnPhone } from "./foundHere";
 import { makeRow, type Row } from "./rows";
 import { planOf, type SearchView } from "./search";
 import type { Page } from "./source";
@@ -37,6 +39,7 @@ export interface StoredPagesOptions {
   readonly muted?: () => readonly string[];
   /** Nothing of what is on the phone is to be given. */
   readonly isShut?: () => boolean;
+  readonly timer?: Timer | undefined;
 }
 
 /**
@@ -46,6 +49,12 @@ export interface StoredPagesOptions {
 const SEAM = 10;
 /** Pages of the server in a row where nothing is left to show. */
 const EMPTY_PAGES = 5;
+/**
+ * How long a search waits for its server before the phone answers. A page is two or three
+ * requests, one after another: some 2 s with a bad mobile network, and longer is one that
+ * hangs. Any other list goes on waiting: what the phone has of it was there from the start.
+ */
+export const SEARCH_PATIENCE_MS = 5_000;
 /** The most that is looked at in one go while nothing can be shown. */
 const LARGEST = 800;
 
@@ -65,7 +74,10 @@ export class StoredPages implements Pages {
     const { network, covered, ready } = this.options;
     await ready?.();
     // What the phone began, it goes on with. Of a session that ended, only its server says anything.
-    if (onPhone && view.kind === "search" && this.options.isShut?.() !== true) return this.found(view, after, count);
+    if (onPhone && view.kind === "search") {
+      const page = await this.found(view, after, count);
+      if (page !== undefined) return page;
+    }
     const walk = walkOf(view, this.options.mailboxes());
     let from = walk === undefined ? undefined : covered(walk);
     const last = after === undefined ? undefined : second(after.row);
@@ -85,22 +97,25 @@ export class StoredPages implements Pages {
     // The page before may have been of the phone although it does not say that it has everything:
     // nobody answered. It counted what the phone has, and its server may have less.
     const isJoined = isSeam || this.options.over !== undefined;
-    try {
+    const asking = async (): Promise<Page> => {
       let page = await this.painted(view, after, isJoined && after !== undefined ? await this.seam(view, after, count) : await network.page(view, asked, count));
       // All of it was put away here. A list cannot be scrolled when it has nothing.
       for (let tries = 1; page.rows.length === 0 && page.more && tries < EMPTY_PAGES; tries += 1) {
         page = await this.painted(view, after, await network.page(view, { row: after?.row, position: page.position }, count));
       }
       return page;
+    };
+    try {
+      return await (view.kind === "search" ? this.orFound(view, after, count, asking()) : asking());
     } catch (thrown) {
       const { kind } = apiErrorFromThrown(thrown);
       // An answer that says no is an answer: a session that ended shows no mail.
       if (kind !== "network" && kind !== "server-error" && kind !== "rate-limited") throw thrown;
       // That there is nothing is an answer too, when it says where it looked.
-      if (view.kind === "search" && this.options.isShut?.() !== true) {
-        return await this.found(view, after, count).catch(() => {
-          throw thrown;
-        });
+      if (view.kind === "search") {
+        const page = await this.found(view, after, count);
+        if (page !== undefined) return page;
+        throw thrown;
       }
       const stored = await this.stored(view, after, count).catch(() => undefined);
       if (stored === undefined || (stored.rows.length === 0 && after === undefined)) throw thrown;
@@ -165,8 +180,32 @@ export class StoredPages implements Pages {
     return question === undefined ? [] : copy.broughtBy(inWholeWords(question), over);
   }
 
-  /** What the phone finds by itself, and what it looked through. */
-  private async found(view: SearchView, after: AfterRow, count: number): Promise<Page> {
+  /** The answer of the server, or that of the phone when it takes too long and the phone has one. */
+  private async orFound(view: SearchView, after: AfterRow, count: number, asking: Promise<Page>): Promise<Page> {
+    const answer = await within(asking, SEARCH_PATIENCE_MS, undefined, this.options.timer);
+    if (answer !== undefined) return answer;
+    const page = await this.found(view, after, count).catch(() => undefined);
+    // Nothing yet, from a phone that is still being filled, is no answer; nor is a question for the server only.
+    const isAnswer = page?.onPhone?.cannot.length === 0 && (page.rows.length > 0 || page.onPhone.since !== undefined);
+    return isAnswer ? page : asking;
+  }
+
+  /**
+   * What the phone finds by itself, and what it looked through. Undefined: there is nothing to
+   * give, because the session ended, also while it was looked for. Rejects with a {@link PhoneFailed}.
+   */
+  private async found(view: SearchView, after: AfterRow, count: number): Promise<Page | undefined> {
+    if (this.options.isShut?.() === true) return undefined;
+    try {
+      const page = await this.look(view, after, count);
+      return this.options.isShut?.() === true ? undefined : page;
+    } catch (error) {
+      if (error instanceof StoreError && error.trouble === "closed") return undefined;
+      throw new PhoneFailed();
+    }
+  }
+
+  private async look(view: SearchView, after: AfterRow, count: number): Promise<Page> {
     const { account, covered, muted, shown } = this.options;
     const mailboxes = this.options.mailboxes();
     const { scopedMailboxId, mutedOnly } = planOf(view, mailboxes);
@@ -203,6 +242,7 @@ export class StoredPages implements Pages {
     if (question === undefined || this.options.isShut?.() === true) return [];
     const copy = await this.options.copy();
     const texts = await copy.contents.texts(rows.map(({ latest }) => latest.id));
+    if (this.options.isShut?.() === true) return [];
     return rows.map(({ latest }) => marksIn(question, latest, texts.get(latest.id))).filter(({ subject, preview }) => subject !== undefined || preview !== undefined);
   }
 

@@ -52,6 +52,15 @@ it("without a connection finds what is on the phone, says where it looked, and a
   expect(screen.queryByText(/este teléfono/)).toBeNull();
 });
 
+it("says that it was the phone that could not look", async () => {
+  jest.spyOn(bench.copy, "search").mockRejectedValue(new Error("disk"));
+  await open();
+  await look("about");
+  await waitFor(() => { expect(screen.getByRole("header", { name: "No se pudo buscar" })).toBeTruthy(); });
+  expect(screen.getByText("No hay respuesta del servidor, y este teléfono no pudo leer el correo que guarda.")).toBeTruthy();
+  expect(screen.queryByText(/hace falta conexión/)).toBeNull();
+});
+
 it("says that there is nothing on the phone, and what the phone cannot look for", async () => {
   await open();
   await look("zorzal");

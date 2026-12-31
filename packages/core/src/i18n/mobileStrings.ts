@@ -461,6 +461,7 @@ const en = {
   "phone.search.hereCannotCopied": "Who was sent a copy is not kept on this phone. Search without cc: or bcc:.",
   "phone.search.hereCannotSpam": "The words of Spam are not kept on this phone.",
   "phone.search.hereCannotOther": "This phone cannot answer a part of it.",
+  "phone.search.hereFailedBody": "The server does not answer, and this phone could not read the mail it keeps.",
   "phone.search.failed": "The search could not be made",
   "phone.search.failedBody": "The server did not answer as expected. Your mail is where it was.",
 
@@ -954,6 +955,7 @@ const es: MobileStrings = {
   "phone.search.hereCannotCopied": "Este teléfono no guarda a quién se le mandó copia. Buscá sin cc: ni bcc:.",
   "phone.search.hereCannotSpam": "Las palabras de Spam no se guardan en este teléfono.",
   "phone.search.hereCannotOther": "Este teléfono no puede responder una parte.",
+  "phone.search.hereFailedBody": "No hay respuesta del servidor, y este teléfono no pudo leer el correo que guarda.",
   "phone.search.failed": "No se pudo buscar",
   "phone.search.failedBody": "El servidor no respondió como se esperaba. Tu correo está donde estaba.",
 

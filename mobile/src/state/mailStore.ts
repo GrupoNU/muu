@@ -46,7 +46,7 @@ import {
 import { NetworkReading, type Reading } from "./reading";
 import { compareRows, type Row } from "./rows";
 import type { KeptMails } from "./keptMail";
-import { together, type OnPhone } from "./foundHere";
+import { PhoneFailed, together, type OnPhone } from "./foundHere";
 import type { SearchView } from "./search";
 import { NetworkSource, type ActionId, type Known, type MailSource, type Outcome, type Page } from "./source";
 import { INBOX, mailboxOf, sameView, shownIn, type View } from "./view";
@@ -143,6 +143,8 @@ export interface ListState {
   readonly refused?: boolean;
   /** A search that a server did not answer: what the phone looked through instead. */
   readonly onPhone?: OnPhone | undefined;
+  /** It failed, and not because of the network: the phone could not read what it keeps. */
+  readonly isPhoneBroken?: boolean;
   /** Of several accounts, the servers of the others did. */
   readonly isPartlyOnPhone?: boolean;
 }
@@ -869,6 +871,7 @@ export class MailStore {
           more: false,
           refreshing: false,
           error: kind,
+          isPhoneBroken: failed.reason instanceof PhoneFailed,
           refused: failed.reason instanceof MailApiError && refusalFor(failed.reason.methodError?.type ?? "") !== undefined,
         },
       });
