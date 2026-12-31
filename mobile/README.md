@@ -520,7 +520,7 @@ React's version so that `npm ci` accepts it.
 | `react-native-svg` | Icons and logos, sharp at any size and in any colour |
 | `expo-localization` | The phone's languages and region |
 | `parse5` | The HTML parser of the sanitizer: the standard's algorithm, the same one a browser runs. MIT, with `entities` (BSD-2-Clause) |
-| `com.google.firebase:firebase-messaging` (Gradle, and only in a build with notices) | Google hands notices to an Android phone through it and nothing else. Without its parts that measure or report |
+| `com.google.firebase:firebase-messaging` (Gradle, and only in a build with notices) | Google hands notices to an Android phone through it and nothing else. Without the part that measures people. The one that reports deliveries comes with it, and is off |
 | `@op-engineering/op-sqlite` | SQLite with SQLCipher, for the mail that is kept. MIT; it brings SQLCipher (BSD-3-Clause) and OpenSSL (Apache-2.0) |
 | `expo-network` | Whether there is a connection |
 | `expo-secure-store` | The tokens, in the Keychain or encrypted with the Android Keystore |

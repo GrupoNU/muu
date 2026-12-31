@@ -1289,5 +1289,5 @@ Vale el código. Ninguna se corrige aquí.
 | La clave privada en Android | Sellada por el Keystore, y no dentro de él: antes de Android 12 no sabe usarla | §6.9, §6.10 |
 | `PushVerification` | No se muestra nunca, tampoco si la app pasó a segundo plano: es una por suscripción y no alcanza para que Google baje la prioridad | §6.9, puntos 5 y 11 |
 | Renovar en segundo plano | Se hace cuando Google cambia el token, y al llegar un aviso pasados los 30 días | §6.9, punto 6 |
-| Dependencias de Google | `firebase-messaging` trae bibliotecas `play-services-*` que no son libres. Un build sin proyecto de Firebase no las tiene ni las baja | §10.8 |
+| Dependencias de Google | `firebase-messaging` trae bibliotecas `play-services-*` que no son libres. Un build sin proyecto de Firebase no las tiene ni las baja. `firebase-datatransport` (informes de entrega a Google) no se puede sacar, porque Firebase la nombra al arrancar: queda apagada en el manifiesto | §10.8 |
 | `token` o `fid` | Firebase recomienda registrar por instalación (`fid`) y marca `getToken` como obsoleto; sigue funcionando y es lo que el relay acepta. Pasarse pide un cambio en el relay | §10.5, §23 |

@@ -17,6 +17,7 @@ android {
   defaultConfig {
     versionCode 1
     versionName '0.1.0'
+    consumerProguardFiles 'consumer-rules.pro'
   }
   sourceSets {
     main.java.srcDirs += [hasFirebase ? 'src/fcm/java' : hasDoor ? 'src/doorfake/java' : 'src/nofcm/java']
@@ -29,13 +30,13 @@ dependencies {
   // The headless half of React Native: the same engine as the screens.
   compileOnly 'com.facebook.react:react-android'
   if (hasFirebase) {
+    // It brings this one by itself, and does not let it be named: whether the phone has what brings the notices.
+    compileOnly 'com.google.android.gms:play-services-base:18.9.0'
     implementation('com.google.firebase:firebase-messaging:26.0.3') {
-      // Only an interface, for apps that also measure their people.
+      // Only an interface, for apps that also measure their people. It works without it.
       exclude group: 'com.google.firebase', module: 'firebase-measurement-connector'
-      // It sends to Google how each message was delivered, when somebody turns that on.
-      exclude group: 'com.google.firebase', module: 'firebase-datatransport'
-      exclude group: 'com.google.android.datatransport', module: 'transport-backend-cct'
-      exclude group: 'com.google.android.datatransport', module: 'transport-runtime'
+      // What would tell Google how each message was delivered (`datatransport`) cannot be left out:
+      // Firebase names it when it starts. tools/withPush.js keeps it off.
     }
   }
 }
