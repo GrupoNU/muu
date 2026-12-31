@@ -11,10 +11,7 @@ import type { MailSource } from "./source";
 /** How many random stories. A long run asks for more. */
 const SEEDS = Number(process.env.MUU_SEEDS ?? 30);
 const FIRST_SEED = Number(process.env.MUU_SEED ?? 0);
-/** Those that found something in a long run, that the first ones do not find. */
-const FOUND = process.env.MUU_SEEDS === undefined ? [181, 222, 266, 319, 384, 433, 524, 699, 782, 1515, 2165, 2205] : [];
 const STEPS = 28;
-const KEY = keyOf("ana");
 
 interface State {
   readonly folder: string;
@@ -42,6 +39,22 @@ class Story {
   /** Somebody else decides too what becomes of these. */
   private readonly loose = new Set<string>();
   private readonly allowed = new Set<string>();
+  /** What was done to those with something held, after it was: no yes that comes later wins over it. */
+  private readonly newer = new Map<string, Map<string, boolean>>();
+  /** When each snoozed one comes back. */
+  private readonly hours = new Map<string, number>();
+  /** Rows that were on the screen before, with the folders as they were called. */
+  private readonly read: { readonly row: Row; readonly name: string; readonly folders: readonly Mailbox[]; readonly blobs: ReadonlyMap<string, string> }[] = [];
+  private readonly names = new Map<string, string>();
+  /** Refused by the server from now on, and how many times in a row it could not do each one. */
+  private readonly denied = new Set<string>();
+  private readonly busy = new Map<string, number>();
+  private isBusy = false;
+  private wasRefused = false;
+  /** Something may have been let go, or refused. If not, nothing has to be said. */
+  private mayComplain = false;
+  /** The sign-in. Another one takes the store of the one before. */
+  private id = "ana";
   private last: { readonly id: number; readonly before: ReadonlyMap<string, State | undefined>; readonly inverse: readonly string[] } | undefined;
   private backup: ReturnType<ActingServer["copy"]> | undefined;
   private mode: "fine" | "offline" | "lossy" = "fine";
@@ -62,6 +75,17 @@ class Story {
       return this.mode === "offline" ? "before" : ([undefined, undefined, "before", "after"] as const)[this.random(4)];
     };
     this.phone.kill = () => ((this.countdown -= 1) === 0 ? this.how : undefined);
+    server.refuses = ({ blob }) => {
+      if (this.denied.has(blob)) {
+        this.wasRefused = this.mayComplain = true;
+        this.letGo([blob]);
+        return { type: "forbidden" };
+      }
+      const times = this.busy.get(blob) ?? 0;
+      const cannot = this.isBusy && times < 3 && this.random(2) === 0;
+      this.busy.set(blob, cannot ? times + 1 : 0);
+      return cannot ? { type: "serverFail" } : undefined;
+    };
     server.folder("Inbox", "inbox");
     server.folder("Archive", "archive");
     server.folder("Trash", "trash");
@@ -74,7 +98,7 @@ class Story {
   }
 
   private get sync(): MailSync {
-    return (this.phone.mails as unknown as { readonly all: ReadonlyMap<string, { readonly sync: MailSync }> }).all.get(KEY)!.sync;
+    return (this.phone.mails as unknown as { readonly all: ReadonlyMap<string, { readonly sync: MailSync }> }).all.get(keyOf(this.id))!.sync;
   }
 
   /** The folders as the app has them: after a refill, by ids that its server does not know. */
@@ -83,7 +107,9 @@ class Story {
   }
 
   private nameOf(id: string): string {
-    return id === " snoozed" ? SNOOZED : (this.folders.find((folder) => folder.id === id)?.name ?? this.server.nameOf(id));
+    if (id === " snoozed") return SNOOZED;
+    for (const one of [...this.server.data.folders, ...this.folders]) this.names.set(one.id, one.name);
+    return this.names.get(id) ?? "?";
   }
 
   private folder(name: string): string {
@@ -100,13 +126,14 @@ class Story {
 
   async begin(isOpen = true): Promise<void> {
     await this.phone.start();
-    this.source = await this.phone.keep("ana", this.server, isOpen).catch(() => this.phone.keep("ana", this.server, false));
+    this.source = await this.phone.keep(this.id, this.server, isOpen).catch(() => this.phone.keep(this.id, this.server, false));
   }
 
   /** Whatever happened to it, somebody else had a part. */
   private letGo(blobs: Iterable<string>): void {
     for (const blob of blobs) {
       this.loose.add(blob);
+      this.newer.delete(blob);
       this.model.delete(blob);
     }
   }
@@ -117,7 +144,7 @@ class Story {
 
   /** Every conversation of a folder, with nothing changing on the phone between two of its pages: when it does, the list is read again. */
   private async list(name: string): Promise<readonly Row[] | undefined> {
-    const stamp = (): string => JSON.stringify([this.phone.writes, this.phone.mails.status(KEY), this.sync.rounds]);
+    const stamp = (): string => JSON.stringify([this.phone.writes, this.phone.mails.status(keyOf(this.id)), this.sync.rounds]);
     for (let tries = 0; ; tries += 1) {
       const before = stamp();
       const rows = await this.pages(name);
@@ -148,7 +175,7 @@ class Story {
   /** What the screen says of each message that is only this person's. */
   async look(when: string): Promise<void> {
     if (this.phone.isDead) return;
-    const isEqual = (): boolean => this.phone.mails.status(KEY)?.phase === "equal";
+    const isEqual = (): boolean => this.phone.mails.status(keyOf(this.id))?.phase === "equal";
     if (isEqual() && this.sync.copyEpoch === this.server.epoch) this.isLost = false;
     if (this.isLost) return;
     for (const { name } of this.folders) {
@@ -185,58 +212,103 @@ class Story {
     return wish.ids.flatMap((id) => what.map((one) => `${blobs.get(id) ?? "?"} ${one}`));
   }
 
+  /** What waits is held from now on: the screen has what the server has. */
+  private hold(): void {
+    const held = this.phone.actions(this.id).filter(({ answered }) => answered === null);
+    const blobs = held.flatMap((action) => (JSON.parse(String(action.targets)) as { readonly id: string; readonly blob: string }[]).map(({ id, blob }) => blob || (this.server.data.messages.get(id)?.blob ?? "")));
+    const mine = blobs.filter((blob) => this.model.has(blob) || this.newer.has(blob));
+    this.letGo(blobs);
+    for (const blob of mine) this.newer.set(blob, new Map());
+    this.last = undefined;
+  }
+
+  /** The hour of what was snoozed came. Its server wakes it, and what did not leave is not asked for. */
+  private wake(): void {
+    const { server } = this;
+    for (const [blob, until] of this.hours) {
+      if (until > this.phone.now) continue;
+      this.hours.delete(blob);
+      this.letGo([blob]);
+      const message = server.live().find((one) => one.blob === blob && server.snoozes.has(one.id));
+      if (message === undefined) continue;
+      server.snoozes.delete(message.id);
+      server.change((touch) => {
+        message.folder = this.folder("Inbox");
+        touch(message);
+      });
+    }
+  }
+
   private did(wish: Wish, blob: string): void {
+    if (wish.kind === "keywords") for (const [keyword, value] of Object.entries(wish.set)) this.newer.get(blob)?.set(keyword, value);
+    if (wish.kind === "snooze") this.hours.set(blob, Date.parse(wish.until));
     const model = this.model.get(blob);
     if (model === undefined) return;
     if (wish.kind === "keywords") {
       const keywords = new Set(model.keywords);
       for (const [keyword, value] of Object.entries(wish.set)) if (value) keywords.add(keyword); else keywords.delete(keyword);
       this.model.set(blob, { ...model, keywords: [...keywords] });
-    } else if (wish.kind === "move") this.model.set(blob, { ...model, folder: this.nameOf(wish.to) });
+    } else if ((wish.kind === "move" || wish.kind === "snooze") && this.nameOf(wish.from) !== model.folder) return;
+    else if (wish.kind === "move") this.model.set(blob, { ...model, folder: this.nameOf(wish.to) });
     else if (wish.kind === "snooze") this.model.set(blob, { ...model, folder: SNOOZED });
     else if (wish.kind === "erase") this.model.delete(blob);
   }
 
   private async act(): Promise<string> {
-    const { random, server, folders } = this;
-    const name = random(3) > 0 ? "Inbox" : folders[random(folders.length)]!.name;
-    const rows = await this.list(name);
+    const { random, server } = this;
+    // Sometimes on something that was read long before, as in a reader that is open.
+    const old = random(5) === 0 ? this.read[random(this.read.length)] : undefined;
+    const folders = old?.folders ?? this.folders;
+    const name = old?.name ?? (random(3) > 0 ? "Inbox" : folders[random(folders.length)]!.name);
+    const rows = old === undefined ? await this.list(name) : [old.row];
     const row = rows?.[random(rows.length || 1)];
     if (row === undefined || this.phone.isDead) return "nothing";
+    const blobs = old?.blobs ?? new Map(row.messages.map((email) => [email.id, this.blobOf(email)]));
+    if (old === undefined) this.read.splice(random(6), 1, { row, name, folders, blobs });
     // While it looks at everything again the screen may show it as it was, and the person saw that.
-    if (row.messages.some((email) => (this.model.get(this.blobOf(email))?.folder ?? this.placeOf(email)) !== this.placeOf(email))) return "nothing";
+    if (old === undefined && row.messages.some((email) => (this.model.get(this.blobOf(email))?.folder ?? this.placeOf(email)) !== this.placeOf(email))) return "nothing";
     const verbs: readonly Verb[] = [
       { kind: "archive" }, { kind: "delete" }, { kind: "spam" }, { kind: "notSpam" }, { kind: "markRead" }, { kind: "markUnread" }, { kind: "star" }, { kind: "unstar" }, { kind: "mute" },
-      { kind: "move", to: folders[random(folders.length)]!.id }, { kind: "label", set: { $label1: random(2) === 0 } }, { kind: "snooze", until: new Date(this.phone.now + 400 * 86_400_000).toISOString() },
+      { kind: "move", to: folders[random(folders.length)]!.id }, { kind: "label", set: { $label1: random(2) === 0 } }, { kind: "snooze", until: new Date(this.phone.now + [1, 30, 24 * 400][random(3)]! * 3_600_000).toISOString() },
     ];
     const verb = verbs[random(verbs.length)]!;
     const snoozed = folders.find((folder) => folder.name === SNOOZED)?.id;
     const wishes = wishesFor(verb, row, { mailboxes: folders, shown: folders.find((folder) => folder.name === name)?.id, snoozed });
     if (wishes.length === 0) return "nothing";
-    const blobs = new Map(row.messages.map((email) => [email.id, this.blobOf(email)]));
+    // Of what was only in a page of the server nobody knows the bytes.
+    if (old !== undefined) {
+      const unproved = row.messages.filter(({ id, blobId }) => blobId === undefined && !server.data.messages.has(id)).map(({ id }) => blobs.get(id) ?? "?");
+      if (unproved.length > 0) this.mayComplain = true;
+      this.letGo(unproved);
+    }
     const before = new Map([...blobs.values()].map((blob) => [blob, this.model.get(blob)]));
     const mine = wishes.flatMap((wish) => (wish.kind === "mute" ? [] : wish.ids.map((id) => [wish, blobs.get(id) ?? "?"] as const)));
     for (const wish of wishes) for (const one of this.describe(wish, blobs)) this.allowed.add(one);
     const inverse = (inverseOf(wishes, row.messages, snoozed ?? " snoozed", Object.fromEntries(server.snoozes)) ?? []).flatMap((wish) => this.describe(wish, blobs));
-    const seq = Math.max(0, ...this.phone.actions("ana").map((action) => Number(action.seq)));
+    const seq = Math.max(0, ...this.phone.actions(this.id).map((action) => Number(action.seq)));
     const { id, reversible, settled } = this.source.act(wishes, row.messages);
     const outcome = await settled;
     const isErased = wishes.some(({ kind }) => kind === "erase");
     // Nobody was told whether it was stored: what is on the disk says it.
-    const isStored = outcome.refused.length === 0 || (this.phone.isDead && this.phone.actions("ana").some((action) => Number(action.seq) > seq));
+    const isStored = outcome.refused.length === 0 || (this.phone.isDead && this.phone.actions(this.id).some((action) => Number(action.seq) > seq));
     if (isErased && (outcome.lost || this.phone.isDead)) this.letGo(before.keys());
     else if (isStored) for (const [wish, blob] of mine) if (!outcome.missed.includes([...blobs].find(([, one]) => one === blob)?.[0] ?? "")) this.did(wish, blob);
     // To a folder that somebody deleted, and the phone did not hear yet.
     const names = new Set(server.data.folders.map((folder) => folder.name));
-    if (mine.some(([wish]) => (wish.kind === "move" && !names.has(this.nameOf(wish.to))) || ((wish.kind === "move" || wish.kind === "snooze") && !names.has(this.nameOf(wish.from))))) this.letGo(before.keys());
-    this.last = reversible && isStored && !this.phone.isDead ? { id, before, inverse } : undefined;
-    return `${verb.kind} ${[...before.keys()].join("+")} in ${name}${isStored ? "" : ", not stored"}`;
+    if (mine.some(([wish]) => (wish.kind === "move" && !names.has(this.nameOf(wish.to))) || ((wish.kind === "move" || wish.kind === "snooze") && !names.has(this.nameOf(wish.from))))) {
+      this.letGo(before.keys());
+      this.mayComplain = true;
+    }
+    // Undo puts back what the person saw, and that was not how it was.
+    this.last = old === undefined && reversible && isStored && !this.phone.isDead ? { id, before, inverse } : undefined;
+    return `${verb.kind} ${[...before.keys()].join("+")} in ${name}${old === undefined ? "" : ", read before"}${isStored ? "" : ", not stored"}`;
   }
 
   private async undo(): Promise<string> {
     const { last } = this;
     this.last = undefined;
     if (last === undefined) return "nothing";
+    for (const blob of last.before.keys()) this.newer.delete(blob);
     for (const one of last.inverse) this.allowed.add(one);
     const outcome = await this.source.undo(last.id);
     if (this.phone.isDead) this.letGo(last.before.keys());
@@ -247,7 +319,7 @@ class Story {
   /** Another device, or a rule of the server. */
   private others(): string {
     const { server, random } = this;
-    const mine = server.live().filter(({ blob }) => this.loose.has(blob));
+    const mine = server.live().filter(({ blob }) => this.loose.has(blob) && !this.newer.has(blob));
     const message = mine[random(mine.length)];
     if (message === undefined || random(5) === 0) {
       server.change(() => {
@@ -268,7 +340,7 @@ class Story {
 
   /** Those with something waiting that names a folder that is not there. */
   private letGoWithout(name: string): void {
-    for (const action of this.phone.actions("ana")) {
+    for (const action of this.phone.actions(this.id)) {
       const { folders } = JSON.parse(String(action.change)) as { readonly folders: Readonly<Record<string, string>> };
       if (!Object.values(folders).some((key) => (JSON.parse(key || "[]") as unknown[])[0] === name)) continue;
       this.letGo((JSON.parse(String(action.targets)) as { readonly blob: string }[]).map(({ blob }) => blob));
@@ -279,8 +351,9 @@ class Story {
     const { server, random } = this;
     const what = random(5);
     this.last = undefined;
+    this.mayComplain = true;
     // Of what was done on a page of the server nobody knows the bytes: another epoch may lose it, and say it.
-    const unproved = this.phone.actions("ana").flatMap((action) => (JSON.parse(String(action.targets)) as { readonly id: string; readonly blob: string }[]).filter(({ blob }) => blob === ""));
+    const unproved = this.phone.actions(this.id).flatMap((action) => (JSON.parse(String(action.targets)) as { readonly id: string; readonly blob: string }[]).filter(({ blob }) => blob === ""));
     this.letGo(unproved.map(({ id }) => server.data.messages.get(id)?.blob ?? ""));
     if (what === 0) {
       server.renew();
@@ -305,14 +378,19 @@ class Story {
     this.letGo([...new Set([...now.keys(), ...then.keys()])].filter((blob) => now.get(blob) !== then.get(blob)));
     for (const name of had) if (this.folder(name) === "") this.letGoWithout(name);
     // What was answered and is not in the copy yet went back too.
-    for (const action of this.phone.actions("ana")) if (action.answered !== null) this.letGo((JSON.parse(String(action.targets)) as { readonly blob: string }[]).map(({ blob }) => blob));
+    for (const action of this.phone.actions(this.id)) if (action.answered !== null) this.letGo((JSON.parse(String(action.targets)) as { readonly blob: string }[]).map(({ blob }) => blob));
     this.isLost = true;
     return "a backup comes back";
   }
 
+  /** No request takes hours. */
+  private async arrived(): Promise<void> {
+    for (let n = 0; n < 60; n += 1) await turn();
+  }
+
   private async step(): Promise<string> {
     const { random } = this;
-    switch (random(16)) {
+    switch (random(20)) {
       case 0: case 1:
         return this.undo();
       case 2: case 3:
@@ -338,6 +416,31 @@ class Story {
       case 10:
         for (let n = random(60); n > 0; n -= 1) await turn();
         return "it is quiet";
+      case 11: {
+        const [some] = [...this.model.keys()].slice(random(this.model.size || 1));
+        if (some !== undefined && random(3) === 0) this.denied.add(some);
+        else this.isBusy = !this.isBusy;
+        return this.isBusy ? "the server cannot now" : `the server says no to ${[...this.denied].join()}`;
+      }
+      case 12:
+        await this.arrived();
+        await this.phone.pass((1 + random(40)) * 3_600_000);
+        void this.source.heed?.();
+        return "hours go by";
+      case 13:
+        if (random(3) > 0) return "nothing";
+        await this.arrived();
+        await this.phone.pass(31 * 86_400_000);
+        this.hold();
+        return "a month goes by";
+      case 14:
+        if (random(3) > 0) return "nothing";
+        await this.phone.close();
+        this.hold();
+        this.phone.owners = this.phone.owners.map((owner) => ({ ...owner, id: `${owner.id}+` }));
+        this.id = `${this.id}+`;
+        await this.begin(random(2) === 0);
+        return "the person enters again";
       default:
         return this.act();
     }
@@ -345,10 +448,11 @@ class Story {
 
   async tell(): Promise<void> {
     await this.begin();
-    await this.phone.equal("ana");
+    await this.phone.equal(this.id);
     for (let n = 0; n < STEPS; n += 1) {
       const what = await this.step();
       this.told.push(what);
+      this.wake();
       await this.look(`${n}. ${what}`);
       if (!this.phone.isDead) continue;
       this.last = undefined;
@@ -359,13 +463,20 @@ class Story {
       await this.look(`${n}. the app opens`);
     }
     this.mode = "fine";
+    this.isBusy = false;
     this.countdown = Infinity;
     this.phone.mails.networkChanged();
-    await this.phone.equal("ana");
+    await this.phone.equal(this.id);
     while (!((await this.source.heed?.()) === true)) await this.phone.pass(3_700_000);
-    await this.phone.equal("ana");
+    await this.phone.equal(this.id);
     if (this.sync.copyEpoch !== this.server.epoch) this.wrong.push("the phone did not hear of another epoch");
     this.isLost = false;
+    // Whatever was held leaves now, after everything.
+    await this.phone.mails.settleHeld(keyOf(this.id), true);
+    await this.phone.equal(this.id);
+    await this.source.heed?.();
+    this.wake();
+    await this.source.heed?.();
     await this.look("at the end");
     await this.compare();
   }
@@ -373,6 +484,14 @@ class Story {
   /** The server has what the person did, the screen has what the server has, and nobody did anything else. */
   private async compare(): Promise<void> {
     const { server, wrong } = this;
+    const said = this.phone.mails.waiting(keyOf(this.id))?.wrong ?? [];
+    if (this.wasRefused && !said.some(({ kind }) => kind === "refused")) wrong.push("something was refused, and nobody said it");
+    if (!this.mayComplain && said.length > 0) wrong.push(`nothing went wrong, and it says ${JSON.stringify(said)}`);
+    for (const [blob, keywords] of this.newer) {
+      const message = server.live().find((one) => one.blob === blob);
+      for (const [keyword, value] of keywords) if (message !== undefined && (message.keywords[keyword] === true) !== value) wrong.push(`${blob}: something older won over ${value ? "+" : "-"}${keyword}`);
+    }
+    for (const what of server.late) wrong.push(`a snooze whose hour had come: ${what}`);
     const there = new Map(server.live().map((message) => [message.blob, textOf(stateOf(server, message))]));
     for (const [blob, model] of this.model) if (there.get(blob) !== textOf(model)) wrong.push(`the server has ${blob} in ${there.get(blob)}, and not in ${textOf(model)}`);
     for (const { name, id } of server.data.folders) {
@@ -390,7 +509,7 @@ afterEach(async () => {
   for (const { phone } of stories.splice(0)) await phone.close();
 });
 
-it.each([...Array.from({ length: SEEDS }, (_none, n) => FIRST_SEED + n), ...FOUND])("whatever happens, the screen says what the person did, and the server gets it: story %i", async (seed) => {
+it.each(Array.from({ length: SEEDS }, (_none, n) => FIRST_SEED + n))("whatever happens, the screen says what the person did, and the server gets it: story %i", async (seed) => {
   const story = new Story(seed);
   stories.push(story);
   await story.tell();

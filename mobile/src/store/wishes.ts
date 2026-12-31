@@ -86,7 +86,6 @@ interface Done {
   readonly before: readonly Email[];
   readonly hours: Readonly<Record<string, string>>;
   readonly targets: ReadonlyMap<string, Target>;
-  readonly folders: Readonly<Record<string, string>>;
   readonly epoch: string | null;
   /** The row of each wish. */
   readonly seqs: readonly number[];
@@ -147,8 +146,6 @@ export class Wishes {
   private apart: readonly { readonly wish: Wish; readonly mark: number }[] = [];
   /** What each folder was called, also those that another epoch gave another id: the screen may still have the one of before. */
   private readonly keys = new Map<string, string>();
-  /** Ids that another epoch changed. */
-  private readonly renamed = new Map<string, string>();
   private untold: readonly Untold[] = [];
   private sending: Promise<void> | undefined;
   private isWanted = false;
@@ -336,7 +333,7 @@ export class Wishes {
       const { put, drop } = this.yielding(actions);
       await this.write({ put: [...put, ...actions], drop });
       if (!reversible) return;
-      this.done.set(id, { wishes, before, hours, targets, folders, epoch, seqs: actions.map(({ seq }) => seq) });
+      this.done.set(id, { wishes, before, hours, targets, epoch, seqs: actions.map(({ seq }) => seq) });
       this.done.delete(id - REMEMBERED);
     });
     stored.then(
@@ -360,9 +357,11 @@ export class Wishes {
       if (done === undefined) throw new StoreError("unknown");
       const never = done.seqs.filter((seq) => this.actions.some((action) => action.seq === seq && action.asked === undefined));
       const left = done.wishes.filter((_wish, n) => !never.includes(done.seqs[n] ?? 0));
-      const back = (inverseOf(left, done.before, this.snoozed() ?? SNOOZED, done.hours) ?? []).map((wish) => withNames(wish, namesOf(wish).map((name) => this.nameNow(name))));
-      const targets = new Map([...done.targets].map(([name, target]) => [this.nameNow(name), { ...target, id: this.nameNow(target.id) }]));
-      const actions = back.map((wish, n) => this.make(this.next + n, wish, targets, { ...this.keysOf(foldersOf(wish)), ...done.folders }, done.epoch, true));
+      const back = (inverseOf(left, done.before, this.snoozed() ?? SNOOZED, done.hours) ?? []);
+      const { targets, epoch } = done;
+      // With the ids of then. Another epoch looks for them, as for any other action.
+      const folders = [...targets.values()].flatMap((target) => target.folders);
+      const actions = back.map((wish, n) => this.make(this.next + n, wish, targets, this.keysOf([...foldersOf(wish), ...folders]), epoch, true));
       this.next += actions.length;
       const { put, drop } = this.yielding(actions);
       await this.write({ drop: [...never, ...drop], put: [...put, ...actions] });
@@ -377,18 +376,12 @@ export class Wishes {
     return undone;
   }
 
-  /** No server gives an id twice, so this ends. */
-  private nameNow(name: string): string {
-    const now = this.renamed.get(name);
-    return now === undefined ? name : this.nameNow(now);
-  }
-
   private make(seq: number, wish: Wish, targets: ReadonlyMap<string, Target>, folders: Action["folders"], epoch: string | null, undoes: boolean): Action {
     return { seq, wish, targets: namesOf(wish).flatMap((name) => targets.get(name) ?? []), folders, signIn: this.options.signInId, epoch, made: this.now(), undoes };
   }
 
   /** What will say, in another epoch, that these are the messages and the folders that the person saw. */
-  private async proofOf(wishes: readonly Wish[], before: readonly Email[]): Promise<Pick<Done, "targets" | "folders" | "epoch">> {
+  private async proofOf(wishes: readonly Wish[], before: readonly Email[]): Promise<Pick<Done, "targets" | "epoch"> & Pick<Action, "folders">> {
     const { link } = this;
     // Without a copy there is nothing to compare with, and the ids are of the server that gave the page.
     const known = await Promise.resolve(link?.copy()).then((copy) => copy?.known(before.map(({ id }) => id)), () => undefined);
@@ -881,12 +874,6 @@ export class Wishes {
     const lost = names.filter((name) => nameNow(name) === undefined);
     const ids = new Map([...found].map(([id, target]) => [id, target.id]));
     const threads = new Map(action.targets.flatMap(({ id, thread }): [string, string][] => (thread === undefined ? [] : [[thread, found.get(id)?.thread ?? thread]])));
-    for (const [before, now] of [...ids, ...threads]) {
-      if (before === now) continue;
-      this.renamed.set(before, now);
-      // Back to one that it had, with two servers behind one name.
-      this.renamed.delete(now);
-    }
     const next: Action = { ...here, wish: withNames(moved, names.flatMap((name) => nameNow(name) ?? [])), did: did.flatMap((name) => nameNow(name) ?? []), targets: [...found.values()], epoch };
     await this.inLine(() => {
       const others = this.actions.filter((other) => other.seq !== action.seq).flatMap((other): [Action, Action][] => {

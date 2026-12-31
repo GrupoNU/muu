@@ -20,6 +20,8 @@ export class ActingServer extends MailServer {
   readonly did: { readonly blob: string; readonly what: string }[] = [];
   /** Where a client was told that each message is, the last time that it asked. */
   private readonly told = new Map<string, string>();
+  /** Asked to snooze until an hour that was over. */
+  readonly late: string[] = [];
   /** Says no to a change of a message. */
   refuses: (message: Message) => Refusal | undefined = () => undefined;
 
@@ -106,6 +108,7 @@ export class ActingServer extends MailServer {
             notCreated[key] = { type: "notFound" };
             continue;
           }
+          if (Date.parse(until) <= this.now()) this.late.push(message.blob);
           const folder = this.data.folders.find(({ name }) => name === SNOOZED)?.id ?? this.folder(SNOOZED);
           this.did.push({ blob: message.blob, what: `snooze ${this.nameOf(this.told.get(emailId) ?? message.folder)}` });
           this.snoozes.set(emailId, until);

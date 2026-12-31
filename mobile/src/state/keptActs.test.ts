@@ -173,6 +173,21 @@ it.each([["before the phone hears of it", false], ["after it looked at everythin
   expect(await desk.list("Inbox")).toEqual(desk.there("Inbox"));
 });
 
+it("an offer of before the account closed does not undo what was done after it opened", async () => {
+  const desk = await Desk.open();
+  const [a, b] = await desk.rows("Inbox");
+  const { id, settled } = desk.act({ kind: "archive" }, a!);
+  await settled;
+  await desk.phone.equal("ana");
+  // Its server did not list it for a moment.
+  desk.phone.mails.close("ana");
+  desk.source = await desk.phone.keep("ana", desk.server);
+  await desk.act({ kind: "star" }, b!).settled;
+  expect((await desk.source.undo(id))?.refused).toHaveLength(1);
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), (await desk.rows("Inbox"))[0]?.latest.keywords]).toEqual([[a!.latest.blobId], { $flagged: true }]);
+});
+
 it("undoing a snooze whose folder nobody has heard of brings it back", async () => {
   const desk = await Desk.open();
   const [a] = await desk.rows("Inbox");
