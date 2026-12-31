@@ -21,7 +21,12 @@ class MuuWriteModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("MuuWrite")
-    Events("onUpload")
+    Events("onUpload", "onArrivals")
+
+    OnCreate { Arrivals.of(context).onChange = { sendEvent("onArrivals") } }
+    OnDestroy { Arrivals.of(context).onChange = null }
+    Function("arrivals") { Arrivals.of(context).list() }
+    Function("closeArrival") { id: String -> Arrivals.of(context).close(id) }
 
     AsyncFunction("seal") { path: String, text: String -> files.seal(path, text) }
     AsyncFunction("unseal") { path: String -> files.unseal(path) }

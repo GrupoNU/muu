@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Process
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.format.DateFormat
@@ -37,6 +38,18 @@ private const val CAMERA = 7303
 private const val ROOM = 50L * 1024 * 1024
 
 private const val LENT = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+
+/**
+ * An app that offers files could answer with the address of one of OURS, that we can
+ * read and nobody else can: the tokens, somebody's mail. Those are never taken,
+ * whoever says that the person chose them.
+ */
+internal fun isOurs(context: Context, uri: Uri): Boolean {
+  // Before the "@" there may be a user of the phone. Without an owner, nobody can say.
+  val owner = uri.authority?.substringAfterLast('@') ?: return true
+  if (owner == context.packageName || owner.startsWith("${context.packageName}.")) return true
+  return context.packageManager.resolveContentProvider(owner, 0)?.applicationInfo?.uid == Process.myUid()
+}
 
 /** The system's own ways to choose a file, a picture or a moment. None needs a permission. */
 internal class Pickers(private val files: WritingFiles) {
@@ -105,18 +118,10 @@ internal class Pickers(private val files: WritingFiles) {
     lent = null
   }
 
-  /**
-   * An app that offers files could answer with the address of one of OURS, that
-   * we can read and nobody else can: the tokens, somebody's mail. Those are never
-   * taken, whoever says that the person chose them.
-   */
-  private fun isTheirs(context: Context, uri: Uri): Boolean {
-    val owner = uri.authority?.substringAfterLast('@') ?: return false
-    val own = owner == context.packageName || owner.startsWith("${context.packageName}.")
-    return uri.scheme == ContentResolver.SCHEME_CONTENT && !own
-  }
+  private fun isTheirs(context: Context, uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEME_CONTENT && !isOurs(context, uri)
 
-  private fun describe(resolver: ContentResolver, uri: Uri): Map<String, Any> {
+  /** What whoever offers it says of it. */
+  fun describe(resolver: ContentResolver, uri: Uri): Map<String, Any> {
     var name = ""
     var size = -1L
     runCatching {
