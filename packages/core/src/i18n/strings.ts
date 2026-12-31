@@ -533,6 +533,8 @@ export const en = {
   "filters.edit": "Edit",
   "filters.delete": "Delete",
   "filters.none": "No filters yet.",
+  "filters.labelTooLong": (name: string): string =>
+    `This filter does not put the label “${name}”: its name is too long for the mail server. Rename the label or choose another one.`,
   "filters.deleteConfirm": (name: string): string =>
     `Delete the filter “${name}”? Mail already filed stays where it is; new mail stops being filtered.`,
   "filters.enabled": "Active",
@@ -2264,6 +2266,8 @@ export const es: Strings = {
   "filters.edit": "Editar",
   "filters.delete": "Eliminar",
   "filters.none": "Todavía no hay filtros.",
+  "filters.labelTooLong": (name: string): string =>
+    `Este filtro no pone la etiqueta «${name}»: su nombre es muy largo para el servidor de correo. Cambiale el nombre o elegí otra.`,
   "filters.deleteConfirm": (name: string): string =>
     `¿Eliminar el filtro «${name}»? El correo ya archivado queda donde está; el correo nuevo deja de filtrarse.`,
   "filters.enabled": "Activo",

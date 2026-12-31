@@ -486,12 +486,84 @@ func (a *SieveAdapter) readManaged(ctx context.Context, accountID int64) (*sieve
 // mutate, push (with the manager's takeover-and-backup ladder), reconcile
 // the ledger, notify.
 func (a *SieveAdapter) pushManaged(ctx context.Context, accountID int64, mutate func(model *sieve.Script) error) error {
-	return a.pushState(ctx, accountID, func(state *sieve.ManagedState) error { return mutate(state.Model) })
+	defer a.writingScript(accountID)()
+	env, err := a.generateEnv(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	err = a.withClient(ctx, accountID, func(c sieve.Client) error {
+		mgr := sieve.NewManager(c, a.log)
+		state, err := mgr.Read(ctx, env)
+		if err != nil {
+			return err
+		}
+		if err := mutate(state.Model); err != nil {
+			return err
+		}
+		warnings, err := mgr.Push(ctx, state.Model, env)
+		if err != nil {
+			var verr *sieve.ValidationError
+			if errors.As(err, &verr) {
+				return &SieveInvalidError{Description: strings.Join(verr.Problems, "; ")}
+			}
+			return mapSieveError(err)
+		}
+		if warnings != "" {
+			a.log.Warn("sieve: server warnings on the managed script push",
+				"account_id", accountID, "warnings", warnings)
+		}
+		a.reconcileLedger(ctx, accountID, c)
+		return nil
+	})
+	a.scriptPushed(accountID, err)
+	return err
 }
 
-// errAsItIs is how the function that pushState is given says that there is nothing to
-// write.
-var errAsItIs = errors.New("mail: the script stays as it is")
+// writingScript keeps the writes of one account's script one after the other: each reads
+// it first. What it returns ends the turn.
+func (a *SieveAdapter) writingScript(accountID int64) (done func()) {
+	lock, _ := a.writing.LoadOrStore(accountID, &sync.Mutex{})
+	mu, ok := lock.(*sync.Mutex)
+	if !ok {
+		return func() {}
+	}
+	mu.Lock()
+	return mu.Unlock
+}
+
+// reconcileLedger moves the SieveScript state after a write, which may have created the
+// managed script and backups.
+func (a *SieveAdapter) reconcileLedger(ctx context.Context, accountID int64, c sieve.Client) {
+	scripts, err := c.ListScripts(ctx)
+	if err != nil {
+		return
+	}
+	names := make([]string, 0, len(scripts))
+	for _, s := range scripts {
+		names = append(names, s.Name)
+	}
+	if _, err := a.store.SyncSieveScripts(ctx, accountID, names); err != nil {
+		a.log.Warn("sieve: ledger reconcile after push failed", "error", err)
+	}
+}
+
+// scriptPushed counts a write, and tells the clients of the account.
+func (a *SieveAdapter) scriptPushed(accountID int64, err error) {
+	if a.observer != nil {
+		result := "ok"
+		if err != nil {
+			result = "error"
+		}
+		a.observer.ScriptPushed(result)
+	}
+	if err == nil {
+		a.notify(accountID)
+	}
+}
+
+// correctionPatience is how long the correction of one account may take: a mail server
+// that does not answer must not keep the rest waiting.
+var correctionPatience = time.Minute
 
 // CorrectLabels writes again, once, the script of whoever has a filter with a label that
 // never got to a message: Muu wrote "$label:Órdenes" as it was typed, and Pigeonhole
@@ -526,20 +598,11 @@ func (a *SieveAdapter) CorrectLabels(ctx context.Context) error {
 		if !lost {
 			continue
 		}
-		one, cancel := context.WithTimeout(ctx, time.Minute)
-		err = a.pushState(one, account.ID, func(state *sieve.ManagedState) error {
-			if !state.OursActive || !state.LabelsLost() {
-				return errAsItIs
-			}
-			return nil
-		})
-		cancel()
-		switch {
-		case errors.Is(err, errAsItIs):
+		switch written, err := a.correctLabels(ctx, account.ID); {
 		case err != nil:
 			// The next start tries again, and so does the next save.
 			a.log.Warn("sieve: correcting the labels of a script failed", "account_id", account.ID, "error", err)
-		default:
+		case written:
 			a.log.Info("sieve: the filters of an account put their labels now",
 				"account_id", account.ID, "backup", sieve.BackupPrefix+sieve.ManagedScriptName+"-labels")
 		}
@@ -547,64 +610,25 @@ func (a *SieveAdapter) CorrectLabels(ctx context.Context) error {
 	return nil
 }
 
-// pushState is pushManaged for a caller that has to see more than the model.
-func (a *SieveAdapter) pushState(ctx context.Context, accountID int64, mutate func(state *sieve.ManagedState) error) error {
-	// One write of a script at a time for an account: each reads it first.
-	lock, _ := a.writing.LoadOrStore(accountID, &sync.Mutex{})
-	if mu, ok := lock.(*sync.Mutex); ok {
-		mu.Lock()
-		defer mu.Unlock()
-	}
+func (a *SieveAdapter) correctLabels(ctx context.Context, accountID int64) (written bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, correctionPatience)
+	defer cancel()
+	defer a.writingScript(accountID)()
 	env, err := a.generateEnv(ctx, accountID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	err = a.withClient(ctx, accountID, func(c sieve.Client) error {
-		mgr := sieve.NewManager(c, a.log)
-		state, err := mgr.Read(ctx, env)
-		if err != nil {
-			return err
+		written, err = sieve.NewManager(c, a.log).CorrectLabels(ctx, env)
+		if written {
+			a.reconcileLedger(ctx, accountID, c)
 		}
-		if err := mutate(state); err != nil {
-			return err
-		}
-		warnings, err := mgr.Push(ctx, state.Model, env)
-		if err != nil {
-			var verr *sieve.ValidationError
-			if errors.As(err, &verr) {
-				return &SieveInvalidError{Description: strings.Join(verr.Problems, "; ")}
-			}
-			return mapSieveError(err)
-		}
-		if warnings != "" {
-			a.log.Warn("sieve: server warnings on the managed script push",
-				"account_id", accountID, "warnings", warnings)
-		}
-		// Reconcile the ledger so the SieveScript state moves (the push may
-		// have created the managed script and backups).
-		scripts, lerr := c.ListScripts(ctx)
-		if lerr == nil {
-			names := make([]string, 0, len(scripts))
-			for _, s := range scripts {
-				names = append(names, s.Name)
-			}
-			if _, serr := a.store.SyncSieveScripts(ctx, accountID, names); serr != nil {
-				a.log.Warn("sieve: ledger reconcile after push failed", "error", serr)
-			}
-		}
-		return nil
+		return err
 	})
-	if a.observer != nil && !errors.Is(err, errAsItIs) {
-		result := "ok"
-		if err != nil {
-			result = "error"
-		}
-		a.observer.ScriptPushed(result)
+	if written || err != nil {
+		a.scriptPushed(accountID, err)
 	}
-	if err == nil {
-		a.notify(accountID)
-	}
-	return err
+	return written, err
 }
 
 // ---------------------------------------------------------------------------

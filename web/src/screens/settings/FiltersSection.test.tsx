@@ -106,6 +106,20 @@ function renderSection(
   return props;
 }
 
+describe("a label that is too long for the mail server", () => {
+  it("is said beside the filter that names it, and only there", () => {
+    const long = "Contrataciones de años añejísimos";
+    renderSection({
+      rules: [
+        rule({ id: "r1", name: "viejos", labels: ["Facturación", long] }),
+        rule({ id: "r2", name: "facturas", labels: ["Facturación"] }),
+      ],
+    });
+    expect(screen.getAllByText(/no pone la etiqueta/i)).toHaveLength(1);
+    expect(screen.getByText("viejos").closest("li")).toHaveTextContent(`no pone la etiqueta «${long}»`);
+  });
+});
+
 describe("the scriptActive banner — the honesty bit made visible", () => {
   it("shows nothing when Muu's script IS the active one", () => {
     renderSection({ scriptActive: true });

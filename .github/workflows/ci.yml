@@ -254,7 +254,7 @@ jobs:
       - name: RFC 8620/8621 conformance
         env:
           MUU_TEST_DATABASE_URL: postgres://muu:muu@localhost:5432/muu?sslmode=disable
-        run: go test -race -count=1 -v -run Conformance ./internal/jmap/...
+        run: go test -race -count=1 -v -run 'Conformance|CorrectLabels' ./internal/jmap/...
 
   core:
     name: Shared client package (typecheck, lint, test)

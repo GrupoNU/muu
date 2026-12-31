@@ -60,11 +60,16 @@ function renderSection(
   return props;
 }
 
-/** A budget with exactly `available` slots left. */
+/**
+ * A budget with exactly `available` slots left, the others taken by other programs.
+ *
+ * Not by labels: each one is a row with its own palette, and twenty-six of them are
+ * more than six hundred swatches whose visibility and name every `getByRole` computes.
+ * That took four of the five seconds a test has, for rows that none of these looks at.
+ */
 function budgetWith(available: number) {
   const used = MAX_DURABLE_KEYWORDS - available;
-  const keywords = Array.from({ length: used }, (_, index) => `$label:l${index}`);
-  return { budget: labelBudget(keywords, keywords), labels: keywords.map((_, i) => label(`l${i}`)) };
+  return { budget: labelBudget(Array.from({ length: used }, (_, index) => `$other${index}`)), labels: [] };
 }
 
 describe("the ceiling is stated, not discovered", () => {
@@ -159,21 +164,13 @@ describe("validation says which rule was broken", () => {
 describe("the palette is closed and reachable", () => {
   it("offers exactly the palette's colours as a radio group", () => {
     renderSection();
-    expect(screen.getAllByRole("radiogroup").length).toBeGreaterThan(0);
     // A radio group, not a free picker: the contrast guarantee only holds for
     // the pairs someone checked (canon §2.6). Every palette entry is offered,
-    // and nothing outside it is.
-    for (const color of LABEL_COLORS) {
-      expect(
-        screen.getAllByRole("radio", { name: colorName(color) }).length,
-        `no swatch for ${color.id}`,
-      ).toBeGreaterThan(0);
-    }
-    // The create picker offers exactly the palette, no more — twenty-four
-    // since F-31 gave every hue a bold step.
+    // and nothing outside it is — twenty-four since F-31 gave every hue a bold step.
+    // One query for all the swatches: one for each of them took four seconds.
     const [createGroup] = screen.getAllByRole("radiogroup");
-    expect(createGroup).toBeDefined();
-    expect(within(createGroup!).getAllByRole("radio")).toHaveLength(LABEL_COLORS.length);
+    const swatches = within(createGroup!).getAllByRole<HTMLInputElement>("radio");
+    expect(swatches.map((swatch) => swatch.labels?.[0]?.textContent)).toEqual(LABEL_COLORS.map(colorName));
   });
 
   /*

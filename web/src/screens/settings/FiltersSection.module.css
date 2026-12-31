@@ -124,6 +124,13 @@
   overflow-wrap: anywhere;
 }
 
+.rowProblem {
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--color-danger, #b91c1c);
+  overflow-wrap: anywhere;
+}
+
 .rowSummary strong {
   color: var(--text-default);
   font-weight: 600;
