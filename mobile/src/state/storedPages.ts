@@ -37,6 +37,8 @@ export interface StoredPagesOptions {
  * above that place, and counts from the top. Whoever shows them passes over what it has.
  */
 const SEAM = 10;
+/** Pages of the server in a row where nothing is left to show. */
+const EMPTY_PAGES = 5;
 
 /**
  * The list of one account, from its copy on the phone, and from its server past what is kept
@@ -69,8 +71,16 @@ export class StoredPages implements Pages {
       if (stored?.more === true && whole.length === stored.rows.length) return stored;
       if (whole.length > 0) return { rows: whole, position: (after?.position ?? 0) + whole.length, more: true };
     }
+    // The page before may have been of the phone although it does not say that it has everything:
+    // nobody answered. It counted what the phone has, and its server may have less.
+    const isJoined = isSeam || this.options.over !== undefined;
     try {
-      return await this.painted(view, isSeam && after !== undefined ? await this.seam(view, after, count) : await network.page(view, asked, count));
+      let page = await this.painted(view, after, isJoined && after !== undefined ? await this.seam(view, after, count) : await network.page(view, asked, count));
+      // All of it was put away here. A list cannot be scrolled when it has nothing.
+      for (let tries = 1; page.rows.length === 0 && page.more && tries < EMPTY_PAGES; tries += 1) {
+        page = await this.painted(view, after, await network.page(view, { row: after?.row, position: page.position }, count));
+      }
+      return page;
     } catch (thrown) {
       const { kind } = apiErrorFromThrown(thrown);
       // An answer that says no is an answer: a session that ended shows no mail.
@@ -96,11 +106,15 @@ export class StoredPages implements Pages {
     }
   }
 
-  /** Its server does not have everything that was done here. The copy knows if it calls a message by another id now. */
-  private async painted(view: View, page: Page): Promise<Page> {
-    const { over, shown } = this.options;
+  /**
+   * Its server does not have everything that was done here: something may have left this list, or
+   * have come into it. The copy knows that, and if a message is called by another id now.
+   */
+  private async painted(view: View, after: AfterRow, page: Page): Promise<Page> {
+    const { account, over, shown } = this.options;
     if (over === undefined) return page;
-    const here = await over(await this.options.copy().catch(() => undefined));
+    const copy = await this.options.copy().catch(() => undefined);
+    const here = await over(copy);
     if (here.ids.length === 0) return page;
     const rows = page.rows.flatMap((row) => {
       const messages = row.messages.map((email) => here.paint(email));
@@ -108,7 +122,20 @@ export class StoredPages implements Pages {
       const now = { ...row, messages, latest: messages.find(({ id }) => id === row.latest.id) ?? row.latest };
       return (shown === undefined ? now : shown(view, now)) ?? [];
     });
-    return { ...page, rows };
+    const walk = walkOf(view, this.options.mailboxes());
+    const brought = walk === undefined ? [] : ((await copy?.brought(walk, here).catch(() => undefined)) ?? []);
+    if (brought.length === 0) return { ...page, rows };
+    const known = new Set([...page.rows, ...rows].map(({ key }) => key));
+    // What goes above or below this page is in another one.
+    const top = after === undefined ? Infinity : second(after.row);
+    const lowest = page.rows.at(-1);
+    const bottom = !page.more ? -Infinity : lowest === undefined ? Infinity : second(lowest);
+    const come = brought.flatMap(({ latest, messages }) => {
+      const row = makeRow(account, latest, messages);
+      if (known.has(row.key) || second(row) > top || second(row) < bottom) return [];
+      return (shown === undefined ? row : shown(view, row)) ?? [];
+    });
+    return { ...page, rows: [...rows, ...come].sort((a, b) => second(b) - second(a)) };
   }
 
   /** What there is on the phone, at once. Undefined for a view that it cannot answer. */

@@ -74,6 +74,13 @@ const { MUU_ACTS_SERVER: BASE = "", MUU_ACTS_TURNS = "12" } = process.env;
   };
   const textOf = ({ mailboxIds, keywords }: Pick<Email, "mailboxIds" | "keywords">): string => JSON.stringify([Object.keys(mailboxIds ?? {}).sort(), Object.keys(keywords ?? {}).filter((keyword) => keywords?.[keyword] === true).sort()]);
 
+  /** As many at a time as the server lets ask for. */
+  const fetchAll = async (ids: readonly string[]): Promise<readonly Email[]> => {
+    const found: Email[] = [];
+    for (let at = 0; at < ids.length; at += 400) found.push(...(await fetchEmailsByIds(client, accountId, ids.slice(at, at + 400))));
+    return found;
+  };
+
   await begin();
   await equal();
   for (let round = 1; round <= Number(MUU_ACTS_TURNS); round += 1) {
@@ -102,15 +109,14 @@ const { MUU_ACTS_SERVER: BASE = "", MUU_ACTS_TURNS = "12" } = process.env;
     await begin();
     if (round % 3 === 0) await tell("/renew");
     await equal();
-    const now = new Map((await fetchEmailsByIds(client, accountId, [...wanted.keys()])).map((email) => [email.id, email]));
+    const now = new Map((await fetchAll([...wanted.keys()])).map((email) => [email.id, email]));
     expect([...wanted].map(([id, email]) => [id, textOf(email)])).toEqual([...wanted.keys()].map((id) => [id, textOf(now.get(id) ?? {})]));
     expect(phone.reports).toHaveLength(reports);
 
     let count = 0;
     for (const { id, totalEmails } of mailboxes) {
       const here = (await list(id)).flatMap(({ messages }) => messages.filter(({ mailboxIds }) => mailboxIds?.[id] === true));
-      const there = new Map<string, string>();
-      for (let at = 0; at < here.length; at += 400) for (const email of await fetchEmailsByIds(client, accountId, here.slice(at, at + 400).map((one) => one.id))) there.set(email.id, textOf(email));
+      const there = new Map((await fetchAll(here.map((email) => email.id))).map((email) => [email.id, textOf(email)]));
       expect(here.map((email) => [email.id, textOf(email)])).toEqual(here.map((email) => [email.id, there.get(email.id)]));
       expect(new Set(here.map((email) => email.id)).size).toBe(totalEmails);
       count += here.length;

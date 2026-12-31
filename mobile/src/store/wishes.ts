@@ -531,6 +531,8 @@ export class Wishes {
     this.isWanted = true;
     return (this.sending ??= this.sendAll().finally(() => {
       this.sending = undefined;
+      // Somebody asked for it between its last look and here.
+      if (this.isWanted) void this.send(true);
     }));
   }
 

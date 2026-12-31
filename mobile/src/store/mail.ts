@@ -375,15 +375,11 @@ export class MailRows {
   async pageOver(walk: Walk, below: Below | number | undefined, count: number, over: Over | undefined): Promise<PageOver> {
     const from = await this.numberOf(below);
     // First what was touched: a change that comes in between both questions is told, and this is read again.
-    const touched = over === undefined || over.ids.length === 0 ? new Map<string, readonly Member[]>() : await this.members(await this.threadsOf(over.ids));
+    const touched = await this.touched(walk, over);
     const [sql, params] = questionOf(walk, from, count);
     const found = (await this.reader.all(sql, params)).map(({ pk, thread }) => ({ pk: Number(pk), thread: String(thread) }));
     const last = found.length < count ? -1 : (found.at(-1)?.pk ?? -1);
-    const painted = [...touched.values()].flatMap((members) => {
-      const all = members.map(({ pk, email }) => ({ pk, email: over?.paint(email) ?? email }));
-      const stands = all.findLast(({ email }) => isInWalk(walk, email));
-      return stands === undefined || stands.pk >= from || stands.pk < last ? [] : [{ pk: stands.pk, conversation: { latest: stands.email, messages: all.map(({ email }) => email) } }];
-    });
+    const painted = [...touched.values()].flatMap((one) => (one === undefined || one.pk >= from || one.pk < last ? [] : [one]));
     const others = found.filter(({ thread }) => !touched.has(thread));
     const read = await this.conversationsAt(others);
     const pks = new Map(others.map(({ pk, thread }) => [thread, pk]));
@@ -391,6 +387,23 @@ export class MailRows {
       .sort((a, b) => b.pk - a.pk)
       .map(({ conversation }) => conversation);
     return { conversations, read: found.length, next: found.at(-1)?.pk };
+  }
+
+  /** The conversations that what was done here is about, as this walk shows them now, by their id. Undefined: not in it. */
+  private async touched(walk: Walk, over: Over | undefined): Promise<ReadonlyMap<string, { readonly pk: number; readonly conversation: Conversation } | undefined>> {
+    if (over === undefined || over.ids.length === 0) return new Map();
+    return new Map(
+      [...(await this.members(await this.threadsOf(over.ids)))].map(([thread, members]) => {
+        const all = members.map(({ pk, email }) => ({ pk, email: over.paint(email) }));
+        const stands = all.findLast(({ email }) => isInWalk(walk, email));
+        return [thread, stands === undefined ? undefined : { pk: stands.pk, conversation: { latest: stands.email, messages: all.map(({ email }) => email) } }];
+      }),
+    );
+  }
+
+  /** Those that are in this walk with what was done here, for a list that comes from somewhere else. */
+  async brought(walk: Walk, over: Over): Promise<readonly Conversation[]> {
+    return [...(await this.touched(walk, over)).values()].flatMap((one) => one?.conversation ?? []);
   }
 
   private async threadsOf(ids: readonly string[]): Promise<readonly string[]> {

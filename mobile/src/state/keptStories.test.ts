@@ -11,6 +11,8 @@ import type { MailSource } from "./source";
 /** How many random stories. A long run asks for more. */
 const SEEDS = Number(process.env.MUU_SEEDS ?? 30);
 const FIRST_SEED = Number(process.env.MUU_SEED ?? 0);
+/** Those that found something in a long run, that the first ones do not find. */
+const FOUND = process.env.MUU_SEEDS === undefined ? [181, 222, 266, 319, 384, 433, 524, 699, 782] : [];
 const STEPS = 28;
 const KEY = keyOf("ana");
 
@@ -126,7 +128,10 @@ class Story {
   }
 
   private async pages(name: string): Promise<readonly Row[] | undefined> {
-    const view = { kind: "mailbox", mailboxId: this.folders.find((folder) => folder.name === name)?.id ?? "" } as const;
+    const mailboxId = this.folders.find((folder) => folder.name === name)?.id;
+    // The phone did not hear of it yet.
+    if (mailboxId === undefined) return undefined;
+    const view = { kind: "mailbox", mailboxId } as const;
     const rows = new Map<string, Row>();
     const count = 1 + this.random(9);
     let after: Parameters<MailSource["page"]>[1];
@@ -135,9 +140,8 @@ class Story {
       const page = await this.source.page(view, after, count).catch(() => undefined);
       if (page === undefined) return undefined;
       for (const row of page.rows) rows.set(row.key, row);
-      const row = page.rows.at(-1);
-      if (!page.more || row === undefined) return [...rows.values()];
-      after = { row, position: page.position };
+      if (!page.more) return [...rows.values()];
+      after = { row: page.rows.at(-1) ?? after?.row, position: page.position };
     }
   }
 
@@ -148,11 +152,13 @@ class Story {
     if (isEqual() && this.sync.copyEpoch === this.server.epoch) this.isLost = false;
     if (this.isLost) return;
     for (const { name } of this.folders) {
-      const wasEqual = isEqual();
+      // What it does not say that it has, its server may not give.
+      const says = (): boolean => isEqual() && this.sync.covered({ kind: "folder", mailboxId: this.folders.find((folder) => folder.name === name)?.id ?? "" }) !== undefined;
+      const wasEqual = says();
       const rows = await this.list(name);
       if (this.phone.isDead || this.isLost) return;
       if (rows === undefined) {
-        if (wasEqual && isEqual()) this.wrong.push(`${when}: ${name} cannot be shown, and it is on the phone`);
+        if (wasEqual && says()) this.wrong.push(`${when}: ${name} cannot be shown, and it is on the phone`);
         continue;
       }
       const seen = new Map(rows.flatMap(({ messages }) => messages.map((email) => [this.blobOf(email), email] as const)));
@@ -381,7 +387,7 @@ afterEach(async () => {
   for (const { phone } of stories.splice(0)) await phone.close();
 });
 
-it.each(Array.from({ length: SEEDS }, (_none, n) => FIRST_SEED + n))("whatever happens, the screen says what the person did, and the server gets it: story %i", async (seed) => {
+it.each([...Array.from({ length: SEEDS }, (_none, n) => FIRST_SEED + n), ...FOUND])("whatever happens, the screen says what the person did, and the server gets it: story %i", async (seed) => {
   const story = new Story(seed);
   stories.push(story);
   await story.tell();
