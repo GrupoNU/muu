@@ -68,6 +68,8 @@ interface One {
  */
 export class KeptMails {
   private readonly all = new Map<AccountKey, One>();
+  /** What was done with a server that does not keep its word any more: it is not sent, nor forgotten. */
+  private readonly idle = new Map<AccountKey, Pick<One, "signInId" | "accountId" | "wishes">>();
   private readonly gate = new Gate();
   private front = false;
   private scrolling = false;
@@ -88,14 +90,19 @@ export class KeptMails {
    * the one that was given: ids would be of days ago, and nobody checks them before an action.
    */
   keep({ account: { key, ref }, client, source, known: said }: KeepOptions): MailSource {
+    const { signInId, accountId } = ref;
     const before = this.all.get(key);
     const { currentSession: session } = client;
+    before?.sync.close();
+    const wishes = this.wishesOf(key, signInId, accountId);
     if (session !== undefined && epochOf(session) === null) {
-      this.drop(key);
+      this.all.delete(key);
+      this.idle.set(key, { signInId, accountId, wishes });
+      wishes.detach();
       return source;
     }
-    before?.sync.close();
-    const { keeper, sealed, onHeard: _onHeard, onReport, onWaiting, ...options } = this.options;
+    this.idle.delete(key);
+    const { keeper, sealed, onHeard: _onHeard, onReport: _onReport, onWaiting: _onWaiting, ...options } = this.options;
     const copy: SyncOptions["copy"] = () => openCopy(keeper, ref.signInId, ref.accountId);
     const files =
       sealed === undefined
@@ -126,24 +133,6 @@ export class KeptMails {
       },
     });
     let rounds = 0;
-    const { signInId, accountId } = ref;
-    const wishes: Wishes =
-      before?.signInId === signInId && before.accountId === accountId
-        ? before.wishes
-        : new Wishes({
-            signInId,
-            exists: () => keeper.isWritten(signInId, accountId),
-            rows: async () => {
-              const { own } = await keeper.open(signInId, accountId);
-              await prepareOwn(own);
-              return new ActionRows(own);
-            },
-            now: options.now,
-            timer: options.timer,
-            onChange: () => onWaiting?.(key),
-            onReport: (report) => onReport?.(key, report),
-          });
-    if (before?.wishes !== wishes) before?.wishes.close();
     const known = (): readonly Mailbox[] => {
       const { mailboxes } = said();
       return mailboxes.length > 0 ? mailboxes : sync.folders;
@@ -164,6 +153,27 @@ export class KeptMails {
     wishes.setFront(this.front);
     if (this.front) sync.setFront(true);
     return new KeptSource(source, pages, sync, wishes, (ids) => refetchEmails(client, accountId, ids, ["id", "mailboxIds", "receivedAt"]));
+  }
+
+  /** The ones that there are, or others over what is on the disk. */
+  private wishesOf(key: AccountKey, signInId: string, accountId: string): Wishes {
+    const before = this.all.get(key) ?? this.idle.get(key);
+    if (before?.signInId === signInId && before.accountId === accountId) return before.wishes;
+    before?.wishes.close();
+    const { keeper, now, timer, onReport, onWaiting } = this.options;
+    return new Wishes({
+      signInId,
+      exists: () => keeper.isWritten(signInId, accountId),
+      rows: async () => {
+        const { own } = await keeper.open(signInId, accountId);
+        await prepareOwn(own);
+        return new ActionRows(own);
+      },
+      now,
+      timer,
+      onChange: () => onWaiting?.(key),
+      onReport: (report) => onReport?.(key, report),
+    });
   }
 
   /** The app is on the screen, or not any more. */
@@ -201,12 +211,17 @@ export class KeptMails {
 
   /** What was done here and its server does not have. */
   waiting(key: AccountKey): WishesStatus | undefined {
-    return this.all.get(key)?.wishes.status;
+    return (this.all.get(key) ?? this.idle.get(key))?.wishes.status;
+  }
+
+  /** The person had this in front of them, and says so. */
+  saw(key: AccountKey, one: WishesStatus["wrong"][number]): Promise<void> {
+    return (this.all.get(key) ?? this.idle.get(key))?.wishes.saw(one) ?? Promise.resolve();
   }
 
   /** The person said what to do with what is not sent without asking. */
   settleHeld(key: AccountKey, isWanted: boolean): Promise<void> {
-    return this.all.get(key)?.wishes.settleHeld(isWanted) ?? Promise.resolve();
+    return (this.all.get(key) ?? this.idle.get(key))?.wishes.settleHeld(isWanted) ?? Promise.resolve();
   }
 
   /** What was waiting for a connection without a limit. */
@@ -236,7 +251,7 @@ export class KeptMails {
 
   /** Nothing is asked nor written for these any more. Without a sign-in: for nobody. */
   close(signInId?: string, accountId?: string): void {
-    for (const [key, one] of this.all) {
+    for (const [key, one] of [...this.all, ...this.idle]) {
       if ((signInId === undefined || one.signInId === signInId) && (accountId === undefined || one.accountId === accountId)) this.drop(key);
     }
   }
@@ -245,6 +260,8 @@ export class KeptMails {
     this.all.get(key)?.sync.close();
     this.all.get(key)?.wishes.close();
     this.all.delete(key);
+    this.idle.get(key)?.wishes.close();
+    this.idle.delete(key);
   }
 }
 

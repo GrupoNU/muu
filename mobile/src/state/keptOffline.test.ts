@@ -83,6 +83,7 @@ it("opens without a network on the list of the phone, shows other views of it, a
   await store.act("archive", [store.getState().list.rows[0]!]);
   expect([bench.rows, store.getState().failure, store.getState().undo]).toMatchObject([rows.slice(1), undefined, { conversations: 1, reversible: true }]);
   await turn(() => store.getState().waiting[KEY]?.waiting === 1);
+  expect([store.unsentOf("ana"), store.unsentOf("eva")]).toEqual([1, 0]);
   await store.show({ kind: "mailbox", mailboxId: bench.folder("Archive") });
   expect([bench.rows, store.getState().list.error]).toEqual([rows.slice(0, 1), undefined]);
 

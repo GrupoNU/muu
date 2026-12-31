@@ -90,14 +90,22 @@ describe("what was done to the mail", () => {
     expect([await rows.all(), await rows.next()]).toEqual([[], 3]);
   });
 
-  it("keeps what the person was not told yet", async () => {
+  it("keeps everything that the person did not see yet", async () => {
     await prepareOwn(connection);
     const rows = new ActionRows(connection);
-    const untold = { refused: 2, done: 1, folderGone: false, unknown: false, undoing: false };
+    const untold = (["refused", "folderGone"] as const).map((kind) => ({ kind, undoing: false, messages: 2, at: 5 }));
     await rows.change({ untold });
     expect(await rows.untold()).toEqual(untold);
-    await rows.change({ untold: null });
-    expect(await rows.untold()).toBeUndefined();
+    await rows.change({ untold: [] });
+    expect(await rows.untold()).toEqual([]);
+  });
+
+  it("says which rows it cannot read, apart from the others", async () => {
+    await prepareOwn(connection);
+    const rows = new ActionRows(connection);
+    await rows.change({ put: [action(1), action(2)] });
+    await connection.batch([["UPDATE action SET change = 'x' WHERE seq = 1"]]);
+    expect([await rows.all(), await rows.unreadable()]).toEqual([[action(2)], [1]]);
   });
 
   it("gets its columns in a file of the version before, with what was being written", async () => {

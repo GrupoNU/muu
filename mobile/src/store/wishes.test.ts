@@ -45,6 +45,7 @@ class Bench {
   /** What it answers to `Email/get`. */
   there: readonly Email[] = [];
   epochs = 0;
+  snoozedName: string | undefined = "Snoozed";
   readonly reports: Report[] = [];
   copy!: MailRows;
   wishes!: Wishes;
@@ -56,14 +57,19 @@ class Bench {
     await prepareMail(copy!);
     this.copy = new MailRows(copy!);
     await this.copy.write({ mailboxes: FOLDERS, emails: mail });
-    this.wishes = new Wishes({
-      signInId: "ana", rows: () => Promise.resolve(new ActionRows(own!)), exists: () => Promise.resolve(true),
-      onChange: () => undefined, onReport: (report) => this.reports.push(report), now: () => this.now, timer: () => undefined,
-    });
+    this.wishes = this.again();
     this.wishes.setFront(true);
     this.wishes.attach(this.link);
     await calm();
     return this;
+  }
+
+  /** The queue over what is on the disk. */
+  again(): Wishes {
+    return new Wishes({
+      signInId: "ana", rows: () => Promise.resolve(new ActionRows(connections[0]!)), exists: () => Promise.resolve(true),
+      onChange: () => undefined, onReport: (report) => this.reports.push(report), now: () => this.now, timer: () => undefined,
+    });
   }
 
   private get link(): Link {
@@ -78,7 +84,7 @@ class Bench {
       });
     };
     return {
-      client: { call } as unknown as JmapClient, accountId: "a1", copy: () => Promise.resolve(this.copy), mailboxes: () => FOLDERS, snoozedName: () => "Snoozed", hours: () => ({}),
+      client: { call } as unknown as JmapClient, accountId: "a1", copy: () => Promise.resolve(this.copy), mailboxes: () => FOLDERS, snoozedName: () => this.snoozedName, hours: () => ({}),
       sync: Object.assign(this.sync, {
         ready: () => Promise.resolve(), hear: () => Promise.resolve(true),
         askEpoch: () => {
@@ -148,4 +154,36 @@ it("a folder that is not found is not another one that has its id now", async ()
   bench.wishes.setFront(true);
   await calm();
   expect([bench.moved, bench.reports.length]).toEqual([[], 1]);
+});
+
+it("undoing a snooze without knowing which its folder is, is said", async () => {
+  const bench = await new Bench().open(email(1));
+  const wish: Wish = { kind: "snooze", ids: ["m1"], from: "f-inbox", until: "2100-01-01T00:00:00Z" };
+  bench.sync.copyEpoch = undefined;
+  const { id, stored } = bench.wishes.act([wish], [email(1)]);
+  await stored;
+  // As if it had left.
+  (bench.wishes as unknown as { actions: { asked: number }[] }).actions[0]!.asked = START;
+  bench.snoozedName = undefined;
+  await bench.wishes.undo(id);
+  (bench.wishes as unknown as { actions: unknown[] }).actions.shift();
+  bench.sync.copyEpoch = "e1";
+  await bench.wishes.heard();
+  await calm();
+  expect(bench.wishes.status.wrong).toEqual([{ kind: "unknown", undoing: true, messages: 1, at: START }]);
+});
+
+it("a row that nobody can read is let go once, and said", async () => {
+  const bench = await new Bench().open(email(1));
+  bench.sync.copyEpoch = undefined;
+  await bench.wishes.act([archive("m1")], [email(1)]).stored;
+  await connections[0]!.batch([["UPDATE action SET targets = 'x'"]]);
+  bench.wishes.close();
+  for (const _ of [1, 2]) {
+    const again = bench.again();
+    await again.ready();
+    await calm();
+    expect(again.status).toMatchObject({ unsent: 0, wrong: [{ kind: "lost", messages: 1 }] });
+    again.close();
+  }
 });

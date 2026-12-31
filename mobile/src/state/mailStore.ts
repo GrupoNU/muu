@@ -272,7 +272,7 @@ export class MailStore {
    */
   constructor(
     private readonly wait: Pause = pause,
-    private readonly kept?: Pick<KeptMails, "keep" | "close" | "reading" | "setScrolling" | "recall" | "remember" | "waiting" | "settleHeld">,
+    private readonly kept?: Pick<KeptMails, "keep" | "close" | "reading" | "setScrolling" | "recall" | "remember" | "waiting" | "settleHeld" | "saw">,
   ) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -441,6 +441,7 @@ export class MailStore {
     });
     const active = this.stillActive(accounts);
     this.patch({ ready: true, startError: undefined, accounts, active, mail: { ...this.state.mail, ...mail } });
+    for (const { account } of runtimes) this.waitingChanged(account.key);
     const { view } = this.state;
     if (view.kind === "allInboxes" || (view.kind === "search" && view.everyAccount) || runtimes.some(({ account }) => account.key === active)) {
       await this.reload();
@@ -609,6 +610,16 @@ export class MailStore {
   async settleHeld(key: AccountKey, isWanted: boolean): Promise<void> {
     await this.kept?.settleHeld(key, isWanted);
     await this.reread(key);
+  }
+
+  /** The person had this in front of them, and says so. */
+  async saw(key: AccountKey, one: WishesStatus["wrong"][number]): Promise<void> {
+    await this.kept?.saw(key, one);
+  }
+
+  /** How many messages of a sign-in have something that was done here and its server does not have. It would go with it. */
+  unsentOf(signInId: string): number {
+    return this.state.accounts.filter(({ ref }) => ref.signInId === signInId).reduce((sum, { key }) => sum + (this.state.waiting[key]?.unsent ?? 0), 0);
   }
 
   /** Messages that were read from somewhere else, with what was done here and their server does not have. */

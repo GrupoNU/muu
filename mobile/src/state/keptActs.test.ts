@@ -3,6 +3,7 @@ import { wishesFor, type Verb, type Wish } from "@muu/core/mail/wishes";
 
 import { ActingServer, SNOOZED } from "../test/actingServer";
 import { keyOf, ActingPhone, START, turn } from "../test/actingPhone";
+import type { WishesStatus } from "../store/wishes";
 import type { Row } from "./rows";
 import type { Acted, MailSource, Outcome } from "./source";
 import { INBOX, mailboxOf, type View } from "./view";
@@ -109,7 +110,7 @@ it("without a connection it is stored, on the screen at once, and sent once when
   await desk.phone.equal("ana");
   expect(await screen()).toEqual(expected);
   expect(desk.server.did.map(({ what }) => what)).toEqual(["Inbox to Archive", "Inbox to Trash", "+$flagged"]);
-  expect([desk.phone.actions("ana"), desk.phone.mails.waiting(keyOf("ana"))]).toEqual([[], { waiting: 0, trouble: undefined, held: undefined }]);
+  expect([desk.phone.actions("ana"), desk.phone.mails.waiting(keyOf("ana"))]).toEqual([[], { waiting: 0, unsent: 0, trouble: undefined, held: undefined, wrong: [] }]);
 });
 
 it("undoing what never left leaves no trace: nothing is asked for", async () => {
@@ -253,8 +254,63 @@ it("a refusal that nobody was told of is told when the app opens again", async (
   expect(desk.phone.reports).toEqual([]);
   await desk.restart();
   await desk.phone.equal("ana");
-  expect(desk.phone.reports).toMatchObject([{ refused: 1, done: 0 }]);
+  // Not in a bar, that goes by itself: it is there until the person says that they saw it.
+  expect([desk.phone.reports, wrong(desk)]).toEqual([[], [{ kind: "refused", undoing: false, messages: 1, at: START }]]);
   expect(await desk.list("Inbox")).toHaveLength(3);
+});
+
+const wrong = (desk: Desk): WishesStatus["wrong"] | undefined => desk.phone.mails.waiting(keyOf("ana"))?.wrong;
+
+it("what did not go well stays on the disk until the person saw it, each thing apart", async () => {
+  const desk = await Desk.open();
+  const [a, b] = await desk.rows("Inbox");
+  desk.server.refuses = () => ({ type: "forbidden" });
+  await desk.act({ kind: "archive" }, a!).settled;
+  // Out of the app at once.
+  desk.phone.mails.setFront(false);
+  await turn(() => desk.phone.reports.length === 1);
+  desk.phone.mails.setFront(true);
+  await desk.phone.equal("ana");
+  const works = desk.folder("Works");
+  desk.offline();
+  await desk.act({ kind: "move", to: works }, b!).settled;
+  desk.server.refuses = () => undefined;
+  desk.server.deleteFolder(works);
+  desk.online();
+  await desk.phone.equal("ana");
+  const said = [{ kind: "refused", undoing: false, messages: 1, at: START }, { kind: "folderGone", undoing: false, messages: 1, at: START }];
+  await desk.restart();
+  await desk.phone.equal("ana");
+  expect(wrong(desk)).toEqual(said);
+  // One more of the same while the first one was on the screen: that one was not seen.
+  const seen = wrong(desk)![0]!;
+  desk.server.refuses = () => ({ type: "forbidden" });
+  await desk.act({ kind: "archive" }, a!).settled;
+  await turn(() => wrong(desk)?.[0]?.messages === 2);
+  await desk.phone.mails.saw(keyOf("ana"), seen);
+  expect(wrong(desk)).toEqual(said);
+  for (const one of said) await desk.phone.mails.saw(keyOf("ana"), one as typeof seen);
+  await desk.restart();
+  await desk.phone.equal("ana");
+  expect(wrong(desk)).toEqual([]);
+});
+
+it("a server that stops keeping its word: what waits is not sent, and it is said that it waits", async () => {
+  const desk = await Desk.open();
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "archive" }, a!).settled;
+  desk.server.fault = () => undefined;
+  const session = desk.server.session.bind(desk.server);
+  desk.server.session = async () => ({ ...(await session()), capabilities: {} });
+  await desk.restart();
+  await turn(() => desk.phone.mails.waiting(keyOf("ana"))?.waiting === 1);
+  expect([desk.server.did, desk.phone.mails.waiting(keyOf("ana"))]).toMatchObject([[], { unsent: 1, trouble: "server" }]);
+  // It does again.
+  desk.server.session = session;
+  desk.source = await desk.phone.keep("ana", desk.server);
+  await desk.phone.equal("ana");
+  expect(desk.there("Archive")).toHaveLength(1);
 });
 
 it("a server that cannot now is asked again, each time less, and is not a refusal", async () => {

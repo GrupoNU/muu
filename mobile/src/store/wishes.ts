@@ -42,8 +42,14 @@ export interface Link {
   readonly hours: () => Readonly<Record<string, string>>;
 }
 
-/** What did not go well, for the person. */
-export interface Report extends Untold {
+/** Something that has just gone wrong, by messages. It is in {@link WishesStatus.wrong} too, until the person saw it. */
+export interface Report {
+  readonly refused: number;
+  /** Of the same actions, those that went well. */
+  readonly done: number;
+  readonly folderGone: boolean;
+  readonly unknown: boolean;
+  readonly undoing: boolean;
   /** Everything of these actions ({@link Wishes.act}) failed: there is nothing to take back. */
   readonly nothingOf: readonly number[];
 }
@@ -65,10 +71,14 @@ export interface WishesOptions {
 export interface WishesStatus {
   /** Messages with something that its server does not have yet, when it could not be sent. */
   readonly waiting: number;
-  /** Why it was not sent. `network`: it goes by itself when there is one. */
-  readonly trouble: "network" | "session" | "store" | "busy" | undefined;
+  /** All that its server does not have, in trouble or not: it goes with the account. */
+  readonly unsent: number;
+  /** Why it was not sent. `network`: it goes by itself when there is one. `server`: it is of a version that does not say exactly what changes, and nothing is sent to it from here. */
+  readonly trouble: "network" | "session" | "store" | "busy" | "server" | undefined;
   /** What is not sent without asking, because it is old or another sign-in did it: how many messages, and since when. */
   readonly held: { readonly messages: number; readonly since: number } | undefined;
+  /** What did not go well and the person did not see yet, oldest first. */
+  readonly wrong: readonly Untold[];
 }
 
 interface Done {
@@ -139,7 +149,7 @@ export class Wishes {
   private readonly keys = new Map<string, string>();
   /** Ids that another epoch changed. */
   private readonly renamed = new Map<string, string>();
-  private untold: Untold | undefined;
+  private untold: readonly Untold[] = [];
   private sending: Promise<void> | undefined;
   private isWanted = false;
   private until = 0;
@@ -172,8 +182,16 @@ export class Wishes {
       this.noteFolders();
     });
     void this.ready().then(() => {
-      this.tell();
       void this.heard();
+    });
+  }
+
+  /** Its server is not one to send this to any more, or not for now. It stays, and it is said. */
+  detach(): void {
+    this.link = undefined;
+    this.stopTimer();
+    void this.ready().then(() => {
+      this.options.onChange();
     });
   }
 
@@ -252,13 +270,19 @@ export class Wishes {
   private async open(): Promise<ActionRows> {
     if (this.rows !== undefined) return this.rows;
     const rows = await this.options.rows();
-    const [actions, next, untold] = [await rows.all(), await rows.next(), await rows.untold()];
+    const [actions, next, unreadable] = [await rows.all(), await rows.next(), await rows.unreadable()];
+    let untold = await rows.untold();
     this.stillHere();
+    if (unreadable.length > 0) {
+      untold = withUntold(untold, { kind: "lost", undoing: false, messages: unreadable.length, at: this.now() });
+      await rows.change({ drop: unreadable, untold });
+      this.stillHere();
+    }
     this.actions = actions;
     this.next = next;
     this.untold = untold;
     this.rows = rows;
-    if (actions.length > 0) this.options.onChange();
+    if (actions.length + untold.length > 0) this.options.onChange();
     return rows;
   }
 
@@ -280,7 +304,7 @@ export class Wishes {
     const { put = [], drop = [] } = change;
     const gone = new Set([...drop, ...put.map(({ seq }) => seq)]);
     this.actions = [...this.actions.filter(({ seq }) => !gone.has(seq)), ...put].sort((a, b) => a.seq - b.seq);
-    if (change.untold !== undefined) this.untold = change.untold ?? undefined;
+    if (change.untold !== undefined) this.untold = change.untold;
     this.options.onChange();
   }
 
@@ -513,9 +537,12 @@ export class Wishes {
   get status(): WishesStatus {
     const held = this.actions.filter((action) => this.isHeld(action));
     const messages = (some: readonly Action[]): number => new Set(some.flatMap((action) => namesOf(leftOf(action)))).size;
+    const trouble = this.link === undefined ? "server" : this.trouble;
     return {
-      waiting: this.trouble === undefined ? 0 : messages(this.waiting),
-      trouble: this.waiting.length === 0 ? undefined : this.trouble,
+      waiting: trouble === undefined ? 0 : messages(this.waiting),
+      unsent: messages(this.actions.filter(({ answered }) => answered === undefined)),
+      trouble: this.waiting.length === 0 ? undefined : trouble,
+      wrong: this.untold,
       held: held.length === 0 ? undefined : { messages: messages(held), since: held.reduce((first, { made }) => Math.min(first, made), Infinity) },
     };
   }
@@ -527,6 +554,18 @@ export class Wishes {
       await this.write(isWanted ? { put: held.map((action) => ({ ...action, signIn: this.options.signInId, made: this.now() })) } : { drop: held.map(({ seq }) => seq) });
     });
     this.sendNow();
+  }
+
+  /** The person saw this, as it was then. */
+  saw({ kind, undoing, messages, at }: Untold): Promise<void> {
+    return this.inLine(() =>
+      this.write({
+        untold: this.untold.flatMap((one) => {
+          if (one.kind !== kind || one.undoing !== undoing || one.at !== at) return one;
+          return one.messages > messages ? { ...one, messages: one.messages - messages } : [];
+        }),
+      }),
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -695,6 +734,9 @@ export class Wishes {
     const no = Object.keys(refused);
     const not = new Set([...no, ...elsewhere, ...gone]);
     const nothingOf: number[] = [];
+    const asked = batch.reduce((sum, action) => sum + namesOf(leftOf(action)).length, 0);
+    let report: Report | undefined;
+    let isWrong = false;
     const seqs = new Set(batch.map(({ seq }) => seq));
     await this.inLine(async () => {
       const put: Action[] = [];
@@ -712,29 +754,18 @@ export class Wishes {
           for (const [id, { seqs: mine }] of this.done) if (mine.includes(action.seq)) nothingOf.push(id);
         }
       }
-      const isWrong = no.length > 0 || isUnknown;
+      report = { refused: no.length, done: isUnknown ? 0 : done, folderGone: isFolderGone({ refused }), unknown: isUnknown, undoing: batch.some(({ undoes }) => undoes), nothingOf };
+      const bad = isUnknown ? asked : no.length;
+      const kind = isUnknown ? "unknown" : report.folderGone ? "folderGone" : "refused";
+      const at = batch.reduce((first, { made }) => Math.min(first, made), Infinity);
       // Before the round that it asks for. The connection may be another one by now.
       const sync = this.link?.sync ?? link.sync;
       for (const { seq, answered } of put) if (answered !== undefined) this.marks.set(seq, sync.rounds);
-      await this.write({ put, drop, ...(isWrong ? { untold: this.withUntold({ refused: no.length, done: isUnknown ? 0 : done, folderGone: isFolderGone({ refused }), unknown: isUnknown, undoing: batch.some(({ undoes }) => undoes) }) } : {}) });
+      await this.write({ put, drop, ...(bad === 0 ? {} : { untold: withUntold(this.untold, { kind, undoing: report.undoing, messages: bad, at }) }) });
+      isWrong = bad > 0;
       void sync.hear();
     });
-    this.tell(nothingOf);
-  }
-
-  /** With what somebody has still to be told of before. */
-  private withUntold(now: Untold): Untold {
-    const { untold: before } = this;
-    if (before === undefined) return now;
-    return { refused: before.refused + now.refused, done: before.done + now.done, folderGone: before.folderGone || now.folderGone, unknown: before.unknown || now.unknown, undoing: before.undoing && now.undoing };
-  }
-
-  /** What did not go well is on the disk until somebody was told. */
-  private tell(nothingOf: readonly number[] = []): void {
-    const { untold } = this;
-    if (untold === undefined || this.link === undefined) return;
-    this.options.onReport({ ...untold, nothingOf });
-    void this.inLine(() => this.write({ untold: null })).catch(() => undefined);
+    if (isWrong && report !== undefined) this.options.onReport(report);
   }
 
   /** True: go on with the next one. */
@@ -812,6 +843,11 @@ export class Wishes {
     // It was asked for already, and the rounds say something at each step.
     if (link.sync.status.phase !== "equal" && this.looked?.seq === action.seq && this.looked.epoch === epoch) return false;
     const folders = await this.foldersNow(action, link, epoch);
+    if (folders === undefined && link.snoozedName() === undefined) {
+      // It may be there, and nobody knows where.
+      await this.conclude([action], { refused: {}, elsewhere: [], gone: [] }, link, { isUnknown: true });
+      return true;
+    }
     if (folders === undefined) {
       // Never made: nothing went there, and there is nothing to bring back.
       await this.inLine(() => this.write({ drop: [action.seq] }));
@@ -858,10 +894,10 @@ export class Wishes {
         return mine === other ? [] : [[other, mine]];
       });
       const isLeft = this.actions.includes(action);
-      const untold = lost.length === 0 || !isLeft ? {} : { untold: this.withUntold({ refused: lost.length, done: names.length - lost.length, folderGone: false, unknown: false, undoing: action.undoes }) };
+      const untold = lost.length === 0 || !isLeft ? {} : { untold: withUntold(this.untold, { kind: "lost", undoing: action.undoes, messages: lost.length, at: action.made }) };
       return names.length > lost.length ? this.replace([[action, next], ...others], untold) : this.replace(others, { ...untold, drop: [action.seq] });
     });
-    this.tell();
+    if (lost.length > 0) this.options.onReport({ refused: lost.length, done: names.length - lost.length, folderGone: false, unknown: false, undoing: action.undoes, nothingOf: [] });
     return true;
   }
 
@@ -934,6 +970,14 @@ export class Wishes {
     }
     return found;
   }
+}
+
+/** The same thing of the same day is said once, with all of its messages. */
+function withUntold(before: readonly Untold[], now: Untold): readonly Untold[] {
+  const at = Math.floor(now.at / DAY) * DAY;
+  const isIt = (one: Untold): boolean => one.kind === now.kind && one.undoing === now.undoing && Math.floor(one.at / DAY) * DAY === at;
+  if (!before.some(isIt)) return [...before, now];
+  return before.map((one) => (isIt(one) ? { ...one, messages: one.messages + now.messages } : one));
 }
 
 function renamedAction(action: Action, ids: ReadonlyMap<string, string>, threads: ReadonlyMap<string, string>): Action {
