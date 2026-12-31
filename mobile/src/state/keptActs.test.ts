@@ -150,6 +150,22 @@ it.each([
   expect([desk.there("Archive"), await desk.list("Inbox"), desk.server.did.length]).toEqual([[], desk.there("Inbox"), 2]);
 });
 
+it.each([["before the phone hears of it", false], ["after it looked at everything", true]])("undoing in another epoch, %s, puts the same message back", async (_name, isHeard) => {
+  const desk = await Desk.open(4);
+  const [a] = await desk.rows("Inbox");
+  const { id } = desk.act({ kind: "archive" }, a!);
+  await desk.phone.equal("ana");
+  desk.server.refill();
+  if (isHeard) {
+    await desk.source.heed?.();
+    await desk.phone.equal("ana");
+  }
+  expect(await desk.source.undo(id)).toEqual(STORED);
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), desk.there("Inbox").length, desk.phone.reports]).toEqual([[], 4, []]);
+  expect(await desk.list("Inbox")).toEqual(desk.there("Inbox"));
+});
+
 it("undoing a snooze whose folder nobody has heard of brings it back", async () => {
   const desk = await Desk.open();
   const [a] = await desk.rows("Inbox");

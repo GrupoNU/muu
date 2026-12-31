@@ -167,6 +167,11 @@ same bar takes back what was done. A new verb needs its line in `wishesFor`, `wi
 `inverseOf`, and in `VERBS`: the gestures, the menus and the actions for a screen reader
 come from there.
 
+With the mail kept on the phone (`src/state/keptMail.ts`, not switched on yet) a wish waits in
+`own.db` until its server has it (`src/store/wishes.ts`), also with the app closed, and is
+painted over what the phone shows until then. *What building S5 changed* in
+[L2-mobile-store.md](../docs/specs/L2-mobile-store.md) has the rules.
+
 ### How a search works
 
 [L2-mobile-search.md](../docs/specs/L2-mobile-search.md) is the design. The text of the

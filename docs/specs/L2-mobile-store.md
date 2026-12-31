@@ -1,6 +1,6 @@
 # Spec L2 — Mail stored on the phone (epic M6)
 
-> **Status:** draft v2. S1, S2 and S3 are built; the list does not read from S3 yet. What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
+> **Status:** draft v2. S1 to S6 are built; no mail is kept yet, because nobody hands a `KeptMails` to the app (§19). What the maintainers decided, and what is left to decide, is in §16; what changed, in §19.
 > **Level:** L2, reinforced review: it holds people's mail, their unsent writing, and the order to erase both.
 > **Base:** [mobile plan](L3-mobile-app-plan.md) M6, A-M7 to A-M11, D-M9 · [device sessions](L2-device-sessions.md) §5.14, §5.20 · [app contract](app-sign-in-contract.md) §4, §9 · [push](L2-push.md) §6.9 · [`mobile/README.md`](../../mobile/README.md), "How a message is sent".
 > **Measured by:** [`spikes/mobile-store`](../../spikes/mobile-store/README.md), 2026-12-25. Every number here says where it was taken.
@@ -234,7 +234,8 @@ CREATE TABLE action (
   kind TEXT NOT NULL, targets TEXT NOT NULL,                        -- [{id, blob, before}]
   change TEXT NOT NULL, made INTEGER NOT NULL,
   asked INTEGER,                                                    -- a request may have left
-  undoes INTEGER);
+  undoes INTEGER,
+  signin TEXT NOT NULL, epoch TEXT, answered INTEGER);              -- who did it, when its ids were true, and that its server has it
 CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 ```
 
@@ -518,6 +519,8 @@ An action names **messages**, the ones the person saw, not a conversation: an an
 **Delete is a move to Trash and never `destroy`.** `destroy` takes to Trash what is not there and deletes for good what is: repeated after a lost answer, it deletes for good. Today's list uses it; it changes with this epic, before anything repeats a request by itself.
 
 ### 8.2 On the screen at once
+
+> Built in another way, that gives the same: nothing is written in `mail.db`, there is no `base`, and what waits is painted over each page as it is read. See "What building S5 changed".
 
 1. The action is committed in `own.db`. It is what counts.
 2. In `mail.db`, in one transaction: what the server had said of those messages goes to `base`, if it is not there, and the rows are painted as they will be.
@@ -810,6 +813,39 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
 
+### What building S5 changed
+
+What is done to the mail waits in `mobile/src/store/wishes.ts`, one line for each account, and `KeptSource` (`mobile/src/state/keptMail.ts`) is where the list meets it.
+
+| | |
+|---|---|
+| **The copy is not written** | §8.2 painted the rows in `mail.db` and kept what the server had said in `base`. Now `mail.db` has only what the server says, and every page is read with what waits painted on it (`MailRows.pageOver`): each conversation in its place, also when it left the folder, came into it, or an older message stands for it. There are not two databases to put in agreement after a cut, the rounds go on being the only ones that write there (S4), and nothing has to be put back. `base` stays in the schema, empty |
+| How long it is painted | Until its server answered **and a round that began afterwards ended**. Before that the copy may be from before it. Forgetting it with the answer shows again, for a moment, what was put away |
+| `settled` is for the disk | What was done is done for the person when it is in `own.db`. How it ended is told apart, when it did not go well (`onReport`), and that is on the disk too until somebody was told: the app may be closed in between |
+| **Which message** | An action has, of each message, its id, its bytes, its date and its folders; and of each folder, its role or its name. With the epoch that its ids are of, they are used as they are. With another, nothing leaves until the copy looked at everything again; then each one is looked for by its id, that has to have the same bytes and date, and if it is not there, by its bytes **in the folder where it was**. The same bytes in another folder are another message. What is not found is let go, and said |
+| An epoch that nobody had heard of | "Not found" is not believed until the session was asked for its epoch |
+| Folders | The one with the same id and another name, in another epoch, is not trusted: the one with that role or name is, or none. In the same epoch a folder that was renamed is still the folder |
+| Snooze | The server takes a message from wherever it is. So where they are is asked for first, as every other move does (`carryOut`). One whose hour came before there was a connection is not asked for: the message is where it was |
+| Undoing a first snooze | Its folder may not be known yet. The action says "the folder of what is snoozed", and gets its id when it is sent |
+| What is never stored | Deleting for good, and waking. They wait for everything that was done before, and are refused if that cannot leave. Before erasing, it asks where those messages are: one that another device took out of Trash is not touched |
+| Another sign-in | What the one before left is not painted nor sent. The person is asked, once for all of it, and if they say yes it is of now and of the new sign-in. The same after thirty days. An order to erase takes it with `own.db`, and what was set aside with a store is never sent |
+| A server that says that it cannot | `serverFail`, `rateLimit` and `stateMismatch`, for one message or for all of them, are asked for again up to eight times, each time later. After that a message is said to be refused, and a request that nobody understands is said to be unknown |
+| One request | Has the actions that follow each other and want the same, up to 500 messages |
+| Behind | What was done with the app on the screen leaves although it is not on it any more. Nothing begins there |
+| `own.db` | Is made with the first thing that is done, reading a message included, and not only with the first letter. So a store that loses its record is set aside, instead of deleted, more often. With no draft in it, it goes as soon as the session of its person sees it |
+| **Opening without a network** | `MailStore` puts the accounts that are known over their copy before asking any server. The last that was heard of an account (labels, preferences, what is muted) is in `meta` of the copy. Nothing can be written from it until its session opens: the addresses to send from are not kept |
+
+**Accepted:**
+
+- An action whose answer was lost is asked for again. If another device had put the message back in between, it moves twice: the last to arrive stays, as the table of §8.1 says.
+- After a backup is restored, what had been answered before it is not done again. The screen shows what the server has.
+- The counters of the menu are those that the server said last. What waits is not counted in them.
+- While the phone looks at everything again and its server is another one, a page that comes from the server is painted by the ids that are known so far.
+
+**Not done here:** an action on a message whose draft is open on this phone does not wait for it (end of §8.5); drafts after another epoch (§7.5); actions from a notification (M11).
+
+**To switch it on,** all of this in `MailProvider`, and nothing else: make a `KeptMails` with the keeper of the sign-ins, `sealed`, `isMetered` and `small`; hand it to `MailStore`; `onHeard` to `MailStore.reread`, `onReport` to `MailStore.report` and `onWaiting` to `MailStore.waitingChanged`; and tell it when the app comes to the screen and leaves it (`setFront`), and when the network changes (`networkChanged`). `WaitingBanner` is on the first screen already.
+
 ### What building S6 changed
 
 What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`, the files in `files.ts` and `folder/SealedFiles.kt`, and where the reader has it from in `mobile/src/state/reading.ts`.
@@ -837,7 +873,6 @@ What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`,
 `KeptMails` (`mobile/src/state/keptMail.ts`) has all of it for each account, and `MailStore.reading` is where the reader gets it. **For who switches it on**, by handing one to `MailStore`:
 
 - `sealed` is the native module, and `sealed.random` gives the names of the files: from the phone's cryptographic generator (`device/random.ts`), in letters, digits, `-` and `_`.
-- An account is kept from when its server answers for the first time after the app starts. What it takes to read before that is there (`MailStore.account`, `Reading.folders`), and nobody uses it yet: the list would need it too.
 - `openBlock` brings 64 KB as text, and derives the key of the file for each block. To be measured on the A01 with a file of 100 MB before switching on.
 - With several accounts the limits are of each one: 650 MB, or 550 on a small phone. The 500 MB that are left free are of all.
 
@@ -871,15 +906,9 @@ The rounds are `mobile/src/store/sync.ts`. `docs/specs/L2-exact-changes.md` is w
 | A server without the contract | Only a folder that was walked to its end is said to be complete, because its order may be by another date (SV-7). In practice, the Inbox; the others ask it for their list while there is a network |
 | What a server says and makes no sense | An answer of another account, an id that nobody says anything of, more changes from the same place: nothing of it is written, and it is asked less each time |
 
-**Not done here:** bodies (S6); actions and drafts after another epoch, which are the person's (S5); the limits by free disk (S8); the setting "Days of mail to sync", that has its number in one place; and the limits by size of an answer (S8). An Inbox of more than 100,000 stops there, and what arrives afterwards is added to it.
+**Not done here:** bodies (S6); actions after another epoch, which are the person's (S5), and drafts after one; the limits by free disk (S8); the setting "Days of mail to sync", that has its number in one place; and the limits by size of an answer (S8). An Inbox of more than 100,000 stops there, and what arrives afterwards is added to it.
 
-**Switching it on.** `KeptMails` (`mobile/src/state/keptMail.ts`) is the only place that makes the rounds of an account and that closes them: one for each account, and until the keeper says that something leaves, before it closes or erases anything. `MailStore` takes one, and **nobody hands it yet**. What is missing is one line in `MailProvider`: to make it with the keeper of the sign-ins, `onHeard` to `MailStore.reread`, and to tell it when the app comes to the screen and when the network changes. Until S5:
-
-- What is done here, or announced by the server, asks for a round, and no page is read from the phone before it ends. If it could not be, the page is the server's.
-- Nothing is kept of a server without the contract. An action goes with ids that may be of days ago, and nobody checks them first (§7.1).
-- The app still opens its accounts by asking the server: the list of the phone comes after the session, and not without a network.
-
-S5 takes the place of `act`, `undo` and that wait in `KeptSource`, in the same file.
+**Switching it on.** `KeptMails` (`mobile/src/state/keptMail.ts`) is the only place that makes the rounds of an account and that closes them: one for each account, and until the keeper says that something leaves, before it closes or erases anything. `MailStore` takes one, and **nobody hands it yet**. "What building S5 changed" says how. Nothing is kept of a server without the contract: an action goes with ids that may be of days ago, and nobody could check them (§7.1).
 
 ### What building S2 changed
 
