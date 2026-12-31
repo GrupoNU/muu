@@ -92,10 +92,9 @@ export class Notices {
     const hints = (await signIns.pusher?.hints()) ?? [];
     const answers = await Promise.all(
       hints.map(async (id) => {
-        const isAnswered = await signIns.check(id);
-        const item = signIns.find(id);
-        if (isAnswered && item !== undefined && item.ended === undefined) await this.native.notRevoked(id).catch(() => undefined);
-        return isAnswered;
+        const said = await signIns.check(id);
+        if (said === "open") await this.native.notRevoked(id).catch(() => undefined);
+        return said !== "silent";
       }),
     );
     return !answers.includes(false);

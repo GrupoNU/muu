@@ -25,6 +25,8 @@ export class FakeNative implements NativeNotices {
   readonly put: string[] = [];
   readonly cleared: string[] = [];
   readonly erased: string[] = [];
+  /** Sessions that were said to be over, and are not. */
+  readonly goingOn: string[] = [];
   settings: readonly [string, number] | undefined;
   isWaiting: boolean | undefined;
   tapped: ReturnType<NativeNotices["opening"]> = null;
@@ -59,6 +61,7 @@ export class FakeNative implements NativeNotices {
     return Promise.resolve();
   };
   notRevoked = (signIn: string): Promise<void> => {
+    this.goingOn.push(signIn);
     for (const one of this.made.values()) if (one.signIn === signIn) one.isRevoked = false;
     return Promise.resolve();
   };

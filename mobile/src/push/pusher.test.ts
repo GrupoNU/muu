@@ -332,6 +332,8 @@ describe("a sign-in that leaves", () => {
       expect(native.erased).toEqual([mine]);
       expect(relay.revoked).toHaveLength(1);
     });
+    // The notice that says so stays.
+    expect(native.goingOn).toEqual([]);
   });
 
   it("but not because a notice says it", async () => {

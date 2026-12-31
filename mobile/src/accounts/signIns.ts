@@ -917,16 +917,18 @@ export class SignIns {
 
   /**
    * A notice said that a session is over, which proves nothing: its server is asked, by renewing
-   * it as always. True when it answered, whatever it said.
+   * it as always. `silent`: nobody answered. What an answer means for the session is done apart.
    */
-  async check(id: string): Promise<boolean> {
+  async check(id: string): Promise<"open" | "over" | "silent"> {
     const item = this.find(id);
-    if (item === undefined || item.ended !== undefined) return true;
+    if (item === undefined || item.ended !== undefined) return "over";
     try {
       await this.renew(id, await this.held(id));
-      return true;
+      return "open";
     } catch (error) {
-      return error instanceof ApiError && error.kind !== "network" && error.kind !== "server-error" && error.kind !== "rate-limited";
+      // A mailbox that cannot be used is no end of its session.
+      if (!(error instanceof ApiError)) return "silent";
+      return error.kind === "invalid-credentials" ? "over" : error.kind === "not-provisioned" ? "open" : "silent";
     }
   }
 
