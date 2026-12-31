@@ -34,6 +34,7 @@
  * fact forward so the later epic has it without re-parsing.
  */
 
+import { safeDecode, splitMailto } from "./mailto";
 import type { Email, EmailHeader } from "./types";
 
 /** The schemes a parsed URI may use. Everything else is discarded. */
@@ -119,42 +120,19 @@ function hasAllowedScheme(uri: string): boolean {
  * than working around the standard API.
  */
 export function parseMailtoUri(uri: string): UnsubscribeMailto | undefined {
-  if (!uri.toLowerCase().startsWith("mailto:")) return undefined;
-  const rest = uri.slice("mailto:".length);
-  const queryAt = rest.indexOf("?");
-  const rawTo = queryAt < 0 ? rest : rest.slice(0, queryAt);
-  const to = safeDecode(rawTo);
+  const parts = splitMailto(uri);
+  if (parts === undefined) return undefined;
+  const to = safeDecode(parts.path);
   // A mailto with no recipient is unusable and, worse, would open a composer
   // addressed to nobody that the user might send into the void.
   if (to === "" || !to.includes("@")) return undefined;
 
-  let subject: string | undefined;
-  let body: string | undefined;
-  if (queryAt >= 0) {
-    for (const pair of rest.slice(queryAt + 1).split("&")) {
-      const equals = pair.indexOf("=");
-      if (equals < 0) continue;
-      const key = pair.slice(0, equals).toLowerCase();
-      const value = safeDecode(pair.slice(equals + 1).replace(/\+/g, " "));
-      if (key === "subject" && subject === undefined) subject = value;
-      else if (key === "body" && body === undefined) body = value;
-    }
-  }
-
-  return {
-    to,
-    ...(subject !== undefined && subject !== "" ? { subject } : { subject: undefined }),
-    ...(body !== undefined && body !== "" ? { body } : { body: undefined }),
+  const field = (name: string): string | undefined => {
+    const [, value] = parts.fields.find(([key]) => key === name) ?? [];
+    const text = value === undefined ? "" : safeDecode(value.replace(/\+/g, " "));
+    return text === "" ? undefined : text;
   };
-}
-
-/** `decodeURIComponent` that returns the input rather than throwing on `%zz`. */
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+  return { to, subject: field("subject"), body: field("body") };
 }
 
 /**
