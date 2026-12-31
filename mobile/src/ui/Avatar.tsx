@@ -17,8 +17,8 @@ export interface AvatarProps {
 }
 
 /**
- * A person: a grey circle with initials. Companies are rounded squares, and
- * the only colour on screen is theirs (see CompanyLogo).
+ * A person: a grey circle with initials. Companies are circles too, and the only
+ * colour on screen is theirs (see CompanyLogo).
  */
 export function Avatar({ name, size = 40, selected = false, own = false, unknown = false, style }: AvatarProps) {
   const { colors } = useTheme();

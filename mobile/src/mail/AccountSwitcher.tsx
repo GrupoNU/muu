@@ -161,7 +161,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1, minWidth: 0 },
   badge: { minWidth: 26, minHeight: 24, borderRadius: 12, paddingHorizontal: 8, alignItems: "center", justifyContent: "center" },
   all: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 64, marginTop: 8, paddingHorizontal: 18, paddingVertical: 8 },
-  allIcon: { width: 42, height: 42, borderRadius: 12, backgroundColor: INK, alignItems: "center", justifyContent: "center" },
+  allIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: INK, alignItems: "center", justifyContent: "center" },
   links: { paddingHorizontal: 10, paddingTop: 8, paddingBottom: 10 },
   link: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 54, paddingHorizontal: 18 },
   linkIcon: { width: 42, alignItems: "center" },

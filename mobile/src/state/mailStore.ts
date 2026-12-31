@@ -1,7 +1,7 @@
 import { JmapClient } from "@muu/core/api/jmap";
 import { ApiError, apiErrorFromThrown, type ApiErrorKind } from "@muu/core/api/errors";
 import { isTemporary, pause, pauseBeforeReopening, type Pause } from "@muu/core/api/patience";
-import { fetchBranding } from "@muu/core/branding/branding";
+import { fetchBranding, type Branding } from "@muu/core/branding/branding";
 import { fetchMailboxes, MailApiError } from "@muu/core/mail/api";
 import { isLabelKeyword } from "@muu/core/mail/labels";
 import {
@@ -463,9 +463,7 @@ export class MailStore {
         primary: brand.colors.primary,
         onPrimary: brand.colors.onPrimary,
         glyph,
-        ...(brand.isDefault || (brand.logoUrl === "" && brand.iconUrl === undefined)
-          ? {}
-          : { picture: `${server}/branding/icons/apple-touch-icon.png` }),
+        ...pictureOf(server, brand),
         ...(brand.supportUrl === "" ? {} : { support: brand.supportUrl }),
         // The default brand is also what a request that failed looks like.
         ...(lost ? { ...before.brand, name: before.name } : {}),
@@ -1258,6 +1256,13 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
     unsent,
     ...prefs,
   };
+}
+
+/** The picture of a company, for a circle. Its address changes when it does: the phone keeps it by that. */
+export function pictureOf(server: string, { isDefault, avatar, logoUrl, iconUrl }: Branding): Pick<AccountBrand, "picture" | "plate"> {
+  if (avatar !== undefined) return avatar.url === "" ? {} : { picture: `${server}${avatar.url}`, plate: avatar.plate };
+  // A server from before that. Of its pictures, the one whose drawing is whole inside a circle.
+  return isDefault || (logoUrl === "" && iconUrl === undefined) ? {} : { picture: `${server}/branding/icons/icon-maskable-192.png` };
 }
 
 const NO_TRIAGE: Pick<AccountMail, "muted" | "snoozes"> = { muted: [], snoozes: {} };

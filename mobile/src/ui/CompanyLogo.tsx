@@ -1,5 +1,7 @@
+import { AVATAR_CIRCLE } from "@muu/core/branding/branding";
 import { derivePalette } from "@muu/core/branding/palette";
 import { initialsFor } from "@muu/core/mail/format";
+import { contrastRatio } from "@muu/core/mail/labelPalette";
 import { useState } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
@@ -47,21 +49,31 @@ export interface CompanyLogoProps {
   readonly badge?: IconName;
 }
 
-/** A company: a rounded square in its colour, with its logo or its initials. */
+/** A ground this near to what is behind it does not show where the circle ends. */
+const TOO_NEAR = 1.3;
+
+/**
+ * A company: a circle, like any person, with its logo or its initials. The picture is
+ * made for it on the server: its inner circle is all that is shown, and nothing of the
+ * logo is outside of that.
+ */
 export function CompanyLogo({ account, size, badge }: CompanyLogoProps) {
   const { colors } = useTheme();
-  const { primary, onPrimary, glyph, picture } = account.brand;
+  const { primary, onPrimary, glyph, picture, plate } = account.brand;
   // Until it arrives, and if it never does, the initials are what is seen.
   const [arrived, setArrived] = useState<string>();
   const { accent, onAccent } = derivePalette(primary, onPrimary).light;
+  const shown = picture !== undefined && arrived === picture;
+  const ground = shown ? (plate ?? "#ffffff") : accent;
+  const isLost = [colors.background, colors.raised, colors.field].some((behind) => contrastRatio(ground, behind) < TOO_NEAR);
+  const circle = { width: size, height: size, borderRadius: size / 2 };
+  // One from an older server is shown whole: it does not say what may be left out.
+  const side = plate === undefined ? size : size / AVATAR_CIRCLE;
   const drawing = (
-    <View
-      style={[
-        styles.square,
-        { width: size, height: size, borderRadius: size * 0.29, backgroundColor: accent },
-      ]}
-    >
-      {glyph === undefined ? (
+    // Once the picture is there nothing is painted behind it: it would show as a line
+    // around the circle.
+    <View testID="company-logo" style={[styles.circle, circle, !shown && { backgroundColor: accent }]}>
+      {shown ? null : glyph === undefined ? (
         <Text
           allowFontScaling={false}
           weight="semibold"
@@ -70,22 +82,20 @@ export function CompanyLogo({ account, size, badge }: CompanyLogoProps) {
           {initialsFor(account.name).toLocaleUpperCase()}
         </Text>
       ) : (
-        <Glyph name={glyph} size={size * 0.74} />
+        <Glyph name={glyph} size={size * 0.66} />
       )}
       {picture !== undefined && (
         <Image
+          testID="company-picture"
           source={{ uri: picture }}
           accessible={false}
           onLoad={() => {
             setArrived(picture);
           }}
-          style={[
-            StyleSheet.absoluteFill,
-            { width: size, height: size, borderRadius: size * 0.29 },
-            arrived !== picture && styles.unseen,
-          ]}
+          style={[styles.picture, { width: side, height: side, left: (size - side) / 2, top: (size - side) / 2 }, !shown && styles.unseen]}
         />
       )}
+      {isLost && <View testID="company-edge" style={[StyleSheet.absoluteFill, { borderRadius: size / 2, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.outline }]} />}
     </View>
   );
   if (badge === undefined) return drawing;
@@ -100,7 +110,8 @@ export function CompanyLogo({ account, size, badge }: CompanyLogoProps) {
 }
 
 const styles = StyleSheet.create({
-  square: { alignItems: "center", justifyContent: "center" },
+  circle: { alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  picture: { position: "absolute" },
   unseen: { opacity: 0 },
   badge: {
     position: "absolute",
