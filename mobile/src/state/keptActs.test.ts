@@ -278,6 +278,20 @@ it("minutes without a network do not count as a server that cannot", async () =>
   expect([desk.there("Archive"), asked, desk.phone.reports]).toEqual([[a!.latest.blobId], 2, []]);
 });
 
+it("a row that was read before the server gave everything another id is still that message", async () => {
+  const desk = await Desk.open(4);
+  const [a, b] = await desk.rows("Inbox");
+  const [archive, star] = [desk.wishes({ kind: "archive" }, a!), desk.wishes({ kind: "star" }, b!)];
+  desk.server.refill();
+  await desk.source.heed?.();
+  await desk.phone.equal("ana");
+  // The reader was open on it all the time.
+  await desk.source.act(archive, a!.messages).settled;
+  await desk.source.act(star, b!.messages).settled;
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), desk.phone.reports, desk.server.live().find(({ blob }) => blob === b!.latest.blobId)?.keywords]).toEqual([[a!.latest.blobId], [], { $flagged: true }]);
+});
+
 it("erasing for good is never stored: it asks for a connection, and for the mail to be where the person saw it", async () => {
   const desk = await Desk.open();
   const [a, b] = await desk.rows("Inbox");

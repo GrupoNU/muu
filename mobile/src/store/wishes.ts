@@ -355,8 +355,9 @@ export class Wishes {
     for (const { id, blobId = "", receivedAt, mailboxIds = {}, threadId = id } of before) {
       const row = known?.get(id);
       const target = { id, blob: blobId === "" ? (row?.blob ?? "") : blobId, second: secondOf(receivedAt), folders: Object.keys(mailboxIds).filter((folder) => mailboxIds[folder] === true), thread: threadId };
-      // What is on the screen is from before what is on the phone.
-      if (row !== undefined && row.blob !== "" && row.blob !== target.blob) epoch = null;
+      // What is on the screen is from before what is on the phone, or was never there. "Not found"
+      // would say nothing of that message: it is looked for.
+      if (known !== undefined && (row === undefined || (row.blob !== "" && row.blob !== target.blob))) epoch = null;
       targets.set(id, target);
       // The newest one speaks for its conversation.
       if (wishes.some((wish) => wish.kind === "mute" && wish.threadIds.includes(threadId))) targets.set(threadId, target);
