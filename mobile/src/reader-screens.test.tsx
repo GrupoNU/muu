@@ -5,6 +5,7 @@ import { AppState, Dimensions, Linking } from "react-native";
 import type { MailWebViewProps } from "../modules/muu-mail";
 import ConversationScreen from "./app/conversation";
 import SettingsScreen from "./app/settings/index";
+import { arrivals } from "./compose/phoneArrivals";
 import { demoConnections } from "./demo/connections";
 import { DOCUMENT_POLICY } from "./reader/html/document";
 import { MailStore } from "./state/mailStore";
@@ -162,7 +163,9 @@ describe("a link", () => {
   it("opens outside, if it is a page, an address or a telephone", async () => {
     await read({ html: `<a href="https://example.com/a">a</a><a href="mailto:ana@example.com">b</a><a href="tel:0342">c</a>` });
     for (const url of ["https://example.com/a", "mailto:ana@example.com", "tel:0342"]) await tap(url);
-    expect(openURL.mock.calls).toEqual([["https://example.com/a"], ["mailto:ana@example.com"], ["tel:0342"]]);
+    expect(openURL.mock.calls).toEqual([["https://example.com/a"], ["tel:0342"]]);
+    // A mail is written here, with the account that reads this one.
+    expect(arrivals.next()).toMatchObject({ link: "mailto:ana@example.com", account: store.getState().active });
   });
 
   it("opens as it was approved, and not as the WebView wrote it", async () => {

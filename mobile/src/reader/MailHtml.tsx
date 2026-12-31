@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, t
 import { ActivityIndicator, Linking, StyleSheet, View } from "react-native";
 
 import { MailWebView } from "../../modules/muu-mail";
+import { arrivals } from "../compose/phoneArrivals";
 import { useStrings } from "../i18n/useStrings";
+import { accountKey } from "../state/accounts";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
 import { Text } from "../ui/Text";
@@ -87,11 +89,16 @@ export function MailHtml(props: MailHtmlProps) {
   const known = ready?.links;
   const open = useCallback(
     (address: string): void => {
+      // This is a mail app: it is written here, with the account that reads it.
+      if (source !== undefined && /^mailto:/i.test(address)) {
+        arrivals.begin(address, accountKey({ server, signInId: source.signInId, accountId: source.accountId }));
+        return;
+      }
       Linking.openURL(address).catch(() => {
         onNotice(t("phone.noAppForLink"));
       });
     },
-    [onNotice, t],
+    [onNotice, t, server, source],
   );
   const follow = useCallback(
     (url: string): void => {

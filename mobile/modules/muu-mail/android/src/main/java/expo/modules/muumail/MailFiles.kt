@@ -2,6 +2,7 @@ package expo.modules.muumail
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -71,7 +72,12 @@ internal class MailFiles(private val context: Context) {
       .putExtra(Intent.EXTRA_STREAM, uri)
       .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       .apply { clipData = ClipData.newRawUri(null, uri) }
-    context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    context.startActivity(
+      Intent.createChooser(intent, null)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Not to this same app, that takes no file of its own from outside (DoorActivity.kt). A message is passed on with Forward.
+        .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, "expo.modules.muuwrite.DoorActivity")))
+    )
   }
 
   /**
