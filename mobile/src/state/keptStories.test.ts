@@ -4,7 +4,7 @@ import { inverseOf, wishesFor, type Verb, type Wish } from "@muu/core/mail/wishe
 import { ActingServer, SNOOZED } from "../test/actingServer";
 import { keyOf, ActingPhone, START, turn } from "../test/actingPhone";
 import { randomOf, type Message } from "../test/mailServer";
-import type { MailSync } from "../store/sync";
+import { folderKey, type MailSync } from "../store/sync";
 import type { Row } from "./rows";
 import type { MailSource } from "./source";
 
@@ -368,6 +368,14 @@ class Story {
     // Of what was done on a page of the server nobody knows the bytes: another epoch may lose it, and say it.
     const unproved = this.phone.actions(this.id).flatMap((action) => (JSON.parse(String(action.targets)) as { readonly id: string; readonly blob: string }[]).filter(({ blob }) => blob === ""));
     this.letGo(unproved.map(({ id }) => server.data.messages.get(id)?.blob ?? ""));
+    // Nor is one looked for but where the person saw it: from a row read before it moved, it is lost, and said.
+    for (const action of this.phone.actions(this.id)) {
+      const { folders } = JSON.parse(String(action.change)) as { readonly folders: Readonly<Record<string, string>> };
+      for (const target of JSON.parse(String(action.targets)) as { readonly blob: string; readonly folders: readonly string[] }[]) {
+        const message = server.live().find(({ blob }) => blob === target.blob);
+        if (message !== undefined && !target.folders.some((id) => folders[id] === folderKey(server.mailboxes(), server.mailboxes().find((one) => one.id === message.folder)!))) this.letGo([target.blob]);
+      }
+    }
     if (what === 0) {
       server.renew();
       return "another epoch";
