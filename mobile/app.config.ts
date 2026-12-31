@@ -45,6 +45,9 @@ const config: ExpoConfig = {
       NSCameraUsageDescription: CAMERA.en,
       // The system's own screens speak the person's language too.
       CFBundleAllowMixedLocalizations: true,
+      // The template lets any app speak without encryption to the machines around it. Only a build
+      // that nobody's mail goes in does, to reach the server of a test.
+      NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: isOpen },
     },
     // What Apple asks an app to say of itself: nothing of this leaves the phone.
     privacyManifests: {
