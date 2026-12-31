@@ -62,7 +62,7 @@ export function Arriving() {
     // It was a draft already when the app was closed: only what was missing is brought.
     if (writing.find(id) === undefined) return;
     arrivals.show(id);
-    void arrivals.fill(id, writing, (from, to) => folder.move(from, to));
+    void arrivals.fill(id, writing, folder);
   }, [id, isLoaded, demo.on, writing, folder]);
 
   useEffect(() => {

@@ -5,6 +5,7 @@ import { newName } from "../device/random";
 import { fileName } from "../reader/files";
 import type { AccountKey } from "../state/accounts";
 import type { FileProblem, LocalDraft } from "./draft";
+import type { DraftFolder } from "./draftFiles";
 import type { Writing } from "./writing";
 
 /** A file that another app lent, on its way to a copy of ours. */
@@ -54,6 +55,11 @@ export function messageOf({ link, to, cc, bcc, subject, text, cut }: Arrival): O
   return { ...all, cut: all.cut || cut || linked?.cut === true };
 }
 
+type Folder = Pick<DraftFolder, "move" | "size">;
+
+/** With no room on the phone, how often it is tried again. */
+const AGAIN_MS = 15_000;
+
 const CODES: Readonly<Record<"tooLarge" | "noRoom" | "unreadable", string>> = { tooLarge: "ERR_TOO_LARGE", noRoom: "ERR_NO_ROOM", unreadable: "" };
 
 /**
@@ -70,6 +76,8 @@ export class Arrivals {
   private state: readonly Arrival[] = [];
   private readonly opened = new Set<string>();
   private readonly filling = new Set<string>();
+  /** Those with every file in its draft, or named there as lost. */
+  private readonly whole = new Set<string>();
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly door: Door | undefined) {
@@ -129,7 +137,7 @@ export class Arrivals {
 
   /** Its files are still coming: the message is not whole, and must not leave. */
   isComing(id: string): boolean {
-    return (this.find(id)?.files.length ?? 0) > 0;
+    return !this.whole.has(id) && (this.find(id)?.files.length ?? 0) > 0;
   }
 
   /** It is a draft now, or it is not wanted. */
@@ -143,7 +151,7 @@ export class Arrivals {
   }
 
   /** Puts it in the draft that has its name, which is empty, or was left halfway when the app was closed. */
-  async fill(id: string, writing: Writing, move: (from: string, to: string) => Promise<void>): Promise<void> {
+  async fill(id: string, writing: Writing, folder: Folder): Promise<void> {
     const arrival = this.find(id);
     if (arrival === undefined || this.filling.has(id)) return;
     this.filling.add(id);
@@ -167,9 +175,11 @@ export class Arrivals {
         const file = await this.settled(id, at);
         // Thrown away, or its account left the phone.
         if (file === undefined || writing.find(id) === undefined) break;
-        await this.attach(id, `${id}-${at}`, file, writing, move);
+        await this.attach(id, `${id}-${at}`, file, writing, folder);
       }
-      await writing.flush();
+      this.whole.add(id);
+      this.tell();
+      await this.stored(id, writing);
     } catch {
       // Its account left the phone in the middle, and took the draft with it.
     } finally {
@@ -178,7 +188,7 @@ export class Arrivals {
     }
   }
 
-  private async attach(id: string, fileId: string, { state, name, type, size, path }: ArrivedFile, writing: Writing, move: (from: string, to: string) => Promise<void>): Promise<void> {
+  private async attach(id: string, fileId: string, { state, name, type, size, path }: ArrivedFile, writing: Writing, folder: Folder): Promise<void> {
     const before = writing.find(id)?.files.find((one) => one.id === fileId);
     if (before !== undefined) {
       // It was put here before the app was closed. Or it was about to.
@@ -191,8 +201,29 @@ export class Arrivals {
         const code = problem === undefined ? CODES.tooLarge : CODES[problem];
         throw Object.assign(new Error("The file did not come"), { code });
       }
-      await move(path, to);
+      // It may be there already, if the app was closed before it could write that down. Or nowhere.
+      await folder.move(path, to).catch(() => undefined);
+      if ((await folder.size(to)) !== size) throw new Error("The file is gone");
       return size;
+    });
+  }
+
+  /**
+   * Resolves when the draft is on the disk, or there is none any more. While there is no room
+   * for it, what came stays on the list: if the app is closed, that is all there is.
+   */
+  private async stored(id: string, writing: Writing): Promise<void> {
+    await writing.flush();
+    const isOver = (): boolean => writing.find(id) === undefined || !writing.getState().unstored.has(id);
+    if (isOver()) return;
+    await new Promise<void>((resolve) => {
+      const again = setInterval(() => void writing.flush(), AGAIN_MS);
+      const stop = writing.subscribe(() => {
+        if (!isOver()) return;
+        clearInterval(again);
+        stop();
+        resolve();
+      });
     });
   }
 

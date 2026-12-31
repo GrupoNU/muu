@@ -14,12 +14,11 @@ beforeEach(async () => {
   arrivals = new Arrivals(door);
 });
 
-const move = (from: string, to: string): Promise<void> => bench.files.move(from, to);
 /** What the screen does when somebody opens it. */
 async function open(id: string): Promise<void> {
   arrivals.show(id);
   await bench.writing.begin(newMessage({ account: ANA, id, now: bench.clock.now, newId: () => id, identities: [], ownAddresses: [], signature: undefined }).draft);
-  void arrivals.fill(id, bench.writing, move);
+  void arrivals.fill(id, bench.writing, bench.files);
   await rest();
 }
 const draft = (id: string) => bench.writing.find(id)!;
@@ -163,7 +162,7 @@ describe("the app is closed in the middle", () => {
     await bench.writing.flush();
     await restart();
     expect(bench.writing.getState().drafts.size).toBe(1);
-    await arrivals.fill("s1", bench.writing, move);
+    await arrivals.fill("s1", bench.writing, bench.files);
     expect(draft("s1")).toMatchObject({ subject: "Ya lo cambié", body: { text: "Hola" } });
     expect(draft("s1").files.map(({ problem }) => problem)).toEqual([undefined, "unreadable"]);
     expect(door.closed).toEqual(["s1"]);
@@ -179,7 +178,7 @@ describe("the app is closed in the middle", () => {
     door.bring("s1", 1, { name: "b.txt" });
     await bench.kill();
     arrivals = new Arrivals(door);
-    await arrivals.fill("s1", bench.writing, move);
+    await arrivals.fill("s1", bench.writing, bench.files);
     expect(draft("s1").files.map(({ name, problem }) => [name, problem])).toEqual([["a.txt", undefined], ["b.txt", undefined]]);
   });
 
@@ -189,6 +188,70 @@ describe("the app is closed in the middle", () => {
     await bench.kill();
     expect([...bench.disk.held.keys()]).toEqual(["arrived/s9/about"]);
   });
+});
+
+describe("the phone has no room left", () => {
+  it("is not taken off the list until its draft is on the disk, and can be sent all the same", async () => {
+    door.ask("s1", { text: "Hola", to: ["bea@example.org"], files: [{}] });
+    bench.disk.broken = true;
+    await open("s1");
+    door.bring("s1", 0, { name: "a.txt" });
+    await rest();
+    expect(bench.writing.getState().unstored.has("s1")).toBe(true);
+    expect(draft("s1").files.map(({ name, problem }) => [name, problem])).toEqual([["a.txt", undefined]]);
+    expect(door.closed).toEqual([]);
+    expect(arrivals.isComing("s1")).toBe(false);
+
+    bench.disk.broken = false;
+    bench.writing.edit("s1", (one) => ({ ...one, subject: "Ya hay lugar" }));
+    await bench.writing.flush();
+    await rest();
+    expect(door.closed).toEqual(["s1"]);
+  });
+
+  it("and the app is closed: what came is asked again, and what was lost of it is named", async () => {
+    door.ask("s1", { text: "Hola", files: [{}] });
+    bench.disk.broken = true;
+    await open("s1");
+    door.bring("s1", 0, { name: "a.txt" });
+    await rest();
+    door.restart();
+    await bench.kill();
+    bench.disk.broken = false;
+    arrivals = new Arrivals(door);
+    expect(arrivals.next()?.text).toBe("Hola");
+    await open("s1");
+    expect(draft("s1")).toMatchObject({ body: { text: "Hola" }, files: [{ name: "a.txt", problem: "unreadable" }] });
+    expect(door.closed).toEqual(["s1"]);
+  });
+
+  it("is let go when its draft is thrown away", async () => {
+    door.ask("s1", { text: "Hola" });
+    bench.disk.broken = true;
+    await open("s1");
+    expect(door.closed).toEqual([]);
+    bench.writing.discard("s1");
+    await rest();
+    expect(door.closed).toEqual(["s1"]);
+  });
+});
+
+it("finds a file that was in its place already, when nobody had time to write it down", async () => {
+  door.ask("s1", { files: [{}] });
+  door.bring("s1", 0, { name: "a.txt" });
+  await open("s1");
+  const [file] = draft("s1").files;
+  await bench.writing.flush();
+  // As the disk is if the app is closed between moving it and saying so.
+  const known = JSON.parse(bench.disk.held.get("ana/s1.draft")!) as { files: object[] };
+  bench.disk.held.set("ana/s1.draft", JSON.stringify({ ...known, files: [] }));
+  bench.disk.held.set(file!.copy ?? "", "bytes");
+  door.ask("s1", { files: [{ state: "here", name: "a.txt", size: 5 }] });
+  await bench.kill();
+  arrivals = new Arrivals(door);
+  await arrivals.fill("s1", bench.writing, bench.files);
+  expect(draft("s1").files).toMatchObject([{ name: "a.txt", size: 5 }]);
+  expect(draft("s1").files[0]).not.toHaveProperty("problem");
 });
 
 it("keeps a link of a message in memory, with the account that reads it", () => {
