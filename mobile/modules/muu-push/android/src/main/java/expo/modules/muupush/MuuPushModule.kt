@@ -94,7 +94,7 @@ class MuuPushModule : Module() {
     }
     /** What is known now of the accounts of a sign-in, for what its notices say and offer. */
     AsyncFunction("describe").Coroutine { signIn: String, accounts: String ->
-      onDisk {
+      inTurn {
         val list = AccountInfo.list(JSONArray(accounts))
         for (one in push.subscriptions.all()) if (one.signIn == signIn) push.subscriptions.change(one.id) { it.with(accounts = list) }
         push.notices.prepare(list.map { Place(signIn, it) })
@@ -113,11 +113,11 @@ class MuuPushModule : Module() {
     }
     /** Off the screen, with nothing else touched. */
     AsyncFunction("clear").Coroutine { signIn: String ->
-      onDisk { push.notices.erase(signIn, emptyList()) }
+      inTurn { push.notices.erase(signIn, emptyList()) }
     }
     /** Everything of a sign-in: its keys, what is on the screen, its channels, and what was done and not taken yet. True when nothing is left. */
     AsyncFunction("eraseSignIn").Coroutine { signIn: String ->
-      onDisk {
+      inTurn {
         val places = try {
           push.subscriptions.all().filter { it.signIn == signIn }.flatMap { one -> one.accounts.map { Place(signIn, it) } }
         } catch (_: Exception) {
@@ -145,9 +145,9 @@ class MuuPushModule : Module() {
     }
     /** How an answer goes, on its notice: `sent`, `waiting`, `late` or `failed`. And of anything else, `failed`. */
     AsyncFunction("say").Coroutine { act: String, how: String ->
-      onDisk {
+      inTurn {
         val one = requireNotNull(Act.read(act.toByteArray()))
-        val place = Acting.placeOf(push, one.signIn, one.account) ?: return@onDisk
+        val place = Acting.placeOf(push, one.signIn, one.account) ?: return@inTurn
         val note = when {
           how == "sent" -> null
           how == "waiting" -> R.string.muu_push_waiting
@@ -168,9 +168,12 @@ class MuuPushModule : Module() {
       OpenActivity.take()
     }
     AsyncFunction("seen").Coroutine { signIn: String, account: String, ids: List<String> ->
-      onDisk { Acting.placeOf(push, signIn, account)?.let { push.notices.seen(it, ids.toSet()) } }
+      inTurn { Acting.placeOf(push, signIn, account)?.let { push.notices.seen(it, ids.toSet()) } }
     }
   }
+
+  /** [Push.turn]: nothing arrives, nor is touched, in the middle. */
+  private suspend fun <T> inTurn(work: () -> T): T = onDisk { synchronized(push.turn, work) }
 
   private suspend fun <T> onDisk(work: () -> T): T = withContext(Dispatchers.IO) { work() }
 

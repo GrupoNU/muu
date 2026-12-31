@@ -43,24 +43,28 @@ internal object Acting {
     val push = Push.of(context)
     val verb = intent.getStringExtra("verb") ?: return
     val thread = intent.getStringExtra("thread") ?: return
-    val place = placeOf(push, intent) ?: return
     val list = JSONArray(intent.getStringExtra("emails") ?: return)
     val emails = (0 until list.length()).mapNotNull { MailItem.fromJson(list.getJSONObject(it)) }
     if (emails.isEmpty()) return
     val text = if (verb == Act.REPLY) RemoteInput.getResultsFromIntent(intent)?.getCharSequence(REPLY)?.toString()?.trim() else null
-    if (verb == Act.REPLY && text.isNullOrEmpty()) return push.notices.acted(place, thread, emails, "")
+    /** Of an account that left meanwhile, nothing is put back on the screen. */
+    fun say(note: String?) = synchronized(push.turn) { placeOf(push, intent)?.let { push.notices.acted(it, thread, emails, note) } ?: Unit }
+    if (verb == Act.REPLY && text.isNullOrEmpty()) return say("")
     // The system asked already. If one did not, nothing is written by who only has the phone in their hand.
-    if (staysLocked(context)) return push.notices.acted(place, thread, emails, push.notices.text(R.string.muu_push_locked))
-    // The same tap has the same name, and what is typed is each time another thing.
-    val id = if (text != null) push.newName() else nameOf(verb, place, emails)
+    if (staysLocked(context)) return say(push.notices.text(R.string.muu_push_locked))
     try {
-      push.acts.add(Act(id, verb, place.signIn, place.info.id, emails, text, System.currentTimeMillis()))
+      synchronized(push.turn) {
+        val place = placeOf(push, intent) ?: return
+        // The same tap has the same name, and what is typed is each time another thing.
+        val id = if (text != null) push.newName() else nameOf(verb, place, emails)
+        push.acts.add(Act(id, verb, place.signIn, place.info.id, emails, text, System.currentTimeMillis()))
+      }
     } catch (error: Exception) {
       Log.w("MuuPush", "What was done could not be written down (${error.javaClass.simpleName})")
-      return push.notices.acted(place, thread, emails, push.notices.text(if (text != null) R.string.muu_push_reply_failed else R.string.muu_push_act_failed))
+      return say(push.notices.text(if (text != null) R.string.muu_push_reply_failed else R.string.muu_push_act_failed))
     }
     // Only now, that it is on the disk.
-    push.notices.acted(place, thread, emails, if (text != null) push.notices.text(R.string.muu_push_sending) else null)
+    say(if (text != null) push.notices.text(R.string.muu_push_sending) else null)
     ActService.start(context)
   }
 
@@ -74,7 +78,12 @@ internal object Acting {
     return true
   }
 
-  fun placeOf(push: Push, intent: Intent): Place? = placeOf(push, intent.getStringExtra("signIn"), intent.getStringExtra("account"))
+  /** The notice of a conversation, or that of the account, went by itself. */
+  fun left(push: Push, signIn: String?, account: String?, thread: String?) = synchronized(push.turn) {
+    placeOf(push, signIn, account)?.let { push.notices.left(it, thread) }
+  }
+
+  private fun placeOf(push: Push, intent: Intent): Place? = placeOf(push, intent.getStringExtra("signIn"), intent.getStringExtra("account"))
 
   /** Undefined for one that left: its notices do nothing any more. */
   fun placeOf(push: Push, signIn: String?, account: String?): Place? = try {
@@ -96,7 +105,7 @@ class ActReceiver : BroadcastReceiver() {
       try {
         when (intent.action) {
           ACT -> Acting.take(context, intent)
-          GONE -> Push.of(context).let { push -> Acting.placeOf(push, intent)?.let { push.notices.left(it, intent.getStringExtra("thread")) } }
+          GONE -> Acting.left(Push.of(context), intent.getStringExtra("signIn"), intent.getStringExtra("account"), intent.getStringExtra("thread"))
         }
       } catch (error: Exception) {
         Log.w("MuuPush", "A tap on a notice failed (${error.javaClass.simpleName})")
@@ -134,7 +143,7 @@ class OpenActivity : Activity() {
     if (signIn != null && account != null) {
       waiting = mapOf("signIn" to signIn, "account" to account, "email" to email)
       val context = applicationContext
-      Thread { Push.of(context).let { push -> Acting.placeOf(push, signIn, account)?.let { push.notices.left(it, if (email == null) null else thread) } } }.start()
+      Thread { Acting.left(Push.of(context), signIn, account, if (email == null) null else thread) }.start()
     }
     packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
     MuuPushModule.tell("onOpening", emptyMap())

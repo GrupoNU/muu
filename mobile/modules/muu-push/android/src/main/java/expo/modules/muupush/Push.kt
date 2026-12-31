@@ -33,6 +33,11 @@ class Push private constructor(context: Context) {
   val subscriptions = Subscriptions(FileShelf(File(root, "subscriptions")), KeystoreSeal("sub."), { newName() }) { WebPush.makeKeys(random) }
   val acts = Acts(FileShelf(File(root, "acts")), KeystoreSeal("box."))
   val notices = Notices(context)
+  /**
+   * Whoever looks up an account and then puts something of it on the screen holds this, and so
+   * does whoever takes one away: nothing is shown of one that just left.
+   */
+  val turn = Any()
   /** What is not of anybody. */
   val settings: SharedPreferences = context.getSharedPreferences("muu.push", Context.MODE_PRIVATE)
 

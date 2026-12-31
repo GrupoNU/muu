@@ -14,11 +14,13 @@ import java.io.File
  */
 object Arrivals {
   /** `isVisible`: it was sent to be shown. Then something always is. */
-  @Synchronized
   fun take(context: Context, version: String?, sealed: String?, isVisible: Boolean) {
     val push = Push.of(context)
-    Taking(push.subscriptions, push.acts, Screen(context, push), System::currentTimeMillis)
-      .take(version, sealed, isVisible, isErasing(context), push.settings.getLong("renewAt", Long.MAX_VALUE))
+    // With an account that leaves at this moment, it is before or after, and never in the middle.
+    synchronized(push.turn) {
+      Taking(push.subscriptions, push.acts, Screen(context, push), System::currentTimeMillis)
+        .take(version, sealed, isVisible, isErasing(context), push.settings.getLong("renewAt", Long.MAX_VALUE))
+    }
   }
 
   /** An order to erase that EraseFirst could not finish: whose mail this is, nobody has to see here. */
