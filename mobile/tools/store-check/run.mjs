@@ -2,7 +2,7 @@
  * Runs the build of tools/store-check on an emulator, says what it found, and looks for
  * its invented words in clear in everything the app has on the disk, and in the log.
  *
- *   node tools/store-check/run.mjs --serial emulator-5554 [--apk build/muu-x86_64.apk]
+ *   node tools/store-check/run.mjs --serial emulator-5554 [--apk build/muu-x86_64-OPEN-not-for-real-mail.apk]
  */
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const { values } = parseArgs({
-  options: { serial: { type: "string" }, apk: { type: "string", default: join(root, "build", "muu-x86_64.apk") }, app: { type: "string", default: "com.example.muu" } },
+  options: { serial: { type: "string" }, apk: { type: "string", default: join(root, "build", "muu-x86_64-OPEN-not-for-real-mail.apk") }, app: { type: "string", default: "com.example.muu" } },
 });
 const adb = join(process.env.ANDROID_HOME ?? "", "platform-tools", process.platform === "win32" ? "adb.exe" : "adb");
 function device(...args) {

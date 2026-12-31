@@ -28,6 +28,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { isOpenBuild } from "../src/build/buildInfo.ts";
+import { apkFile } from "./apkFile.js";
 import { loadedDigest } from "./loadedDigest.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -152,6 +154,10 @@ function checkInside(apk) {
 
 const built = join(android, "app", "build", "outputs", "apk", "release", "app-release.apk");
 checkInside(built);
-const apk = join(out, `muu-${values.abi.replaceAll(",", "+")}.apk`);
+const tools = join(process.env.ANDROID_HOME, "build-tools");
+const [newest] = readdirSync(tools).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+const { status, stdout } = spawnSync(join(tools, newest, process.platform === "win32" ? "aapt2.exe" : "aapt2"), ["dump", "xmltree", "--file", "AndroidManifest.xml", built], { encoding: "utf8", maxBuffer: 1 << 26 });
+if (status !== 0) throw new Error("The manifest of the APK cannot be read. The APK was not kept.");
+const apk = join(out, apkFile({ abi: values.abi, manifest: stdout, isSaid: isOpenBuild(process.env) }));
 copyFileSync(built, apk);
 console.log(`\n${apk}\n${(statSync(apk).size / 1024 / 1024).toFixed(1)} MB`);

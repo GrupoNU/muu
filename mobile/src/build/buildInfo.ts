@@ -25,7 +25,14 @@ export interface BuildInfo {
   /** A git commit, or "dev" when none is known. */
   readonly commit: string;
   readonly sourceUrl: string;
+  /** Made to be looked into: nobody's mail goes in it, and it says so on the screen. */
+  readonly isOpen: boolean;
 }
+
+/** Those that open a build: its files can be read, it speaks without encryption, or it has the code of a check. */
+const OPENS = ["MUU_OPEN_BUILD", "EXPO_PUBLIC_MUU_STORE_CHECK", "EXPO_PUBLIC_MUU_ENGINE_CHECK", "EXPO_PUBLIC_MUU_TEST_TUNNEL"];
+
+export const isOpenBuild = (env: Readonly<Record<string, string | undefined>>): boolean => OPENS.some((name) => (env[name] ?? "") !== "");
 
 export function resolveBuildInfo(
   env: Readonly<Record<string, string | undefined>>,
@@ -39,6 +46,7 @@ export function resolveBuildInfo(
     clientName: env.MUU_CLIENT_NAME?.trim() || (appId === DEFAULT_APP_ID ? PLACEHOLDER_CLIENT_NAME : appName),
     commit: resolveCommit(env.MUU_COMMIT, gitCommit),
     sourceUrl: resolveSourceUrl(env.MUU_SOURCE_URL),
+    isOpen: isOpenBuild(env),
   };
 }
 

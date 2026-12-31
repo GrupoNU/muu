@@ -1,0 +1,16 @@
+import { apkFile } from "./apkFile";
+
+const line = (name: string, value: string): string => `        A: http://schemas.android.com/apk/res/android:${name}(0x0101000f)=${value}\n`;
+const abi = "armeabi-v7a,arm64-v8a";
+
+it("says in its name what a build that can be looked into is", () => {
+  expect(apkFile({ abi, manifest: line("allowBackup", "false"), isSaid: false })).toBe("muu-armeabi-v7a+arm64-v8a.apk");
+  for (const name of ["debuggable", "usesCleartextTraffic"]) expect(apkFile({ abi: "x86_64", manifest: line(name, "true"), isSaid: true })).toBe("muu-x86_64-OPEN-not-for-real-mail.apk");
+});
+
+it("keeps none that is open and does not say it, as with an android/ that was left from another build", () => {
+  for (const name of ["debuggable", "usesCleartextTraffic"]) {
+    expect(() => apkFile({ abi, manifest: line(name, "true"), isSaid: false })).toThrow("does not say so");
+    expect(apkFile({ abi, manifest: line(name, "false"), isSaid: false })).not.toContain("OPEN");
+  }
+});

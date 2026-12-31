@@ -9,6 +9,7 @@ const extra = (config?.extra ?? {}) as {
   readonly clientName?: string;
   readonly commit?: string;
   readonly sourceUrl?: string;
+  readonly isOpen?: boolean;
 };
 
 /** Also the scheme the sign-in page comes back to. */
@@ -18,6 +19,8 @@ export const CLIENT_NAME = extra.clientName ?? DEFAULT_APP_NAME;
 export const APP_SOURCE_URL = extra.sourceUrl ?? DEFAULT_SOURCE_URL;
 export const APP_NAME = config?.name ?? DEFAULT_APP_NAME;
 export const APP_VERSION = config?.version ?? "0";
+/** Its files can be looked into, or it speaks without encryption: not for anybody's mail. */
+export const IS_OPEN_BUILD = extra.isOpen === true;
 export const APP_COMMIT = extra.commit ?? "dev";
 export const APP_SOURCE = sourceLink({
   commit: APP_COMMIT,

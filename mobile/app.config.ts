@@ -11,7 +11,7 @@ import { resolveBuildInfo } from "./src/build/buildInfo.ts";
  * cannot change once an app is published, so the real one is supplied by the
  * publisher's build, through the environment, and never by this file.
  */
-const { appId, appName, clientName, commit, sourceUrl } = resolveBuildInfo(process.env, () =>
+const { appId, appName, clientName, commit, sourceUrl, isOpen } = resolveBuildInfo(process.env, () =>
   execFileSync("git", ["rev-parse", "HEAD"], { cwd: __dirname, encoding: "utf8" }),
 );
 
@@ -79,7 +79,7 @@ const config: ExpoConfig = {
       },
     ],
   ],
-  extra: { appId, clientName, commit, sourceUrl },
+  extra: { appId, clientName, commit, sourceUrl, isOpen },
   primaryColor: INK,
 };
 
