@@ -206,12 +206,15 @@ describe("what is shared and not opened", () => {
     expect(isOnlyShared(part({ name: "a.docx", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }))).toBe(false);
   });
 
-  it("is the same in the half that hands the file over", () => {
-    const kotlin = readFileSync(join(__dirname, "../../modules/muu-mail/android/src/main/java/expo/modules/muumail/webview/OpenableFiles.kt"), "utf8");
-    const listed = (name: string): string[] =>
-      [...(new RegExp(`${name} = (?:setOf|listOf)\\(([^)]*)\\)`).exec(kotlin)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "");
-    expect(listed("NEVER_OPENED")).toEqual(NEVER_OPENED);
-    expect(listed("OPENED_TYPES")).toEqual(OPENED_TYPES);
-    expect(listed("OPENED_FAMILIES")).toEqual(OPENED_FAMILIES);
+  it.each([
+    ["android/src/main/java/expo/modules/muumail/webview/OpenableFiles.kt", /= (?:setOf|listOf)\(([^)]*)\)/, ["NEVER_OPENED", "OPENED_TYPES", "OPENED_FAMILIES"]],
+    ["ios/reader/OpenableFiles.swift", /[^=\n]*= \[([^\]]*)\]/, ["neverOpened", "openedTypes", "openedFamilies"]],
+  ])("is the same in the half that hands the file over: %s", (file, list, names) => {
+    const source = readFileSync(join(__dirname, "../../modules/muu-mail", file), "utf8");
+    const listed = (name = ""): string[] =>
+      [...(new RegExp(`${name} ?${list.source}`).exec(source)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "");
+    expect(listed(names[0])).toEqual(NEVER_OPENED);
+    expect(listed(names[1])).toEqual(OPENED_TYPES);
+    expect(listed(names[2])).toEqual(OPENED_FAMILIES);
   });
 });

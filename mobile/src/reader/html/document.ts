@@ -51,7 +51,7 @@ export function mailDocument(html: string, { quoted = "", dark, colors }: Docume
     `<style>
 :root { color-scheme: ${dark ? "dark" : "light"}; }
 html, body { margin: 0; padding: 0; background: ${colors.background}; }
-body { padding: 2px 16px 4px; color: ${colors.text}; font: 15.5px/1.55 Roboto, sans-serif; overflow-wrap: break-word; }
+body { padding: 2px 16px 4px; color: ${colors.text}; font: 15.5px/1.55 -apple-system, Roboto, sans-serif; overflow-wrap: break-word; }
 * { max-width: 100% !important; min-width: 0 !important; box-sizing: border-box; }
 img { border: 0; }
 img:not([src]) { display: inline-block; overflow: hidden; font-size: 13px; color: ${colors.muted}; min-width: 24px !important; min-height: 20px; background: ${colors.field}; border: 1px dashed ${colors.muted}; border-radius: 4px; }
