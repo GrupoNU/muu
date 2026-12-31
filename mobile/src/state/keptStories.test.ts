@@ -286,6 +286,8 @@ class Story {
     this.damaged.set(own, lost);
     const gone = lost === "all" ? rows : rows.filter(({ seq }) => lost.has(Number(seq)));
     this.damages += 1;
+    // Nobody had read that there was nothing, and now nobody can.
+    if (lost === "all" && rows.length === 0) this.mayComplain = true;
     // Only what nobody else has is lost: the app, that is open, knows what waits.
     const closes = random(2) === 0;
     if (closes) {
