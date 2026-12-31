@@ -164,7 +164,7 @@ func TestQueryLabelBranchOfAnORKeepsItsScope(t *testing.T) {
 // got an empty list: it is stored in lower case.
 func TestQueryLabelIsFoundWhateverItsCapitals(t *testing.T) {
 	f := newFakeReaders()
-	if got := runQuery(t, f, `{"hasKeyword":"$label:Clientes"}`); got.keyword != "$label:clientes" {
-		t.Errorf("keyword = %q, want %q", got.keyword, "$label:clientes")
+	if got := runQuery(t, f, `{"hasKeyword":"$label:Clients"}`); got.keyword != "$label:clients" {
+		t.Errorf("keyword = %q, want %q", got.keyword, "$label:clients")
 	}
 }
