@@ -65,6 +65,10 @@ export interface KeptState {
 type DraftName = Pick<LocalDraft, "account" | "id">;
 
 const SIGNATURE = "signature";
+/** Something that could not be read was erased, and nobody said that they saw it. */
+const LOST = "lostWriting";
+/** Damaged databases that wait at once, of an account. In one more, the oldest goes, if everything that can be read of it is here. */
+export const MOST_DAMAGED = 3;
 /** How a row names a file that is in the folder of its account. Any other is still in the old place. */
 const HERE = "outgoing/";
 /** What is still sealed, of an account that its sign-in does not list. No name of the keeper has a space. */
@@ -449,17 +453,26 @@ export class OwnDrafts implements DraftFolder {
   /** What was missing is there again: what was set aside for it comes back by itself. */
   private async bringBack(signInId: string): Promise<void> {
     const { keeper, former } = this.options;
-    for (const { name, store } of await keeper.asides().catch(() => [])) {
+    /** Of each account, those that are damaged and have nothing more to give. */
+    const spent = new Map<Place, { readonly name: string; readonly since: number }[]>();
+    // The newest first: a letter may be in several that are damaged, and its last state is there.
+    for (const aside of [...(await keeper.asides().catch(() => []))].sort((a, b) => b.since - a.since)) {
+      const { name, store } = aside;
       if (former(store) === "waiting" || !(await keeper.mayOpen(name))) continue;
       // Before the line: what is inside of it cannot wait for its turn.
       for (const accountId of this.options.writer(signInId)?.accounts ?? []) await this.placeOf({ signInId, accountId }).catch(() => undefined);
       const brought: LocalDraft[] = [];
+      let gives: Place | undefined;
       const work = async (open: OpenAside): Promise<boolean> => {
         let isEmpty = open.whole;
+        const placeFor = (address: string): Place | undefined => [...this.places.values()].find((one) => one.signInId === signInId && sameText(one.account.address, address));
+        // It does not open: there is nothing in it for anybody.
+        if (isDamaged(aside) && open.isBroken) gives = placeFor(open.address);
         for (const { account, own } of open.accounts) {
           await prepareOwn(own);
           const rows = rowsOf(own, open.aside);
-          const place = [...this.places.values()].find((one) => one.signInId === signInId && sameText(one.account.address, account.address));
+          const place = placeFor(account.address);
+          let isLeft = false;
           const drafts = await rows.drafts();
           // Some of it cannot be read. It stays there for its days, and is told.
           if (rows.unreadable > 0) isEmpty = false;
@@ -467,9 +480,12 @@ export class OwnDrafts implements DraftFolder {
             // From one that cannot be changed any more they do not leave. Once is enough.
             if (isDamaged(open.aside) && (await place?.rows.took(id)) !== undefined) continue;
             const draft = place === undefined ? undefined : await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, place, this.comesBack(open, signInId));
-            if (draft === undefined) isEmpty = false;
-            else if (draft !== "gone") brought.push(draft);
+            if (draft === undefined) {
+              isEmpty = false;
+              isLeft = true;
+            } else if (draft !== "gone") brought.push(draft);
           }
+          if (isDamaged(aside) && !isLeft && !rows.isUnsure) gives = place;
           const signature = await rows.setting(SIGNATURE).catch(() => undefined);
           if (place !== undefined && signature !== undefined) await place.rows.takeInSetting(SIGNATURE, signature);
         }
@@ -478,7 +494,21 @@ export class OwnDrafts implements DraftFolder {
       const isEmpty = await keeper.withAside(name, work).catch(() => false);
       if (brought.length > 0) this.tell({ kind: "opened", drafts: brought });
       if (isEmpty) await keeper.emptied(name).catch(() => false);
+      else if (gives !== undefined) spent.set(gives, [...(spent.get(gives) ?? []), aside]);
     }
+    for (const [place, asides] of spent) {
+      const over = [...asides].sort((a, b) => a.since - b.since).slice(0, -MOST_DAMAGED);
+      // Said first, and on the disk until somebody sees it.
+      if (over.length > 0) await place.rows.setSetting(LOST, "1").catch(() => over.splice(0));
+      for (const { name } of over) await keeper.emptied(name).catch(() => false);
+    }
+  }
+
+  /** The person saw that something was lost. */
+  async sawLost(): Promise<void> {
+    for (const { rows } of this.places.values()) await rows.setSetting(LOST, undefined).catch(() => undefined);
+    this.options.keeper.lostForGood = false;
+    await this.lookApart();
   }
 
   private comesBack({ aside }: OpenAside, signInId: string): (draft: LocalDraft) => LocalDraft {
@@ -554,7 +584,8 @@ export class OwnDrafts implements DraftFolder {
     for (const signInId of this.wanted ?? []) {
       if ((await this.strays(signInId).catch(() => [])).length > 0) apart.push({ name: SEALED + signInId, address: undefined, access: "open", until: undefined });
     }
-    this.keep({ apart, isLost: keeper.lostForGood });
+    const lost = await Promise.all([...this.places.values()].map(({ rows }) => rows.setting(LOST).catch(() => undefined)));
+    this.keep({ apart, isLost: keeper.lostForGood || lost.some((one) => one !== undefined) });
   }
 
   /**

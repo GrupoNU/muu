@@ -67,6 +67,8 @@ const MOST_ROWS = 100_000;
 export class OwnRows {
   /** Rows that {@link rescue} knows that were there, and could not read. */
   unreadable = 0;
+  /** Something failed for another reason: it may be read another day. */
+  isUnsure = false;
 
   /** `isDamaged`: some of its pages do not open, and each row is read by itself. */
   constructor(
@@ -85,28 +87,36 @@ export class OwnRows {
     const { connection } = this;
     const found: DraftRow[] = [];
     this.unreadable = 0;
+    this.isUnsure = false;
+    const failed = (error: unknown): void => {
+      this.isUnsure ||= !(error instanceof StoreError && error.trouble === "damaged");
+    };
     const read = async (where: string, value: string | number): Promise<void> => {
       try {
         const [row] = await connection.all(`SELECT id, data FROM draft WHERE ${where} = ?`, [value]);
         if (row !== undefined) found.push({ id: String(row.id), data: String(row.data) });
-      } catch {
+      } catch (error) {
+        failed(error);
         this.unreadable += 1;
       }
     };
-    const ids = await connection.all("SELECT id FROM draft ORDER BY id").catch(() => undefined);
+    const ids = await connection.all("SELECT id FROM draft ORDER BY id").catch((error: unknown) => {
+      failed(error);
+      return undefined;
+    });
     if (ids !== undefined) {
       for (const { id } of ids) await read("id", String(id));
       return found;
     }
     // Without the names, by their places. How many were in one that does not open, nobody knows.
     const last = await connection.all("SELECT max(rowid) AS n FROM draft").then(([row]) => Number(row?.n ?? 0), () => MOST_ROWS);
-    let failed = 0;
+    let inRow = 0;
     for (let row = 1; row <= Math.min(last, MOST_ROWS); row += 1) {
       const before: number = this.unreadable;
       await read("rowid", row);
-      failed = this.unreadable > before ? failed + 1 : 0;
+      inRow = this.unreadable > before ? inRow + 1 : 0;
       // The root of the table: there is no way to anything.
-      if (failed === row && failed >= 100) break;
+      if (inRow === row && inRow >= 100) break;
     }
     this.unreadable = Math.min(this.unreadable, 1);
     return found;

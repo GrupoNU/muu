@@ -1002,6 +1002,66 @@ describe("a database that is damaged", () => {
     expect(app.signIns.own!.getKept().apart).toMatchObject([{ isDamaged: true }]);
   });
 
+  describe("again and again", () => {
+    /** One more: with a letter that can be read and one that cannot. */
+    const damage = async (n: number, code = 11): Promise<void> => {
+      await write(`Read${"!".repeat(n)}`);
+      const lost = message("x".repeat(50 + n));
+      await app.signIns.own!.save(lost);
+      const { own } = [...phone.stores.held.values()][0]!.accounts[0]!;
+      const before = phone.databases.fails;
+      phone.databases.fails = (file, sql, params, key) => {
+        if (key !== own) return before(file, sql, params, key);
+        if (isLook(sql) || sql.startsWith("SELECT id, data FROM draft ORDER") || sql.startsWith("DELETE FROM draft")) return 11;
+        return sql.startsWith("SELECT id, data FROM draft WHERE") && params[0] === lost.id ? code : undefined;
+      };
+      ahead += 1_000;
+      await restart();
+      await calm(300);
+    };
+
+    it("does not fill the phone: the oldest goes, and it is said until somebody sees it", async () => {
+      await enter();
+      for (let n = 1; n <= 3; n += 1) await damage(n);
+      const [oldest] = [...phone.stores.aside.keys()];
+      expect([phone.stores.aside.size, app.signIns.own!.getKept().isLost]).toEqual([3, false]);
+      await damage(4);
+      expect(phone.stores.aside.size).toBe(3);
+      expect(phone.stores.aside.has(oldest!)).toBe(false);
+      expect([...subjects()].sort()).toEqual(["Read!", "Read!!", "Read!!!", "Read!!!!"]);
+      expect(app.signIns.own!.getKept().isLost).toBe(true);
+      await restart();
+      expect(app.signIns.own!.getKept().isLost).toBe(true);
+      await app.signIns.own!.sawLost();
+      expect(app.signIns.own!.getKept().isLost).toBe(false);
+      await restart();
+      expect(app.signIns.own!.getKept().isLost).toBe(false);
+    }, 60_000);
+
+    it("brings the last state of each letter, and none that was thrown away since", async () => {
+      await enter();
+      const [changed, thrown] = [await write("One"), await write("Thrown away")];
+      await damage(1);
+      expect([...subjects()].sort()).toEqual(["One", "Read!", "Thrown away"]);
+      app.writing.edit(changed, (one) => ({ ...one, subject: "Changed" }));
+      app.writing.discard(thrown);
+      await app.writing.flush();
+      await calm(300);
+      await damage(2);
+      expect(phone.stores.aside.size).toBe(2);
+      expect([...subjects()].sort()).toEqual(["Changed", "Read!", "Read!!"]);
+    }, 60_000);
+
+    it("keeps one that may be read another day", async () => {
+      await enter();
+      await damage(1, 10);
+      for (let n = 2; n <= 5; n += 1) await damage(n);
+      const [first] = [...phone.stores.aside.keys()];
+      expect(phone.stores.aside.size).toBe(4);
+      expect(first).toBeDefined();
+    }, 60_000);
+  });
+
   it("is not one that fails in a way that nobody knows", async () => {
     await enter();
     await write("One");

@@ -113,6 +113,10 @@ export interface OpenAside {
   readonly accounts: readonly OpenAccount[];
   /** Every account of it opened. */
   readonly whole: boolean;
+  /** Whose it was, also when none opened. */
+  readonly address: string;
+  /** None opened, and because of what is in them: not one that may open another day. */
+  readonly isBroken: boolean;
 }
 
 interface Held {
@@ -823,14 +827,19 @@ export class Keeper {
       if (aside === undefined || opened.status !== "open") throw new Closed();
       const accounts: OpenAccount[] = [];
       try {
+        let broken = 0;
         for (const account of opened.accounts) {
           await attempt(async () => {
-            accounts.push({ account, own: await openDatabase(driver, { folder: account.folder, key: account.own, kind: "own" }) });
+            try {
+              accounts.push({ account, own: await openDatabase(driver, { folder: account.folder, key: account.own, kind: "own" }) });
+            } catch (error) {
+              if (error instanceof StoreError && error.trouble === "damaged") broken += 1;
+            }
           });
         }
         // Its session may have ended while it was being opened.
         if (!(await this.mayOpen(name))) throw new Closed();
-        return await work({ aside, accounts, whole: accounts.length === opened.accounts.length });
+        return await work({ aside, accounts, whole: accounts.length === opened.accounts.length, address: opened.accounts[0]?.address ?? opened.address, isBroken: broken > 0 && broken === opened.accounts.length });
       } finally {
         await this.shut(accounts.map(({ own }) => own));
       }

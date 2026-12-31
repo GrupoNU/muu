@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
 import { useStrings } from "../i18n/useStrings";
 import { useKept, useOwnDrafts } from "../mail/MailProvider";
@@ -11,7 +11,6 @@ export function KeptBanner() {
   const router = useRouter();
   const own = useOwnDrafts();
   const { apart, shut, isLost } = useKept();
-  const [seen, setSeen] = useState(false);
   // Its days count from when the person it belongs to was told, who may come after others.
   const seenBy = apart.map(({ name, access }) => `${name} ${access}`).join();
   useEffect(() => {
@@ -52,13 +51,13 @@ export function KeptBanner() {
           }}
         />
       )}
-      {isLost && !seen && (
+      {isLost && (
         <Banner
           icon="error"
           title={t("phone.kept.gone")}
           body={t("phone.kept.goneBody")}
           onPress={() => {
-            setSeen(true);
+            void own?.sawLost();
           }}
         />
       )}

@@ -1,5 +1,5 @@
 import { ActionRows, actionOf, withUntold, type Action, type Untold } from "./actions";
-import type { Connection } from "./db";
+import type { Command, Connection } from "./db";
 import { prepareOwn } from "./own";
 
 /** More than anybody does on a phone before one database takes the place of another. */
@@ -25,7 +25,19 @@ export async function rescueActions(from: Connection | undefined, to: Connection
   // What was not seen yet of before. It is in another page, and says nothing of the actions.
   const told: readonly Untold[] = from === undefined ? [] : await new ActionRows(from).untold().catch(() => []);
   const untold = isWhole ? told : withUntold(told, { kind: "unread", undoing: false, messages: 0, at: since });
-  await new ActionRows(to).change({ put: actions, ...(untold.length === 0 ? {} : { untold }) }, [["INSERT INTO meta (key, value) VALUES (?, '1')", [markOf(name)]]]);
+  const marks = from === undefined ? [] : await marksOf(from).catch(() => []);
+  await new ActionRows(to).change({ put: actions, ...(untold.length === 0 ? {} : { untold }) }, [["INSERT INTO meta (key, value) VALUES (?, '1')", [markOf(name)]], ...marks]);
+}
+
+/**
+ * The letters that had been brought there from an older one, and were sent or thrown away since. That
+ * one may still have them, and they do not come back. Those that are there are brought from there, and
+ * so are those that cannot be read: an older state is better than none.
+ */
+async function marksOf(from: Connection): Promise<readonly Command[]> {
+  const here = new Set((await from.all("SELECT id FROM draft ORDER BY id")).map(({ id }) => `took:${String(id)}`));
+  const marks = await from.all("SELECT key, value FROM meta WHERE key >= 'took:' AND key < 'took;'");
+  return marks.flatMap(({ key, value }): Command[] => (here.has(String(key)) ? [] : [["INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", [String(key), String(value)]]]));
 }
 
 async function readActions(from: Connection): Promise<{ readonly actions: readonly Action[]; readonly isWhole: boolean }> {
