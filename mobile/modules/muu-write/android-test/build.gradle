@@ -1,0 +1,16 @@
+// Another app, that asks Muu to write what it should not. See Ask.kt, and run.mjs to build it and use it.
+plugins {
+  id 'com.android.application' version "${agp}"
+}
+
+android {
+  namespace 'org.muu.asktest'
+  compileSdk 37
+  defaultConfig {
+    applicationId 'org.muu.asktest'
+    minSdk 24
+    targetSdk 36
+    versionCode 1
+    versionName '1'
+  }
+}
