@@ -3,8 +3,9 @@ import { Platform, Settings } from "react-native";
 
 import native from "../../modules/muu-device";
 import { nativeMail } from "../../modules/muu-mail";
+import { nativeNotices } from "../../modules/muu-push";
 import { nativeStores } from "../../modules/muu-store";
-import { APP_ID, APP_VERSION, CLIENT_NAME } from "../build/appInfo";
+import { APP_ID, APP_VERSION, CLIENT_NAME, PUSH_RELAY } from "../build/appInfo";
 import { nativeKeyRing } from "../device/keys";
 import { systemSrv } from "../device/srv";
 import { secureVault } from "../device/vault";
@@ -35,6 +36,7 @@ export const thisPhone: Phone = {
   stores: nativeStores,
   driver: opSqlite,
   keeping: nativeStores === undefined ? undefined : { sealed: nativeStores, isMetered, isSmall: isSmall(), onMemory },
+  notices: nativeNotices === undefined || PUSH_RELAY === undefined ? undefined : { native: nativeNotices, relay: PUSH_RELAY, appId: APP_ID },
   openPage,
   resolveSrv: systemSrv(native),
   isNewInstall,

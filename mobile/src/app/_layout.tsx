@@ -4,21 +4,18 @@ import { StatusBar } from "expo-status-bar";
 import { StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
-import { thisPhone } from "../accounts/phone";
-import { SignIns } from "../accounts/signIns";
+import { thisSignIns } from "../accounts/thisSignIns";
 import { IS_OPEN_BUILD } from "../build/appInfo";
 import { SendBar } from "../compose/SendBar";
 import { MailProvider } from "../mail/MailProvider";
+import { NoticeTaps } from "../push/NoticeTaps";
 import { useTheme } from "../theme/ThemeProvider";
 import { OpenBuildMark } from "../ui/OpenBuildMark";
-
-/** One for the life of the app, whatever happens to the screens. */
-const signIns = new SignIns(thisPhone);
 
 export default function RootLayout() {
   return (
     <GestureHandlerRootView style={styles.fill}>
-      <MailProvider signIns={signIns}>
+      <MailProvider signIns={thisSignIns}>
         <Screens />
       </MailProvider>
     </GestureHandlerRootView>
@@ -43,6 +40,7 @@ function Screens() {
         }}
       />
       <SendBar />
+      <NoticeTaps />
       <OpenBuildMark isOpen={IS_OPEN_BUILD} />
     </>
   );

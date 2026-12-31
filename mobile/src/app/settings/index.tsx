@@ -145,7 +145,15 @@ export default function SettingsScreen() {
 
       <GroupTitle>{t("phone.thisAccount")}</GroupTitle>
       <Card>
-        <SettingRow first icon="notifications" title={t("phone.set.notifications")} body={later} />
+        <SettingRow
+          first
+          icon="notifications"
+          title={t("phone.set.notifications")}
+          end={arrow}
+          onPress={() => {
+            router.push("/settings/notifications");
+          }}
+        />
         <SettingRow
           icon="signature"
           title={t("phone.set.signature")}

@@ -30,6 +30,7 @@ import { SearchBar } from "../mail/SearchBar";
 import { SelectionBar } from "../mail/SelectionBar";
 import { UndoBar, useBarsHeight } from "../mail/UndoBar";
 import { useBack } from "../mail/useBack";
+import { NoticesInvite } from "../push/NoticesInvite";
 import { useOpenRow } from "../mail/useOpenRow";
 import { useTriage } from "../mail/useTriage";
 import { viewTitle } from "../mail/labels";
@@ -200,6 +201,7 @@ function ListScreen() {
                     onPress={() => void store.switchAccount(key)}
                   />
                 ))}
+                <NoticesInvite />
                 <CopyBanner account={together ? undefined : account.key} />
                 <WaitingBanner account={together ? undefined : account.key} />
                 <OutgoingBanners />
