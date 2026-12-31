@@ -131,7 +131,22 @@ it("remembers that one is too large, and does not ask for it again and again", a
   await contents.keep([whole(row("m1"), "x".repeat(MOST_BODY), { attachments: [FILE] })], "1", PLENTY);
   expect(await held("b-m1")).toEqual([]);
   expect(await contents.missing(0, new Set(), 9)).toEqual([]);
-  expect((await contents.room()).size).toBeLessThan(MOST_TEXT + 1_000);
+  expect((await contents.room()).size).toBeLessThan(2.5 * MOST_TEXT + 1_000);
+});
+
+it("counts what the index grows with a text, and not only the text", async () => {
+  const emails = Array.from({ length: 200 }, (_, n) => row(`m${n}`));
+  await rows.write({ emails });
+  const index = async (): Promise<number> => Number((await connection.all("SELECT sum(length(block)) AS n FROM words_data"))[0]?.n);
+  const rest = async (): Promise<number> => Number((await connection.all("SELECT sum(length(CAST(data AS BLOB)) + length(CAST(files AS BLOB)) + length(CAST(text AS BLOB))) AS n FROM body"))[0]?.n);
+  const before = await index();
+  // Words as people write them: a few many times, and many once.
+  const texts = emails.map((email, n) => whole(email, `<p>${Array.from({ length: 600 }, (_, k) => `palabra${Math.floor(((n * 600 + k) * 7_919) % (k % 3 === 0 ? 90_001 : 211))}`).join(" ")}</p>`));
+  for (let n = 0; n < 200; n += 10) await contents.keep(texts.slice(n, n + 10), "1", PLENTY);
+  const grown = (await index()) - before;
+  const counted = (await contents.room()).size - (await rest());
+  expect(grown).toBeGreaterThan(100_000);
+  expect(counted).toBeGreaterThanOrEqual(grown);
 });
 
 it("a body that does not parse is not here, and holds up none of the others", async () => {

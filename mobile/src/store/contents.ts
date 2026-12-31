@@ -42,6 +42,9 @@ const DAY = 86_400;
 /** As large as the server's two halves of a message can be, with room for its headers. */
 export const MOST_BODY = 1_500_000;
 
+/** A text is here twice: as it is, and in the index, that has the place of each of its words. */
+const WITH_INDEX = 2.5;
+
 /** What of a message can change, or is in its row. */
 type Fixed = Omit<Email, "id" | "blobId" | "threadId" | "mailboxIds" | "keywords" | "receivedAt">;
 
@@ -108,7 +111,7 @@ export class MailContents {
       blobs.push(blobId);
       some.push([
         `INSERT INTO body (blob, policy, size, received, used, files, text, data)
-         SELECT ?, ?, length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)), ?, ?, ?, ?, ? WHERE ${CURRENT} = ? AND ${IS_WANTED("?")}
+         SELECT ?, ?, length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)) * ${WITH_INDEX}, ?, ?, ?, ?, ? WHERE ${CURRENT} = ? AND ${IS_WANTED("?")}
          ON CONFLICT (blob) DO UPDATE SET policy = excluded.policy, size = excluded.size, received = excluded.received,
            used = max(used, excluded.used), files = excluded.files, text = excluded.text, data = excluded.data`,
         // A date that is still to come is no reason to have it for ever.
