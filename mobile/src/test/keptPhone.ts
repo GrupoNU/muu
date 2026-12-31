@@ -13,7 +13,7 @@ import { MemoryStores } from "./stores";
 export const SERVER = "https://mail.example.com";
 
 /** Sealed files in the folders of {@link MemoryStores}: they are there while the account is. */
-class StoreSealed extends DiskSealed {
+export class StoreSealed extends DiskSealed {
   private readonly root = mkdtempSync(join(tmpdir(), "muu-sealed-"));
 
   constructor(private readonly isThere: (folder: string) => boolean) {

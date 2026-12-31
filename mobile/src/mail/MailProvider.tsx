@@ -29,6 +29,7 @@ import type { PhoneSettings, PhoneSettingsStore } from "../settings/phoneSetting
 import { inMemory, RecentSearches } from "../settings/recentSearches";
 import { thisPhonesSearches, thisPhonesSettings } from "../settings/thisPhone";
 import { accountKey, type Account, type Trouble } from "../state/accounts";
+import type { KeptMails } from "../state/keptMail";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
 import { BarClock } from "./BarClock";
@@ -83,9 +84,25 @@ export interface MailProviderProps {
 const NO_SIGN_INS = { loaded: true, signIns: [] } as const;
 const never = (): (() => void) => () => undefined;
 
+/** The mail of every account, with what the phone keeps of it when it can. Each one tells the other. */
+function openStore(signIns: SignIns | undefined): { readonly store: MailStore; readonly kept?: KeptMails | undefined } {
+  const kept = signIns?.keepMail({
+    onHeard: (key) => void store.reread(key),
+    onReport: (key, report) => void store.report(key, report),
+    onWaiting: (key) => {
+      store.waitingChanged(key);
+    },
+    onTrouble: (key) => {
+      store.copyChanged(key);
+    },
+  });
+  const store = new MailStore(undefined, kept);
+  return { store, kept };
+}
+
 /** Holds the mail of every account, real or invented. */
 export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = signIns?.drafts ?? drafts, settings = thisPhonesSettings, searches: keptSearches }: MailProviderProps) {
-  const [store] = useState(() => given ?? new MailStore());
+  const [{ store, kept: keptMail }] = useState(() => (given === undefined ? openStore(signIns) : { store: given }));
   const [demoOn, setDemoOn] = useState(signIns === undefined);
   const [offline, setOffline] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -134,7 +151,7 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
     if (signIns === undefined && given === undefined) reset();
   }, [signIns, given, reset]);
 
-  useLive(store, signIns, signIns !== undefined && !demoOn);
+  useLive(store, signIns, signIns !== undefined && !demoOn, keptMail);
   useClearFiles(files);
   const [book] = useState(() => new AddressBook(store));
   // The demonstration writes in memory, apart from the real drafts, and leaves nothing.
@@ -213,16 +230,23 @@ function useClearFiles(files: MailFiles | undefined): void {
   }, [files]);
 }
 
-/** Listens to the servers while the app is in front, and again when the network is back. */
-function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): void {
-  const { isConnected } = useNetworkState();
+/** Listens to the servers while the app is in front, and again when the network is back. With it goes what the phone keeps. */
+function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean, kept: KeptMails | undefined): void {
+  const { isConnected, isInternetReachable, type } = useNetworkState();
   useEffect(() => {
     if (!on) return undefined;
     const live = new LiveMail(store);
-    live.setFront(AppState.currentState !== "background");
+    const setFront = (front: boolean): void => {
+      kept?.setFront(front);
+      live.setFront(front);
+    };
+    setFront(AppState.currentState !== "background");
+    const forgetting = signIns?.onMemory(() => {
+      kept?.letGo(store.shownAccounts());
+    });
     const subscription = AppState.addEventListener("change", (state) => {
       // "inactive" is iOS showing something on top for a moment.
-      if (state !== "inactive") live.setFront(state === "active");
+      if (state !== "inactive") setFront(state === "active");
       if (state === "active") void signIns?.askAboutEnded();
     });
     // It decides by itself whether an hour went by.
@@ -230,9 +254,15 @@ function useLive(store: MailStore, signIns: SignIns | undefined, on: boolean): v
     return () => {
       clearInterval(hourly);
       subscription.remove();
+      forgetting?.();
       live.close();
+      kept?.setFront(false);
     };
-  }, [store, signIns, on]);
+  }, [store, signIns, on, kept]);
+  useEffect(() => {
+    // Another network, or none: what it costs changed too.
+    if (on) kept?.networkChanged();
+  }, [on, kept, isConnected, isInternetReachable, type]);
   useEffect(() => {
     if (!on || isConnected !== true) return;
     void store.reopen();

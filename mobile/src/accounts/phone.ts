@@ -34,11 +34,34 @@ export const thisPhone: Phone = {
   // Undefined on iOS, for now: there it is a phone without stores.
   stores: nativeStores,
   driver: opSqlite,
+  keeping: nativeStores === undefined ? undefined : { sealed: nativeStores, isMetered, isSmall: isSmall(), onMemory },
   openPage,
   resolveSrv: systemSrv(native),
   isNewInstall,
   isOnline: async () => (await Network.getNetworkStateAsync()).isInternetReachable !== false,
 };
+
+/** What nobody knows counts as costing money. */
+function isMetered(): boolean {
+  try {
+    return nativeStores?.isMetered() !== false;
+  } catch {
+    return true;
+  }
+}
+
+function onMemory(listener: () => void): () => void {
+  const subscription = nativeStores?.addListener("onTrimMemory", listener);
+  return () => subscription?.remove();
+}
+
+function isSmall(): boolean {
+  try {
+    return nativeStores?.isSmall() !== false;
+  } catch {
+    return true;
+  }
+}
 
 /** iOS keeps these with the app, and deletes them with it. Android deletes everything. */
 function isNewInstall(): boolean {

@@ -28,8 +28,10 @@ import type { Vault } from "../device/vault";
 import { addressOf } from "../net/fetchAdapter";
 import { safe, type MailFiles } from "../reader/files";
 import { accountKey, type Account } from "../state/accounts";
+import { KeptMails, type KeptMailsOptions } from "../state/keptMail";
 import type { Connection } from "../state/mailStore";
 import type { Driver } from "../store/db";
+import type { SealedFiles } from "../store/files";
 import { Keeper, MOST_DAYS, type Erasure, type Owner } from "../store/keeper";
 import { within, type Timer } from "../store/limit";
 import type { Order, OrderReason, Stores } from "../store/stores";
@@ -49,6 +51,8 @@ export interface Phone {
   /** The folders and the keys of the mail that is kept, and how a database is opened in them. */
   readonly stores?: Stores | undefined;
   readonly driver?: Driver | undefined;
+  /** What keeping the mail needs besides. Without it, none is. */
+  readonly keeping?: Keeping | undefined;
   readonly setTimer?: Timer | undefined;
   /** The system's browser sheet. Resolves to the address it came back with, or undefined when it was closed. */
   readonly openPage: (url: string, redirectUri: string) => Promise<string | undefined>;
@@ -62,6 +66,17 @@ export interface Phone {
    */
   readonly isNewInstall?: () => boolean;
   readonly now?: () => number;
+}
+
+export interface Keeping {
+  /** The files that messages bring. */
+  readonly sealed: SealedFiles;
+  /** Data that costs money, or that nobody knows whether it does. */
+  readonly isMetered: () => boolean;
+  /** A phone with little memory (docs/specs/L2-mobile-store.md §10.1). */
+  readonly isSmall: boolean;
+  /** Tells when the phone is short of memory, until what it gives is called. */
+  readonly onMemory?: (listener: () => void) => () => void;
 }
 
 /** What stopped a sign-in, as codes: the server's, or one of these. */
@@ -159,6 +174,7 @@ export class SignIns {
             stores: phone.stores,
             driver: phone.driver,
             setTimer: phone.setTimer,
+            small: phone.keeping?.isSmall === true,
             random: () => phone.crypto.random(12),
             now: () => this.now(),
             owners: () => this.state.signIns.map(ownerOf),
@@ -192,6 +208,20 @@ export class SignIns {
             },
           });
     this.drafts = this.own ?? phone.drafts;
+  }
+
+  /** The mail of every sign-in, kept on the phone. Undefined on one that cannot. There is one: two would write over each other. */
+  keepMail(told: Pick<KeptMailsOptions, "onHeard" | "onReport" | "onWaiting" | "onTrouble">): KeptMails | undefined {
+    const { keeper } = this;
+    const { driver, keeping, crypto, setTimer } = this.phone;
+    if (keeper === undefined || driver === undefined || keeping === undefined) return undefined;
+    const { sealed, isMetered, isSmall } = keeping;
+    return new KeptMails({ ...told, keeper, sealed: { files: sealed, random: () => crypto.random(16) }, isMetered, small: isSmall, now: () => this.now(), ...(setTimer === undefined ? {} : { timer: setTimer }) });
+  }
+
+  /** Told when the phone is short of memory. Gives how to stop listening. */
+  onMemory(listener: () => void): (() => void) | undefined {
+    return this.phone.keeping?.onMemory?.(listener);
   }
 
   /** The answer, or `late`. What was asked goes on by itself. */
