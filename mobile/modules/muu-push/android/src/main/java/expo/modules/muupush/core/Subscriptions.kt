@@ -51,6 +51,14 @@ class AccountInfo(val id: String, val server: String, val address: String, val c
   }
 }
 
+private val NAME = Regex("[A-Za-z0-9_-]{1,64}")
+
+/** What names a file or a key is never a way to another one. */
+internal fun checked(id: String): String {
+  require(NAME.matches(id)) { "Not a name" }
+  return id
+}
+
 /** One subscription of a sign-in, with its keys and what was seen through it. */
 class Subscription(
   val id: String,
@@ -193,20 +201,11 @@ class Subscriptions(private val shelf: Shelf, private val seal: Seal, private va
     for (name in seal.names()) if (name !in files) seal.forget(name)
   }
 
-  private fun checked(id: String): String {
-    require(NAME.matches(id)) { "Not a name" }
-    return id
-  }
-
   private inline fun attempt(work: () -> Unit) {
     try {
       work()
     } catch (_: Exception) {
       // What counts is what is left, that is looked at.
     }
-  }
-
-  private companion object {
-    val NAME = Regex("[A-Za-z0-9_-]{1,64}")
   }
 }

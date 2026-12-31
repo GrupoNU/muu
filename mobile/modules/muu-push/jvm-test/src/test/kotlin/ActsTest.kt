@@ -52,6 +52,14 @@ class ActsTest {
     assertFalse(acts.isEmpty)
   }
 
+  @Test fun `its name is not a way to another file`() {
+    for (name in listOf("../subscriptions/s0", "", "a/b", "x".repeat(65))) {
+      assertThrows(IllegalArgumentException::class.java) { acts.add(act(name)) }
+      assertThrows(IllegalArgumentException::class.java) { acts.done(name) }
+    }
+    assertEquals(0, shelf.files.size)
+  }
+
   @Test fun `nothing of it is readable on the disk`() {
     acts.add(act("x", text = "secreto"))
     assertEquals(setOf("acts"), seal.keys.keys)

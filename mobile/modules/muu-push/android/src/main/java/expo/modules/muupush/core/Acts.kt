@@ -69,7 +69,7 @@ class Acts(private val shelf: Shelf, private val seal: Seal) {
   @Synchronized
   @Throws(IOException::class)
   fun add(act: Act): Boolean {
-    if (act.id in shelf.names()) return false
+    if (checked(act.id) in shelf.names()) return false
     shelf.write(act.id, seal.close(KEY, act.toJson().toString().toByteArray()))
     return true
   }
@@ -90,7 +90,7 @@ class Acts(private val shelf: Shelf, private val seal: Seal) {
 
   @Synchronized
   @Throws(IOException::class)
-  fun done(id: String) = shelf.delete(id)
+  fun done(id: String) = shelf.delete(checked(id))
 
   @get:Synchronized
   val isEmpty: Boolean

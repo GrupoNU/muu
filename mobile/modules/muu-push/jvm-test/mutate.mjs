@@ -58,11 +58,13 @@ const MUTATIONS = {
     "tidying what is used": ["if (name !in files)", "if (true)"],
   },
   "Acts.kt": {
-    "a second tap is a second act": ["    if (act.id in shelf.names()) return false\n", ""],
+    "a second tap is a second act": ["    if (checked(act.id) in shelf.names()) return false\n", "    checked(act.id)\n"],
     "two engines": ["if (owner !== who) return emptyList()", ""],
     "whoever leaves lets others in": ["if (owner === who) owner = null", "owner = null"],
     "in any order": [".sortedBy { it.at }", ""],
     "what is of who left": ["it == null || it == signIn", "false"],
+    "a name that is a way": ["checked(act.id) in", "act.id in"],
+    "and one that is erased": ["shelf.delete(checked(id))\n\n  @get", "shelf.delete(id)\n\n  @get"],
     "in clear": ["seal.close(KEY, act.toJson().toString().toByteArray())", "act.toJson().toString().toByteArray()"],
   },
 };
@@ -71,7 +73,7 @@ const work = join(here, "build", "mutants");
 
 /** The tests that fail with these sources. */
 function failing(name, folder) {
-  const { status, stdout, stderr } = spawnSync(process.env.GRADLE ?? "gradle", ["-p", here, "test", "--console=plain", `-Psources=${folder}`], {
+  const { status, stdout, stderr } = spawnSync(process.env.GRADLE ?? "gradle", ["-p", here, "test", "--console=plain", "-Pkotlin.incremental=false", `-Psources=${folder}`], {
     encoding: "utf8", shell: process.platform === "win32", maxBuffer: 1 << 28,
   });
   const failed = [...stdout.matchAll(/^\w+Test > (.+) FAILED/gm)].map(([, test]) => test);
