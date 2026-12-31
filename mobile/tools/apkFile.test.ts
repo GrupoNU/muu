@@ -14,3 +14,8 @@ it("keeps none that is open and does not say it, as with an android/ that was le
     expect(apkFile({ abi, manifest: line(name, "false"), isSaid: false })).not.toContain("OPEN");
   }
 });
+
+it("keeps none with rules of its own for the network, that may let it speak without encryption", () => {
+  const rules = "        A: http://schemas.android.com/apk/res/android:networkSecurityConfig(0x01010527)=@0x7f140003\n";
+  expect(() => apkFile({ abi, manifest: rules, isSaid: false })).toThrow("without encryption");
+});
