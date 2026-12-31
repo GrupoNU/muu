@@ -55,7 +55,7 @@ func redLogoPNG(t *testing.T) []byte {
 	return encodePNG(t, withoutGround(solidImage(100, 50, testRed)))
 }
 
-// withoutGround makes one corner transparent: an image of one flat colour would be the
+// withoutGround makes one corner transparent: an image of one flat color would be the
 // ground of a logo with nothing on it, and these stand for a mark.
 func withoutGround(img *image.NRGBA) *image.NRGBA {
 	img.SetNRGBA(img.Rect.Max.X-1, img.Rect.Max.Y-1, color.NRGBA{})
