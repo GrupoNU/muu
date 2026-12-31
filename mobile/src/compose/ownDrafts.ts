@@ -1,6 +1,6 @@
 import { safe } from "../reader/files";
 import type { AccountRef } from "../state/accounts";
-import { StoreError } from "../store/db";
+import { StoreError, type Connection } from "../store/db";
 import { within, type Timer } from "../store/limit";
 import { comesBackAs, type Access, type Keeper, type OpenAside } from "../store/keeper";
 import { OwnRows, prepareOwn } from "../store/own";
@@ -50,6 +50,8 @@ export interface KeptApart {
   readonly address: string | undefined;
   /** The day it ends, once somebody was told. Undefined for what has none. */
   readonly until: number | undefined;
+  /** The memory of the phone damaged it. What could be read is among the drafts. */
+  readonly isDamaged?: boolean;
 }
 
 export interface KeptState {
@@ -456,14 +458,19 @@ export class OwnDrafts implements DraftFolder {
         let isEmpty = open.whole;
         for (const { account, own } of open.accounts) {
           await prepareOwn(own);
-          const rows = new OwnRows(own);
+          const rows = rowsOf(own, open.aside);
           const place = [...this.places.values()].find((one) => one.signInId === signInId && sameText(one.account.address, account.address));
-          for (const { id } of await rows.drafts()) {
+          const drafts = await rows.drafts();
+          // Some of it cannot be read. It stays there for its days, and is told.
+          if (rows.unreadable > 0) isEmpty = false;
+          for (const { id } of drafts) {
+            // From one that cannot be changed any more they do not leave. Once is enough.
+            if (isDamaged(open.aside) && (await place?.rows.took(id)) !== undefined) continue;
             const draft = place === undefined ? undefined : await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, place, this.comesBack(open, signInId));
             if (draft === undefined) isEmpty = false;
             else if (draft !== "gone") brought.push(draft);
           }
-          const signature = await rows.setting(SIGNATURE);
+          const signature = await rows.setting(SIGNATURE).catch(() => undefined);
           if (place !== undefined && signature !== undefined) await place.rows.takeInSetting(SIGNATURE, signature);
         }
         return isEmpty;
@@ -533,13 +540,15 @@ export class OwnDrafts implements DraftFolder {
   async lookApart(): Promise<void> {
     const { keeper, former } = this.options;
     const apart: KeptApart[] = [];
-    for (const { name, store, shown } of await keeper.asides().catch(() => [])) {
+    for (const aside of await keeper.asides().catch(() => [])) {
+      const { name, store, shown } = aside;
       const { access, address } = await keeper.access(name).catch(() => ({ access: "waiting" as const, address: undefined }));
       apart.push({
         name,
         address,
         access: access === "open" && former(store) === "waiting" ? "waiting" : access,
         until: (shown === 0 ? this.options.now() : shown) + TOLD_MS,
+        ...(isDamaged(aside) ? { isDamaged: true } : {}),
       });
     }
     for (const signInId of this.wanted ?? []) {
@@ -611,7 +620,10 @@ export class OwnDrafts implements DraftFolder {
       const drafts: LocalDraft[] = [];
       for (const { account, own } of accounts) {
         await prepareOwn(own);
-        for (const { data } of await new OwnRows(own).drafts()) {
+        const here = [...this.places.values()].filter((one) => sameText(one.account.address, account.address));
+        for (const { id, data } of await rowsOf(own, aside).drafts()) {
+          // Among the drafts already, and could not leave from here.
+          if (isDamaged(aside) && (await Promise.all(here.map(({ rows }) => rows.took(id)))).some((took) => took !== undefined)) continue;
           const stored = parse(data);
           const draft = stored === undefined ? undefined : readDraft({ ...stored, version: 1, account: { server: "", signInId: "", accountId: account.id } });
           if (draft !== undefined && !isSent(draft)) drafts.push(draft);
@@ -630,7 +642,7 @@ export class OwnDrafts implements DraftFolder {
       let draft: LocalDraft | "gone" | undefined;
       let left = 0;
       for (const { account, own } of accounts) {
-        const rows = new OwnRows(own);
+        const rows = rowsOf(own, aside);
         const change = sameText(account.address, target.account.address) ? asDraft : asNew;
         if ((await toWrite(rows)).includes(id)) draft ??= await this.takeFrom({ rows, outgoing: outgoingOf(account) }, id, target, change);
         left += (await toWrite(rows)).length;
@@ -652,10 +664,10 @@ export class OwnDrafts implements DraftFolder {
     }
     const isEmpty =
       id === undefined ||
-      (await this.options.keeper.withAside(name, async ({ accounts, whole }) => {
+      (await this.options.keeper.withAside(name, async ({ aside, accounts, whole }) => {
         let left = 0;
         for (const { account, own } of accounts) {
-          const rows = new OwnRows(own);
+          const rows = rowsOf(own, aside);
           if ((await rows.drafts()).some((row) => row.id === id)) {
             await rows.remove(id);
             await this.options.old.files.erase(`${outgoingOf(account)}/${safe(id)}`);
@@ -675,6 +687,9 @@ const sameText = (a: string, b: string): boolean => a.toLowerCase() === b.toLowe
 
 /** The folder of an account, as modules/muu-write names it: from the one of all the stores. */
 const outgoingOf = ({ folder }: AccountStore): string => `mail/${folder.slice(folder.lastIndexOf("/mail/") + "/mail/".length)}/outgoing`;
+
+const isDamaged = ({ reason }: Pick<OpenAside["aside"], "reason">): boolean => reason === "damaged";
+const rowsOf = (own: Connection, aside: OpenAside["aside"]): OwnRows => new OwnRows(own, isDamaged(aside));
 
 const isSent = ({ sending }: Pick<LocalDraft, "sending">): boolean => sending?.stage === "gone";
 

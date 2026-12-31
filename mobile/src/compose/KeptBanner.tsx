@@ -21,7 +21,8 @@ export function KeptBanner() {
   const why = [...shut.values()];
   const [first] = apart;
   const address = first?.address;
-  const canSee = apart.some(({ access }) => access === "open");
+  const canSee = apart.some(({ access, isDamaged }) => access === "open" && isDamaged !== true);
+  const damaged = apart.some(({ isDamaged }) => isDamaged);
   return (
     <>
       {why.length > 0 && (
@@ -31,7 +32,17 @@ export function KeptBanner() {
           body={t(why.includes("newer") ? "phone.kept.newer" : why.includes("failed") ? "phone.kept.failed" : "phone.kept.locked")}
         />
       )}
-      {first !== undefined && (
+      {damaged && (
+        <Banner
+          icon="error"
+          title={t("phone.kept.damaged")}
+          body={t("phone.kept.damagedBody")}
+          onPress={() => {
+            router.push("/settings/apart");
+          }}
+        />
+      )}
+      {first !== undefined && (canSee || !damaged) && (
         <Banner
           icon="draft"
           title={canSee ? t("phone.kept.title") : address === undefined ? t("phone.kept.titleOther") : format("phone.kept.titleOf", address)}

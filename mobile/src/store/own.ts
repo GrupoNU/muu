@@ -60,13 +60,56 @@ async function prepareNow(connection: Connection): Promise<void> {
   }
 }
 
+/** More than any phone has written. A number of row grows each time that a draft is stored. */
+const MOST_ROWS = 100_000;
+
 /** The questions and the changes, for a connection that {@link prepareOwn} went through. */
 export class OwnRows {
-  constructor(private readonly connection: Connection) {}
+  /** Rows that {@link rescue} knows that were there, and could not read. */
+  unreadable = 0;
+
+  /** `isDamaged`: some of its pages do not open, and each row is read by itself. */
+  constructor(
+    private readonly connection: Connection,
+    private readonly isDamaged = false,
+  ) {}
 
   async drafts(): Promise<readonly DraftRow[]> {
+    if (this.isDamaged) return this.rescue();
     const rows = await this.connection.all("SELECT id, data FROM draft ORDER BY id");
     return rows.map(({ id, data }) => ({ id: String(id), data: String(data) }));
+  }
+
+  /** What can be read of a damaged one: the names are in pages apart from what they name. */
+  private async rescue(): Promise<readonly DraftRow[]> {
+    const { connection } = this;
+    const found: DraftRow[] = [];
+    this.unreadable = 0;
+    const read = async (where: string, value: string | number): Promise<void> => {
+      try {
+        const [row] = await connection.all(`SELECT id, data FROM draft WHERE ${where} = ?`, [value]);
+        if (row !== undefined) found.push({ id: String(row.id), data: String(row.data) });
+      } catch {
+        this.unreadable += 1;
+      }
+    };
+    const ids = await connection.all("SELECT id FROM draft ORDER BY id").catch(() => undefined);
+    if (ids !== undefined) {
+      for (const { id } of ids) await read("id", String(id));
+      return found;
+    }
+    // Without the names, by their places. How many were in one that does not open, nobody knows.
+    const last = await connection.all("SELECT max(rowid) AS n FROM draft").then(([row]) => Number(row?.n ?? 0), () => MOST_ROWS);
+    let failed = 0;
+    for (let row = 1; row <= Math.min(last, MOST_ROWS); row += 1) {
+      const before: number = this.unreadable;
+      await read("rowid", row);
+      failed = this.unreadable > before ? failed + 1 : 0;
+      // The root of the table: there is no way to anything.
+      if (failed === row && failed >= 100) break;
+    }
+    this.unreadable = Math.min(this.unreadable, 1);
+    return found;
   }
 
   /** On the disk when it resolves (`synchronous=FULL`). */
@@ -79,15 +122,26 @@ export class OwnRows {
   }
 
   async quote(id: string): Promise<string | undefined> {
-    const [row] = await this.connection.all("SELECT data FROM quote WHERE draft = ?", [id]);
-    return row === undefined ? undefined : String(row.data);
+    try {
+      const [row] = await this.connection.all("SELECT data FROM quote WHERE draft = ?", [id]);
+      return row === undefined ? undefined : String(row.data);
+    } catch (error) {
+      // As one that was lost: whoever sends it is told.
+      if (this.isDamaged) return undefined;
+      throw error;
+    }
   }
 
-  remove(id: string): Promise<void> {
-    return this.connection.batch([
-      ["DELETE FROM draft WHERE id = ?", [id]],
-      ["DELETE FROM quote WHERE draft = ?", [id]],
-    ]);
+  async remove(id: string): Promise<void> {
+    try {
+      await this.connection.batch([
+        ["DELETE FROM draft WHERE id = ?", [id]],
+        ["DELETE FROM quote WHERE draft = ?", [id]],
+      ]);
+    } catch (error) {
+      // It may not be able to change any more. Who took it in has a mark ({@link took}).
+      if (!this.isDamaged) throw error;
+    }
   }
 
   /** Quotes whose draft never got to be written. */

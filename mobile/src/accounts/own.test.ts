@@ -925,3 +925,93 @@ describe("what is kept apart", () => {
     expect(phone.stores.aside.size).toBe(0);
   });
 });
+
+describe("a database that is damaged", () => {
+  /** The library's codes: a page that is not what was written, wherever these texts are. */
+  const spoil = (isBad: (sql: string, params: readonly unknown[]) => boolean): void => {
+    const { own } = [...phone.stores.held.values()][0]!.accounts[0]!;
+    phone.databases.fails = (_file, sql, params, key) => (key === own && isBad(sql, params) ? 11 : undefined);
+  };
+  /** Closed and opened again, it goes on being so. */
+  const isLook = (sql: string): boolean => sql.startsWith("PRAGMA quick_check");
+  const asides = (): readonly string[] => [...phone.stores.aside.values()].map(({ about }) => about.reason);
+
+  it("gives back everything that can be read, by itself, and says that there was more", async () => {
+    await enter();
+    for (const subject of ["One", "Three", "Fourth"]) await write(subject);
+    // The page of the second: the names are in others.
+    spoil((sql, params) => isLook(sql) || sql.startsWith("SELECT id, data FROM draft ORDER") || (sql.startsWith("SELECT id, data FROM draft WHERE") && params[0] === "d5") || sql.startsWith("DELETE FROM draft"));
+    await restart();
+    await calm(300);
+    expect([...subjects()].sort()).toEqual(["Fourth", "One"]);
+    expect(asides()).toEqual(["damaged"]);
+    const [apart] = app.signIns.own!.getKept().apart;
+    expect(apart).toMatchObject({ isDamaged: true, access: "open" });
+    // What came back is not offered twice, and what is written from now on is stored.
+    expect(await app.signIns.own!.readApart(apart!.name)).toEqual([]);
+    // Nor told again each time that the session answers: somebody may be writing in it.
+    const told: unknown[] = [];
+    const unhear = app.signIns.own!.subscribe((event) => {
+      if (event.kind === "opened") told.push(...event.drafts);
+    });
+    await app.signIns.own!.settled(only().id);
+    unhear();
+    expect(told).toEqual([]);
+    await write("Afterwards");
+    await restart();
+    expect([...subjects()].sort()).toEqual(["Afterwards", "Fourth", "One"]);
+  });
+
+  it("goes when nothing of it was lost", async () => {
+    await enter();
+    await write("One");
+    spoil((sql) => isLook(sql) || sql.includes("FROM setting"));
+    await app.signIns.own!.settings(only().id);
+    await calm(300);
+    expect(subjects()).toEqual(["One"]);
+    expect(asides()).toEqual([]);
+    expect(app.signIns.own!.getKept().apart).toEqual([]);
+  });
+
+  it("does not leave twice from one that cannot be changed any more", async () => {
+    await enter();
+    await write("One");
+    spoil((sql) => isLook(sql) || /^DELETE FROM (draft|quote) WHERE (id|draft) =/.test(sql) || sql.startsWith("SELECT id, data FROM draft ORDER") || sql.includes("FROM quote"));
+    await restart();
+    await calm(300);
+    expect(subjects()).toEqual(["One"]);
+    const id = drafts()[0]!.id;
+    app.writing.discard(id);
+    await calm(300);
+    await restart();
+    await calm(300);
+    expect(subjects()).toEqual([]);
+  });
+
+  it("that does not open at all begins again, and what cannot be read waits there", async () => {
+    await enter();
+    await write("One");
+    spoil((sql) => !/^PRAGMA (cipher_version|compile_options)/.test(sql));
+    await restart();
+    await calm(300);
+    expect(subjects()).toEqual([]);
+    expect(asides()).toEqual(["damaged"]);
+    await write("Afterwards");
+    await restart();
+    expect(subjects()).toEqual(["Afterwards"]);
+    expect(app.signIns.own!.getKept().apart).toMatchObject([{ isDamaged: true }]);
+  });
+
+  it("is not one that fails in a way that nobody knows", async () => {
+    await enter();
+    await write("One");
+    const { own } = [...phone.stores.held.values()][0]!.accounts[0]!;
+    phone.databases.fails = (_file, sql, _params, key) => (key === own && !sql.startsWith("PRAGMA") ? 10 : undefined);
+    await restart();
+    await calm(300);
+    expect(asides()).toEqual([]);
+    phone.databases.fails = () => undefined;
+    await restart();
+    expect(subjects()).toEqual(["One"]);
+  });
+});
