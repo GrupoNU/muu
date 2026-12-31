@@ -1,34 +1,51 @@
 import type { JmapClient } from "@muu/core/api/jmap";
-import type { Mailbox } from "@muu/core/mail/types";
+import type { Email, Mailbox } from "@muu/core/mail/types";
+import { isRepeatable, withoutNames, type Wish } from "@muu/core/mail/wishes";
+import { refetchEmails } from "@muu/core/mail/write";
 
+import { ActionRows } from "../store/actions";
 import { openCopy } from "../store/copy";
 import type { Keeper } from "../store/keeper";
+import { secondOf } from "../store/mail";
+import { prepareOwn } from "../store/own";
 import { epochOf, Gate, MailSync, type SyncOptions, type SyncStatus } from "../store/sync";
+import { Wishes, type Report, type WishesStatus } from "../store/wishes";
 import type { Account, AccountKey } from "./accounts";
-import type { ActionId, Acted, MailSource, Outcome } from "./source";
+import type { AboutMail } from "./mailStore";
+import type { ActionId, Acted, Known, MailSource, Outcome, Triage } from "./source";
 import { StoredPages, type Page } from "./storedPages";
 import { shownIn, type View } from "./view";
 
 export interface KeptMailsOptions extends Pick<SyncOptions, "isMetered" | "small" | "now" | "timer"> {
-  readonly keeper: Pick<Keeper, "openMail" | "eraseMail" | "watchCopies">;
-  /** The app came to the screen, and the rounds heard what there was: the list on it was read before. */
+  readonly keeper: Pick<Keeper, "open" | "openMail" | "eraseMail" | "isWritten" | "watchCopies">;
+  /** A round ended, that somebody asked for: what is on the screen was read before it. */
   readonly onHeard?: (key: AccountKey) => void;
+  /** Something that was done here did not go well. It may be of another day. */
+  readonly onReport?: (key: AccountKey, report: Report) => void;
+  /** What waits for its server is not the same any more. */
+  readonly onWaiting?: (key: AccountKey) => void;
 }
 
 export interface KeepOptions {
   readonly account: Pick<Account, "key" | "ref">;
-  /** With its session open. */
+  /** With its session open. Without it, only what is on the phone is shown, until the rounds open one. */
   readonly client: JmapClient;
   /** Where the list reads from without a copy, and where actions go. */
   readonly source: MailSource;
-  /** As the server said them last. Without any, the ones on the phone. */
-  readonly mailboxes: () => readonly Mailbox[];
+  /** What the server said last. Without folders, the ones on the phone. */
+  readonly known: () => Known;
 }
 
+/** In `meta` of the copy: it goes with it. */
+const ABOUT = "about";
+
 interface One {
+  readonly copy: SyncOptions["copy"];
   readonly signInId: string;
   readonly accountId: string;
   readonly sync: MailSync;
+  /** It outlives a session that is opened again: what it was sending goes on. */
+  readonly wishes: Wishes;
 }
 
 /**
@@ -61,11 +78,15 @@ export class KeptMails {
    * The same source, over the copy of the phone. Without the contract of exact changes it is
    * the one that was given: ids would be of days ago, and nobody checks them before an action.
    */
-  keep({ account: { key, ref }, client, source, mailboxes }: KeepOptions): MailSource {
-    this.drop(key);
+  keep({ account: { key, ref }, client, source, known: said }: KeepOptions): MailSource {
+    const before = this.all.get(key);
     const { currentSession: session } = client;
-    if (session === undefined || epochOf(session) === null) return source;
-    const { keeper, onHeard: _onHeard, ...options } = this.options;
+    if (session !== undefined && epochOf(session) === null) {
+      this.drop(key);
+      return source;
+    }
+    before?.sync.close();
+    const { keeper, onHeard: _onHeard, onReport, onWaiting, ...options } = this.options;
     const copy: SyncOptions["copy"] = () => openCopy(keeper, ref.signInId, ref.accountId);
     const sync = new MailSync({
       ...options,
@@ -74,10 +95,38 @@ export class KeptMails {
       accountId: ref.accountId,
       copy,
       server: { call: (calls, signal) => client.call(calls, undefined, signal), session: (signal) => client.fetchSession(signal) },
+      onChange: () => {
+        if (this.all.get(key)?.sync !== sync) return;
+        const isNews = sync.rounds > rounds;
+        rounds = sync.rounds;
+        // What the copy has now is not painted on it any more, and then it is read.
+        void wishes.heard().then(() => {
+          if (isNews && this.all.get(key)?.sync === sync) this.options.onHeard?.(key);
+        });
+      },
     });
+    let rounds = 0;
+    const { signInId, accountId } = ref;
+    const wishes: Wishes =
+      before?.signInId === signInId && before.accountId === accountId
+        ? before.wishes
+        : new Wishes({
+            signInId,
+            exists: () => keeper.isWritten(signInId, accountId),
+            rows: async () => {
+              const { own } = await keeper.open(signInId, accountId);
+              await prepareOwn(own);
+              return new ActionRows(own);
+            },
+            now: options.now,
+            timer: options.timer,
+            onChange: () => onWaiting?.(key),
+            onReport: (report) => onReport?.(key, report),
+          });
+    if (before?.wishes !== wishes) before?.wishes.close();
     const known = (): readonly Mailbox[] => {
-      const said = mailboxes();
-      return said.length > 0 ? said : sync.folders;
+      const { mailboxes } = said();
+      return mailboxes.length > 0 ? mailboxes : sync.folders;
     };
     const pages = new StoredPages({
       account: key,
@@ -86,41 +135,70 @@ export class KeptMails {
       covered: (walk) => sync.covered(walk),
       ready: () => sync.ready(),
       mailboxes: known,
+      over: (rows) => wishes.over(rows),
       shown: (view, row) => shownIn(view, known(), row),
     });
-    this.all.set(key, { signInId: ref.signInId, accountId: ref.accountId, sync });
-    if (this.front) this.show(key, sync);
-    return new KeptSource(source, pages, sync);
+    this.all.set(key, { copy, signInId, accountId, sync, wishes });
+    wishes.attach({ client, accountId, sync, copy, mailboxes: () => said().mailboxes, snoozedName: () => said().snoozedName, hours: () => said().hours });
+    wishes.setFront(this.front);
+    if (this.front) sync.setFront(true);
+    return new KeptSource(source, pages, sync, wishes, (ids) => refetchEmails(client, accountId, ids, ["id", "mailboxIds", "receivedAt"]));
   }
 
   /** The app is on the screen, or not any more. */
   setFront(front: boolean): void {
     if (front === this.front) return;
     this.front = front;
-    for (const [key, { sync }] of this.all) {
-      if (front) this.show(key, sync);
-      else sync.setFront(false);
+    for (const { sync, wishes } of this.all.values()) {
+      sync.setFront(front);
+      wishes.setFront(front);
     }
   }
 
-  private show(key: AccountKey, sync: MailSync): void {
-    sync.setFront(true);
-    void sync.hear().then((isHeard) => {
-      if (isHeard && this.all.get(key)?.sync === sync) this.options.onHeard?.(key);
-    });
-  }
-
   networkChanged(): void {
-    for (const { sync } of this.all.values()) sync.networkChanged();
+    for (const { sync, wishes } of this.all.values()) {
+      sync.networkChanged();
+      wishes.networkChanged();
+    }
   }
 
   status(key: AccountKey): SyncStatus | undefined {
     return this.all.get(key)?.sync.status;
   }
 
+  /** What was done here and its server does not have. */
+  waiting(key: AccountKey): WishesStatus | undefined {
+    return this.all.get(key)?.wishes.status;
+  }
+
+  /** The person said what to do with what is not sent without asking. */
+  settleHeld(key: AccountKey, isWanted: boolean): Promise<void> {
+    return this.all.get(key)?.wishes.settleHeld(isWanted) ?? Promise.resolve();
+  }
+
   /** What was waiting for a connection without a limit. */
   downloadNow(key: AccountKey): void {
     this.all.get(key)?.sync.downloadNow();
+  }
+
+  /** What the server said last of the account, apart from its mail: for when it does not answer. */
+  remember(key: AccountKey, about: AboutMail): void {
+    const one = this.all.get(key);
+    if (one === undefined) return;
+    one.copy().then((copy) => copy.write({ meta: { [ABOUT]: JSON.stringify(about) } })).catch(() => {
+      // It is asked for again each time that there is a server.
+    });
+  }
+
+  /** What is on the phone of an account that was kept. Undefined: nothing that can be shown. */
+  async recall(key: AccountKey): Promise<{ readonly mailboxes: readonly Mailbox[]; readonly about: Partial<AboutMail> } | undefined> {
+    const one = this.all.get(key);
+    if (one === undefined) return undefined;
+    await Promise.all([one.sync.ready(), one.wishes.ready()]);
+    const { folders } = one.sync;
+    if (folders.length === 0) return undefined;
+    const about = await (await one.copy()).meta(ABOUT);
+    return { mailboxes: folders, about: about === undefined ? {} : (JSON.parse(about) as Partial<AboutMail>) };
   }
 
   /** Nothing is asked nor written for these any more. Without a sign-in: for nobody. */
@@ -132,71 +210,80 @@ export class KeptMails {
 
   private drop(key: AccountKey): void {
     this.all.get(key)?.sync.close();
+    this.all.get(key)?.wishes.close();
     this.all.delete(key);
   }
 }
 
+/** Nothing was done, and all of it is said to be so. */
+const nothingDone = (wishes: readonly Wish[]): Outcome => ({ refused: wishes.flatMap((wish) => (wish.kind === "mute" ? wish.threadIds : wish.ids)), missed: [], folderGone: false, lost: false });
+/** What is stored is done, for who did it: how it ends is told when it does not go well. */
+const STORED: Outcome = { refused: [], missed: [], folderGone: false, lost: false };
+
 /**
- * Reads from the phone, and acts on the server.
- *
- * What was done here, or announced by the server, is not in the copy until a round heard it:
- * until then a page waits for that round, and if it could not be, it is the server's. S5
- * takes that place: actions wait in `own.db`, and are painted over the rows of the phone.
+ * Reads from the phone, with what was done here on it, and acts there too: every action waits in
+ * `own.db` until its server has it (../store/wishes.ts). What has no way back is not stored. It
+ * is asked for to the server as always, once, and after everything that was done before it.
  */
 class KeptSource implements MailSource {
-  /** The round that has to end before the copy is read. Undefined: none. */
-  private round: Promise<boolean> | undefined;
-  /** How many there had been when it could not be. One more, whoever asked for it, has it all. */
-  private failedAt: number | undefined;
+  readonly isKept = true;
 
   constructor(
     private readonly network: MailSource,
     private readonly pages: StoredPages,
     private readonly sync: MailSync,
+    private readonly wishes: Wishes,
+    private readonly placesOf: (ids: readonly string[]) => Promise<readonly Email[]>,
   ) {}
 
-  heed(): void {
-    const round = this.sync.hear();
-    this.round = round;
-    this.failedAt = undefined;
-    void round.then((isHeard) => {
-      if (this.round !== round) return;
-      if (isHeard) this.round = undefined;
-      else this.failedAt = this.sync.rounds;
-    });
+  heed(): Promise<unknown> {
+    return this.sync.hear();
   }
 
-  async page(...asked: Parameters<MailSource["page"]>): Promise<Page> {
-    // Another one may begin while it waits.
-    for (let round = this.round; round !== undefined; round = this.round) {
-      if (this.failedAt !== undefined && this.sync.rounds > this.failedAt) this.round = undefined;
-      if (this.round === undefined) break;
-      if (await round) continue;
-      // Not what is on the phone: it would show again what was put away a moment ago.
-      if (round === this.round) return this.network.page(...asked);
-    }
+  page(...asked: Parameters<MailSource["page"]>): Promise<Page> {
     return this.pages.page(...asked);
   }
 
-  act(...asked: Parameters<MailSource["act"]>): Acted {
-    const acted = this.network.act(...asked);
-    return { ...acted, settled: this.heeded(acted.settled) };
+  act(wishes: readonly Wish[], before: readonly Email[]): Acted {
+    if (!wishes.every(isRepeatable)) return { id: 0, reversible: false, settled: this.actOnce(wishes, before).catch(() => nothingDone(wishes)) };
+    const { id, reversible, stored } = this.wishes.act(wishes, before);
+    return { id, reversible, settled: stored.then(() => STORED, () => nothingDone(wishes)) };
+  }
+
+  private async actOnce(all: readonly Wish[], before: readonly Email[]): Promise<Outcome> {
+    // Something that was done before to the same mail did not get there.
+    if (!(await this.wishes.drained())) return nothingDone(all);
+    // Another device may have taken them out of there, and nobody told the phone yet: not those.
+    const saw = new Map(before.map((email) => [email.id, email]));
+    const now = await this.placesOf(before.map(({ id }) => id));
+    const same = new Set(now.filter(({ id, mailboxIds = {}, receivedAt }) => {
+      const { mailboxIds: places = {}, receivedAt: date } = saw.get(id) ?? {};
+      return secondOf(date) === secondOf(receivedAt) && Object.keys(mailboxIds).some((folder) => places[folder] === true);
+    }).map(({ id }) => id));
+    const missed = before.map(({ id }) => id).filter((id) => !same.has(id));
+    const wishes = withoutNames(all, new Set(missed));
+    const outcome = wishes.length === 0 ? STORED : await this.network.act(wishes, before).settled;
+    if (outcome.lost) void this.sync.hear();
+    else this.wishes.sawDone(withoutNames(wishes, new Set(outcome.refused)));
+    return { ...outcome, missed: [...missed, ...outcome.missed] };
   }
 
   undo(id: ActionId): Promise<Outcome> | undefined {
-    const undone = this.network.undo(id);
-    return undone === undefined ? undefined : this.heeded(undone);
+    return this.wishes.undo(id)?.then(() => STORED, () => ({ ...STORED, refused: [""] }));
   }
 
-  /** Before anybody hears of it, and may read the list again. */
-  private async heeded(work: Promise<Outcome>): Promise<Outcome> {
-    const outcome = await work;
-    this.heed();
-    return outcome;
+  /** What could not be done: as the server has it now, with what waits here. */
+  async again(view: View, rows: Parameters<MailSource["again"]>[1]): ReturnType<MailSource["again"]> {
+    const [now, over] = [await this.network.again(view, rows), await this.wishes.over()];
+    return new Map([...now].map(([key, row]) => [key, row === undefined ? undefined : { ...row, latest: over.paint(row.latest), messages: row.messages.map((email) => over.paint(email)) }]));
   }
 
-  /** "As they are now" is a question for the server. */
-  again(view: View, rows: Parameters<MailSource["again"]>[1]): ReturnType<MailSource["again"]> {
-    return this.network.again(view, rows);
+  async painted(emails: readonly Email[]): Promise<readonly Email[]> {
+    const over = await this.wishes.over();
+    return emails.map((email) => over.paint(email));
+  }
+
+  triage<T extends Triage>(said: T): T {
+    return this.wishes.triage(said);
   }
 }

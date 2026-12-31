@@ -1,7 +1,7 @@
 import { apiErrorFromThrown } from "@muu/core/api/errors";
 import type { Mailbox } from "@muu/core/mail/types";
 
-import { secondOf, type Below, type Conversation, type MailRows, type Walk } from "../store/mail";
+import { secondOf, type Conversation, type MailRows, type Over, type Walk } from "../store/mail";
 import type { MailSync } from "../store/sync";
 import type { AccountKey } from "./accounts";
 import { makeRow, type Row } from "./rows";
@@ -25,6 +25,8 @@ export interface StoredPagesOptions {
   /** Resolves when `covered` can answer for what is on the disk, without waiting for any server. */
   readonly ready?: () => Promise<void>;
   readonly mailboxes: () => readonly Mailbox[];
+  /** What was done here, to paint over what is read from now on. `copy`: it knows by which ids. */
+  readonly over?: (copy?: MailRows) => Promise<Over>;
   /** The conversation as the view shows it. */
   readonly shown?: (view: View, row: Row) => Row | undefined;
 }
@@ -65,7 +67,7 @@ export class StoredPages implements Pages {
       if (whole.length > 0) return { rows: whole, position: (after?.position ?? 0) + whole.length, more: true };
     }
     try {
-      return isSeam && after !== undefined ? await this.seam(view, after, count) : await network.page(view, after, count);
+      return await this.painted(view, isSeam && after !== undefined ? await this.seam(view, after, count) : await network.page(view, after, count));
     } catch (thrown) {
       const { kind } = apiErrorFromThrown(thrown);
       // An answer that says no is an answer: a session that ended shows no mail.
@@ -91,26 +93,43 @@ export class StoredPages implements Pages {
     }
   }
 
+  /** Its server does not have everything that was done here. The copy knows if it calls a message by another id now. */
+  private async painted(view: View, page: Page): Promise<Page> {
+    const { over, shown } = this.options;
+    if (over === undefined) return page;
+    const here = await over(await this.options.copy().catch(() => undefined));
+    if (here.ids.length === 0) return page;
+    const rows = page.rows.flatMap((row) => {
+      const messages = row.messages.map((email) => here.paint(email));
+      if (messages.every((email, n) => email === row.messages[n])) return row;
+      const now = { ...row, messages, latest: messages.find(({ id }) => id === row.latest.id) ?? row.latest };
+      return (shown === undefined ? now : shown(view, now)) ?? [];
+    });
+    return { ...page, rows };
+  }
+
   /** What there is on the phone, at once. Undefined for a view that it cannot answer. */
   async stored(view: View, after: After, count: number): Promise<Page | undefined> {
     const walk = walkOf(view, this.options.mailboxes());
     if (walk === undefined) return undefined;
     const copy = await this.options.copy();
     const { account, shown } = this.options;
+    // Before reading: what is forgotten meanwhile is in what is read.
+    const over = await this.options.over?.(copy);
     const rowOf = ({ latest, messages }: Conversation): Row | undefined => {
       const row = makeRow(account, latest, messages);
       return shown === undefined ? row : shown(view, row);
     };
-    let below: Below | undefined = after?.row.latest;
+    let below: Parameters<MailRows["pageOver"]>[1] = after?.row.latest;
     let position = after?.position ?? 0;
     for (;;) {
-      const found = await copy.page(walk, below, count);
-      const rows = found.map(rowOf).filter((row) => row !== undefined);
-      position += found.length;
-      const more = found.length === count;
+      const { conversations, read, next } = await copy.pageOver(walk, below, count, over);
+      const rows = conversations.map(rowOf).filter((row) => row !== undefined);
+      position += read;
+      const more = read === count;
       // Whoever asks goes on from the last row it has, and with none it would get the same ones for ever.
       if (rows.length > 0 || !more) return { rows, position, more };
-      below = found.at(-1)?.latest;
+      below = next;
     }
   }
 }

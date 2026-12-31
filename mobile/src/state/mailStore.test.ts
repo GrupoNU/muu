@@ -719,12 +719,16 @@ describe("with mail kept on the phone", () => {
     const calls: string[] = [];
     const links = demoConnections(NOW, 0);
     const store = new TestStore(undefined, {
+      recall: () => Promise.resolve(undefined),
+      remember: () => undefined,
+      waiting: () => undefined,
+      settleHeld: () => Promise.resolve(),
       close: (signInId) => void calls.push(`close ${signInId ?? "all"}`),
       keep: ({ source, account }) => {
         calls.push(`keep ${account.ref.signInId}`);
         const page = source.page.bind(source);
         return Object.assign(source, {
-          heed: () => void calls.push("heed"),
+          heed: () => Promise.resolve(calls.push("heed")),
           page: (...asked: Parameters<typeof page>) => {
             calls.push("page");
             return page(...asked);

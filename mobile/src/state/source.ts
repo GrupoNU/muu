@@ -43,14 +43,23 @@ export interface Acted {
  * Where the list of one account reads from, and where its actions go.
  *
  * Today it is the network. Epic M6 puts the store of the phone behind the same
- * three calls (docs/specs/L2-mobile-store.md §12.1), and a row then comes from
- * the disk with the pending actions already on it.
+ * calls (keptMail.ts, docs/specs/L2-mobile-store.md §12.1): a row then comes from
+ * the disk, with what was done here already on it.
  */
 export interface MailSource {
   /** After the last row there is; `position` is for who counts instead of looking for it. */
   page(view: View, after: { readonly row: Row; readonly position: number } | undefined, count: number): Promise<Page>;
-  /** There is news on the server, or the person asks: what comes next has to have it. */
-  heed?(): void;
+  /**
+   * It reads from the phone and stores what is done: `settled` is for the disk and not for its
+   * server, that may have it days later.
+   */
+  readonly isKept?: boolean;
+  /** There is news on the server, or the person asks: what is read once this resolves has it, if it answered. */
+  heed?(): Promise<unknown>;
+  /** Messages that came from somewhere else, with what was done here and their server does not have. */
+  painted?(emails: readonly Email[]): Promise<readonly Email[]>;
+  /** The same for what a server says of the whole account. */
+  triage?<T extends Triage>(said: T): T;
   /** In the order they were made. `before`: the messages as the person saw them. */
   act(wishes: readonly Wish[], before: readonly Email[]): Acted;
   /** Undefined: there is no way back, or it is too late to know it. */
@@ -63,6 +72,11 @@ export interface MailSource {
 const PAUSES_MS = [1_000, 4_000];
 /** Actions whose way back is remembered. The bar offers one, and reading mail is an action too. */
 const REMEMBERED = 100;
+
+export interface Triage {
+  readonly muted: readonly string[];
+  readonly snoozes: Readonly<Record<string, string>>;
+}
 
 /** What the account has at a moment. */
 export interface Known {

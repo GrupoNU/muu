@@ -45,6 +45,8 @@ export interface ActionChange {
 /** What did not go well, by messages. */
 export interface Untold {
   readonly refused: number;
+  /** Of the same actions, those that went well. */
+  readonly done: number;
   readonly folderGone: boolean;
   readonly unknown: boolean;
   readonly undoing: boolean;

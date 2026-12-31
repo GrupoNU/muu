@@ -93,7 +93,7 @@ describe("what was done to the mail", () => {
   it("keeps what the person was not told yet", async () => {
     await prepareOwn(connection);
     const rows = new ActionRows(connection);
-    const untold = { refused: 2, folderGone: false, unknown: false, undoing: false };
+    const untold = { refused: 2, done: 1, folderGone: false, unknown: false, undoing: false };
     await rows.change({ untold });
     expect(await rows.untold()).toEqual(untold);
     await rows.change({ untold: null });

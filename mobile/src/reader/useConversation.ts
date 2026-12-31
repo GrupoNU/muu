@@ -81,7 +81,7 @@ export function useConversation(account: AccountKey, emailId: string): Conversat
         ...EMPTY_CONVERSATION,
         expanded: initialExpanded(rows, emailId),
       };
-      const messages = await complete(next, rows);
+      const messages = await store.withWaiting(account, await complete(next, rows));
       if (!current) return;
       setSince(asked);
       setState(next);

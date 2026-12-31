@@ -1,6 +1,5 @@
 import { ApiError } from "@muu/core/api/errors";
 import type { JmapClient } from "@muu/core/api/jmap";
-import type { Email } from "@muu/core/mail/types";
 
 import { Keeper, type Owner } from "../store/keeper";
 import { emailOf, MailServer } from "../test/mailServer";
@@ -9,17 +8,15 @@ import { MemoryStores } from "../test/stores";
 import { accountKey, type AccountKey } from "./accounts";
 import { KeptMails } from "./keptMail";
 import { makeRow, type Row } from "./rows";
-import type { Acted, MailSource, Outcome, Page } from "./source";
+import type { Acted, MailSource, Page } from "./source";
 import { INBOX } from "./view";
 
 const SERVER = "https://mail.example.com";
 const START = Date.parse("2026-12-30T12:00:00Z");
-const DONE: Outcome = { refused: [], missed: [], folderGone: false, lost: false };
 const OFFLINE = new ApiError("network", "offline");
 
 const refOf = (signInId: string): { signInId: string; server: string; accountId: string } => ({ signInId, server: SERVER, accountId: "a1" });
 const keyOf = (signInId: string): AccountKey => accountKey(refOf(signInId));
-const ids = (rows: readonly Row[]): readonly string[] => rows.map(({ latest }) => latest.id);
 const turn = async (isDone: () => boolean = () => true): Promise<void> => {
   const until = Date.now() + 10_000;
   do {
@@ -77,7 +74,7 @@ class Phone {
   async keep(signInId: string, server: MailServer, network = new Network(server)): Promise<MailSource> {
     const session = await server.session();
     const client = { currentSession: session, call: (calls: never, _using: never, signal: AbortSignal) => server.call(calls, signal), fetchSession: () => server.session() } as unknown as JmapClient;
-    return this.mails.keep({ account: { key: keyOf(signInId), ref: refOf(signInId) }, client, source: network, mailboxes: () => [] });
+    return this.mails.keep({ account: { key: keyOf(signInId), ref: refOf(signInId) }, client, source: network, known: () => ({ mailboxes: [], snoozed: undefined, snoozedName: undefined, hours: {} }) });
   }
 
   async equal(signInId: string): Promise<void> {
@@ -96,23 +93,14 @@ class Network implements MailSource {
     const rows = this.server.live().filter(({ folder }) => folder === inbox).sort((a, b) => b.second - a.second).map((message) => makeRow("network" as AccountKey, emailOf(message), []));
     return Promise.resolve({ rows, position: rows.length, more: false });
   }
-  act(_wishes: unknown, before: readonly Email[]): Acted {
-    return { id: 1, reversible: true, settled: turn().then(() => this.move(before.map(({ id }) => id), 1)) };
+  act(): Acted {
+    return { id: 1, reversible: false, settled: Promise.resolve({ refused: [], missed: [], folderGone: false, lost: false }) };
   }
-  undo(): Promise<Outcome> {
-    return turn().then(() => this.move(this.server.live().map(({ id }) => id), 0));
+  undo(): undefined {
+    return undefined;
   }
   again(): Promise<ReadonlyMap<string, Row>> {
     return Promise.resolve(new Map());
-  }
-  private move(which: readonly string[], to: number): Outcome {
-    this.server.change((touch) => {
-      for (const message of this.server.live().filter(({ id }) => which.includes(id))) {
-        message.folder = this.server.data.folders[to]!.id;
-        touch(message);
-      }
-    });
-    return DONE;
   }
 }
 
@@ -124,33 +112,15 @@ function serverWith(count: number, server = new MailServer()): MailServer {
   return server;
 }
 
-it("reads from the phone, and what was archived does not come back while the list is read again", async () => {
+it("reads from the phone, and does not ask the server for the list", async () => {
   const [phone, server] = [await new Phone(["ana"]).start(), serverWith(3)];
   const network = new Network(server);
   const source = await phone.keep("ana", server, network);
   await phone.equal("ana");
+  // Not without a connection, either.
+  server.fault = () => "before";
   const { rows } = await source.page(INBOX, undefined, 9);
   expect([rows.length, network.asked, rows[0]?.account]).toEqual([3, 0, keyOf("ana")]);
-
-  await source.act([], rows[0]!.messages).settled;
-  expect(ids((await source.page(INBOX, undefined, 9)).rows)).toEqual(ids(rows).slice(1));
-  await source.undo(1);
-  expect(ids((await source.page(INBOX, undefined, 9)).rows)).toEqual(ids(rows));
-  expect(network.asked).toBe(0);
-
-  // The round could not be: the server is asked, and the phone does not show what it has.
-  await source.act([], rows[0]!.messages).settled;
-  server.fault = () => "before";
-  await expect(source.page(INBOX, undefined, 9)).rejects.toBe(OFFLINE);
-  server.fault = () => undefined;
-  expect(ids((await source.page(INBOX, undefined, 9)).rows)).toEqual(ids(rows).slice(1));
-  expect(network.asked).toBe(2);
-  // Any round that ends after that has it.
-  phone.mails.setFront(false);
-  phone.mails.setFront(true);
-  await turn(() => phone.heard.length === 2);
-  expect(ids((await source.page(INBOX, undefined, 9)).rows)).toEqual(ids(rows).slice(1));
-  expect(network.asked).toBe(2);
 });
 
 it("news of the server are in the page that comes after them, and coming back to the screen is told", async () => {
@@ -159,11 +129,12 @@ it("news of the server are in the page that comes after them, and coming back to
   await phone.equal("ana");
   expect(phone.heard).toEqual([keyOf("ana")]);
   server.change(() => server.add(server.data.folders[0]!.id, START / 1000 + 1));
-  source.heed?.();
+  await source.heed?.();
   expect((await source.page(INBOX, undefined, 9)).rows).toHaveLength(2);
+  await turn(() => phone.heard.length === 2);
   phone.mails.setFront(false);
   phone.mails.setFront(true);
-  await turn(() => phone.heard.length === 2);
+  await turn(() => phone.heard.length === 3);
 });
 
 it("against a server without the contract there is nothing kept, nor when it loses it later", async () => {
@@ -180,7 +151,7 @@ it("against a server without the contract there is nothing kept, nor when it los
   const session = server.session.bind(server);
   server.session = async () => ({ ...(await session()), capabilities: { "https://github.com/GrupoNU/muu/ns/prefs": {} } });
   server.epoch = "none";
-  source.heed?.();
+  void source.heed?.();
   await turn(() => phone.mails.status(keyOf("ana"))?.trouble === "oldServer");
   expect(phone.mails.status(keyOf("ana"))?.oldServer).toBe(true);
   expect((await source.page(INBOX, undefined, 9)).rows[0]?.account).toBe("network");
