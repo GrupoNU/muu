@@ -232,20 +232,22 @@ describe("what left is not in the file", () => {
     expect(await forget(NOW + 9 * FORGET_EVERY)).toBe(0);
   });
 
-  it("does not wait six hours for what was erased for good, but for a quiet moment", async () => {
+  it("waits an hour for what was erased for good, and not six, and for a quiet moment", async () => {
     await rows.write({ gone: ["o1"], why: "age" });
     await forget();
     await rows.write({ gone: ["o2"] });
-    expect(await rows.forgetWords(NOW + 60, false)).toBe(false);
-    expect(await forget(NOW + 60)).toBeGreaterThan(0);
+    // Whoever empties Trash one by one does not write the index each time.
+    expect(await forget(NOW + 3_599)).toBe(0);
+    expect(await rows.forgetWords(NOW + 3_600, false)).toBe(false);
+    expect(await forget(NOW + 3_600)).toBeGreaterThan(0);
     // One that was in Spam had no words any more: what it left in the file goes with it.
     await rows.write({ light: [{ ...row("m1"), mailboxIds: { spam: true } }] });
-    expect(await forget(NOW + 120)).toBe(0);
+    expect(await forget(NOW + 2 * 3_600)).toBe(0);
     await rows.write({ gone: ["m1"] });
-    expect(await forget(NOW + 120)).toBeGreaterThan(0);
+    expect(await forget(NOW + 2 * 3_600)).toBeGreaterThan(0);
     // And it does not go on being urgent.
     await rows.write({ gone: ["o3"], why: "age" });
-    expect(await forget(NOW + 180)).toBe(0);
+    expect(await forget(NOW + 3 * 3_600)).toBe(0);
   });
 
   it("waits for a quiet moment for a day of use, and no more; and one that began does not wait", async () => {

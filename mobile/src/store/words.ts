@@ -80,8 +80,10 @@ export const followed = (key: string): Command => ["DELETE FROM meta WHERE key =
 /** Some pages of the index are written again without what is not there any more. It goes on where it was. */
 export const FORGET: Command = ["INSERT INTO words (words, rank) VALUES ('merge', -64)"];
 
-/** The least between two times: with a large mailbox, it writes the whole index. What was erased for good does not wait for it. */
+/** The least between two times: with a large mailbox, it writes the whole index. */
 export const FORGET_EVERY = 6 * 3_600;
+/** What was erased for good waits less: whoever empties Trash one by one does not write the index each time. */
+export const FORGET_ERASED_EVERY = 3_600;
 /** The most that it waits for a moment when nothing else is done, from when the app first saw it. */
 export const FORGET_BY = 24 * 3_600;
 

@@ -5,7 +5,7 @@ import { secondOf } from "./dates";
 import { StoreError, type Command, type Connection, type Row, type Value } from "./db";
 import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
 import { isInBranch, QUESTION_INDEXES, walkOfBranch, wordsOnly, type Branch, type Question } from "./question";
-import { behind, followed, FORGET, FORGET_EVERY, FORGET_BY, forgotten, LAST_BEHIND, NEXT_BEHIND, seenSince, WHAT_IS_LEFT, wordsOfMessages } from "./words";
+import { behind, followed, FORGET, FORGET_BY, FORGET_ERASED_EVERY, FORGET_EVERY, forgotten, LAST_BEHIND, NEXT_BEHIND, seenSince, WHAT_IS_LEFT, wordsOfMessages } from "./words";
 
 export { secondOf };
 
@@ -336,7 +336,7 @@ export class MailRows {
         if (since === null) await this.writer.batch([seenSince(now)]);
         // With a clock that went back, the day is over too.
         const isLate = since !== null && Math.abs(now - Number(since)) >= FORGET_BY;
-        const isDue = erased !== null || Math.abs(now - Number(settled ?? 0)) >= FORGET_EVERY;
+        const isDue = Math.abs(now - Number(settled ?? 0)) >= (erased === null ? FORGET_EVERY : FORGET_ERASED_EVERY);
         if (!isLate && !(isDue && isQuiet)) return false;
         this.forgetting = { left, erased };
       }

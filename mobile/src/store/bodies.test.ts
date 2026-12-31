@@ -596,6 +596,9 @@ describe("the words of what left", () => {
     };
     await rows.forgetWords(NOW - 2 * DAY, false);
     await quiet(sync);
+    // The server never had those, and they went meanwhile: another hour.
+    now += 3_600_000;
+    await quiet(sync);
     expect(await isLeft()).toBe(false);
     const [from, to] = [steps.indexOf("words"), steps.lastIndexOf("words")];
     expect(steps.slice(from, to + 1)).toContain("page");
