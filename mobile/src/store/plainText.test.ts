@@ -59,10 +59,10 @@ it("lets the screen go on between the parts, and changes no more than it is goin
   // None of it is a word: every part is looked at.
   const value = "\u200b&amp;".repeat(90_000);
   const longest: number[] = [];
-  const replace = String.prototype.replace;
+  const replace = Object.getOwnPropertyDescriptor(String.prototype, "replace")?.value as (...args: unknown[]) => string;
   const spy = jest.spyOn(String.prototype, "replace").mockImplementation(function (this: string, ...args: unknown[]) {
     longest.push(this.length);
-    return Reflect.apply(replace, this, args) as string;
+    return Reflect.apply(replace, this, args);
   });
   let rests = 0;
   try {

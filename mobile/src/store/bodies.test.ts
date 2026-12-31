@@ -526,3 +526,92 @@ it("a conversation of the phone is what there is only when nothing is left to he
   sync.close();
   expect(sync.isSound).toBe(false);
 });
+
+describe("the words of what left", () => {
+  const isLeft = async (): Promise<boolean> => (await rows.meta("wordsLeft")) !== undefined;
+  const erase = (message: Message): void => {
+    server.change((touch) => {
+      message.isDead = true;
+      touch(message);
+    });
+  };
+
+  it("leave the file when there is nothing to download, and a folder that became Spam is followed", async () => {
+    const [first, second] = [1, 2].map((n) => server.add(inbox, NOW - n * DAY)) as [Message, Message];
+    const other = server.folder("Other");
+    const third = server.add(other, NOW - DAY);
+    const sync = begin();
+    await quiet(sync);
+    erase(first);
+    await quiet(sync);
+    expect(await isLeft()).toBe(false);
+    server.change(() => {
+      server.data.folders = server.data.folders.map((folder) => (folder.id === other ? { ...folder, role: "junk" } : folder));
+    });
+    await quiet(sync);
+    const having = async () => (await connection.all("SELECT m.id FROM words_docsize d JOIN message m ON m.pk = d.id")).map(({ id }) => id);
+    expect(await having()).toEqual([second.id]);
+    expect(await bodies()).toEqual([second.blob]);
+    expect(third.isDead).toBe(false);
+    // That is not erased for good: it waits.
+    expect(await isLeft()).toBe(true);
+    now += 6 * 3_600_000;
+    await quiet(sync);
+    expect(await isLeft()).toBe(false);
+  });
+
+  it("do not wait for a network that costs nothing", async () => {
+    for (let n = 0; n < 5_300; n += 1) server.add(inbox, NOW - 60 - n);
+    server.most = 1e9;
+    isMetered = true;
+    // Not their texts: only the list.
+    phone = { ...phone, saving: true };
+    const sync = begin();
+    await quiet(sync);
+    expect(sync.status.waitsForWifi).toBe(true);
+    erase(server.live()[0]!);
+    await quiet(sync);
+    expect([sync.status.waitsForWifi, await isLeft()]).toEqual([true, false]);
+  }, 60_000);
+
+  it("take turns with a mailbox that is still being filled, once they waited for a day", async () => {
+    const message = server.add(inbox, NOW - DAY);
+    const sync = begin();
+    await quiet(sync);
+    // An index that takes several steps.
+    await rows.write({ emails: Array.from({ length: 4_000 }, (_, n) => ({ id: `p${n}`, blobId: `p${n}`, mailboxIds: { [inbox]: true }, receivedAt: "2026-12-29T12:00:00Z", subject: `v${(n * 7_919) % 99_991}`, preview: `z${(n * 104_729) % 999_983} y${(n * 1_299_709) % 9_999_991}` })) });
+    await rows.write({ gone: [message.id] });
+    phone = { ...phone, saving: true };
+    const other = server.folder("Other");
+    for (let n = 0; n < 3_000; n += 1) server.add(other, NOW - n);
+    const steps: string[] = [];
+    const forget = rows.forgetWords.bind(rows);
+    jest.spyOn(rows, "forgetWords").mockImplementation(async (...asked) => {
+      const did = await forget(...asked);
+      if (did) steps.push("words");
+      return did;
+    });
+    server.between = (name) => {
+      if (name === "Email/query") steps.push("page");
+    };
+    await rows.forgetWords(NOW - 2 * DAY, false);
+    await quiet(sync);
+    expect(await isLeft()).toBe(false);
+    const [from, to] = [steps.indexOf("words"), steps.lastIndexOf("words")];
+    expect(steps.slice(from, to + 1)).toContain("page");
+  });
+
+  it("leave without a network too, and who waits for an answer has it before", async () => {
+    const message = server.add(inbox, NOW - DAY);
+    const sync = begin();
+    await quiet(sync);
+    server.fault = () => "before";
+    sync.close();
+    const next = begin();
+    await rows.write({ gone: [message.id] });
+    expect(await isLeft()).toBe(true);
+    expect(await next.hear()).toBe(false);
+    await settled(() => !isRunning(next));
+    expect(await isLeft()).toBe(false);
+  });
+});

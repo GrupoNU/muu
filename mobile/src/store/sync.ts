@@ -231,6 +231,8 @@ export class MailSync {
   private trouble: SyncTrouble | undefined;
   private evenIfMetered = false;
   private isWaiting = false;
+  /** The last step was of the index: the next one is of something else. */
+  private wordsWent = false;
   /** Folders that did not have as many as the server says, the last time that they were counted. */
   private odd: ReadonlySet<string> = new Set();
 
@@ -469,6 +471,7 @@ export class MailSync {
     this.running = true;
     this.alarm += 1;
     clearTimeout(this.timeout);
+    let isLater = false;
     try {
       while (this.goesOn()) {
         this.again = false;
@@ -492,17 +495,24 @@ export class MailSync {
         } catch (thrown) {
           // Cut because the app was not on the screen, and it is again.
           if (this.goesOn() && signal.aborted) continue;
-          if (!this.goesOn() || !this.failed(kind, thrown)) break;
+          if (!this.goesOn()) break;
+          if (this.failed(kind, thrown)) continue;
+          if (this.trouble === "network") {
+            this.wakeLater();
+            isLater = true;
+            await this.alone();
+          }
+          break;
         }
       }
     } finally {
       this.running = false;
       this.settle(false);
-      this.wakeLater();
+      if (!isLater) this.wakeLater();
       this.options.onChange?.();
     }
     // It came back to the front while the last request was being cut.
-    if (this.wanted && this.goesOn() && this.next() === "round") void this.run();
+    if (this.goesOn() && ((this.wanted && this.next() === "round") || (isLater && this.again))) void this.run();
   }
 
   // Apart from the fields, that may change while something is awaited.
@@ -1053,24 +1063,45 @@ export class MailSync {
   /** One page, or one look at what no walk saw. False when nothing is missing. */
   private async fill(): Promise<boolean> {
     const state = this.known;
-    if ((await this.rows?.followFolders()) === true) {
-      // Their texts go too.
-      this.bodies.news();
-      return true;
-    }
     const walk = this.nextWalk(state);
     this.isWaiting = (walk !== undefined || state.checking) && state.metered >= MOST_METERED && !this.evenIfMetered && this.options.isMetered?.() === true;
+    // It costs no data. One time each: neither waits for the other to have nothing.
+    this.wordsWent = !this.wordsWent && (await this.words(this.isWaiting || (walk === undefined && !state.checking)));
+    if (this.wordsWent) return true;
     // First the list of what is recent, then its text, and then the rest of the Inbox.
     if (!state.checking && (this.isWaiting || walk === undefined || walk.floor === null) && (await this.ahead())) return true;
-    if (this.isWaiting) return false;
+    if (this.isWaiting) return this.words(true);
     if (walk !== undefined) await this.page(walk.id, walk.floor);
     else if (state.checking) await this.lookAtTheRest();
     else {
       this.evenIfMetered = false;
       const { rows } = this;
-      return (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim()) || (rows !== undefined && (await this.bodies.forget(rows)));
+      return (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim()) || (await this.words(true));
     }
     return true;
+  }
+
+  /** Some of what the index has to do by itself (words.ts). False: nothing, or not now. */
+  private async words(isQuiet: boolean): Promise<boolean> {
+    const { rows } = this;
+    if (rows === undefined) return false;
+    if (!(await rows.followFolders())) return this.bodies.forget(rows, isQuiet);
+    // Their texts go too.
+    this.bodies.news();
+    return true;
+  }
+
+  /** Nobody answers, and what needs no answer is done. Who waits for one does not wait for this. */
+  private async alone(): Promise<void> {
+    this.settle(false);
+    this.options.onChange?.();
+    this.again = false;
+    const isFree = (): boolean => this.goesOn() && !this.again;
+    try {
+      while (isFree() && (await this.words(true)));
+    } catch {
+      // The next time that somebody asks for something.
+    }
   }
 
   private async ahead(): Promise<boolean> {
@@ -1183,7 +1214,7 @@ export class MailSync {
     if (old.length > 0) this.bodies.news();
     for (const some of chunks(old, SMALL_BATCH)) {
       this.stillHere();
-      await rows.write({ gone: some.flat() });
+      await rows.write({ gone: some.flat(), why: "age" });
     }
     if (old.length === 0) await rows.shrink();
     return true;

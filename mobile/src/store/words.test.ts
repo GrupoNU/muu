@@ -8,7 +8,7 @@ import { nodeDriver } from "../test/database";
 import { openDatabase, type Connection } from "./db";
 import { MailRows, prepareMail } from "./mail";
 import { questionOf } from "./question";
-import { FORGET_EVERY } from "./words";
+import { FORGET_BY, FORGET_EVERY } from "./words";
 
 let folder: string;
 let connection: Connection;
@@ -226,16 +226,49 @@ describe("what left is not in the file", () => {
     expect(await forget()).toBe(0);
     await rows.write({ gone: ["m1"] });
     expect(await forget()).toBeGreaterThan(0);
-    await rows.write({ gone: ["o1"] });
+    await rows.write({ gone: ["o1"], why: "age" });
     expect(await forget(NOW + FORGET_EVERY - 1)).toBe(0);
     expect(await forget(NOW + FORGET_EVERY)).toBeGreaterThan(0);
     expect(await forget(NOW + 9 * FORGET_EVERY)).toBe(0);
   });
 
+  it("does not wait six hours for what was erased for good, but for a quiet moment", async () => {
+    await rows.write({ gone: ["o1"], why: "age" });
+    await forget();
+    await rows.write({ gone: ["o2"] });
+    expect(await rows.forgetWords(NOW + 60, false)).toBe(false);
+    expect(await forget(NOW + 60)).toBeGreaterThan(0);
+    // One that was in Spam had no words any more: what it left in the file goes with it.
+    await rows.write({ light: [{ ...row("m1"), mailboxIds: { spam: true } }] });
+    expect(await forget(NOW + 120)).toBe(0);
+    await rows.write({ gone: ["m1"] });
+    expect(await forget(NOW + 120)).toBeGreaterThan(0);
+    // And it does not go on being urgent.
+    await rows.write({ gone: ["o3"], why: "age" });
+    expect(await forget(NOW + 180)).toBe(0);
+  });
+
+  it("waits for a quiet moment for a day of use, and no more; and one that began does not wait", async () => {
+    // So that it takes more than one step.
+    await rows.write({ emails: Array.from({ length: 4_000 }, (_, n) => row(`p${n}`, { subject: `v${(n * 7_919) % 99_991}`, preview: `z${(n * 104_729) % 999_983} y${(n * 1_299_709) % 9_999_991}` })) });
+    await rows.write({ gone: ["m1"] });
+    expect(await rows.forgetWords(NOW, false)).toBe(false);
+    expect(await rows.forgetWords(NOW + FORGET_BY - 1, false)).toBe(false);
+    // The app is closed in between: the day is the same one.
+    rows = new MailRows(connection, reader);
+    expect(await rows.forgetWords(NOW + FORGET_BY, false)).toBe(true);
+    expect(await rows.forgetWords(NOW + FORGET_BY + 1, false)).toBe(true);
+    while (await rows.forgetWords(NOW + FORGET_BY + 1, false));
+    expect(await rows.meta("wordsLeft")).toBeUndefined();
+    // The next one has a day of its own.
+    await rows.write({ gone: ["o1"] });
+    expect(await rows.forgetWords(NOW + 2 * FORGET_BY, false)).toBe(false);
+  });
+
   it("what leaves while it is being done waits for the next time, and is not forgotten", async () => {
     await rows.write({ gone: ["o5"] });
     expect(await rows.forgetWords(NOW)).toBe(true);
-    await rows.write({ gone: ["m1"] });
+    await rows.write({ gone: ["m1"], why: "age" });
     await rows.contents.drop(["b-m1"]);
     await forget();
     expect(await rows.meta("wordsLeft")).toBeDefined();

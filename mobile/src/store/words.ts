@@ -28,6 +28,10 @@ const MISSING = `INSERT INTO words (rowid, subject, people, content)
   FROM message m WHERE m.pk IN ${LISTED} AND ${IN_PLACE("m.pk")} AND NOT ${HAS_WORDS("m.pk")} ORDER BY m.pk`;
 
 const LEFT = "wordsLeft";
+/** Some of it was erased for good. */
+const ERASED = "wordsErased";
+/** When it was first seen that there was something, in seconds. */
+const SINCE = "wordsSince";
 const SETTLED = "wordsSettled";
 const MARK = `INSERT INTO meta (key, value) SELECT '${LEFT}', '1' WHERE`;
 const AGAIN = "ON CONFLICT (key) DO UPDATE SET value = value + 1";
@@ -36,10 +40,12 @@ const AGAIN = "ON CONFLICT (key) DO UPDATE SET value = value + 1";
  * After the messages and their places are written. `rewritten`: they may say something else, or
  * be another message, or none. `moved`: only where they are.
  */
-export function wordsOfMessages(rewritten: readonly number[], moved: readonly number[]): readonly Command[] {
+export function wordsOfMessages(rewritten: readonly number[], moved: readonly number[], erased: readonly number[] = []): readonly Command[] {
   const [all, some] = [JSON.stringify([...rewritten, ...moved]), JSON.stringify(moved)];
   return [
     [`${MARK} EXISTS (SELECT 1 FROM json_each(?) v WHERE ${HAS_WORDS("v.value")} AND NOT (${IN_PLACE("v.value")})) ${AGAIN}`, [all]],
+    // Before their rows go. In Spam they had none any more, and what they left is in the file.
+    [`INSERT INTO meta (key, value) SELECT '${ERASED}', '1' WHERE EXISTS (SELECT 1 FROM json_each(?)) AND EXISTS (SELECT 1 FROM meta WHERE key = '${LEFT}') ${AGAIN}`, [JSON.stringify(erased)]],
     [`DELETE FROM words WHERE rowid IN ${LISTED}`, [JSON.stringify(rewritten)]],
     [`DELETE FROM words WHERE rowid IN (SELECT v.value FROM json_each(?) v WHERE NOT (${IN_PLACE("v.value")}))`, [some]],
     [MISSING, [all]],
@@ -50,7 +56,7 @@ export function wordsOfMessages(rewritten: readonly number[], moved: readonly nu
 export function wordsOfTexts(blobs: string, change: readonly Command[]): readonly Command[] {
   const pks = `(SELECT pk FROM message WHERE blob <> '' AND blob IN ${LISTED})`;
   return [
-    [`${MARK} EXISTS (SELECT 1 FROM body WHERE blob IN ${LISTED} AND text <> '') ${AGAIN}`, [blobs]],
+    [`${MARK} EXISTS (SELECT 1 FROM body b JOIN message m ON m.blob = b.blob WHERE b.blob IN ${LISTED} AND b.text <> '' AND ${HAS_WORDS("m.pk")}) ${AGAIN}`, [blobs]],
     ...change,
     [`DELETE FROM words WHERE rowid IN ${pks}`, [blobs]],
     [MISSING.replace(LISTED, pks), [blobs]],
@@ -74,13 +80,22 @@ export const followed = (key: string): Command => ["DELETE FROM meta WHERE key =
 /** Some pages of the index are written again without what is not there any more. It goes on where it was. */
 export const FORGET: Command = ["INSERT INTO words (words, rank) VALUES ('merge', -64)"];
 
-/** How often it is done: with a large mailbox, it writes the whole index. */
+/** The least between two times: with a large mailbox, it writes the whole index. What was erased for good does not wait for it. */
 export const FORGET_EVERY = 6 * 3_600;
+/** The most that it waits for a moment when nothing else is done, from when the app first saw it. */
+export const FORGET_BY = 24 * 3_600;
 
-export const WHAT_IS_LEFT = `SELECT (SELECT value FROM meta WHERE key = '${LEFT}') AS "left", (SELECT value FROM meta WHERE key = '${SETTLED}') AS settled`;
+export const WHAT_IS_LEFT = `SELECT (SELECT value FROM meta WHERE key = '${LEFT}') AS "left", (SELECT value FROM meta WHERE key = '${SETTLED}') AS settled,
+  (SELECT value FROM meta WHERE key = '${ERASED}') AS erased, (SELECT value FROM meta WHERE key = '${SINCE}') AS since`;
+
+const KEEP = "ON CONFLICT (key) DO UPDATE SET value = excluded.value";
+export const seenSince = (now: number): Command => [`INSERT INTO meta (key, value) VALUES ('${SINCE}', ?) ${KEEP}`, [String(now)]];
+
 
 /** Only what there was when it began: what left meanwhile waits for the next time. */
-export const forgotten = (left: Value, now: number): readonly Command[] => [
+export const forgotten = ({ left, erased }: { readonly left: Value; readonly erased: Value }, now: number): readonly Command[] => [
   [`DELETE FROM meta WHERE key = '${LEFT}' AND value = ?`, [left]],
-  [`INSERT INTO meta (key, value) VALUES ('${SETTLED}', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [String(now)]],
+  [`DELETE FROM meta WHERE key = '${ERASED}' AND value = ?`, [erased]],
+  [`DELETE FROM meta WHERE key = '${SINCE}'`],
+  [`INSERT INTO meta (key, value) VALUES ('${SETTLED}', ?) ${KEEP}`, [String(now)]],
 ];

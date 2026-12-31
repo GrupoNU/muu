@@ -5,7 +5,7 @@ import { secondOf } from "./dates";
 import { StoreError, type Command, type Connection, type Row, type Value } from "./db";
 import { filterKeywords, HAS_ATTACHMENT, KEYWORD_FLAGS } from "./mailFlags";
 import { isInBranch, QUESTION_INDEXES, walkOfBranch, wordsOnly, type Branch, type Question } from "./question";
-import { behind, followed, FORGET, FORGET_EVERY, forgotten, LAST_BEHIND, NEXT_BEHIND, WHAT_IS_LEFT, wordsOfMessages } from "./words";
+import { behind, followed, FORGET, FORGET_EVERY, FORGET_BY, forgotten, LAST_BEHIND, NEXT_BEHIND, seenSince, WHAT_IS_LEFT, wordsOfMessages } from "./words";
 
 export { secondOf };
 
@@ -106,6 +106,8 @@ export interface Change {
   readonly light?: readonly Light[];
   /** Ids that name nothing any more. */
   readonly gone?: readonly string[];
+  /** They are as they were on the server, and only too old to be here. Without it, they were erased for good. */
+  readonly why?: "age";
   /** The folders of the account, all of them. One that is not there any more takes its places with it. */
   readonly mailboxes?: readonly Mailbox[];
   /** Folders that the server calls by another id now. */
@@ -166,7 +168,7 @@ export class MailRows {
   /** No folder changed since it was looked at. */
   private isFollowed = false;
   /** What was left when it began to go. */
-  private forgetting: Value | undefined;
+  private forgetting: { readonly left: Value; readonly erased: Value } | undefined;
   /** What is inside of these messages. */
   readonly contents: MailContents;
 
@@ -192,7 +194,7 @@ export class MailRows {
     return mine;
   }
 
-  private async writeNow({ emails = [], light: lights = [], gone = [], mailboxes, renamed, meta = {}, pass = 0 }: Change): Promise<void> {
+  private async writeNow({ emails = [], light: lights = [], gone = [], mailboxes, renamed, meta = {}, pass = 0, why }: Change): Promise<void> {
     // The last word about a message is the one that counts, and the whole one before a part of it.
     const now = [...new Map(emails.map((email) => [email.id, email])).values()];
     const whole = new Set(now.map(({ id }) => id));
@@ -254,7 +256,7 @@ export class MailRows {
       ["INSERT OR IGNORE INTO mailbox (id, data) SELECT DISTINCT value->>1, '{}' FROM json_each(?)", [JSON.stringify(places)]],
       ["INSERT OR IGNORE INTO place (mailbox, pk) SELECT b.n, e.value->>0 FROM json_each(?) e JOIN mailbox b ON b.id = e.value->>1", [JSON.stringify(places)]],
       ["INSERT OR IGNORE INTO label (keyword, pk) SELECT value->>1, value->>0 FROM json_each(?)", [JSON.stringify(labels)]],
-      ...wordsOfMessages([...new Set([...rewritten, ...now.map(pkOf)])], changed.map(({ pk }) => pk)),
+      ...wordsOfMessages([...new Set([...rewritten, ...now.map(pkOf)])], changed.map(({ pk }) => pk), why === "age" ? [] : leaving.map(({ pk }) => pk)),
       ["DELETE FROM convo WHERE thread IN (SELECT value FROM json_each(?))", [threads]],
       [
         // Counted whole, wherever its messages are: the row says how many there are.
@@ -323,14 +325,21 @@ export class MailRows {
 
   /**
    * Takes out of the file the words of what left, some pages each time. False: there is nothing
-   * to take, or it was done a moment ago. `now` in seconds.
+   * to take, or not now. `now` in seconds. Without `isQuiet` there is something else to do, that
+   * goes first for a day at most. One that began goes on until its end.
    */
-  forgetWords(now: number): Promise<boolean> {
+  forgetWords(now: number, isQuiet = true): Promise<boolean> {
     return this.inLine(async () => {
-      const [{ left = null, settled = null } = {}] = await this.writer.all(WHAT_IS_LEFT);
-      if (left === null) return false;
-      if (this.forgetting === undefined && Math.abs(now - Number(settled ?? 0)) < FORGET_EVERY) return false;
-      this.forgetting ??= left;
+      if (this.forgetting === undefined) {
+        const [{ left = null, settled = null, erased = null, since = null } = {}] = await this.writer.all(WHAT_IS_LEFT);
+        if (left === null) return false;
+        if (since === null) await this.writer.batch([seenSince(now)]);
+        // With a clock that went back, the day is over too.
+        const isLate = since !== null && Math.abs(now - Number(since)) >= FORGET_BY;
+        const isDue = erased !== null || Math.abs(now - Number(settled ?? 0)) >= FORGET_EVERY;
+        if (!isLate && !(isDue && isQuiet)) return false;
+        this.forgetting = { left, erased };
+      }
       const before = await this.changes();
       await this.writer.batch([FORGET]);
       // What SQLite says to look at: a step with nothing to do changes one row at most.

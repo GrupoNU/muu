@@ -156,8 +156,8 @@ export class Bodies {
   }
 
   /** The words of what left leave the file. False when there are none, or not now. */
-  async forget(rows: MailRows): Promise<boolean> {
-    return !this.scrolling && (await rows.forgetWords(Math.floor(this.options.now() / 1000)));
+  async forget(rows: MailRows, isQuiet: boolean): Promise<boolean> {
+    return !this.scrolling && (await rows.forgetWords(Math.floor(this.options.now() / 1000), isQuiet));
   }
 }
 
