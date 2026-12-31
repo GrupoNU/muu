@@ -86,7 +86,7 @@ const en = {
 
   // --- without a connection ---
   "phone.offline": "No connection",
-  "phone.offlineBody": "You can still read, search and write.",
+  "phone.offlineBody": "You can still read and write.",
 
   // --- the menu ---
   "phone.folders": "Folders",
@@ -246,6 +246,7 @@ const en = {
   "phone.imagesWaiting": (count: number): string => (count === 1 ? "1 image waiting" : `${count} images waiting`),
   "phone.showImages": "Show",
   "phone.imagesFailed": "The images could not be loaded.",
+  "phone.imagesOffline": "The images of this message need a connection.",
   "phone.unverified": "We could not check who sent this",
   "phone.unverifiedBody": "If it asks you for information or money, confirm it some other way first.",
   "phone.unverifiedSender": "Sender not checked",
@@ -257,6 +258,10 @@ const en = {
   "phone.cancelDownload": "Cancels the download",
   "phone.downloading": (done: string, total: string): string => `${done} of ${total}`,
   "phone.fileFailed": (name: string): string => `“${name}” could not be downloaded`,
+  "phone.fileOffline": (name: string): string => `“${name}” is not on this phone, and there is no connection to download it`,
+  "phone.textNotHere": "The text of this message is not on this phone",
+  "phone.textNotHereBody": "It comes when there is a connection.",
+  "phone.conversationNotHere": "This conversation is not on this phone, and there is no connection",
   "phone.fileNoApp": (name: string): string => `No app on this phone opens “${name}”. You can share it`,
   "phone.fileBlocked": (kind: string): string => `For your safety, .${kind} files are not opened here`,
   "phone.fileOnlyShared": (name: string): string =>
@@ -410,10 +415,43 @@ const en = {
   "phone.scheduledFailed": "That could not be done. Nothing changed.",
   "phone.scheduledLoadFailed": "The scheduled messages could not be loaded",
 
+  // --- search ---
+  "phone.searchHint": "Write a name, a subject or a word.",
+  "phone.searchTip": "Or choose a filter above. Operators work too, such as from:ana or has:attachment.",
+  "phone.search.recent": "Your latest searches",
+  "phone.search.clear": "Clear",
+  "phone.search.label": "Label",
+  "phone.search.attachment": "Attachment",
+  "phone.search.date": "Date",
+  "phone.search.lastYear": "Last 12 months",
+  "phone.search.dateTip": "For exact dates, write after:2026/03/01 or before:2026/04/01.",
+  "phone.search.filterBy": (name: string): string => `Filter: ${name}`,
+  "phone.search.since": (day: string): string => `Since ${day}`,
+  "phone.search.before": (day: string): string => `Before ${day}`,
+  "phone.search.between": (from: string, to: string): string => `From ${from}, before ${to}`,
+  "phone.search.everywhere": "In all your mail",
+  "phone.search.everyAccount": "In all your accounts",
+  "phone.search.withEverything": "In all your mail, with Spam and Trash",
+  "phone.search.inFolder": (name: string): string => `In ${name}`,
+  "phone.search.inboxOnly": "Only in the Inbox",
+  "phone.search.inboxOnlyBody": "With filters alone, that is where it looks. Add a word to search all your mail.",
+  "phone.search.wide": (fields: string): string => `${fields}: also finds messages that mention it in the text.`,
+  "phone.search.leftOut": "Spam and Trash were left out.",
+  "phone.search.include": "Include Spam and Trash",
+  "phone.search.noneBody": "Try fewer words, or remove a filter. Spam and Trash were left out.",
+  "phone.search.noneAnywhereBody": "Try fewer words, or remove a filter.",
+  "phone.search.soFar": "Nothing so far",
+  "phone.search.soFarBody": "There is older mail that was not looked at yet.",
+  "phone.search.goOn": "Keep looking",
+  "phone.search.cannot": "That cannot be searched for",
+  "phone.search.refusedBody": "Try with a word, or with fewer filters.",
+  "phone.search.needsConnection": "A search needs a connection",
+  "phone.search.needsConnectionBody": "Your mail is searched on the server. This one goes on by itself when the connection is back.",
+  "phone.search.failed": "The search could not be made",
+  "phone.search.failedBody": "The server did not answer as expected. Your mail is where it was.",
+
   // --- the screens that only show their shape ---
   "phone.sample": "Sample screen",
-  "phone.searchHint": "Write a name, a subject or a word.",
-  "phone.searchSample": "Filters and suggestions arrive later. The search itself already works.",
   "phone.notificationsSample": "This is how a notification will look",
   "phone.notificationsSampleBody":
     "Only the sender and the subject, never the text. The app does not send any yet.",
@@ -429,7 +467,6 @@ const en = {
   "phone.set.signatureHint": "Your name, or whatever you sign with",
   "phone.set.signatureBody": "Without it, messages from this phone carry the signature you chose on the computer. This one is kept on this phone only.",
   "phone.set.offline": "Mail without a connection",
-  "phone.set.offlineDays": (days: number): string => `${days} days`,
   "phone.set.images": "Show images",
   "phone.set.imagesAlways": "Always",
   "phone.set.imagesAsk": "Ask first",
@@ -446,7 +483,7 @@ const en = {
   "phone.set.theme": "Theme",
   "phone.set.themeSystem": "Automatic",
   "phone.set.threads": "Group replies",
-  "phone.set.later": "Notifications, mail without a connection, your devices, the theme and “Group replies” show how the app will be. They cannot be changed yet.",
+  "phone.set.later": "Not available yet",
   "phone.set.onComputer": "Filters and the automatic reply are changed on the computer.",
 
   // --- the demonstration ---
@@ -468,7 +505,7 @@ const en = {
   "phone.about.thirdPartyBody": "Their authors and licenses",
   "phone.about.privacyBody": "Nobody in the middle reads your mail",
   "phone.about.privacyText":
-    "The app talks only to the server of your mail, and measures nothing. To find it, it asks for your company's domain, never for your address. Your password is written on your company's page and the app does not see it. This phone keeps the key of your session in its security chip, and what you write, encrypted, until it is sent. Of the mail you read it keeps nothing once you close the app.",
+    "The app talks only to the server of your mail, and measures nothing. To find it, it asks for your company's domain, never for your address. Your password is written on your company's page and the app does not see it. This phone keeps the key of your session in its security chip, and, encrypted, what you write until it is sent and your latest searches until you clear them or remove the account. Of the mail you read it keeps nothing once you close the app.",
   "phone.opensBrowser": "Opens in the browser",
 };
 
@@ -534,7 +571,7 @@ const es: MobileStrings = {
   "phone.allDoneBody": "Leíste todo. ¡Bien ahí!",
 
   "phone.offline": "Sin conexión",
-  "phone.offlineBody": "Podés leer, buscar y escribir igual.",
+  "phone.offlineBody": "Podés leer y escribir igual.",
 
   "phone.folders": "Carpetas",
   "phone.closeMenu": "Cerrar el menú",
@@ -688,6 +725,7 @@ const es: MobileStrings = {
   "phone.imagesWaiting": (count: number): string => (count === 1 ? "1 imagen en espera" : `${count} imágenes en espera`),
   "phone.showImages": "Mostrar",
   "phone.imagesFailed": "No se pudieron cargar las imágenes.",
+  "phone.imagesOffline": "Las imágenes de este correo necesitan conexión.",
   "phone.unverified": "No pudimos comprobar quién lo manda",
   "phone.unverifiedBody": "Si te pide datos o plata, confirmalo antes por otro medio.",
   "phone.unverifiedSender": "Remitente sin comprobar",
@@ -699,6 +737,10 @@ const es: MobileStrings = {
   "phone.cancelDownload": "Cancela la descarga",
   "phone.downloading": (done: string, total: string): string => `${done} de ${total}`,
   "phone.fileFailed": (name: string): string => `No se pudo descargar «${name}»`,
+  "phone.fileOffline": (name: string): string => `«${name}» no está en este teléfono, y no hay conexión para descargarlo`,
+  "phone.textNotHere": "El texto de este correo no está en este teléfono",
+  "phone.textNotHereBody": "Llega cuando haya conexión.",
+  "phone.conversationNotHere": "Esta conversación no está en este teléfono, y no hay conexión",
   "phone.fileNoApp": (name: string): string => `Ninguna app de este teléfono abre «${name}». Lo podés compartir`,
   "phone.fileBlocked": (kind: string): string => `Por seguridad, acá no se abren archivos .${kind}`,
   "phone.fileOnlyShared": (name: string): string =>
@@ -853,9 +895,41 @@ const es: MobileStrings = {
   "phone.scheduledFailed": "No se pudo hacer. No cambió nada.",
   "phone.scheduledLoadFailed": "No se pudieron cargar los correos programados",
 
-  "phone.sample": "Pantalla de muestra",
   "phone.searchHint": "Escribí un nombre, un asunto o una palabra.",
-  "phone.searchSample": "Los filtros y las sugerencias llegan más adelante. La búsqueda ya funciona.",
+  "phone.searchTip": "O elegí un filtro de arriba. También sirven los operadores, como from:ana o has:attachment.",
+  "phone.search.recent": "Tus últimas búsquedas",
+  "phone.search.clear": "Borrar",
+  "phone.search.label": "Etiqueta",
+  "phone.search.attachment": "Adjunto",
+  "phone.search.date": "Fecha",
+  "phone.search.lastYear": "Últimos 12 meses",
+  "phone.search.dateTip": "Para fechas exactas, escribí after:2026/03/01 o before:2026/04/01.",
+  "phone.search.filterBy": (name) => `Filtrar: ${name}`,
+  "phone.search.since": (day) => `Desde el ${day}`,
+  "phone.search.before": (day) => `Antes del ${day}`,
+  "phone.search.between": (from, to) => `Desde el ${from} y antes del ${to}`,
+  "phone.search.everywhere": "En todo tu correo",
+  "phone.search.everyAccount": "En todas tus cuentas",
+  "phone.search.withEverything": "En todo tu correo, con Spam y Papelera",
+  "phone.search.inFolder": (name) => `En ${name}`,
+  "phone.search.inboxOnly": "Solo en Recibidos",
+  "phone.search.inboxOnlyBody": "Con filtros solos se busca ahí. Agregá una palabra para buscar en todo tu correo.",
+  "phone.search.wide": (fields) => `${fields}: también encuentra correos que lo nombran en el texto.`,
+  "phone.search.leftOut": "No se buscó en Spam ni en la Papelera.",
+  "phone.search.include": "Incluir Spam y Papelera",
+  "phone.search.noneBody": "Probá con menos palabras, o sacá un filtro. No se buscó en Spam ni en la Papelera.",
+  "phone.search.noneAnywhereBody": "Probá con menos palabras, o sacá un filtro.",
+  "phone.search.soFar": "Por ahora, nada",
+  "phone.search.soFarBody": "Queda correo más viejo sin mirar.",
+  "phone.search.goOn": "Seguir buscando",
+  "phone.search.cannot": "Eso no se puede buscar",
+  "phone.search.refusedBody": "Probá con una palabra, o con menos filtros.",
+  "phone.search.needsConnection": "Para buscar hace falta conexión",
+  "phone.search.needsConnectionBody": "Tu correo se busca en el servidor. Cuando vuelva la conexión, esta búsqueda sigue sola.",
+  "phone.search.failed": "No se pudo buscar",
+  "phone.search.failedBody": "El servidor no respondió como se esperaba. Tu correo está donde estaba.",
+
+  "phone.sample": "Pantalla de muestra",
   "phone.notificationsSample": "Así se va a ver un aviso",
   "phone.notificationsSampleBody":
     "Solo quién escribe y el asunto, nunca el texto. La app todavía no manda ninguno.",
@@ -870,7 +944,6 @@ const es: MobileStrings = {
   "phone.set.signatureHint": "Tu nombre, o lo que uses para firmar",
   "phone.set.signatureBody": "Sin ella, lo que mandás desde este teléfono lleva la firma que elegiste en la computadora. Esta se guarda solo en este teléfono.",
   "phone.set.offline": "Correo sin conexión",
-  "phone.set.offlineDays": (days: number): string => `${days} días`,
   "phone.set.images": "Mostrar imágenes",
   "phone.set.imagesAlways": "Siempre",
   "phone.set.imagesAsk": "Preguntar antes",
@@ -887,7 +960,7 @@ const es: MobileStrings = {
   "phone.set.theme": "Tema",
   "phone.set.themeSystem": "Automático",
   "phone.set.threads": "Agrupar respuestas",
-  "phone.set.later": "Los avisos, el correo sin conexión, tus dispositivos, el tema y agrupar respuestas muestran cómo va a ser la app. Todavía no se pueden cambiar.",
+  "phone.set.later": "Todavía no disponible",
   "phone.set.onComputer": "Los filtros y la respuesta automática se cambian desde la computadora.",
 
   "phone.demo": "Modo demostración",
@@ -907,7 +980,7 @@ const es: MobileStrings = {
   "phone.about.thirdPartyBody": "Sus autores y licencias",
   "phone.about.privacyBody": "Nadie en el medio lee tu correo",
   "phone.about.privacyText":
-    "La app habla solo con el servidor de tu correo y no mide nada. Para encontrarlo pregunta por el dominio de tu empresa, nunca por tu dirección. La contraseña se escribe en la página de tu empresa y la app no la ve. Este teléfono guarda la llave de tu sesión en su chip de seguridad, y lo que escribís, cifrado, hasta que se envía. Del correo que leés no guarda nada cuando cerrás la app.",
+    "La app habla solo con el servidor de tu correo y no mide nada. Para encontrarlo pregunta por el dominio de tu empresa, nunca por tu dirección. La contraseña se escribe en la página de tu empresa y la app no la ve. Este teléfono guarda la llave de tu sesión en su chip de seguridad y, cifrados, lo que escribís hasta que se envía y tus últimas búsquedas hasta que las borres o saques la cuenta. Del correo que leés no guarda nada cuando cerrás la app.",
   "phone.opensBrowser": "Se abre en el navegador",
 };
 

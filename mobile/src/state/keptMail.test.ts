@@ -74,7 +74,7 @@ class Phone {
   async keep(signInId: string, server: MailServer, network = new Network(server)): Promise<MailSource> {
     const session = await server.session();
     const client = { currentSession: session, call: (calls: never, _using: never, signal: AbortSignal) => server.call(calls, signal), fetchSession: () => server.session() } as unknown as JmapClient;
-    return this.mails.keep({ account: { key: keyOf(signInId), ref: refOf(signInId) }, client, source: network, known: () => ({ mailboxes: [], snoozed: undefined, snoozedName: undefined, hours: {} }) });
+    return this.mails.keep({ account: { key: keyOf(signInId), ref: refOf(signInId) }, client, source: network, known: () => ({ mailboxes: [], snoozed: undefined, snoozedName: undefined, hours: {}, muted: [] }) });
   }
 
   async equal(signInId: string): Promise<void> {
@@ -99,6 +99,9 @@ class Network implements MailSource {
   undo(): undefined {
     return undefined;
   }
+  marks(): Promise<readonly never[]> {
+    return Promise.resolve([]);
+  }
   again(): Promise<ReadonlyMap<string, Row>> {
     return Promise.resolve(new Map());
   }
@@ -121,6 +124,19 @@ it("reads from the phone, and does not ask the server for the list", async () =>
   server.fault = () => "before";
   const { rows } = await source.page(INBOX, undefined, 9);
   expect([rows.length, network.asked, rows[0]?.account]).toEqual([3, 0, keyOf("ana")]);
+});
+
+it("a search is a question for the server, and does not wait for any round", async () => {
+  const [phone, server] = [await new Phone(["ana"]).start(), serverWith(2)];
+  const network = new Network(server);
+  const source = await phone.keep("ana", server, network);
+  await phone.equal("ana");
+  let go = (): void => undefined;
+  server.before = () => new Promise((resolve) => (go = resolve));
+  source.heed?.();
+  expect((await source.page({ kind: "search", text: "x", everyAccount: false } as never, undefined, 9)).rows[0]?.account).toBe("network");
+  expect(network.asked).toBe(1);
+  go();
 });
 
 it("news of the server are in the page that comes after them, and coming back to the screen is told", async () => {
@@ -147,6 +163,9 @@ it("against a server without the contract there is nothing kept, nor when it los
   const server = serverWith(2);
   const source = await phone.keep("ana", server, new Network(server));
   await phone.equal("ana");
+  const [message] = server.live();
+  await phone.mails.reading(keyOf("ana"))!.read([emailOf(message!)]);
+  await turn();
   const { writes } = phone;
   const session = server.session.bind(server);
   server.session = async () => ({ ...(await session()), capabilities: { "https://github.com/GrupoNU/muu/ns/prefs": {} } });
@@ -156,6 +175,10 @@ it("against a server without the contract there is nothing kept, nor when it los
   expect(phone.mails.status(keyOf("ana"))?.oldServer).toBe(true);
   expect((await source.page(INBOX, undefined, 9)).rows[0]?.account).toBe("network");
   expect(phone.writes).toBe(writes);
+  // Nor is the text that was here given: nobody knows how it cleans now.
+  expect(phone.mails.reading(keyOf("ana"))?.folders).toHaveLength(2);
+  server.fault = () => "before";
+  expect((await phone.mails.reading(keyOf("ana"))!.read([emailOf(message!)])).texts.size).toBe(0);
 });
 
 it("there is one for each account: the one before is closed, and writes nothing more", async () => {

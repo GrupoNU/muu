@@ -1,10 +1,11 @@
-import { ApiError } from "@muu/core/api/errors";
+import { ApiError, apiErrorFromThrown, type ApiErrorKind } from "@muu/core/api/errors";
 import { backRef, VENDOR_NS, type JmapInvocation, type JmapResponse, type JmapSession } from "@muu/core/api/jmap";
 import { isTemporary, pauseBeforeReopening } from "@muu/core/api/patience";
 import { LIST_PROPERTIES, type Email, type Mailbox } from "@muu/core/mail/types";
 
+import { Bodies, bodiesCall, type Conditions } from "./bodies";
 import { StoreError } from "./db";
-import type { Timer } from "./limit";
+import { within, type Timer } from "./limit";
 import { isSame, secondOf, threadOf, type Light, type MailRows, type Walk } from "./mail";
 
 /**
@@ -52,6 +53,10 @@ export interface SyncOptions {
   readonly onChange?: () => void;
   /** Sign-ins and accounts share it: how many requests go at once (§7.8). */
   readonly gate?: Gate;
+  /** How the phone is, to bring the text of messages before somebody opens them. Without it, none is. */
+  readonly conditions?: () => Promise<Conditions>;
+  /** Puts in order the files that messages bring. */
+  readonly tidyFiles?: () => Promise<void>;
   readonly now?: () => number;
   readonly timer?: Timer;
 }
@@ -69,6 +74,12 @@ export interface SyncStatus {
 }
 /** `answers`: what the server says makes no sense. `resting`: it made the phone look at everything too many times. */
 export type SyncTrouble = "network" | "session" | "answers" | "resting" | "store" | "oldServer";
+
+/** What there is to read of some messages. Those that are not in `texts` could not be had, and `error` says why. */
+export interface Texts {
+  readonly texts: ReadonlyMap<string, Email>;
+  readonly error?: ApiErrorKind;
+}
 
 /** The capability with which a server promises docs/specs/L2-exact-changes.md. */
 export const CAP_SYNC = `${VENDOR_NS}sync`;
@@ -109,6 +120,8 @@ const SMALL_BATCH = 25;
 /** An old server forgets to tell what a transaction of up to this long changed. */
 const OVERLAP_MS = 2 * MINUTE;
 const CURSOR_EVERY_MS = 10 * SECOND;
+/** What somebody who opens a message waits, at most, for the server to say how it cleans today. */
+export const POLICY_WAIT_MS = 3 * SECOND;
 
 // ---------------------------------------------------------------------------
 // what is remembered, next to the mail and in the same transactions
@@ -205,7 +218,7 @@ export class MailSync {
   private state: State | undefined;
   private mailboxes: readonly Mailbox[] = [];
   /** What the session said last. Undefined: it was not asked since the app started. */
-  private session: { readonly heard: string; readonly epoch: string | null; readonly inGet: number } | undefined;
+  private session: { readonly heard: string; readonly epoch: string | null; readonly inGet: number; readonly policy: string } | undefined;
   /** Not before this, after so many failures in a row. */
   private until: Record<Kind, number> = { round: 0, fill: 0 };
   private tries: Record<Kind, number> = { round: 0, fill: 0 };
@@ -221,7 +234,29 @@ export class MailSync {
   /** Folders that did not have as many as the server says, the last time that they were counted. */
   private odd: ReadonlySet<string> = new Set();
 
-  constructor(private readonly options: SyncOptions) {}
+  private readonly bodies: Bodies;
+  /** Who waits to know what the session says. */
+  private hearers: (() => void)[] = [];
+  /** Since the app came to the front, the server answered, or nobody can expect it to. */
+  private isTold = false;
+  /** The server said no to the session, or that it is not one to keep mail of, and has not said yes since. A network that fails later does not change it. */
+  private isRefused = false;
+  private readonly renewed = new Set<() => void>();
+
+  constructor(private readonly options: SyncOptions) {
+    this.bodies = new Bodies({
+      conditions: options.conditions,
+      small: options.small === true,
+      isMetered: () => !this.evenIfMetered && options.isMetered?.() === true,
+      now: () => this.now(),
+      get: async (some) => {
+        const ids = some.map(({ id }) => id);
+        return (await this.ask([bodiesCall(options.accountId, ids, "b")])).emails("b", ids).list;
+      },
+      isAboutThem: (error) => error instanceof Unsound || (error instanceof ApiError && (error.kind === "server-error" || error.kind === "jmap" || error.kind === "unknown")),
+      tidyFiles: options.tidyFiles,
+    });
+  }
 
   // -------------------------------------------------------------------------
   // when (§7.3)
@@ -233,12 +268,20 @@ export class MailSync {
     this.front = front;
     if (front) {
       this.abort = new AbortController();
+      this.isTold = false;
       void this.hear();
     } else {
       this.alarm += 1;
       clearTimeout(this.timeout);
       this.abort.abort();
+      this.tellHearers();
     }
+  }
+
+  /** Somebody is moving a list, or not any more. */
+  setScrolling(scrolling: boolean): void {
+    this.bodies.setScrolling(scrolling);
+    if (!scrolling) void this.run();
   }
 
   /** The server has news, or the person asks. True when the phone heard everything after this was called. */
@@ -287,11 +330,13 @@ export class MailSync {
   /** What was waiting for a connection without a limit. */
   downloadNow(): void {
     this.evenIfMetered = true;
+    this.bodies.news();
     void this.run();
   }
 
   /** The kind of network changed. */
   networkChanged(): void {
+    this.bodies.news();
     void this.run();
   }
 
@@ -335,6 +380,77 @@ export class MailSync {
       if (from !== null) worst = Math.max(worst ?? 0, from);
     }
     return worst;
+  }
+
+  // -------------------------------------------------------------------------
+  // what is inside of a message (§9)
+  // -------------------------------------------------------------------------
+
+  /** Nothing of what is on the phone is to be given: its server says so, or this ended. */
+  get isShut(): boolean {
+    return this.closed || this.isRefused;
+  }
+
+  /** Told when what was read is of a policy that the server does not have any more, and should be read again. */
+  onRenewed(listener: () => void): () => void {
+    this.renewed.add(listener);
+    return () => this.renewed.delete(listener);
+  }
+
+  /** Whether a conversation of the phone is what there is, as far as anybody can know now. */
+  get isSound(): boolean {
+    const { state } = this;
+    if (state === undefined || state.checking || state.renewed || this.isShut) return false;
+    return this.trouble === "network" || (this.trouble === undefined && this.session !== undefined && !this.wanted);
+  }
+
+  /**
+   * These messages with their text, from the phone, or from the server, and then it stays. It
+   * is as the server gave it: **whoever shows it cleans it first**. Never rejects.
+   */
+  async read(messages: readonly Email[]): Promise<Texts> {
+    const rows = await this.load().then(
+      () => this.rows,
+      () => undefined,
+    );
+    // What is here may be of a policy that the server does not have any more.
+    await this.heardSession();
+    const texts = new Map<string, Email>();
+    // Looked at after the wait: that may be when the server said no.
+    const kept = this.isShut ? undefined : await rows?.contents.bodies(messages.flatMap(({ blobId }) => blobId ?? [])).catch(() => undefined);
+    for (const message of messages) {
+      const body = kept?.get(message.blobId ?? "");
+      if (body !== undefined) texts.set(message.id, { ...body, ...message });
+    }
+    const now = Math.floor(this.now() / SECOND);
+    if (kept !== undefined && kept.size > 0) rows?.contents.opened([...kept.keys()], now).catch(() => undefined);
+    const missing = new Map(messages.filter(({ id }) => !texts.has(id)).map((message) => [message.id, message]));
+    if (missing.size === 0) return { texts };
+    try {
+      const { session } = this;
+      const response = await this.options.server.call([bodiesCall(this.options.accountId, [...missing.keys()], "b")], new AbortController().signal);
+      const { list } = new Answers(response.methodResponses, this.options.accountId).emails("b", [...missing.keys()]);
+      const same = list.filter(({ id, blobId }) => (missing.get(id)?.blobId ?? blobId) === blobId);
+      for (const email of same) texts.set(email.id, { ...missing.get(email.id), ...email });
+      // Only what is known to be of the policy that is written next to it.
+      if (session !== undefined && session === this.session && response.sessionState === session.heard)
+        await rows?.contents.keep(same, session.policy, { now, used: now, most: this.bodies.most }).catch(() => undefined);
+      return { texts };
+    } catch (thrown) {
+      return { texts, error: apiErrorFromThrown(thrown).kind };
+    }
+  }
+
+  private async heardSession(): Promise<void> {
+    if (this.isTold || !this.goesOn()) return;
+    await within(new Promise<void>((resolve) => this.hearers.push(resolve)), POLICY_WAIT_MS, undefined, this.options.timer);
+    // Once is enough: whoever opens the next one does not wait for the same.
+    this.isTold = true;
+  }
+
+  private tellHearers(): void {
+    this.isTold = true;
+    for (const resolve of this.hearers.splice(0)) resolve();
   }
 
   // -------------------------------------------------------------------------
@@ -426,6 +542,7 @@ export class MailSync {
     if (thrown instanceof Stopped) return false;
     if (kind === "round") this.wanted = true;
     const fail = (trouble: SyncTrouble, ms: number, kinds: readonly Kind[] = [kind]): void => {
+      this.tellHearers();
       this.trouble = trouble;
       this.failing = kind;
       this.tries[kind] += 1;
@@ -438,6 +555,8 @@ export class MailSync {
       return true;
     }
     if (thrown instanceof OldServer) {
+      // Nothing is known of how it cleans, nor of what its ids name.
+      this.isRefused = true;
       this.session = undefined;
       fail("oldServer", HOUR, ["round", "fill"]);
       this.failing = "round";
@@ -459,6 +578,7 @@ export class MailSync {
       return false;
     }
     if (thrown instanceof ApiError && thrown.kind !== "jmap" && thrown.kind !== "unknown") {
+      this.isRefused = true;
       fail("session", HOUR, ["round", "fill"]);
       return false;
     }
@@ -492,6 +612,8 @@ export class MailSync {
       const rows = await this.options.copy();
       const { signal } = this.abort;
       const [stored, mailboxes] = [await rows.meta(KEY), await rows.mailboxes()];
+      // One that begins again does not know what the session said to the one before.
+      if (this.session !== undefined) await this.follow(rows, this.session.policy);
       // It was erased while it was read.
       if (signal !== this.abort.signal && !this.closed && this.loading === undefined) throw new StoreError("closed");
       this.mailboxes = mailboxes;
@@ -522,13 +644,30 @@ export class MailSync {
     if (session.accounts[this.options.accountId] === undefined) throw new ApiError("not-provisioned", "the session does not list the account");
     const epoch = epochOf(session);
     this.isOldMuu = isOldMuu(session);
+    if (epoch === null && this.options.onlyExact === true) throw new OldServer();
+    const { htmlPolicy } = (session.capabilities[CAP_SYNC] ?? {}) as { readonly htmlPolicy?: unknown };
+    // A server that does not say it has one that never changes: none, or the one it always had.
+    const policy = typeof htmlPolicy === "string" ? htmlPolicy : "";
+    // Before anything else is asked: from here on, nothing that was kept under another one is given.
+    const isOther = this.rows !== undefined && (await this.follow(this.rows, policy));
     const { maxObjectsInGet } = (session.capabilities["urn:ietf:params:jmap:core"] ?? {}) as { readonly maxObjectsInGet?: unknown };
     this.session = {
       heard: session.state,
       epoch,
       inGet: typeof maxObjectsInGet === "number" && maxObjectsInGet > 0 ? Math.max(Math.min(maxObjectsInGet, MOST_IN_GET), LEAST_IN_GET) : MOST_IN_GET,
+      policy,
     };
-    if (epoch === null && this.options.onlyExact === true) throw new OldServer();
+    this.isRefused = false;
+    this.tellHearers();
+    if (isOther) for (const listener of this.renewed) listener();
+  }
+
+  /** What is kept is of this policy, or is not given any more. True when it was of another one. */
+  private async follow({ contents }: MailRows, policy: string): Promise<boolean> {
+    if ((await contents.policy()) === policy) return false;
+    await contents.setPolicy(policy);
+    this.bodies.renewed();
+    return true;
   }
 
   /** The copy is being erased. What was on its way is not written, and it begins again from what there is. */
@@ -567,6 +706,8 @@ export class MailSync {
         if (this.session.heard !== response.sessionState) throw new Renewed();
       }
     }
+    this.isRefused = false;
+    this.tellHearers();
     return new Answers(response.methodResponses, this.options.accountId);
   }
 
@@ -838,6 +979,7 @@ export class MailSync {
       await rows.write({ ...batch, pass: state.pass });
     }
     await this.save(next(state), { ...batches.at(-1), ...(mailboxes === undefined ? {} : { mailboxes }) });
+    if (kept.length > 0 || gone.size > 0) this.bodies.news();
   }
 
   /** The headers of messages with the same bytes. After another epoch, the row that had them goes: it is the same message with its new id. */
@@ -908,14 +1050,21 @@ export class MailSync {
     const state = this.known;
     const walk = this.nextWalk(state);
     this.isWaiting = (walk !== undefined || state.checking) && state.metered >= MOST_METERED && !this.evenIfMetered && this.options.isMetered?.() === true;
+    // First the list of what is recent, then its text, and then the rest of the Inbox.
+    if (!state.checking && (this.isWaiting || walk === undefined || walk.floor === null) && (await this.ahead())) return true;
     if (this.isWaiting) return false;
     if (walk !== undefined) await this.page(walk.id, walk.floor);
     else if (state.checking) await this.lookAtTheRest();
     else {
       this.evenIfMetered = false;
-      return await this.trim();
+      const { rows } = this;
+      return (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim());
     }
     return true;
+  }
+
+  private async ahead(): Promise<boolean> {
+    return this.rows !== undefined && (await this.bodies.ahead(this.rows, () => this.session?.policy));
   }
 
   private async page(mailbox: string, floor: number | null): Promise<void> {
@@ -1021,6 +1170,7 @@ export class MailSync {
     );
     const old = await rows.outside(inbox, floor, PAGE);
     await this.save({ ...state, walks, ...(old.length === 0 ? { trimmedAt: now } : {}) });
+    if (old.length > 0) this.bodies.news();
     for (const some of chunks(old, SMALL_BATCH)) {
       this.stillHere();
       await rows.write({ gone: some.flat() });

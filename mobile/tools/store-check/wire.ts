@@ -1,15 +1,20 @@
-import type { Email } from "@muu/core/mail/types";
+import type { JmapClient } from "@muu/core/api/jmap";
+import type { Email, EmailBodyPart, Mailbox } from "@muu/core/mail/types";
 import { open } from "@op-engineering/op-sqlite";
 
+import { nativeMail } from "../../modules/muu-mail";
 import { nativeStores } from "../../modules/muu-store";
 import { nativeWrite } from "../../modules/muu-write";
 import type { LocalDraft } from "../../src/compose/draft";
 import { DraftFiles } from "../../src/compose/draftFiles";
 import { OwnDrafts } from "../../src/compose/ownDrafts";
 import { newMessage } from "../../src/compose/quote";
+import { download, type PartSource } from "../../src/reader/files";
 import { openDatabase, StoreError, type Connection, type Kind } from "../../src/store/db";
 import { opSqlite } from "../../src/store/opSqlite";
 import { openCopy } from "../../src/store/copy";
+import { BLOCK, KeptFiles, type SealedFiles } from "../../src/store/files";
+import { MailRows, prepareMail } from "../../src/store/mail";
 import { Keeper, type Owner } from "../../src/store/keeper";
 import type { AccountStore, Stores } from "../../src/store/stores";
 
@@ -202,6 +207,103 @@ async function writingCheck(stores: Stores): Promise<void> {
     await (await openCopy(keeper, `${id}b`, "A1")).write({ emails: [{ id: "m1", threadId: "t1", mailboxIds: { inbox: true }, receivedAt: "2026-12-24T12:00:00Z", from: [{ name: SUBJECT, email: ADDRESS }], subject: SUBJECT, preview: SUBJECT }] });
   });
   await sealMany();
+}
+
+/** What messages bring: sealed on the real disk, by the real bridge, and in clear only for who opens it. */
+async function filesCheck(stores: Stores & SealedFiles): Promise<void> {
+  const files = nativeMail;
+  if (files === undefined) throw new Error("There is no muu-mail in this build");
+  const make = async (name: string): Promise<{ readonly account: AccountStore; readonly rows: MailRows; readonly connection: Connection; readonly kept: KeptFiles }> => {
+    await stores.create(name, SERVER, `${name}@example.com`);
+    const account = await stores.account(name, "A1", `${name}@example.com`);
+    const connection = await openDatabase(opSqlite, { folder: account.folder, key: account.mail, kind: "mail" });
+    await prepareMail(connection);
+    const rows = new MailRows(connection);
+    await rows.setMailboxes([{ id: "inbox", name: "Inbox", role: "inbox" } as unknown as Mailbox]);
+    await rows.write({ emails: [{ id: "m1", blobId: "b1", mailboxIds: { inbox: true }, receivedAt: new Date().toISOString(), subject: SUBJECT, preview: SUBJECT }] });
+    let count = 0;
+    const kept = new KeptFiles({ sealed: stores, open: () => Promise.resolve({ rows, account }), random: () => `f${(count += 1)}`, now: Date.now });
+    return { account, rows, connection, kept };
+  };
+  const stamp = Date.now().toString(36);
+  const here = await make(`files${stamp}`);
+  const text = `${SUBJECT}. `.repeat(100_000);
+  const bytes = Uint8Array.from(text, (char) => char.charCodeAt(0));
+  const part = (blobId: string): EmailBodyPart => ({ partId: "2", blobId, size: bytes.length, name: "plan.pdf", type: "application/pdf", charset: null, disposition: "attachment", cid: null, language: null, location: null });
+  const client = { download: () => Promise.resolve({ headers: new Headers(), arrayBuffer: () => Promise.resolve(bytes.buffer) }) } as unknown as JmapClient;
+  const source: PartSource = { client, files, signInId: `clear${stamp}`, accountId: "A1", kept: here.kept, message: "b1" };
+
+  await check("the phone says how much room it has, and whether it saves battery", async () => {
+    const { free, saving } = await stores.conditions();
+    if (!(free > 0) || typeof saving !== "boolean") throw new Error(JSON.stringify({ free, saving }));
+    return { freeMB: Math.round(free / 1024 / 1024), saving };
+  });
+  await check("a file is sealed as it is downloaded, and comes back whole without a server", async () => {
+    const began = Date.now();
+    await download(part("p1"), source);
+    const sealed = Date.now() - began;
+    if ((await stores.sealedNames(here.account.folder)).length !== 1 || !(await files.erase(source.signInId))) return false;
+    const from = Date.now();
+    const path = await download(part("p1"), { ...source, client: undefined });
+    const opened = Date.now() - from;
+    if ((await files.use(path)) !== bytes.length) return false;
+    let at = 0;
+    for await (const chunk of (await here.kept.read("p1")) ?? []) {
+      for (let n = 0; n < chunk.length; n += 1) if (chunk[n] !== bytes[at + n]) throw new Error(`another byte at ${at + n}`);
+      at += chunk.length;
+    }
+    await files.erase(source.signInId);
+    if (at !== bytes.length) throw new Error(`${at} of ${bytes.length}`);
+    return { bytes: at, sealed, opened };
+  });
+  await check("another key, another name and another number open nothing", async () => {
+    const { folder, own, files: key } = here.account;
+    const [name = ""] = await stores.sealedNames(folder);
+    const why = [
+      await refused(() => stores.openBlock(folder, name, own, "p1", 0)),
+      await refused(() => stores.openBlock(folder, name, key, "p2", 0)),
+      await refused(() => stores.openBlock(folder, name, key, "p1", 9_999)),
+      await refused(() => stores.openBlock(`${folder}/..`, name, key, "p1", 0)),
+      await refused(() => stores.sealBlock(folder, name, key, "p1", 1, new Uint8Array(BLOCK), false)),
+    ];
+    return why.length;
+  });
+  await check("the text of a message is kept, and given", async () => {
+    const { contents } = here.rows;
+    await contents.setPolicy("1");
+    const value = { value: `<p>${SUBJECT} ${ADDRESS}</p>`.repeat(5_000), isEncodingProblem: false, isTruncated: false };
+    await contents.keep([{ id: "m1", blobId: "b1", bodyValues: { "1": value }, attachments: [part("p1")] }], "1", { now: Math.floor(Date.now() / 1000), used: 0, most: 50_000_000 });
+    const from = Date.now();
+    const found = (await contents.bodies(["b1"])).get("b1");
+    const ms = Date.now() - from;
+    if (found?.bodyValues?.["1"]?.value !== value.value || found.attachments?.[0]?.name !== "plan.pdf") return false;
+    await contents.setPolicy("2");
+    if ((await contents.bodies(["b1"])).size !== 0) return false;
+    await contents.setPolicy("1");
+    return { ms, chars: value.value.length };
+  });
+  await check("an order in the middle of a download leaves nothing, and the rest brings nothing back", async () => {
+    const name = `gone${stamp}`;
+    const there = await make(name);
+    const keeping = await there.kept.keep("p1", "b1", bytes.length);
+    await keeping?.add(bytes.slice(0, 5 * BLOCK));
+    if ((await stores.sealedNames(there.account.folder)).length !== 1) return false;
+    const order = await stores.order("wipe", [name], [], null, null);
+    if (!(await stores.carryOut([name], [])) || !(await stores.finish(order))) return false;
+    await keeping?.add(bytes.slice(5 * BLOCK));
+    await keeping?.end();
+    await there.connection.close().catch(() => undefined);
+    return !(await stores.stores()).includes(name) && (await stores.sealedNames(there.account.folder)).length === 0;
+  });
+}
+
+/** For run.mjs: what the next process finds in clear. The one that is opened may be in use by another app. */
+async function leaveInClear(): Promise<void> {
+  const files = nativeMail;
+  if (files === undefined) return;
+  for (const path of ["check/old/a.txt", "check/data/b", "check/lent/plan.txt"]) await files.write(path, new Uint8Array([72, 105]), false);
+  // Whether there is an app for it or not, it was lent.
+  await files.open("check/lent/plan.txt", "text/plain").catch(() => undefined);
 }
 
 /** An empty store of nobody, that the app's own keeper takes away when it has put its own in order. */
@@ -415,9 +517,11 @@ async function run(): Promise<void> {
     await connection.close().catch(() => undefined);
     return gone && (await stores.finish(order)) && !(await stores.stores()).includes(other) && (await stores.stores()).includes(store);
   });
+  await filesCheck(stores);
   // Left open and in use, for whoever looks at the files from outside.
   const open1 = await db("own");
   await open1.batch([["INSERT INTO t (subject) VALUES (?)", [`${SUBJECT} ${ADDRESS}`]]]);
+  await leaveInClear();
 }
 
 run()

@@ -200,8 +200,12 @@ CREATE TABLE convo (                  -- one for each conversation in each folde
 CREATE INDEX convo_thread ON convo (thread);
 CREATE TABLE base (                   -- only for messages with actions not sent yet: what the server last said
   id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE body (blob TEXT PRIMARY KEY, data TEXT NOT NULL, stored INTEGER NOT NULL, used INTEGER NOT NULL);
-CREATE TABLE file (blob TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL);
+CREATE TABLE body (                   -- by the bytes of its message; used: 0 until somebody opens it
+  blob TEXT PRIMARY KEY, policy TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL, used INTEGER NOT NULL,
+  files TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX body_rank ON body (used, received, size, policy, blob);
+CREATE TABLE file (                   -- owner: the message that brought it
+  blob TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, used INTEGER NOT NULL);
 CREATE VIRTUAL TABLE words USING fts5 (
   subject, people, content, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2");
 ```
@@ -270,13 +274,13 @@ The first row needs a second look in the same start, after opening the Keystore 
 | The phone, off or never unlocked since it was switched on | Nothing. The system's encryption covers the files, and the hardware does not give the key |
 | The phone, locked, having been unlocked since | Nothing without breaking the system. **With a way into the system, the mail:** the key does not ask for the PIN. It is the same for any app that notifies with the phone locked |
 | The phone, unlocked | The mail, by opening the app. The system's lock is the lock |
-| Only a copy of the files (a backup, a repair shop that reads the memory) | Sizes, dates, and the server's `accountId`, which is the name of a folder. **And what is in clear at that moment:** the files being attached (`outgoing/`, D-6), and the attachment opened in another app (`MailFiles`). No other mail, no addresses |
+| Only a copy of the files (a backup, a repair shop that reads the memory) | Sizes, dates, and the server's `accountId`, which is the name of a folder. **And what is in clear at that moment:** the files being attached (`outgoing/`, D-6), the pictures of the open conversation, and the attachment opened in another app, for an hour (`MailFiles`). No other mail, no addresses |
 | Root on the phone while the app runs | Everything, keys included: they are in the memory of the app, and JavaScript cannot clean its strings |
 | The phone after an erase | Bytes without a key |
 
 ### 5.5 Files
 
-Attachments are sealed one by one with AES-256-GCM in blocks of 64 KB, each with its number and whether it is the last, so that a file cannot be cut or shuffled unnoticed. Their names in the folder are random. To open one in another app it is written in clear to the folder of `MailFiles`, that the app empties as it does today. **What was given to another app is out of reach:** the screen does not promise otherwise.
+Attachments are sealed one by one with AES-256-GCM in blocks of 64 KB, each with its number and whether it is the last, so that a file cannot be cut or shuffled unnoticed. Their names in the folder are random. To open one in another app it is written in clear to the folder of `MailFiles`, that empties when the process starts, but for what was lent within the hour (`ClearFiles.kt`). **What was given to another app is out of reach:** the screen does not promise otherwise.
 
 The files somebody attaches to a message stay in clear, as now, and only while they are being uploaded (D-6). They move from `writing/` to the account's folder, so that they go where its writing goes.
 
@@ -805,6 +809,39 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | What was set aside | — | Who may see it, an order reaches it by server and address, ninety days at most, back as a draft after one (§6.2, §6.5) |
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
+
+### What building S6 changed
+
+What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`, the files in `files.ts` and `folder/SealedFiles.kt`, and where the reader has it from in `mobile/src/state/reading.ts`.
+
+| | |
+|---|---|
+| **Who writes in `mail.db`** | The rounds, and now the text of messages too. It is safe because a body is of its bytes, that never change: written late, it brings back nothing. What could, is in the SQL: nothing goes in for a message that is not here or is Spam, nor under another policy than the last one heard |
+| `htmlPolicy` | Next to each body, and compared in the query that gives it. The new one is written before anything else is asked, and that is enough: the old bodies leave later, a few at a time |
+| **When it is heard** | With the session, that a server changes when its policy does. Whoever opens a message as the app starts, or comes back, waits up to 3 s for it, once. Who has one open is told, and it is read again. Without an answer, what is shown is of the last policy the phone was told. Then the app's own sanitizer and the WebView are what there is |
+| A server that says no policy | Has one that never changes. The day it says one, everything kept before goes |
+| In which order it downloads | The list of the last 90 days, the text of the last 30, and then what is old of the Inbox |
+| No room | What was received or opened last stays. With the 150 MB full, only what is newer than the least wanted is asked for. Without that rule, one would leave for the other for ever |
+| Not in advance | Without knowing how much room there is; while a list moves, on any phone; in battery saver. A message that makes the server fail is asked for alone, and then not again until the app starts. Three failures in a row are an hour without asking, and the rounds go on |
+| Larger than 1.5 MB | Is not kept, and it is remembered that it is so. Only the server has it |
+| The names of files in the list | Come from the body. A row that has none, as with mobile data after seven days, shows the clip and no name |
+| A conversation from the phone | Only when nothing is left to hear, or nobody answers. While a round is due, the server is asked as before |
+| Reading without its text | Does not mark the message as read |
+| Files | Kept when somebody opens them, and with them the pictures inside a message, as it is read. Whether one came whole is for its HTTP answer to say (`Content-Length`, or an end without an error). The size in the message can be of another version of the server: one that differs opens, and is not kept, and one that goes a tenth and 1 MB past it is cut. At most 125 MB each, with 500 MB left on the phone. They go when their message does |
+| **Pictures inside a message are in clear while it is read** (§5.4) | The WebView takes them from the folder of `MailFiles`, as before this epic. They go when the conversation is left, and when the process starts. Drawing them from the sealed file is native work, and has no slice yet |
+| `size` | Is that of the whole message, with its files, and the only thing known before asking. So few of the large ones go in each request |
+
+| A session that ended | Nothing of the phone is given from the moment the server says no, also when the network fails afterwards, and the open conversation leaves the screen |
+| What left, or went to Spam | Is not given either, although it is still on the disk until things are put in order |
+
+`KeptMails` (`mobile/src/state/keptMail.ts`) has all of it for each account, and `MailStore.reading` is where the reader gets it. **For who switches it on**, by handing one to `MailStore`:
+
+- `sealed` is the native module, and `sealed.random` gives the names of the files: from the phone's cryptographic generator (`device/random.ts`), in letters, digits, `-` and `_`.
+- An account is kept from when its server answers for the first time after the app starts. What it takes to read before that is there (`MailStore.account`, `Reading.folders`), and nobody uses it yet: the list would need it too.
+- `openBlock` brings 64 KB as text, and derives the key of the file for each block. To be measured on the A01 with a file of 100 MB before switching on.
+- With several accounts the limits are of each one: 650 MB, or 550 on a small phone. The 500 MB that are left free are of all.
+
+**Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; the plain text in `words` (S7); letting go of things when the disk fills (S8).
 
 ### What building S4 changed
 

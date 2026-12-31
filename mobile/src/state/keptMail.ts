@@ -5,6 +5,7 @@ import { refetchEmails } from "@muu/core/mail/write";
 
 import { ActionRows } from "../store/actions";
 import { openCopy } from "../store/copy";
+import { KeptFiles, type SealedFiles } from "../store/files";
 import type { Keeper } from "../store/keeper";
 import { secondOf } from "../store/mail";
 import { prepareOwn } from "../store/own";
@@ -13,11 +14,17 @@ import { Wishes, type Report, type WishesStatus } from "../store/wishes";
 import type { Account, AccountKey } from "./accounts";
 import type { AboutMail } from "./mailStore";
 import type { ActionId, Acted, Known, MailSource, Outcome, Triage } from "./source";
+import { KeptReading, type Reading } from "./reading";
 import { StoredPages, type Page } from "./storedPages";
 import { shownIn, type View } from "./view";
 
 export interface KeptMailsOptions extends Pick<SyncOptions, "isMetered" | "small" | "now" | "timer"> {
   readonly keeper: Pick<Keeper, "open" | "openMail" | "eraseMail" | "isWritten" | "watchCopies">;
+  /**
+   * Where the files of messages are kept, and names for them that nobody can guess. Without it,
+   * neither they are, nor the text of any message before somebody opens it.
+   */
+  readonly sealed?: { readonly files: SealedFiles; readonly random: () => string } | undefined;
   /** A round ended, that somebody asked for: what is on the screen was read before it. */
   readonly onHeard?: (key: AccountKey) => void;
   /** Something that was done here did not go well. It may be of another day. */
@@ -46,6 +53,7 @@ interface One {
   readonly sync: MailSync;
   /** It outlives a session that is opened again: what it was sending goes on. */
   readonly wishes: Wishes;
+  readonly reading: Reading;
 }
 
 /**
@@ -62,6 +70,7 @@ export class KeptMails {
   private readonly all = new Map<AccountKey, One>();
   private readonly gate = new Gate();
   private front = false;
+  private scrolling = false;
 
   constructor(private readonly options: KeptMailsOptions) {
     options.keeper.watchCopies({
@@ -86,10 +95,21 @@ export class KeptMails {
       return source;
     }
     before?.sync.close();
-    const { keeper, onHeard: _onHeard, onReport, onWaiting, ...options } = this.options;
+    const { keeper, sealed, onHeard: _onHeard, onReport, onWaiting, ...options } = this.options;
     const copy: SyncOptions["copy"] = () => openCopy(keeper, ref.signInId, ref.accountId);
-    const sync = new MailSync({
+    const files =
+      sealed === undefined
+        ? undefined
+        : new KeptFiles({
+            sealed: sealed.files,
+            random: sealed.random,
+            now: options.now ?? Date.now,
+            isShut: () => sync.isShut,
+            open: async () => ({ rows: await copy(), account: (await keeper.openMail(ref.signInId, ref.accountId)).account }),
+          });
+    const sync: MailSync = new MailSync({
       ...options,
+      ...(sealed === undefined || files === undefined ? {} : { conditions: () => sealed.files.conditions(), tidyFiles: () => files.tidy().catch(() => undefined) }),
       gate: this.gate,
       onlyExact: true,
       accountId: ref.accountId,
@@ -138,7 +158,8 @@ export class KeptMails {
       over: (rows) => wishes.over(rows),
       shown: (view, row) => shownIn(view, known(), row),
     });
-    this.all.set(key, { copy, signInId, accountId, sync, wishes });
+    sync.setScrolling(this.scrolling);
+    this.all.set(key, { copy, signInId, accountId, sync, wishes, reading: new KeptReading({ ref, sync, copy, client, files }) });
     wishes.attach({ client, accountId, sync, copy, mailboxes: () => said().mailboxes, snoozedName: () => said().snoozedName, hours: () => said().hours });
     wishes.setFront(this.front);
     if (this.front) sync.setFront(true);
@@ -153,6 +174,18 @@ export class KeptMails {
       sync.setFront(front);
       wishes.setFront(front);
     }
+  }
+
+  /** Where the reader has the messages of an account from. Undefined: nothing of it is kept, and its server is asked. */
+  reading(key: AccountKey): Reading | undefined {
+    return this.all.get(key)?.reading;
+  }
+
+  /** Somebody is moving a list, or not any more: meanwhile nothing is brought that nobody asked for. */
+  setScrolling(scrolling: boolean): void {
+    if (scrolling === this.scrolling) return;
+    this.scrolling = scrolling;
+    for (const { sync } of this.all.values()) sync.setScrolling(scrolling);
   }
 
   networkChanged(): void {
@@ -281,6 +314,10 @@ class KeptSource implements MailSource {
   async painted(emails: readonly Email[]): Promise<readonly Email[]> {
     const over = await this.wishes.over();
     return emails.map((email) => over.paint(email));
+  }
+
+  marks(...asked: Parameters<MailSource["marks"]>): ReturnType<MailSource["marks"]> {
+    return this.network.marks(...asked);
   }
 
   triage<T extends Triage>(said: T): T {

@@ -2,7 +2,7 @@ import type { Email, Mailbox } from "@muu/core/mail/types";
 import { inverseOf, wishesFor, type Verb, type Wish } from "@muu/core/mail/wishes";
 
 import { ActingServer, SNOOZED } from "../test/actingServer";
-import { keyOf, KeptPhone, START, turn } from "../test/keptPhone";
+import { keyOf, ActingPhone, START, turn } from "../test/actingPhone";
 import { randomOf, type Message } from "../test/mailServer";
 import type { MailSync } from "../store/sync";
 import type { Row } from "./rows";
@@ -33,7 +33,7 @@ const stateOf = (server: ActingServer, { folder, keywords }: Message): State => 
  */
 class Story {
   readonly server = new ActingServer();
-  readonly phone = new KeptPhone(["ana"]);
+  readonly phone = new ActingPhone(["ana"]);
   private readonly random: (below: number) => number;
   private source!: MailSource;
   private readonly model = new Map<string, State>();

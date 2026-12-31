@@ -1,3 +1,4 @@
+import { apiErrorFromThrown } from "@muu/core/api/errors";
 import { finalExtension } from "@muu/core/mail/blockedExtensions";
 import { formatBytes } from "@muu/core/mail/format";
 import type { EmailBodyPart } from "@muu/core/mail/types";
@@ -86,7 +87,7 @@ function AttachmentCard({ file, source, onNotice }: Omit<AttachmentsProps, "file
       const { code } = error as { readonly code?: unknown };
       onNotice(
         format(
-          code === "ERR_ONLY_SHARED" ? "phone.fileOnlyShared" : code === "ERR_NO_APP" ? "phone.fileNoApp" : "phone.fileFailed",
+          apiErrorFromThrown(error).kind === "network" ? "phone.fileOffline" : code === "ERR_ONLY_SHARED" ? "phone.fileOnlyShared" : code === "ERR_NO_APP" ? "phone.fileNoApp" : "phone.fileFailed",
           name,
         ),
       );

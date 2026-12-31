@@ -7,7 +7,7 @@ server.
 
 **In development.** It adds real accounts, reads their mail and puts it in
 order, with undo, live while the app is open, with its design, images and attachments,
-and writes, answers, passes on and schedules it. Of the mail it reads it keeps
+searches it, and writes, answers, passes on and schedules it. Of the mail it reads it keeps
 nothing on the phone: storage and notifications arrive epic by epic, following
 the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
 demonstration with invented mail is one tap away on the first screen, and later
@@ -79,7 +79,8 @@ take in.
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |
-| `src/settings/` | What is set on this phone, for every account |
+| `src/search/`, `src/state/search.ts` | Suggestions, filters, marks, and what a search says when it finds nothing; what a search asks a server for |
+| `src/settings/` | What is set on this phone, for every account, and the last searches of each one |
 | `src/reader/html/`, `modules/muu-mail/` | The HTML of a message: cleaning it, its document, and the WebView with nothing in it. In Kotlin only, so far |
 | `src/compose/`, `modules/muu-write/` | Writing and sending. The native half has the text field with styles, the system's pickers, the uploads and the encrypted drafts. In Kotlin only, so far |
 | `src/ui/`, `src/theme/` | Components, icons, colours and text sizes |
@@ -117,6 +118,11 @@ the app keeps what somebody is writing, and no mail. On iOS nothing is kept yet.
   five seconds after an order, although the Keystore never answers. Nothing says that it is done
   until all of it is, and the next start finishes.
 - **A call that fails decides nothing.** `Stores` never answers "none" for "I cannot say".
+
+- **The text of a message is kept as the server gave it, and never cleaned.** Whatever gives one says
+  so, and there is one way to the screen: `useMailDocument.ts`, that cleans it each time.
+- **What a message brought is sealed** (`SealedFiles.kt`), and in clear only where another app or the
+  WebView takes it from (`MailFiles`), for a while.
 
 The rules of the folders have tests with a disk that stops at each step, as when the app is
 closed and as when the power goes, and a script that breaks them one by one. Then, on a phone:
@@ -160,6 +166,15 @@ the bar at the bottom says that and nothing else; what was acted on is read agai
 same bar takes back what was done. A new verb needs its line in `wishesFor`, `withWish` and
 `inverseOf`, and in `VERBS`: the gestures, the menus and the actions for a screen reader
 come from there.
+
+### How a search works
+
+[L2-mobile-search.md](../docs/specs/L2-mobile-search.md) is the design. The text of the
+box is the whole search: a filter only writes its operator there. A search is a view of the
+list, and what was on the list waits in `MailState.behind`: the screen under the search goes
+on drawing that. **What somebody looks for is private.** It is in the body of a request, in
+memory, and in the encrypted storage of the phone, by sign-in. Never put it in a route, in a
+log or in the text of an error.
 
 ### How a message is drawn
 
@@ -207,6 +222,14 @@ any ground (`@muu/core/mail/html/darkColors`).
 
 A WebView costs tens of megabytes. Only the three open messages nearest to the
 screen have one (`nearness.ts`), and messages without HTML never do.
+
+**What a message brings is in clear while it is used**: the WebView and other apps take it from
+`cacheDir/mail`. The pictures go when the conversation is left, everything goes when the process
+starts, before any JavaScript, and what is older than an hour goes as the app leaves the screen
+and as it comes back. One thing stays, for an hour: a file lent to another app. Android closes
+this app to make room for the viewer, and the viewer's question for the file is what starts it
+again, so cleaning everything then would take the file away from who was about to open it.
+`ClearFiles.kt` has the rule, and `gradle -p modules/muu-mail/jvm-test test` its tests.
 
 `modules/muu-mail/android-test/` attacks the real WebView of a phone or an
 emulator, with no sanitizer in the way:

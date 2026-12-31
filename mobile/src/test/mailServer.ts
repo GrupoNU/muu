@@ -48,6 +48,10 @@ type Args = Readonly<Record<string, never>>;
 export class MailServer implements Server {
   data: Data = { messages: new Map(), folders: [], seq: 1 };
   epoch = "e1";
+  /** How it cleans HTML today. */
+  policy = "1";
+  /** What a message says, by its bytes. Without it, one line. */
+  readonly texts = new Map<string, Partial<Email>>();
   private epochs = 1;
   private next = 1;
   /** What it gives at once. */
@@ -67,6 +71,8 @@ export class MailServer implements Server {
   /** Gives its answer although the client cut the request. */
   isDeaf = false;
   sessions = 0;
+  /** Requests for the text of messages. */
+  reads = 0;
   /** Bytes of the answers, more or less. */
   bytes = 0;
   /** An answer, changed before it leaves. */
@@ -163,13 +169,13 @@ export class MailServer implements Server {
     const capabilities = {
       "urn:ietf:params:jmap:core": { maxObjectsInGet: limits.get },
       "https://github.com/GrupoNU/muu/ns/prefs": {},
-      ...(this.kind === "muu" ? { [CAP_SYNC]: { epoch, htmlPolicy: "1" } } : {}),
+      ...(this.kind === "muu" ? { [CAP_SYNC]: { epoch, htmlPolicy: this.policy } } : {}),
     };
     return Promise.resolve({ capabilities, accounts: { [accountId]: {} }, state: this.sessionState } as unknown as JmapSession);
   }
 
   private get sessionState(): string {
-    return this.kind === "muu" ? `s-${this.epoch}` : "s";
+    return this.kind === "muu" ? `s-${this.epoch}-${this.policy}` : "s";
   }
 
   async call(calls: readonly JmapInvocation[], signal = new AbortController().signal): Promise<JmapResponse> {
@@ -231,9 +237,10 @@ export class MailServer implements Server {
     if (ids !== null && ids !== undefined && ids.length > this.limits.get) return ["error", { type: "requestTooLarge" }];
     switch (name) {
       case "Email/get": {
+        if (properties.includes("bodyValues")) this.reads += 1;
         const state = this.state();
         const found = (ids ?? []).map((id) => this.data.messages.get(id));
-        const list = found.flatMap((message) => (message === undefined || message.isDead ? [] : [Object.fromEntries(Object.entries(emailOf(message)).filter(([key]) => properties.includes(key)))]));
+        const list = found.flatMap((message) => (message === undefined || message.isDead ? [] : [Object.fromEntries(Object.entries({ ...emailOf(message), ...bodyOf(message, this.policy), ...this.texts.get(message.blob) }).filter(([key]) => properties.includes(key)))]));
         return [name, { accountId, state, list, notFound: (ids ?? []).filter((_id, n) => found[n]?.isDead !== false) }];
       }
       case "Thread/get": {
@@ -252,6 +259,25 @@ export class MailServer implements Server {
         const most = Math.min(limit, this.limits.query);
         // An old one gives fewer, and says nothing.
         return [name, { accountId, queryState: "x", position, ids: all.slice(position, position + most).map(({ id }) => id), ...(most < limit && this.kind === "muu" ? { limit: most } : {}) }];
+      }
+      case "Email/set": {
+        const { update = {} } = args as unknown as { update?: Record<string, Record<string, unknown>> };
+        const live = Object.keys(update).filter((id) => this.data.messages.get(id)?.isDead === false);
+        this.change((touch) => {
+          for (const id of live) {
+            const message = this.data.messages.get(id);
+            if (message === undefined) continue;
+            for (const [path, value] of Object.entries(update[id] ?? {})) {
+              const [what, which = ""] = path.split("/");
+              if (what === "keywords" && value === true) message.keywords = { ...message.keywords, [which]: true };
+              else if (what === "keywords") message.keywords = Object.fromEntries(Object.entries(message.keywords).filter(([one]) => one !== which));
+              else if (what === "mailboxIds" && value === true) message.folder = which;
+            }
+            touch(message);
+          }
+        });
+        const gone = Object.keys(update).filter((id) => !live.includes(id));
+        return [name, { accountId, oldState: "x", newState: this.state(), updated: Object.fromEntries(live.map((id) => [id, null])), notUpdated: Object.fromEntries(gone.map((id) => [id, { type: "notFound" }])) }];
       }
       case "Email/changes":
         return this.changes(sinceState, Math.min(maxChanges, this.limits.changes));
@@ -304,5 +330,14 @@ export function emailOf(message: Message): Email {
     receivedAt: new Date(second * 1000).toISOString().replace(".000Z", "Z"),
     from: [{ name: `From ${blob}`, email: `${blob}@example.org` }], to: [{ name: null, email: "ana@example.com" }],
     subject: `About ${blob}`, preview: `Text of ${blob}`, hasAttachment: blob.endsWith("3"), size: blob.length,
+  };
+}
+
+/** It says which policy cleaned it, to tell one answer from another. */
+export function bodyOf({ blob }: Pick<Message, "blob">, policy: string): Partial<Email> {
+  const part = { partId: "1", blobId: null, size: 1, name: null, type: "text/html", charset: "utf-8", disposition: null, cid: null, language: null, location: null };
+  return {
+    htmlBody: [part], textBody: [part], bodyValues: { "1": { value: `<p>${blob} by ${policy}</p>`, isEncodingProblem: false, isTruncated: false } },
+    attachments: blob.endsWith("3") ? [{ ...part, partId: "2", blobId: `${blob}-2`, name: "plan.pdf", type: "application/pdf", size: 9, disposition: "attachment" }] : [],
   };
 }

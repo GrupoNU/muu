@@ -103,6 +103,16 @@ class Bench {
 
 const ids = ({ rows }: Pick<Page, "rows">): readonly string[] => rows.map(({ latest }) => latest.id);
 
+it("when all that the server gave so far was hidden, it goes on from its place there, and from the top here", async () => {
+  const bench = new Bench("a");
+  const made = [1, 2].map((n) => bench.server.add(bench.inbox, NOW / 1000 + n).id).reverse();
+  expect(ids(await bench.pages.page(INBOX, { row: undefined, position: 1 }, 9))).toEqual(made.slice(1));
+  expect(bench.asked).toEqual([1]);
+  await bench.equal();
+  expect(ids(await bench.pages.page(INBOX, { row: undefined, position: 1 }, 9))).toEqual(made);
+  expect(bench.asked).toEqual([1]);
+});
+
 it("comes from the phone, page after page, and the server is not asked", async () => {
   const bench = new Bench("a");
   const made = [1, 2, 3, 4, 5].map((n) => bench.server.add(bench.inbox, NOW / 1000 + n).id).reverse();

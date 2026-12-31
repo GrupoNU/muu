@@ -52,6 +52,28 @@ for (const word of WORDS) {
   if (where !== "" || logged) wrong += 1;
   console.log(`${where === "" && !logged ? "ok" : "FAIL"} "${word}" is not in clear in ${files} files (${databases} of own.db), nor in the log ${where}`);
 }
+/** The process alone, without a screen nor JavaScript: a receiver that only the shell can call. What is in clear goes there and then. */
+const wake = () => {
+  device("shell", "am", "force-stop", values.app);
+  device("logcat", "-c");
+  device("shell", "am", "broadcast", "-a", "androidx.profileinstaller.action.BENCHMARK_OPERATION", "-n", `${values.app}/androidx.profileinstaller.ProfileInstallReceiver`);
+  for (let waited = 0; waited < 20_000 && device("shell", "pidof", values.app).trim() === ""; waited += 250) pause(250);
+  pause(1_500);
+  if (device("shell", "pidof", values.app).trim() === "") throw new Error("The process did not start.");
+  if (device("logcat", "-d", "-s", "ReactNativeJS:V", "-v", "raw").includes("MUUSTORE")) throw new Error("There was JavaScript: this proves nothing.");
+};
+const inClear = () => inside("cd cache/mail && find . -type f ! -name .lent").split(/\s+/).filter(Boolean).sort().join(" ");
+const expect = (name, found, wanted) => {
+  if (found !== wanted) wrong += 1;
+  console.log(`${found === wanted ? "ok" : "FAIL"} ${name}: ${found === "" ? "nothing" : found}`);
+};
+expect("in clear with the app open", inClear(), "./check/data/b ./check/lent/plan.txt ./check/old/a.txt");
+wake();
+expect("in clear once the process starts, what another app may be opening", inClear(), "./check/lent/plan.txt");
+inside("touch -d 2020-01-01T00:00:00 cache/mail/check/lent/.lent");
+wake();
+expect("and an hour later", inClear(), "");
+
 /** The app starts again on what there is, and says when it begins to move the drafts. */
 const said = () => [...device("logcat", "-d", "-s", "ReactNativeJS:V", "-v", "raw").matchAll(/MUUSTORE (.+)/g)].map(([, line]) => line.replace(/'?\r?$/, ""));
 const again = () => {

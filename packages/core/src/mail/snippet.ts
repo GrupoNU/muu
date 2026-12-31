@@ -32,7 +32,7 @@
  * because nothing on this path can interpret markup. That is a stronger
  * property than sanitizing, and it costs less code.
  *
- * The remaining escape sequences (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`)
+ * The remaining escape sequences (`&amp;`, `&lt;`, `&gt;`, `&#34;`, `&#39;`)
  * ARE decoded, because the server escaped them and a user should read "R&D",
  * not "R&amp;D". The decode is a fixed table applied to text that will become a
  * text node — it can never re-create a tag, because the result is never parsed
@@ -70,6 +70,8 @@ const CLOSE = "</mark>";
 const ENTITIES: readonly (readonly [string, string])[] = [
   ["&lt;", "<"],
   ["&gt;", ">"],
+  ["&#34;", '"'],
+  // Go writes the one above. This one is what a server that is not ours may write.
   ["&quot;", '"'],
   ["&#39;", "'"],
   // `&amp;` LAST, so "&amp;lt;" decodes to the literal "&lt;" rather than to

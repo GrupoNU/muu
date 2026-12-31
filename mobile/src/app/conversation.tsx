@@ -11,6 +11,7 @@ import { Empty, OfflineBanner, ReadOnlyBanner } from "../mail/notices";
 import { UndoBar } from "../mail/UndoBar";
 import { useTriage } from "../mail/useTriage";
 import { VERBS, verbsFor, type RowVerb } from "../mail/verbs";
+import { Drawn } from "../reader/drawn";
 import { MessageView } from "../reader/MessageView";
 import { MessageSheet } from "../reader/MessageSheet";
 import { Nearness, NearnessProvider } from "../reader/nearness";
@@ -50,7 +51,7 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const mail = useMail((state) => state.mail[account]);
   // What can be done depends on the list behind.
   useMail((state) => state.view);
-  const { status, messages: read, expanded, toggle } = useConversation(account, opened);
+  const { status, error, messages: read, expanded, textError, toggle, retry } = useConversation(account, opened);
   // One that was erased here is nowhere. If they all were, the screen is on its way out with them.
   const left = read.filter(({ mailboxIds }) => Object.keys(mailboxIds ?? {}).length > 0);
   const all = left.length === 0 ? read : left;
@@ -61,24 +62,40 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
   const [notice, setNotice] = useState<string>();
 
   const files = useMailFiles();
+  const drawn = useMemo(() => (files === undefined ? undefined : new Drawn(files)), [files]);
   const [nearness] = useState(() => new Nearness());
 
   const owner = store.account(account);
   const client = store.client(account);
+  const reading = store.reading(account);
+  const kept = reading?.files;
+  // Without a connection the phone knows which folder is Spam, and its rules are the same.
+  const folders = mail?.mailboxes ?? reading?.folders ?? [];
   const signInId = owner?.ref.signInId;
+  // A server that does not answer takes nothing away. With anything else, what is open is not to be read any more.
+  const trouble = useMail((state) => state.trouble[state.accounts.find(({ key }) => key === account)?.ref.signInId ?? ""]?.kind);
+  const isShut = owner === undefined || (trouble !== undefined && trouble !== "unreachable");
   const accountId = owner?.ref.accountId;
   const source = useMemo(
     () =>
-      client === undefined || files === undefined || signInId === undefined || accountId === undefined
+      isShut || files === undefined || signInId === undefined || accountId === undefined
         ? undefined
-        : { client, files, signInId, accountId },
-    [client, files, signInId, accountId],
+        : { client, files, signInId, accountId, kept, drawn },
+    [isShut, client, kept, files, signInId, accountId, drawn],
   );
+  // The pictures of the conversation do not stay in clear behind it.
+  useEffect(() => {
+    if (isShut) return undefined;
+    drawn?.enter();
+    return () => {
+      drawn?.leave();
+    };
+  }, [drawn, isShut]);
   const { height } = useWindowDimensions();
   useEffect(() => {
     nearness.resize(height);
   }, [nearness, height]);
-  const trash = byRole(mail?.mailboxes ?? [], "trash")?.id ?? "";
+  const trash = byRole(folders, "trash")?.id ?? "";
   const isThrown = (email: Email): boolean => email.mailboxIds?.[trash] === true;
   // Somebody reading in Trash sees what is there. Elsewhere, what was thrown away is only named.
   const [inTrash, setInTrash] = useState<boolean>();
@@ -92,15 +109,15 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
     router.back();
   };
 
-  if (status !== "ready" || latest === undefined || newest === undefined || owner === undefined) {
+  if (isShut || status !== "ready" || latest === undefined || newest === undefined) {
     return (
       <View style={[styles.fill, { backgroundColor: colors.background, paddingTop: insets.top }]}>
         <ScreenHeader onBack={back} />
         <View style={[styles.fill, styles.centre]}>
-          {status === "loading" ? (
+          {status === "loading" && !isShut ? (
             <ActivityIndicator accessibilityLabel={t("reader.loading")} color={colors.accent} />
           ) : (
-            <Empty title={t(status === "failed" ? "reader.loadFailed" : "phone.conversationGone")} />
+            <Empty title={t(error === "network" ? "phone.conversationNotHere" : status === "failed" ? "reader.loadFailed" : "phone.conversationGone")} />
           )}
         </View>
       </View>
@@ -247,8 +264,10 @@ function Reader({ account, opened }: { readonly account: AccountKey; readonly op
             onSpam={() => {
               triage.run("spam", [row], leave);
             }}
-            inSpam={mail?.mailboxes.some(({ id, role }) => role === "junk" && email.mailboxIds?.[id] === true) ?? false}
+            inSpam={folders.some(({ id, role }) => role === "junk" && email.mailboxIds?.[id] === true)}
             askImages={mail?.imagesPolicy === "ask"}
+            missing={textError === undefined ? undefined : textError === "network" ? "offline" : "failed"}
+            onRetry={retry}
             source={source}
           />
         ))}

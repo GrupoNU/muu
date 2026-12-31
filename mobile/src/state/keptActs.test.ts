@@ -2,14 +2,14 @@ import { ApiError } from "@muu/core/api/errors";
 import { wishesFor, type Verb, type Wish } from "@muu/core/mail/wishes";
 
 import { ActingServer, SNOOZED } from "../test/actingServer";
-import { keyOf, KeptPhone, START, turn } from "../test/keptPhone";
+import { keyOf, ActingPhone, START, turn } from "../test/actingPhone";
 import type { Row } from "./rows";
 import type { Acted, MailSource, Outcome } from "./source";
 import { INBOX, mailboxOf, type View } from "./view";
 
 const STORED: Outcome = { refused: [], missed: [], folderGone: false, lost: false };
 
-const phones: KeptPhone[] = [];
+const phones: ActingPhone[] = [];
 afterEach(async () => {
   for (const phone of phones.splice(0)) await phone.close();
 });
@@ -30,12 +30,12 @@ function serverWith(count: number): ActingServer {
 class Desk {
   source!: MailSource;
   private constructor(
-    readonly phone: KeptPhone,
+    readonly phone: ActingPhone,
     readonly server: ActingServer,
   ) {}
 
   static async open(count = 3, server = serverWith(count)): Promise<Desk> {
-    const desk = new Desk(new KeptPhone(["ana"]), server);
+    const desk = new Desk(new ActingPhone(["ana"]), server);
     phones.push(desk.phone);
     await desk.phone.start();
     desk.source = await desk.phone.keep("ana", server);
@@ -295,6 +295,24 @@ it("a wish waits for the look at everything of another epoch, and then finds its
   expect([...desk.server.muted]).toEqual([starred[0]!.thread]);
 });
 
+it("a copy of a message in another folder is another message, whatever its bytes", async () => {
+  const desk = await Desk.open(3);
+  const { server } = desk;
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "star" }, a!).settled;
+  server.change((touch) => {
+    const one = server.data.messages.get(a!.latest.id)!;
+    one.isDead = true;
+    touch(one);
+    server.add(desk.folder("Archive"), one.second, { blob: one.blob });
+  });
+  server.refill();
+  desk.online();
+  await desk.phone.equal("ana");
+  expect([server.did, desk.phone.reports.length]).toEqual([[], 1]);
+});
+
 it("while the copy is not whole again, not having found a message says nothing of it", async () => {
   const desk = await Desk.open(400);
   const row = (await desk.source.page(INBOX, undefined, 999)).rows.at(-1)!;
@@ -378,13 +396,13 @@ it("after thirty days it is not sent without asking, and it can be let go", asyn
 });
 
 it.each([
-  ["an order erases everything", async (phone: KeptPhone) => {
+  ["an order erases everything", async (phone: ActingPhone) => {
     const [owner] = phone.owners;
     const erasure = await phone.keeper.order(owner!, "wipe");
     phone.owners = [];
     await phone.keeper.carryOut(erasure);
   }],
-  ["the session ends", (phone: KeptPhone) => {
+  ["the session ends", (phone: ActingPhone) => {
     phone.owners = phone.owners.map((one) => ({ ...one, ended: true }));
     return phone.keeper.ended("ana");
   }],

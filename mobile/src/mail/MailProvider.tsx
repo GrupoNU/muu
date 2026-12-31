@@ -24,9 +24,10 @@ import { drafts } from "../compose/phoneFiles";
 import { Writing, type WritingState } from "../compose/writing";
 import { demoConnections } from "../demo/connections";
 import { LiveMail } from "../live/liveMail";
-import type { MailFiles } from "../reader/files";
+import { KEEP_MS, type MailFiles } from "../reader/files";
 import type { PhoneSettings, PhoneSettingsStore } from "../settings/phoneSettings";
-import { thisPhonesSettings } from "../settings/thisPhone";
+import { inMemory, RecentSearches } from "../settings/recentSearches";
+import { thisPhonesSearches, thisPhonesSettings } from "../settings/thisPhone";
 import { accountKey, type Account, type Trouble } from "../state/accounts";
 import { MailStore, type MailState } from "../state/mailStore";
 import { ThemeProvider } from "../theme/ThemeProvider";
@@ -54,6 +55,7 @@ interface MailContextValue {
   readonly drafts: DraftFolder;
   readonly book: AddressBook;
   readonly settings: PhoneSettingsStore;
+  readonly searches: RecentSearches;
   readonly stage: Stage;
   readonly demo: Demo;
   /** How a sign-in that went on after the app was closed ended, if it failed. */
@@ -74,13 +76,15 @@ export interface MailProviderProps {
   readonly drafts?: DraftFolder;
   /** What is set on this phone, for every account. */
   readonly settings?: PhoneSettingsStore;
+  /** What was looked for in each account. */
+  readonly searches?: RecentSearches;
 }
 
 const NO_SIGN_INS = { loaded: true, signIns: [] } as const;
 const never = (): (() => void) => () => undefined;
 
 /** Holds the mail of every account, real or invented. */
-export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = signIns?.drafts ?? drafts, settings = thisPhonesSettings }: MailProviderProps) {
+export function MailProvider({ children, signIns, store: given, files = nativeMail, drafts: kept = signIns?.drafts ?? drafts, settings = thisPhonesSettings, searches: keptSearches }: MailProviderProps) {
   const [store] = useState(() => given ?? new MailStore());
   const [demoOn, setDemoOn] = useState(signIns === undefined);
   const [offline, setOffline] = useState(false);
@@ -131,6 +135,7 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
   }, [signIns, given, reset]);
 
   useLive(store, signIns, signIns !== undefined && !demoOn);
+  useClearFiles(files);
   const [book] = useState(() => new AddressBook(store));
   // The demonstration writes in memory, apart from the real drafts, and leaves nothing.
   const [desks] = useState(() => {
@@ -141,6 +146,14 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
     };
   });
   const { writing, folder } = demoOn ? desks.demo : desks.real;
+  const [realSearches] = useState(() => keptSearches ?? (signIns === undefined ? new RecentSearches(inMemory()) : thisPhonesSearches()));
+  const [demoSearches] = useState(() => new RecentSearches(inMemory()));
+  const searches = demoOn && signIns !== undefined ? demoSearches : realSearches;
+  useEffect(() => {
+    // Not while nobody knows which sign-ins there are.
+    if (signIns === undefined || !known.loaded) return;
+    realSearches.keepOnly(known.signIns.flatMap((item) => ("ended" in item && item.ended?.wipe ? [] : [item.id])));
+  }, [signIns, known, realSearches]);
   useWritingLife(writing, store, demoOn ? DEMO_SIGN_INS : known.loaded ? known.signIns : undefined);
 
   const enter = useCallback(() => {
@@ -166,11 +179,12 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
       drafts: folder,
       book,
       settings,
+      searches,
       stage,
       resumed,
       demo: { on: demoOn, enter, leave, offline: demoOn && offline, setOffline, reset },
     }),
-    [store, signIns, files, writing, folder, book, settings, stage, resumed, demoOn, enter, leave, offline, reset],
+    [store, signIns, files, writing, folder, book, settings, searches, stage, resumed, demoOn, enter, leave, offline, reset],
   );
   return (
     <MailContext value={value}>
@@ -180,6 +194,23 @@ export function MailProvider({ children, signIns, store: given, files = nativeMa
       </BrandedTheme>
     </MailContext>
   );
+}
+
+/**
+ * What messages brought does not stay in clear while the app is behind. What is on the screen
+ * is there when the person comes back, for the hour that everything has; and if Android
+ * closes the app meanwhile, all of it goes when it starts (MailFiles.kt).
+ */
+function useClearFiles(files: MailFiles | undefined): void {
+  useEffect(() => {
+    if (files === undefined) return undefined;
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "inactive") files.clean(KEEP_MS).catch(() => undefined);
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [files]);
 }
 
 /** Listens to the servers while the app is in front, and again when the network is back. */
@@ -296,6 +327,14 @@ export function usePhoneSettings(): PhoneSettings {
   const settings = usePhoneSettingsStore();
   return useSyncExternalStore(settings.subscribe, settings.getState);
 }
+/** The searches of these accounts, and how to change them. */
+export function useRecentSearches(accounts: readonly Account[]): { readonly recent: readonly string[]; readonly store: RecentSearches } {
+  const { searches } = useMailContext();
+  const state = useSyncExternalStore(searches.subscribe, searches.getState);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const recent = useMemo(() => searches.of(accounts.map(({ ref }) => ref)), [searches, state, accounts]);
+  return { recent, store: searches };
+}
 export const useDemo = (): Demo => useMailContext().demo;
 export const useStage = (): Stage => useMailContext().stage;
 export const useResumed = (): SignInOutcome | undefined => useMailContext().resumed;
@@ -332,7 +371,7 @@ export function useOffline(): boolean {
  * app goes back to its own black.
  */
 function BrandedTheme({ children }: { readonly children: ReactNode }) {
-  const together = useMail((state) => state.view.kind === "allInboxes");
+  const together = useMail((state) => (state.behind ?? state).view.kind === "allInboxes");
   const account = useActiveAccount();
   const brand = together ? undefined : account?.brand;
   return (

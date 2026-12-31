@@ -5,7 +5,7 @@ import type { Email, Mailbox } from "@muu/core/mail/types";
 import { wishesFor, type Verb } from "@muu/core/mail/wishes";
 
 import { randomOf } from "../test/mailServer";
-import { keyOf, KeptPhone, turn } from "../test/keptPhone";
+import { keyOf, ActingPhone, turn } from "../test/actingPhone";
 import { plainHttp } from "../test/plainHttp";
 import type { Row } from "./rows";
 import type { MailSource } from "./source";
@@ -32,13 +32,13 @@ const { MUU_ACTS_SERVER: BASE = "", MUU_ACTS_TURNS = "12" } = process.env;
   });
   const tell = (path: string): Promise<unknown> => plainHttp(`${BASE}${path}`, { method: "POST" });
   const [accountId = ""] = Object.keys((await client.fetchSession()).accounts);
-  const phone = new KeptPhone(["ana"], accountId);
+  const phone = new ActingPhone(["ana"], accountId);
   phone.tick = () => new Promise((resolve) => setTimeout(resolve, 5));
   let mailboxes: readonly Mailbox[] = [];
   let source!: MailSource;
   const begin = async (): Promise<void> => {
     await phone.start();
-    source = phone.keepOver("ana", client, () => ({ mailboxes: [], snoozed: undefined, snoozedName: undefined, hours: {} }));
+    source = phone.keepOver("ana", client, () => ({ mailboxes: [], snoozed: undefined, snoozedName: undefined, hours: {}, muted: [] }));
   };
   const equal = async (): Promise<void> => {
     mode = "fine";

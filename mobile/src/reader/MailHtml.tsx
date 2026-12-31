@@ -135,9 +135,9 @@ export function MailHtml(props: MailHtmlProps) {
           }
         />
       )}
-      {ready?.imagesFailed === true && (
+      {ready?.imagesFailed !== undefined && (
         <Text size="note" color="muted" accessibilityLiveRegion="polite" style={styles.note}>
-          {t("phone.imagesFailed")}
+          {t(ready.imagesFailed === "offline" ? "phone.imagesOffline" : "phone.imagesFailed")}
         </Text>
       )}
       <View ref={place} collapsable={false} onLayout={changed} style={{ height: height ?? WAITING }}>

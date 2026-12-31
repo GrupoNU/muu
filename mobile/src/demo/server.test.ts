@@ -20,6 +20,17 @@ const unreadIn = async (client: JmapClient, id: string, box: string): Promise<nu
   (await fetchMailboxes(client, id)).find((mailbox) => mailbox.id === box)?.unreadThreads;
 
 describe("the demonstration server, through the real client", () => {
+  it("gives files as large as it says they are", async () => {
+    const { client, id } = await start();
+    const { emails } = await queryEmails(client, id, inbox, { limit: 50 });
+    const some = await Promise.all(emails.filter(({ hasAttachment }) => hasAttachment === true).map(async (email) => (await fetchMessageDetail(client, id, email.id)).email));
+    const parts = some.flatMap((email) => email?.attachments ?? []);
+    expect(parts.length).toBeGreaterThan(2);
+    for (const { blobId, name, type, size } of parts) {
+      expect((await (await client.download(id, blobId ?? "", name ?? "", type)).arrayBuffer()).byteLength).toBe(size);
+    }
+  });
+
   it("lists a page of conversations with their sizes", async () => {
     const { client, id } = await start();
     const page = await queryEmails(client, id, inbox, { limit: 3, collapseThreads: true });

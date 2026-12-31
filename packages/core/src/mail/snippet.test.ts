@@ -238,3 +238,7 @@ describe("snippetIndex", () => {
     expect(index.get("e3")).toBeUndefined();
   });
 });
+
+it("reads a quotation mark as Go's html.EscapeString writes it", () => {
+  expect(parseSnippet("&#34;Casa&#34; y &#39;<mark>patio</mark>&#39;").map(({ text }) => text).join("")).toBe(`"Casa" y 'patio'`);
+});

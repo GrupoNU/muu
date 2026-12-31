@@ -28,6 +28,11 @@ export class AddressBook {
     return suggestAddresses([...(this.books.get(key)?.values() ?? [])], typed, exclude);
   }
 
+  /** All of them, for a search: there, nobody is written to. */
+  people(key: AccountKey): readonly IndexedAddress[] {
+    return [...(this.books.get(key)?.values() ?? [])];
+  }
+
   load(key: AccountKey): Promise<void> {
     let loading = this.loading.get(key);
     if (loading === undefined) {

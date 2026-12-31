@@ -1,11 +1,14 @@
 import type { Label } from "@muu/core/mail/labelStore";
 import { labelColor } from "@muu/core/mail/labelPalette";
+import type { SearchSnippet } from "@muu/core/mail/snippet";
 import type { MailboxRole } from "@muu/core/mail/types";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { Pressable, StyleSheet, View, type AccessibilityActionEvent } from "react-native";
 
 import type { Translator } from "../i18n/useStrings";
 import { fileName } from "../reader/files";
+import { MarkedText } from "../search/MarkedText";
+import { markedOf, plain } from "../search/marks";
 import type { Account } from "../state/accounts";
 import { isRowStarred, isRowUnread, rowLabels, rowText, type Row } from "../state/rows";
 import { useTheme } from "../theme/ThemeProvider";
@@ -25,6 +28,8 @@ export interface MailRowProps {
   /** Shown with every inbox together: which account this one belongs to. */
   readonly showAccount: boolean;
   readonly labels: readonly Label[];
+  /** Where the words of a search are in it. */
+  readonly mark?: SearchSnippet | undefined;
   /** The folder on screen, which decides whose name the row shows. */
   readonly role: MailboxRole | null | undefined;
   readonly selected: boolean;
@@ -51,6 +56,7 @@ export const MailRow = memo(function MailRow({
   account,
   showAccount,
   labels,
+  mark,
   role,
   selected,
   selecting,
@@ -69,6 +75,7 @@ export const MailRow = memo(function MailRow({
   const { colors, scheme, largeText } = useTheme();
   const { t, format, region, rowWords } = strings;
   const text = rowText(row, account, rowWords, { locale: region, now: new Date(), role });
+  const found = useMemo(() => markedOf(mark), [mark]);
   const unread = isRowUnread(row);
   const starred = isRowStarred(row);
   const worn = rowLabels(row, labels);
@@ -83,7 +90,7 @@ export const MailRow = memo(function MailRow({
     text.sender,
     text.count === undefined ? undefined : format("list.threadSize", text.count),
     text.subject,
-    text.preview,
+    found.preview === undefined ? text.preview : plain(found.preview),
     wakes === undefined ? text.date : format("snooze.wakesAt", wakes),
     silent ? t("mute.badge") : undefined,
     starred ? t("list.flagged") : undefined,
@@ -167,7 +174,7 @@ export const MailRow = memo(function MailRow({
           <View style={styles.lower}>
             <View style={styles.fill}>
               <Text {...strong} size="subject" lines={largeText ? 2 : 1}>
-                {text.subject}
+                {found.subject === undefined ? text.subject : <MarkedText {...strong} size="subject" ground pieces={found.subject} />}
               </Text>
               <View style={styles.preview}>
                 {!largeText &&
@@ -190,7 +197,7 @@ export const MailRow = memo(function MailRow({
                     );
                   })}
                 <Text size="small" color={muted} lines={1} style={styles.fill}>
-                  {text.preview}
+                  {found.preview === undefined ? text.preview : <MarkedText size="small" color={muted} ground pieces={found.preview} />}
                 </Text>
               </View>
               {file !== undefined && (

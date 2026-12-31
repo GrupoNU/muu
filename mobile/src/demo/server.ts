@@ -140,7 +140,9 @@ export class DemoServer {
     if (method === "GET" && url.pathname === SESSION_ENDPOINT) answer = json(this.session());
     if (method === "GET" && url.pathname === "/branding") answer = json(this.data.branding);
     if (method === "GET" && url.pathname.startsWith("/jmap/download/")) {
-      answer = new Response(demoPart(url.searchParams.get("type") ?? ""));
+      const [, , , accountId = "", blobId = ""] = url.pathname.split("/").map(decodeURIComponent);
+      const parts = [...(this.accounts.get(accountId)?.emails.values() ?? [])].flatMap(({ attachments = [] }) => attachments);
+      answer = new Response(demoPart(url.searchParams.get("type") ?? "", parts.find((part) => part.blobId === blobId)?.size ?? 0));
     }
     if (method === "POST" && url.pathname.startsWith("/jmap/upload/")) {
       const state = this.accounts.get(decodeURIComponent(url.pathname.split("/")[3] ?? ""));
@@ -215,6 +217,8 @@ export class DemoServer {
         return found(state, args, mailboxesOf(state));
       case "Email/query":
         return queryEmails(state, args);
+      case "SearchSnippet/get":
+        return snippets(state, args);
       case "Email/get":
         return found(state, args, [...state.emails.values()]);
       case "Email/set":
@@ -467,8 +471,12 @@ function found(state: AccountState, args: Args, all: readonly { readonly id: str
 
 function queryEmails(state: AccountState, args: Args): Args {
   const matches = matcher(args.filter as Args | null | undefined);
+  if (!isAnswerable(args.filter as Args | null | undefined)) throw new MethodFailure("unsupportedFilter", "this filter needs a folder or words");
+  // As the server: a search with words leaves these out, unless it says where to look.
+  const asked = JSON.stringify(args.filter ?? null);
+  const apart = state.info.mailboxes.filter(({ role }) => asked.includes('"text"') && !asked.includes('"inMailbox') && (role === "junk" || role === "trash"));
   let emails = [...state.emails.values()]
-    .filter(matches)
+    .filter((email) => matches(email) && !apart.some(({ id }) => email.mailboxIds?.[id] === true))
     .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : a.receivedAt > b.receivedAt ? -1 : 0));
   if (args.collapseThreads === true) {
     const seen = new Set<string>();
@@ -592,12 +600,33 @@ function matcher(filter: Args | null | undefined): Matcher {
     const parts = (filter.conditions as readonly Args[]).map(matcher);
     return (email) => parts.every((part) => part(email));
   }
+  if (filter.operator === "OR") {
+    const parts = (filter.conditions as readonly Args[]).map(matcher);
+    return (email) => parts.some((part) => part(email));
+  }
   const tests = Object.entries(filter).map(([name, value]): Matcher => {
     switch (name) {
       case "inMailbox":
         return (email) => email.mailboxIds?.[value as string] === true;
       case "hasKeyword":
-        return (email) => email.keywords?.[value as string] === true;
+        return (email) => Object.entries(email.keywords ?? {}).some(([name, on]) => on && name.toLowerCase() === (value as string).toLowerCase());
+      case "notKeyword":
+        return (email) => email.keywords?.[value as string] !== true;
+      case "hasAttachment":
+        return (email) => email.hasAttachment === value;
+      case "after":
+        return (email) => Date.parse(email.receivedAt) >= Date.parse(value as string);
+      case "before":
+        return (email) => Date.parse(email.receivedAt) < Date.parse(value as string);
+      case "minSize":
+        return (email) => (email.size ?? 0) >= (value as number);
+      case "maxSize":
+        return (email) => (email.size ?? 0) < (value as number);
+      case "cc":
+      case "bcc":
+        return (email) => fold((email[name] ?? []).map((person) => `${person.name ?? ""} ${person.email}`).join(" ")).includes(fold(value as string).trim());
+      case "inMailboxOtherThan":
+        return (email) => Object.keys(email.mailboxIds ?? {}).some((id) => !(value as readonly string[]).includes(id));
       case "text":
         return textMatcher(value as string);
       default:
@@ -630,6 +659,46 @@ function textMatcher(query: string): Matcher {
     return words.every((word) => haystack.includes(` ${word}`));
   };
 }
+
+/** The server has an index for these, and goes over a whole account for nothing else. */
+function isAnswerable(filter: Args | null | undefined): boolean {
+  if (filter == null) return true;
+  const parts = filter.conditions as readonly Args[] | undefined;
+  if (parts !== undefined) return filter.operator === "OR" ? parts.every(isAnswerable) : parts.some(isAnswerable);
+  return "text" in filter || "inMailbox" in filter || (typeof filter.hasKeyword === "string" && filter.hasKeyword.startsWith("$label:"));
+}
+
+/** RFC 8621 §5, with the marks and the escapes of the server. */
+function snippets(state: AccountState, args: Args): Args {
+  const words = new Set(wordsOf(args.filter as Args | null).flatMap((text) => fold(text).split(" ").filter(Boolean)));
+  const marked = (text: string): string | null => {
+    let some = false;
+    const out = text
+      .split(/([\p{L}\p{N}]+)/u)
+      .map((part) => {
+        const safe = part.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#34;");
+        if (![...words].some((word) => fold(part).startsWith(word))) return safe;
+        some = true;
+        return `<mark>${safe}</mark>`;
+      })
+      .join("");
+    return some ? out : null;
+  };
+  const list = (args.emailIds as readonly string[]).flatMap((emailId) => {
+    const email = state.emails.get(emailId);
+    if (email === undefined) return [];
+    const part = email.textBody?.[0];
+    // A message that is only HTML has no text of its own here. Its preview does.
+    const body = ((part?.type === "text/plain" ? email.bodyValues?.[part.partId ?? ""]?.value : undefined) ?? email.preview ?? "").replace(/\s+/g, " ");
+    const at = Math.max(0, ...[...words].map((word) => body.toLowerCase().indexOf(word)));
+    const from = at < 60 ? 0 : body.lastIndexOf(" ", at - 30) + 1;
+    return [{ emailId, subject: marked(email.subject ?? ""), preview: marked(body.slice(from, from + 160)) }];
+  });
+  return { accountId: state.info.id, list, notFound: [] };
+}
+
+const wordsOf = (filter: Args | null): readonly string[] =>
+  filter === null ? [] : Array.isArray(filter.conditions) ? (filter.conditions as readonly Args[]).flatMap(wordsOf) : typeof filter.text === "string" ? [filter.text] : [];
 
 /** RFC 8620 §5.3 patches: a whole property, or one key inside a set. */
 function applyPatch(email: DemoEmail, patch: Args): DemoEmail {

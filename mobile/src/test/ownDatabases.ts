@@ -27,6 +27,8 @@ export class Databases {
   before: (commands: readonly Command[]) => Promise<void> = () => Promise.resolve();
   /** Opening never ends. */
   hangs = false;
+  /** Transactions that were made. */
+  written = 0;
   /** How many are open now. */
   open = 0;
 
@@ -48,7 +50,8 @@ export class Databases {
       ...connection,
       batch: async (commands) => {
         await this.before(commands);
-        return connection.batch(commands);
+        await connection.batch(commands);
+        this.written += 1;
       },
       close: async () => {
         this.open -= 1;
@@ -57,6 +60,11 @@ export class Databases {
       },
     };
   };
+
+  /** The copy of an account goes from the disk, as the phone does when it is erased. */
+  forgetMail(key: string): void {
+    for (const end of ["", "-wal", "-shm", "-journal"]) rmSync(join(this.root, `${key}.mail.db${end}`), { force: true });
+  }
 
   /** Looks at one from outside, or changes it, whoever has it open. */
   sql(key: string, sql: string, ...values: string[]): Record<string, unknown>[] {

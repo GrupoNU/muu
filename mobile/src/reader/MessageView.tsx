@@ -13,6 +13,7 @@ import { rowDate } from "../state/rows";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
 import { Avatar } from "../ui/Avatar";
+import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { MORE_ICON } from "../ui/ScreenHeader";
@@ -42,6 +43,9 @@ export interface MessageViewProps {
   readonly inSpam: boolean;
   /** The account asks before showing images from outside. */
   readonly askImages: boolean;
+  /** Its text was asked for and did not come: "offline" when there is no way to ask, or "failed". */
+  readonly missing?: "offline" | "failed" | undefined;
+  readonly onRetry?: () => void;
   /** Where its parts come from. */
   readonly source: PartSource | undefined;
 }
@@ -111,7 +115,9 @@ function OpenMessage({
   onSpam,
   inSpam,
   askImages,
-  source,
+  missing,
+  onRetry,
+  source: whole,
 }: MessageViewProps & Names) {
   const { colors, largeText } = useTheme();
   const { t, region } = useStrings();
@@ -135,6 +141,9 @@ function OpenMessage({
       cid === null || (disposition === "attachment" && size > LOGO_BYTES) || !drawn.has(normalizeCid(cid)),
   );
   const suspicious = isSuspicious(email);
+  const { blobId } = email;
+  // What it brings is kept with it, and goes with it.
+  const source = useMemo(() => (whole === undefined ? undefined : { ...whole, message: inSpam ? undefined : blobId }), [whole, blobId, inSpam]);
 
   return (
     <View style={[styles.open, { borderTopColor: colors.line }]}>
@@ -237,7 +246,9 @@ function OpenMessage({
         />
       )}
       <View style={styles.body}>
-        {content.html !== undefined ? null : email.bodyValues === undefined ? (
+        {content.html !== undefined ? null : email.bodyValues === undefined && missing !== undefined ? (
+          <NoText why={missing} onRetry={onRetry} />
+        ) : email.bodyValues === undefined ? (
           <ActivityIndicator accessibilityLabel={t("reader.loading")} color={colors.muted} />
         ) : body.text === "" ? (
           <Text color="muted">{t("reader.emptyBody")}</Text>
@@ -258,6 +269,18 @@ function OpenMessage({
       </View>
 
       <Attachments files={files} source={source} onNotice={onNotice} />
+    </View>
+  );
+}
+
+/** The message is here, and its text is not. It says so, and never that it is empty. */
+function NoText({ why, onRetry }: { readonly why: "offline" | "failed"; readonly onRetry: (() => void) | undefined }) {
+  const { t } = useStrings();
+  return (
+    <View accessibilityLiveRegion="polite" style={styles.noText}>
+      <Text weight="semibold">{t(why === "offline" ? "phone.textNotHere" : "reader.loadFailed")}</Text>
+      {why === "offline" && <Text color="muted">{t("phone.textNotHereBody")}</Text>}
+      {onRetry !== undefined && <Button outlined label={t("phone.tryAgain")} onPress={onRetry} />}
     </View>
   );
 }
@@ -312,6 +335,7 @@ const styles = StyleSheet.create({
   name: { flexDirection: "row", alignItems: "baseline", gap: 8 },
   summary: { flexDirection: "row", alignItems: "center" },
   details: { marginHorizontal: MARGIN, marginBottom: 14, padding: 14, borderRadius: 14, gap: 4 },
+  noText: { gap: 6, alignItems: "flex-start" },
   cut: { paddingHorizontal: MARGIN, paddingBottom: 12 },
   body: { paddingHorizontal: MARGIN, gap: 12 },
 });

@@ -1,201 +1,132 @@
-import type { JmapClient } from "@muu/core/api/jmap";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { accountKey, type AccountKey } from "../state/accounts";
+import type { AccountKey } from "../state/accounts";
 import { KeptMails, type KeptMailsOptions } from "../state/keptMail";
-import { NetworkSource, type Known, type MailSource } from "../state/source";
-import type { Connection } from "../store/db";
-import { StoreError } from "../store/db";
 import { Keeper, type Owner } from "../store/keeper";
-import type { Report } from "../store/wishes";
-import { SNOOZED, type ActingServer } from "./actingServer";
+import { POLICY_WAIT_MS, type MailSync } from "../store/sync";
 import { Databases } from "./ownDatabases";
+import { DiskSealed } from "./sealed";
 import { MemoryStores } from "./stores";
 
 export const SERVER = "https://mail.example.com";
-export const START = Date.parse("2026-12-30T12:00:00Z");
-export const refOf = (signInId: string): { signInId: string; server: string; accountId: string } => ({ signInId, server: SERVER, accountId: "a1" });
-export const keyOf = (signInId: string): AccountKey => accountKey(refOf(signInId));
 
-export const turn = async (isDone: () => boolean = () => true): Promise<void> => {
-  const until = Date.now() + 20_000;
-  do {
-    await new Promise((resolve) => setImmediate(resolve));
-    if (Date.now() > until) throw new Error("It did not come to that");
-  } while (!isDone());
-};
+/** Sealed files in the folders of {@link MemoryStores}: they are there while the account is. */
+class StoreSealed extends DiskSealed {
+  private readonly root = mkdtempSync(join(tmpdir(), "muu-sealed-"));
 
-/** The keeper of the app, its stores and its databases, with servers in memory, and an app that can be closed at any step. */
+  constructor(private readonly isThere: (folder: string) => boolean) {
+    super();
+  }
+
+  protected override place(folder: string): string {
+    const place = join(this.root, folder.replace(/[^A-Za-z0-9]/g, "_"));
+    if (this.isThere(folder)) mkdirSync(place, { recursive: true });
+    else rmSync(place, { recursive: true, force: true });
+    return place;
+  }
+
+  erase(folder: string): void {
+    rmSync(join(this.place(folder), "files"), { recursive: true, force: true });
+  }
+
+  end(): void {
+    rmSync(this.root, { recursive: true, force: true });
+  }
+}
+
+/** The app's keeper, its stores, its databases, its files and the mail that it keeps. Only the disk under them is another one. */
 export class KeptPhone {
   readonly stores = new MemoryStores();
   readonly databases = new Databases(this.stores);
+  readonly sealed = new StoreSealed(this.stores.isThere);
   owners: Owner[];
-  keeper!: Keeper;
-  mails!: KeptMails;
-  now = START;
-  heard: AccountKey[] = [];
-  reports: Report[] = [];
-  /** Who else is told. */
-  told: Pick<KeptMailsOptions, "onHeard" | "onReport" | "onWaiting"> = {};
-  /** Transactions that were made. */
-  writes = 0;
-  /** Closes the app around a transaction: it was not made, or it was and nobody heard. */
-  kill: (file: string) => "before" | "after" | undefined = () => undefined;
-  isDead = false;
-  /** A server that is a real one needs more of it. */
-  tick: () => Promise<void> = turn;
-  private alarms: { readonly at: number; readonly work: () => void }[] = [];
-  private open: Connection[] = [];
+  readonly keeper: Keeper;
+  readonly mails: KeptMails;
   private names = 0;
 
   constructor(
     signIns: readonly string[],
-    private readonly accountId = "a1",
+    now: () => number,
+    options: Partial<KeptMailsOptions> = {},
   ) {
-    this.owners = signIns.map((id) => ({ id, server: SERVER, address: `${id}@example.com`, ended: false, canHear: true, accounts: [{ id: accountId, address: `${id}@example.com` }] }));
-  }
-
-  /** The app opens, with its accounts known and none of its servers asked. */
-  async start(): Promise<this> {
-    this.isDead = false;
-    let isOver = false;
-    const alive = (): boolean => !this.isDead && !isOver;
-    this.end = () => {
-      isOver = true;
+    this.owners = signIns.map((id) => this.ownerOf(id));
+    this.stores.onEraseCopy = (folder) => {
+      this.sealed.erase(folder);
+      const account = [...this.stores.held.values()].flatMap(({ accounts }) => accounts).find((one) => one.folder === folder);
+      if (account !== undefined) this.databases.forgetMail(account.mail);
     };
     this.keeper = new Keeper({
       stores: this.stores,
-      driver: async (folder, file, key) => {
-        const connection = await this.databases.driver(folder, file, key);
-        this.open.push(connection);
-        return {
-          ...connection,
-          batch: async (commands) => {
-            const kill = alive() ? this.kill(file) : "before";
-            if (kill === "before") this.isDead ||= !isOver;
-            if (!alive()) throw new StoreError("closed");
-            await connection.batch(commands);
-            this.writes += 1;
-            if (kill === undefined) return;
-            this.isDead = true;
-            throw new StoreError("closed");
-          },
-        };
-      },
-      random: () => `store${(this.names += 1)}`,
-      now: () => this.now,
+      driver: this.databases.driver,
+      random: () => this.name("store"),
+      now,
       owners: () => this.owners,
       remember: (id, change) => {
         this.owners = this.owners.map((one) => (one.id === id ? { ...one, ...change } : one));
         return Promise.resolve();
       },
     });
-    this.mails = new KeptMails({
-      keeper: this.keeper,
-      now: () => this.now,
-      timer: (work, ms) => this.alarms.push({ at: this.now + ms, work }),
-      onHeard: (key) => {
-        this.heard.push(key);
-        this.told.onHeard?.(key);
-      },
-      onReport: (key, report) => {
-        this.reports.push(report);
-        this.told.onReport?.(key, report);
-      },
-      onWaiting: (key) => this.told.onWaiting?.(key),
-    });
+    // What rests goes on when the test says. Who waits for an answer that nobody asks for does end.
+    const timer = (work: () => void, ms: number): unknown => (ms === POLICY_WAIT_MS ? setTimeout(work, 1) : undefined);
+    this.mails = new KeptMails({ keeper: this.keeper, now, timer, sealed: { files: this.sealed, random: () => this.name("file") }, ...options });
+  }
+
+  private name = (kind: string): string => `${kind}${(this.names += 1)}`;
+
+  private ownerOf(id: string): Owner {
+    const address = `${id}@example.com`;
+    return { id, server: SERVER, address, ended: false, canHear: true, accounts: [{ id: "a1", address }] };
+  }
+
+  async start(): Promise<this> {
     await this.keeper.start();
-    for (const { id, address, ended } of this.owners) if (!ended) await this.keeper.listed(id, [{ id: this.accountId, address }]);
+    for (const { id, address } of this.owners) await this.keeper.listed(id, [{ id: "a1", address }]);
     this.mails.setFront(true);
     return this;
   }
-  private end: () => void = () => undefined;
 
-  /** Closed, wherever it was. What was on its way to a server may still arrive. */
-  async close(): Promise<void> {
-    this.end();
+  /** The server orders to erase what is of this sign-in, and it leaves. */
+  async wipe(id: string): Promise<void> {
+    const owner = this.owners.find((one) => one.id === id);
+    if (owner === undefined) return;
+    const erasure = await this.keeper.order(owner, "wipe");
+    this.owners = this.owners.filter((one) => one.id !== id);
+    await this.keeper.carryOut(erasure);
+    await this.keeper.finish(erasure);
+  }
+
+  /** The person enters again, with nothing on the phone. */
+  async enter(id: string): Promise<void> {
+    this.owners = [...this.owners, this.ownerOf(id)];
+    await this.keeper.entered(id);
+    await this.keeper.listed(id, [{ id: "a1", address: `${id}@example.com` }]);
+  }
+
+  /** The rounds of an account, to wait for them. */
+  sync(key: AccountKey): MailSync | undefined {
+    return (this.mails as unknown as { readonly all: ReadonlyMap<AccountKey, { readonly sync: MailSync }> }).all.get(key)?.sync;
+  }
+
+  /** What was done here and its server, or the copy, does not have. */
+  undone(key: AccountKey): number {
+    return (this.mails as unknown as { readonly all: ReadonlyMap<AccountKey, { readonly wishes: { readonly actions: readonly unknown[] } }> }).all.get(key)?.wishes.actions.length ?? 0;
+  }
+
+  /** Until there is nothing on its way, whoever asked for it. */
+  async still(key: AccountKey): Promise<void> {
+    const until = Date.now() + 20_000;
+    for (let calm = 0; calm < 8; ) {
+      await new Promise((resolve) => setImmediate(resolve));
+      calm = (this.sync(key) as unknown as { readonly running?: boolean } | undefined)?.running === true ? 0 : calm + 1;
+      if (Date.now() > until) throw new Error(`It does not end: ${JSON.stringify(this.mails.status(key))}`);
+    }
+  }
+
+  async end(): Promise<void> {
     this.mails.close();
-    this.alarms = [];
-    for (let n = 0; n < 5; n += 1) await turn();
-    for (const connection of this.open.splice(0)) await connection.close().catch(() => undefined);
+    for (let n = 0; n < 5; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    this.sealed.end();
   }
-
-  async restart(): Promise<void> {
-    await this.close();
-    await this.start();
-  }
-
-  /** The mail of an account. `isOpen`: its session is, as when its server answers. */
-  async keep(signInId: string, server: ActingServer, isOpen = true): Promise<MailSource> {
-    const session = isOpen ? await server.session() : undefined;
-    const client = {
-      currentSession: session,
-      call: (calls: never, _using: never, signal?: AbortSignal) => server.call(calls, signal),
-      fetchSession: () => server.session(),
-    } as unknown as JmapClient;
-    const known = (): Known => ({ mailboxes: [], snoozed: server.data.folders.find(({ name }) => name === SNOOZED)?.id, snoozedName: SNOOZED, hours: Object.fromEntries(server.snoozes) });
-    return this.keepOver(signInId, client, known, () => ({ ...known(), mailboxes: server.mailboxes() }));
-  }
-
-  keepOver(signInId: string, client: JmapClient, known: () => Known, atServer = known): MailSource {
-    const { accountId } = this;
-    const network = new NetworkSource(keyOf(signInId), client, accountId, atServer, () => Promise.resolve());
-    return this.mails.keep({ account: { key: keyOf(signInId), ref: { ...refOf(signInId), accountId } }, client, source: network, known });
-  }
-
-  /** Time goes by, and what waited for it is done. */
-  async pass(ms: number): Promise<void> {
-    this.now += ms;
-    const due = this.alarms.filter(({ at }) => at <= this.now);
-    this.alarms = this.alarms.filter(({ at }) => at > this.now);
-    for (const { work } of due) work();
-    await turn();
-  }
-
-  /** What is in `own.db` of an account. */
-  actions(signInId: string): readonly Record<string, unknown>[] {
-    const store = this.owners.find(({ id }) => id === signInId)?.store ?? "";
-    const own = this.stores.held.get(store)?.accounts[0]?.own;
-    return own === undefined ? [] : this.databases.sql(own, "SELECT * FROM action ORDER BY seq");
-  }
-
-  /** What waits for its server, and is not there only because the person has to say it again. */
-  private left(signInId: string): readonly unknown[] {
-    return this.actions(signInId).filter(({ signin, made, answered }) => answered !== null || (signin === signInId && this.now - Number(made) < 30 * 86_400_000));
-  }
-
-  /** Until nothing is left to send nor to hear. */
-  async equal(signInId: string): Promise<void> {
-    const key = keyOf(signInId);
-    for (let turns = 0; turns < 60; turns += 1) {
-      for (let n = 0; n < 400; n += 1) {
-        if (this.isDead) return;
-        if (this.mails.status(key)?.phase === "equal" && this.left(signInId).length === 0) return;
-        await this.tick();
-      }
-      // What rested was a pause.
-      await this.pass(turns < 20 ? 61_000 : 3_700_000);
-      this.mails.setFront(false);
-      this.mails.setFront(true);
-    }
-    throw new Error(`It does not end: ${JSON.stringify([this.mails.status(key), this.mails.waiting(key), this.actions(signInId)])}`);
-  }
-}
-
-/** The same server through HTTP, as the client of the app asks it. Without anything else that an account may have. */
-export function overHttp(server: ActingServer, address: string): typeof fetch {
-  const json = (body: unknown): Response => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
-  return async (input, init) => {
-    const url = typeof input === "string" ? input : "";
-    if (url.includes("/.well-known/jmap")) {
-      const session = await server.session().catch(() => Promise.reject(new TypeError("offline")));
-      const accounts = { a1: { name: address, isPersonal: true, isReadOnly: false, accountCapabilities: {} } };
-      return json({ ...session, accounts, primaryAccounts: { "urn:ietf:params:jmap:mail": "a1" }, username: address, apiUrl: `${SERVER}/jmap/api` });
-    }
-    if (typeof init?.body !== "string") {
-      if (server.fault() !== undefined) throw new TypeError("offline");
-      return new Response("", { status: 404 });
-    }
-    const { methodCalls } = JSON.parse(init.body) as { readonly methodCalls: Parameters<ActingServer["call"]>[0] };
-    return json(await server.call(methodCalls, init.signal ?? undefined).catch(() => Promise.reject(new TypeError("offline"))));
-  };
 }

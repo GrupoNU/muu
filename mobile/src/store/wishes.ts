@@ -590,14 +590,14 @@ export class Wishes {
   /** The same thing about other messages goes in the same request, if nothing was done in between. */
   private together(head: Action): readonly Action[] {
     const batch: Action[] = [];
-    const names = new Set<string>();
+    let count = 0;
     const kind = kindOf(head.wish);
     for (const action of this.waiting) {
-      const mine = namesOf(action.wish);
+      const { length } = namesOf(action.wish);
       const isAlike = kindOf(action.wish) === kind && action.epoch === head.epoch && (action.asked === undefined) === (head.asked === undefined) && !this.isLate(action);
-      if (!isAlike || mine.some((name) => names.has(name)) || (batch.length > 0 && names.size + mine.length > MOST_TOGETHER)) break;
+      if (!isAlike || (batch.length > 0 && count + length > MOST_TOGETHER)) break;
       batch.push(action);
-      for (const name of mine) names.add(name);
+      count += length;
     }
     return batch;
   }

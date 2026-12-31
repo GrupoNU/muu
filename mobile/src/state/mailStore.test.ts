@@ -684,7 +684,6 @@ describe("other views", () => {
   it.each([
     [{ kind: "starred" } as const, ["Re: Fotos de la obra", "Ideas para la muestra"]],
     [{ kind: "label", keyword: "$label:Obras" } as const, ["Contrato firmado"]],
-    [{ kind: "search", text: "ladrillo" } as const, ["Materiales para la fachada"]],
     [{ kind: "mailbox", mailboxId: "proveedores" } as const, []],
   ])("%j", async (view, expected) => {
     const { store } = await start(0);
@@ -724,6 +723,8 @@ describe("with mail kept on the phone", () => {
       waiting: () => undefined,
       settleHeld: () => Promise.resolve(),
       close: (signInId) => void calls.push(`close ${signInId ?? "all"}`),
+      reading: () => undefined,
+      setScrolling: () => undefined,
       keep: ({ source, account }) => {
         calls.push(`keep ${account.ref.signInId}`);
         const page = source.page.bind(source);
@@ -755,5 +756,150 @@ describe("with mail kept on the phone", () => {
     expect(calls[0]).toBe(`close ${first}`);
     store.close();
     expect(calls.at(-1)).toBe("close all");
+  });
+});
+
+describe("a search", () => {
+  const search = async (store: MailStore, text: string): Promise<(string | null | undefined)[]> => {
+    await store.search(store.searchFor(text));
+    return subjects(store, 9);
+  };
+  /** Each request and its answer, to keep them waiting. */
+  function gate(links: Connection[], hold: (body: string) => boolean): { bodies: string[]; urls: string[]; open: () => void } {
+    const waiting: (() => void)[] = [];
+    const seen = { bodies: [] as string[], urls: [] as string[], open: () => { waiting.splice(0).forEach((go) => { go(); }); } };
+    const original = links[0]!.fetchImpl;
+    links[0] = {
+      ...links[0]!,
+      fetchImpl: async (input, init) => {
+        const body = typeof init?.body === "string" ? init.body : "";
+        seen.bodies.push(body);
+        seen.urls.push(input as string);
+        if (hold(body)) await new Promise<void>((go) => { waiting.push(go); });
+        return original(input, init);
+      },
+    };
+    return seen;
+  }
+
+  it("goes over the account by words and operators, without Spam nor Trash", async () => {
+    const { store } = await start(0);
+    expect(await search(store, "ladrillo")).toEqual(["Materiales para la fachada"]);
+    expect(await search(store, "label:Obras")).toEqual(["Contrato firmado"]);
+    expect(await search(store, "elegido")).toEqual([]);
+    expect(await search(store, "elegido in:anywhere")).toEqual(["Usted ha sido elegido"]);
+    expect(await search(store, "in:spam")).toEqual(["Usted ha sido elegido"]);
+    expect(await search(store, "in:nada elegido")).toEqual([]);
+  });
+
+  it("marks what it found, after showing it", async () => {
+    const { store } = await start(0);
+    await store.search(store.searchFor("ladrillo"));
+    await Promise.resolve();
+    await new Promise((go) => { setTimeout(go, 0); });
+    expect(Object.values(store.getState().marks)[0]?.preview).toContain("<mark>");
+  });
+
+  it("puts the list back as it was, without waiting, with what was done meanwhile", async () => {
+    const { store } = await start();
+    await store.loadMore();
+    const before = store.getState();
+    await store.search(store.searchFor("casa"));
+    expect(store.getState().behind).toBe(before);
+    const plans = store.getState().list.rows.find(({ latest }) => latest.subject?.includes("Planos"))!;
+    await store.act("archive", [plans]);
+    const leaving = store.leaveSearch();
+    const after = store.getState();
+    expect(after).toMatchObject({ view: before.view, behind: undefined, marks: {} });
+    expect(after.list.rows).toEqual(before.list.rows.filter(({ key }) => key !== plans.key));
+    expect(after.list.rows.at(-1)).toBe(before.list.rows.at(-1));
+    await leaving;
+    expect(store.getState().list.rows).toHaveLength(after.list.rows.length);
+  });
+
+  it("puts back a row whose action is taken back during the search", async () => {
+    const { store } = await start();
+    const [first] = store.getState().list.rows;
+    await store.act("archive", [first!]);
+    await store.search(store.searchFor("casa"));
+    await store.undo();
+    await store.leaveSearch();
+    expect(store.getState().list.rows[0]?.key).toBe(first?.key);
+  });
+
+  it("does not lose the list when it was not there yet", async () => {
+    const { store } = await start(0);
+    const slow = store.show({ kind: "starred" });
+    await store.search(store.searchFor("casa"));
+    await slow;
+    await store.leaveSearch();
+    expect(subjects(store, 9)).toEqual(["Re: Fotos de la obra", "Ideas para la muestra"]);
+  });
+
+  it("never shows the results of an older one", async () => {
+    const links = [...demoConnections(NOW, 0)];
+    const seen = gate(links, (body) => body.includes("ladrillo"));
+    const store = new TestStore();
+    await store.start(links);
+    const slow = store.search(store.searchFor("ladrillo"));
+    await store.search(store.searchFor("contrato"));
+    expect(subjects(store, 1)).toEqual(["Contrato firmado"]);
+    seen.open();
+    await slow;
+    expect(subjects(store, 1)).toEqual(["Contrato firmado"]);
+    // A search is private, and an address is written down on the way.
+    expect(seen.urls.join(" ")).not.toMatch(/ladrillo|contrato/i);
+  });
+
+  it("keeps a result that was unread until it was opened", async () => {
+    const { store } = await start(0);
+    await store.search(store.searchFor("is:unread"));
+    const [row, ...others] = store.getState().list.rows;
+    await store.markRead(row!.account, row!.messages);
+    await store.hear(row!.account);
+    expect(store.getState().list.rows.map(({ key }) => key)).toEqual([row, ...others].map((one) => one!.key));
+    await store.act("archive", [store.getState().list.rows[0]!]);
+    await store.hear(row!.account);
+    expect(store.getState().list.rows.map(({ key }) => key)).toEqual(others.map(({ key }) => key));
+  });
+
+  it("looks in every account from All inboxes", async () => {
+    const { store } = await start(0);
+    await store.search(store.searchFor("de"));
+    expect(new Set(store.getState().list.rows.map(({ account }) => account)).size).toBe(1);
+    await store.leaveSearch();
+    await store.show({ kind: "allInboxes" });
+    await store.search(store.searchFor("de"));
+    expect(new Set(store.getState().list.rows.map(({ account }) => account)).size).toBe(2);
+  });
+
+  it("finds what is muted, that no server looks for", async () => {
+    const { store } = await start(0);
+    const plans = store.getState().list.rows[0]!;
+    await store.act("mute", [plans]);
+    await store.search(store.searchFor("casa is:muted"));
+    expect(store.getState().list.rows.map(({ key }) => key)).toEqual([plans.key]);
+  });
+
+  it("goes on by page, whatever the list under it was doing", async () => {
+    const { store } = await start(60);
+    const behind = store.loadMore();
+    await store.search(store.searchFor("de"));
+    expect(store.getState().list.more).toBe(true);
+    const first = store.getState().list.rows.length;
+    await store.loadMore();
+    expect(store.getState().list.rows.length).toBeGreaterThan(first);
+    await behind;
+    await store.leaveSearch();
+    await store.loadMore();
+    expect(store.getState().list.rows.length).toBeGreaterThan(PAGE_SIZE);
+  });
+
+  it("goes away with the account it was of", async () => {
+    const { store } = await start(0);
+    await store.search(store.searchFor("casa"));
+    store.drop(store.getState().accounts[0]!.ref.signInId);
+    expect(store.getState()).toMatchObject({ view: { kind: "inbox" }, behind: undefined, marks: {} });
+    expect(JSON.stringify(store.getState())).not.toContain("Rivas");
   });
 });

@@ -327,3 +327,24 @@ describe("E-04 — values for a complete operator", () => {
     expect(buildSuggestions({ input: "from:", recent: [], labels: [] })).toEqual([]);
   });
 });
+
+describe("people, for who asks for them", () => {
+  const ADDRESSES = [{ email: "ana@example.test", displayName: "Ana Gómez", lastSeenAt: 1, timesSeen: 1, source: "sent" as const }];
+  const ask = (input: string, people?: number): readonly string[] =>
+    buildSuggestions({ input, recent: ["ana 2025"], labels: [], addresses: ADDRESSES, ...(people === undefined ? {} : { people }) }).map(({ value }) => value);
+
+  it("come first, for a word that is no operator", () => {
+    expect(ask("an", 3)).toEqual(["from:ana@example.test", "ana 2025"]);
+    expect(ask("an")).toEqual(["ana 2025"]);
+  });
+
+  it("are found by several words, and beside others", () => {
+    expect(ask("ana gom", 3)).toEqual(["from:ana@example.test"]);
+    expect(ask("report ana", 3)).toEqual(["report from:ana@example.test"]);
+  });
+
+  it("are not offered for an empty box, nor over the values of an operator", () => {
+    expect(ask("", 3)).toEqual(["ana 2025"]);
+    expect(ask("is:un", 3)).toEqual(["is:unread"]);
+  });
+});
