@@ -294,11 +294,59 @@ it("is not fooled by a picture whose bytes look like the start of a table", asyn
   expect(file.writes).toBe(0);
 });
 
-it("says of a video that it may tell, without changing it, and asks nothing of other files", async () => {
-  const video = box("ftyp", "mp42\0\0\0\0isom") + box("moov", box("\u00a9xyz", "\0\u0012\u0015\u00c7+41.4034+002.1741/"));
-  const file = new Held(video);
-  expect(await forgetPlace(file, "video/mp4")).toBe(false);
-  expect(file.bytes).toBe(video);
+/** The list of an iPhone: names in one box, and in the next the values, by the number of the name. */
+const names = (...all: readonly string[]): string => box("keys", `\0\0\0\0${number(all.length, 4, false)}${all.map((name) => box("mdta", name)).join("")}`);
+const values = (...all: readonly (readonly [which: number, value: string])[]): string =>
+  box("ilst", all.map(([which, value]) => box(number(which, 4, false), box("data", `${number(1, 4, false)}\0\0\0\0${value}`))).join(""));
+const iphone = (...inside: readonly string[]): string =>
+  box("ftyp", "qt  \0\0\0\0qt  ") + box("mdat", "sound and picture") + box("moov", box("meta", box("hdlr", "mdta") + inside.join("")));
+const MAKER = "com.apple.quicktime.make";
+const PLACE = "com.apple.quicktime.location.ISO6709";
+const HOW_SURE = "com.apple.quicktime.location.accuracy.horizontal";
+
+describe("a video", () => {
+  it("goes without the place that an iPhone writes, and with everything else where it was", async () => {
+    const video = iphone(names(HOW_SURE, MAKER, PLACE), values([2, "Fabricante"], [1, "4.75"], [3, "+41.4034+002.1741+012.000/"]));
+    const { bytes, sure } = await clean(video, "video/quicktime");
+    expect(sure).toBe(true);
+    expect(tells(bytes)).toBe(false);
+    expect(bytes).not.toContain("location");
+    expect(bytes).not.toContain("4.75");
+    // A list that any program reads, with the maker under its number.
+    expect(bytes).toBe(iphone(names("-".repeat(HOW_SURE.length), MAKER, "-".repeat(PLACE.length)), values([2, "Fabricante"], [1, "    "], [3, " ".repeat(26)])));
+    const again = new Held(bytes);
+    expect(await forgetPlace(again, "video/quicktime")).toBe(true);
+    expect(again.writes).toBe(0);
+  });
+
+  it("goes without the one that other cameras write", async () => {
+    const place = box("\u00a9xyz", "\0\u0012\u0015\u00c7+41.4034+002.1741/");
+    const film = (inside: string): string => box("ftyp", "mp42\0\0\0\0isom") + box("moov", box("udta", inside + box("name", "x")));
+    const { bytes, sure } = await clean(film(place), "video/mp4");
+    expect(sure).toBe(true);
+    expect(bytes).toBe(film(box("free", "\0".repeat(place.length - 8))));
+  });
+
+  it.each([
+    ["a place for each moment, in a track of its own", box("mebx", box("keys", box("\0\0\0\u0001", box("keyd", `mdta${PLACE}`)))), 0],
+    ["a list whose values are somewhere else", names(PLACE) + box("free", "") + values([1, "+41.4034+002.1741/"]), 0],
+    ["more names than there are", names(PLACE).replace("\0\0\0\u0001\0\0\0", "\0\0\0\u0009\0\0\0") + values([1, "+41.4034+002.1741/"]), 0],
+    ["a value that is not one", names(PLACE) + box("ilst", box("\0\0\0\u0001", box("dat4", "\0\0\0\u0001\0\0\0\0+41.4034/"))), 0],
+    ["one that is understood and one that is not", names(PLACE) + values([1, "+41.4034+002.1741/"]) + PLACE, 2],
+  ])("is said to tell when it may: %s", async (_what, inside, writes) => {
+    const file = new Held(iphone(inside));
+    expect(await forgetPlace(file, "video/quicktime")).toBe(false);
+    expect(file.writes).toBe(writes);
+  });
+
+  it("is not touched for what looks like the text of a photo", async () => {
+    const file = new Held(iphone("").replace("sound and picture", `II*\0\u0008\0\0\0 exif:GPSLatitude="41,24.2N"`));
+    expect(await forgetPlace(file, "video/quicktime")).toBe(true);
+    expect(file.writes).toBe(0);
+  });
+});
+
+it("asks nothing of files that are neither photos nor videos", async () => {
   expect(await forgetPlace(new Held(box("ftyp", "mp42\0\0\0\0isom") + box("moov", "")), "video/mp4")).toBe(true);
   const pdf = new Held("%PDF-1.7 exif:GPSLatitude='1'");
   pdf.search = () => Promise.reject(new Error("not asked"));

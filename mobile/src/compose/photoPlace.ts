@@ -13,7 +13,8 @@
  *   - Exif, which is a TIFF inside the file (JPEG, HEIC, PNG and WebP all carry the
  *     same one): its table of GPS fields.
  *   - XMP, a text: its GPS fields.
- *   - The clip of a photo that moves: two kinds of box of an MP4.
+ *   - A video, or the clip of a photo that moves: two kinds of box of an MP4, and the
+ *     list of names and values where an iPhone writes it.
  *
  * They are looked for in the whole file, and not where each format says they are.
  * A file has several of them, in places that only some phones use, and one that is
@@ -40,9 +41,12 @@ const BIG = "MM\0*";
 const XMP = [":GPS", ":Gps"];
 const CLIP = ["\u00a9xyz", "loci"];
 /** Compressed, with two bytes for each letter, or in another shape that this does not change. */
-const OUT_OF_REACH = ["G\0P\0S", "quicktime.location", "Raw profile type", "XML:com.adobe.xmp\0\u0001", "rdf+xml\0deflate"];
+const OUT_OF_REACH = ["G\0P\0S", "Raw profile type", "XML:com.adobe.xmp\0\u0001", "rdf+xml\0deflate"];
+/** The names of an iPhone's list, `com.apple.quicktime.location.ISO6709` and others, and the box they are in. */
+const NAMED = "quicktime.location";
+const NAMES = "keys";
 const CHUNKS = ["eXIf", "iTXt", "tEXt"];
-const TEXTS = [LITTLE, BIG, ...XMP, ...CLIP, ...OUT_OF_REACH, ...CHUNKS];
+const TEXTS = [LITTLE, BIG, ...XMP, ...CLIP, NAMES, NAMED, ...OUT_OF_REACH, ...CHUNKS];
 
 const PNG = "\u0089PNG\r\n\u001a\n";
 const HEIF = new Set(["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1", "avif", "avis"]);
@@ -76,14 +80,21 @@ export async function forgetPlace(file: FileBytes, type: string): Promise<boolea
   };
   // There may be more that is not here.
   if (hits.length >= MOST_HITS) return false;
-  // A video is not a photo, and is not changed: it is only said.
-  if (format === "video") return [...CLIP, "quicktime.location"].every((text) => at(text).length === 0);
 
   const plan = new Plan(file);
+  for (const where of at(NAMES)) await named(plan, where);
+  if (format === "video") {
+    // In so many bytes there are tables and texts by chance: here only its own boxes are touched.
+    for (const where of CLIP.flatMap(at)) await clip(plan, where);
+    if (![...CLIP, NAMED].flatMap(at).every((where) => plan.reaches(where))) plan.whole = false;
+    if (plan.changes.length > MOST_CHANGES) return false;
+    await plan.carryOut();
+    return plan.whole;
+  }
   for (const where of [...at(LITTLE), ...at(BIG)]) await exif(plan, where);
   for (const where of XMP.flatMap(at)) await xmp(plan, where);
   for (const where of CLIP.flatMap(at)) await clip(plan, where);
-  if (OUT_OF_REACH.some((text) => at(text).length > 0)) plan.whole = false;
+  if (OUT_OF_REACH.some((text) => at(text).length > 0) || !at(NAMED).every((where) => plan.reaches(where))) plan.whole = false;
   // No photo has so many. It is not worth keeping the phone busy.
   if (plan.changes.length > MOST_CHANGES) return false;
   if (format === "png") await seal(plan, CHUNKS.flatMap(at).sort((a, b) => a - b));
@@ -113,6 +124,11 @@ class Plan {
 
   write(at: number, bytes: string): void {
     this.changes.push({ at, bytes });
+  }
+
+  /** Whether what is there will be another thing. */
+  reaches(where: number): boolean {
+    return this.changes.some(({ at, bytes }) => at <= where && where < at + bytes.length);
   }
 
   /** In the order they were planned: what holds a position goes before what points to it. */
@@ -256,7 +272,7 @@ async function xmp(plan: Plan, where: number): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// The clip of a moving photo (ISO 14496-12; 3GPP TS 26.244 §8.10)
+// A video, and the clip of a moving photo (ISO 14496-12; 3GPP TS 26.244 §8.10)
 // ---------------------------------------------------------------------------
 
 /** The box becomes a free one, which every reader skips, with nothing in it. */
@@ -269,6 +285,52 @@ async function clip(plan: Plan, where: number): Promise<void> {
   if (!real || size < 16 || size > MOST_TEXT || where - 4 + size > plan.file.size) return;
   plan.write(where + 4, zeros(size - 8));
   plan.write(where, "free");
+}
+
+const MOST_NAMES = 64 * 1024;
+const MOST_LIST = 1024 * 1024;
+
+/**
+ * A list as QuickTime writes one: a box with the names, one after the other, and next to it a box
+ * with the values, each under the number of its name. Of the ones that say where, nothing stays of
+ * the value nor of the name, and the boxes are as long as they were. What is not such a list is not
+ * touched, and whoever called sees that its names are still there.
+ */
+async function named(plan: Plan, where: number): Promise<void> {
+  const start = where - 4;
+  const size = unsigned((await plan.read(start, 4)) ?? "", 0, 4);
+  if (!(size >= 16 && size <= MOST_NAMES)) return;
+  const names = await plan.read(start, size);
+  if (names?.slice(8, 12) !== zeros(4)) return;
+  const found = new Map<number, { readonly at: number; readonly length: number }>();
+  let at = 16;
+  for (let number = 1; number <= unsigned(names, 12, 4); number += 1) {
+    const length = at + 8 <= size ? unsigned(names, at, 4) : 0;
+    if (length < 8 || at + length > size) return;
+    // After its length and the kind of name that it is.
+    if (names.slice(at + 8, at + length).includes(NAMED)) found.set(number, { at: start + at + 8, length: length - 8 });
+    at += length;
+  }
+  if (found.size === 0) return;
+
+  const list = start + size;
+  const head = (await plan.read(list, 8)) ?? "";
+  const whole = head.slice(4) === "ilst" ? unsigned(head, 0, 4) : 0;
+  const values = whole >= 8 && whole <= MOST_LIST ? await plan.read(list, whole) : undefined;
+  if (values === undefined) return;
+  const blanks: { readonly at: number; readonly length: number }[] = [];
+  for (let item = 8; item < whole; ) {
+    const length = item + 8 <= whole ? unsigned(values, item, 4) : 0;
+    if (length < 8 || item + length > whole) return;
+    if (found.has(unsigned(values, item + 4, 4))) {
+      // One value, after its length, "data", its kind and its language.
+      if (length < 24 || values.slice(item + 12, item + 16) !== "data" || unsigned(values, item + 8, 4) !== length - 8) return;
+      blanks.push({ at: list + item + 24, length: length - 24 });
+    }
+    item += length;
+  }
+  for (const { at: place, length } of blanks) if (length > 0) plan.write(place, " ".repeat(length));
+  for (const { at: place, length } of found.values()) plan.write(place, "-".repeat(length));
 }
 
 // ---------------------------------------------------------------------------

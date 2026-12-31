@@ -362,8 +362,9 @@ camera app, that leaves it in a file of ours, in a folder with nothing else.
 goes up, and nothing else of the file changes (`photoPlace.ts` says how, for JPEG,
 HEIC, PNG and WebP). The person's file is never touched. When it may still be there,
 because the photo is of another kind, is written in a way that is not understood, or
-could not be looked at whole, its card says so. The same is said of a video, which
-is not changed. What this does not look for is the name of a place that somebody
+could not be looked at whole, its card says so. Of a video the same is done with the
+places where phones write it, that is what the picker of Android does by itself and the one of iOS
+does not; one that keeps a position for each moment is left as it is, and its card says so. What this does not look for is the name of a place that somebody
 wrote in the photo, a city or a country, as photo editors let them do. The files of
 a message that is passed on go as they came.
 
