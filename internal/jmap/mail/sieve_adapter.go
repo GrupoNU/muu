@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GrupoNU/muu/internal/blob"
+	"github.com/GrupoNU/muu/internal/label"
 	"github.com/GrupoNU/muu/internal/sieve"
 	"github.com/GrupoNU/muu/internal/store"
 )
@@ -40,6 +42,9 @@ type SieveAdapter struct {
 
 	// observer, when set, feeds the E6 metrics.
 	observer SieveObserver
+
+	// writing has a lock for each account whose script is being written.
+	writing sync.Map
 
 	log *slog.Logger
 }
@@ -481,6 +486,75 @@ func (a *SieveAdapter) readManaged(ctx context.Context, accountID int64) (*sieve
 // mutate, push (with the manager's takeover-and-backup ladder), reconcile
 // the ledger, notify.
 func (a *SieveAdapter) pushManaged(ctx context.Context, accountID int64, mutate func(model *sieve.Script) error) error {
+	return a.pushState(ctx, accountID, func(state *sieve.ManagedState) error { return mutate(state.Model) })
+}
+
+// errAsItIs is how the function that pushState is given says that there is nothing to
+// write.
+var errAsItIs = errors.New("mail: the script stays as it is")
+
+// CorrectLabels writes again, once, the script of whoever has a filter with a label that
+// never got to a message: Muu wrote "$label:Órdenes" as it was typed, and Pigeonhole
+// drops that. Only a script that is to the byte what Muu wrote, and is the active one;
+// the one before stays stored beside it. A script that is right is only read, so there
+// is nothing to remember between two starts.
+//
+// Only the accounts that keep such a label in their preferences are looked at, which is
+// where the picker of a filter takes them from. For any other it is the next save.
+func (a *SieveAdapter) CorrectLabels(ctx context.Context) error {
+	accounts, err := a.store.ListAccounts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, account := range accounts {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if account.State != store.AccountActive || account.DeletingSince != nil {
+			continue
+		}
+		rec, err := a.store.GetPrefs(ctx, account.ID)
+		if err != nil {
+			a.log.Warn("sieve: reading the labels of an account failed", "account_id", account.ID, "error", err)
+			continue
+		}
+		lost := false
+		for keyword := range rec.Prefs.Labels {
+			name, ok := strings.CutPrefix(keyword, label.Prefix)
+			lost = lost || ok && label.Escaped(name)
+		}
+		if !lost {
+			continue
+		}
+		one, cancel := context.WithTimeout(ctx, time.Minute)
+		err = a.pushState(one, account.ID, func(state *sieve.ManagedState) error {
+			if !state.OursActive || !state.LabelsLost() {
+				return errAsItIs
+			}
+			return nil
+		})
+		cancel()
+		switch {
+		case errors.Is(err, errAsItIs):
+		case err != nil:
+			// The next start tries again, and so does the next save.
+			a.log.Warn("sieve: correcting the labels of a script failed", "account_id", account.ID, "error", err)
+		default:
+			a.log.Info("sieve: the filters of an account put their labels now",
+				"account_id", account.ID, "backup", sieve.BackupPrefix+sieve.ManagedScriptName+"-labels")
+		}
+	}
+	return nil
+}
+
+// pushState is pushManaged for a caller that has to see more than the model.
+func (a *SieveAdapter) pushState(ctx context.Context, accountID int64, mutate func(state *sieve.ManagedState) error) error {
+	// One write of a script at a time for an account: each reads it first.
+	lock, _ := a.writing.LoadOrStore(accountID, &sync.Mutex{})
+	if mu, ok := lock.(*sync.Mutex); ok {
+		mu.Lock()
+		defer mu.Unlock()
+	}
 	env, err := a.generateEnv(ctx, accountID)
 	if err != nil {
 		return err
@@ -491,7 +565,7 @@ func (a *SieveAdapter) pushManaged(ctx context.Context, accountID int64, mutate 
 		if err != nil {
 			return err
 		}
-		if err := mutate(state.Model); err != nil {
+		if err := mutate(state); err != nil {
 			return err
 		}
 		warnings, err := mgr.Push(ctx, state.Model, env)
@@ -520,7 +594,7 @@ func (a *SieveAdapter) pushManaged(ctx context.Context, accountID int64, mutate 
 		}
 		return nil
 	})
-	if a.observer != nil {
+	if a.observer != nil && !errors.Is(err, errAsItIs) {
 		result := "ok"
 		if err != nil {
 			result = "error"

@@ -392,23 +392,23 @@ func TestIntegrationGeneratedScriptChecks(t *testing.T) {
 	}
 }
 
-// A filter writes a label as the rest of the server does, once, whatever the capitals it
-// was typed with. This is about the script: Dovecot 2.3 has no keywords outside ASCII,
-// and its addflag passes over "$label:órdenes" without a word.
-func TestLabelsAreWrittenInTheirOneSpelling(t *testing.T) {
+// A filter puts the keywords that a label has everywhere else, once each, and the
+// settings go on showing the names as they were typed.
+func TestAFilterPutsTheKeywordsOfItsLabels(t *testing.T) {
+	long := strings.Repeat("ñ", 8)
 	model := &Script{Version: MetadataVersion, Rules: []Rule{{
 		ID: "r1", Name: "labels", Type: RuleFilter, Enabled: true,
 		Criteria: Criteria{From: []string{"shop@sender.example"}},
-		Actions:  Actions{Labels: []string{"Órdenes", "Clients", "clients", "Año/Ñandú"}},
+		Actions:  Actions{Labels: []string{"Órdenes", "Clients", "clients", "Clientes nuevos", long}},
 	}}}
 	content, err := Generate(model, testEnv(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `addflag ["$label:órdenes", "$label:clients", "$label:año/ñandú"];`; !strings.Contains(string(content), want) {
+	// One that is too long is left out: Pigeonhole puts none of them for it.
+	if want := `addflag ["$label:^c3^b3rdenes", "$label:clients", "$label:clientes^20nuevos"];`; !strings.Contains(string(content), want) {
 		t.Errorf("the script does not say %s:\n%s", want, content)
 	}
-	// The settings go on showing the name as it was typed.
 	back, drifted, err := ParseManaged(content, testEnv())
 	if err != nil || drifted {
 		t.Fatalf("drifted = %v, err = %v", drifted, err)

@@ -472,6 +472,13 @@ func startJMAP(ctx context.Context, cfg config.Config, logger *slog.Logger, m *m
 		go classifier.Run(sweepCtx)
 		go watchSignin(sweepCtx, classifier, st, signinCheckRetry, logger)
 	}
+	if sieveAdapter != nil {
+		go func() {
+			if err := sieveAdapter.CorrectLabels(sweepCtx); err != nil && sweepCtx.Err() == nil {
+				logger.Warn("looking for filters whose labels never got to a message", "error", err)
+			}
+		}()
+	}
 	sweeper := newSessionSweeper(st, pushComp.hook(), logger)
 	sweeper.soon, sweeper.ended, sweeper.doubtful = sweepSoon, srv.SessionEnded, clock.Doubtful
 	sweeper.keep = store.SessionRetention{Tombstone: cfg.JMAP.OAuth.Tombstone, UnsignaledWipe: cfg.JMAP.OAuth.DeviceIdle}
