@@ -189,6 +189,8 @@ CREATE TABLE message (
   seen INTEGER NOT NULL);             -- the reconciliation that last found it (§7.4)
 CREATE INDEX message_thread ON message (thread, pk);
 CREATE INDEX message_blob ON message (blob);
+CREATE INDEX message_unread ON message (pk) WHERE flags & 1 = 0;
+CREATE INDEX message_files ON message (pk) WHERE flags & 32 <> 0;
 CREATE TABLE place (mailbox INTEGER NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (mailbox, pk)) WITHOUT ROWID;
 CREATE INDEX place_pk ON place (pk);
 CREATE TABLE label (keyword TEXT NOT NULL, pk INTEGER NOT NULL, PRIMARY KEY (keyword, pk)) WITHOUT ROWID;
@@ -202,7 +204,7 @@ CREATE TABLE base (                   -- only for messages with actions not sent
   id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE body (                   -- by the bytes of its message; used: 0 until somebody opens it
   blob TEXT PRIMARY KEY, policy TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL, used INTEGER NOT NULL,
-  files TEXT NOT NULL, data TEXT NOT NULL);
+  files TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL);  -- text: its words, for searching
 CREATE INDEX body_rank ON body (used, received, size, policy, blob);
 CREATE TABLE file (                   -- owner: the message that brought it
   blob TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, used INTEGER NOT NULL);
@@ -813,6 +815,28 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
 
+### What building S7 changed
+
+What a search finds here is in `mobile/src/store/question.ts` and `MailRows.search`, what can be found in `mobile/src/store/words.ts`, and where the list meets it in `mobile/src/state/storedPages.ts`. How it looks to the person is in [L2-mobile-search.md](L2-mobile-search.md) §4.
+
+| | |
+|---|---|
+| **One grammar** | The question is the filter that the server would get (`planSearch`), and not what was typed. What the server refuses, the phone refuses with the same words |
+| What it does not have | `cc:` and `bcc:`, because the list does not bring them. Such a search is not made, and says why |
+| **Spam** | Has nothing in `words`. Going there takes a message out of the index, and coming back puts it in again. So its words are not searched for, and that is said; `in:spam is:unread` is answered, from the rows |
+| The text | Up to 32 KB of it in `body.text`, next to `data`: with it the words of a message are made in SQL, in the same transaction as the message, whichever of the two came first. When a text goes, the message is found by its preview again |
+| **Taking words out of the file** | `contentless_delete` only marks a row: the words stay in the file until FTS5 happens to rewrite that part, and FTS5's `secure-delete` does nothing in such a table. So `meta.wordsLeft` says that something is to go, and between rounds the index is rewritten 64 pages at a time ('merge'), at most every six hours. Until then the words are there, encrypted, and nothing finds them. `secure_delete` is on, so that a freed page is written over |
+| The other way | A table with its text and FTS5's `secure-delete` erases at once. Measured on the development server with 100,000 messages: 2.5 times as large, and 50 ms for each message whose text arrives, against 1. Taking everything out here is 4 s of work in 230 steps |
+| A walk for each branch | An OR is several walks down the dates, put together. Each goes by its words, or by the shortest list there is: its label, what is unread, what has a file, its folder |
+| One letter | Is a word, and not the beginning of one: half of all the messages have it. Not so in Chinese or Japanese |
+| What waits to be sent (S5) | Is on the results: a conversation that was read here is not in `is:unread`. On the server's results too, where nothing comes in that has only the beginning of a word |
+
+**Accepted:** a message taken out of Spam here is not found by its words until its server has it; a search with a size (`larger:`) goes through all that has the word.
+
+**Measured on the development server,** 100,000 messages and 10,000 texts: a page of results in 10 to 60 ms, 180 the worst (two letters, with 100 messages waiting to be sent), and 270 for a size that no message has. **On the A01 it has to be measured again** (criterion 33): the 60 ms of §3.2 were of the words alone, without folders, conversations nor what waits.
+
+**Not done here:** the names of files; letting go of texts when the disk fills (S8).
+
 ### What building S5 changed
 
 What is done to the mail waits in `mobile/src/store/wishes.ts`, one line for each account, and `KeptSource` (`mobile/src/state/keptMail.ts`) is where the list meets it.
@@ -879,7 +903,7 @@ What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`,
 - `openBlock` brings 64 KB as text, and derives the key of the file for each block. To be measured on the A01 with a file of 100 MB before switching on.
 - With several accounts the limits are of each one: 650 MB, or 550 on a small phone. The 500 MB that are left free are of all.
 
-**Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; the plain text in `words` (S7); letting go of things when the disk fills (S8).
+**Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; letting go of things when the disk fills (S8).
 
 ### What building S4 changed
 

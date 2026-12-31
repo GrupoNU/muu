@@ -179,7 +179,9 @@ box is the whole search: a filter only writes its operator there. A search is a 
 list, and what was on the list waits in `MailState.behind`: the screen under the search goes
 on drawing that. **What somebody looks for is private.** It is in the body of a request, in
 memory, and in the encrypted storage of the phone, by sign-in. Never put it in a route, in a
-log or in the text of an error.
+log or in the text of an error. When the server does not answer, the mail kept on the phone does
+(`src/state/foundHere.ts`, `src/store/question.ts`; not switched on yet), and says what it looked through.
+What was typed is only ever a value in SQL, and between quotes in the language of FTS5.
 
 ### How a message is drawn
 
