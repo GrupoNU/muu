@@ -288,7 +288,7 @@ type brandingStore struct {
 	icons map[string]iconEntry
 	// avatars is what each picture was measured to be, by its digest and the color.
 	avatars map[string]BrandingAvatar
-	now   func() time.Time
+	now     func() time.Time
 
 	// binding is the host<->mail-domain table (hostbinding.go), read from
 	// every host directory under dir. It rides the documents' TTL and is
@@ -348,12 +348,12 @@ func newBrandingStore(dir string, logger *slog.Logger, now func() time.Time) *br
 		logger = slog.Default()
 	}
 	return &brandingStore{
-		dir:   strings.TrimSpace(dir),
-		log:   logger,
-		cache: make(map[string]brandingEntry),
-		icons: make(map[string]iconEntry),
+		dir:     strings.TrimSpace(dir),
+		log:     logger,
+		cache:   make(map[string]brandingEntry),
+		icons:   make(map[string]iconEntry),
 		avatars: make(map[string]BrandingAvatar),
-		now:   now,
+		now:     now,
 	}
 }
 
@@ -705,7 +705,7 @@ func (b *brandingStore) avatar(host string, e brandingEntry) *BrandingAvatar {
 	}
 	var made BrandingAvatar
 	if m := measure(img); m.readable() {
-		plate := m.plate(img, e.doc.Colors.Primary)
+		plate := m.circlePlate(img, e.doc.Colors.Primary)
 		version := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s", iconRevision, key))
 		made.URL = strings.Replace(PathBrandingIcon, "{file}", avatarIcon+".png", 1) + "?v=" + hex.EncodeToString(version[:6])
 		made.Plate = fmt.Sprintf("#%02x%02x%02x", plate.R, plate.G, plate.B)

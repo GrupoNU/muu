@@ -119,12 +119,10 @@ func TestMaskableIconsAreMadeForACircle(t *testing.T) {
 		// How far the drawing reaches, over the circle that is seen.
 		reach float64
 	}{
-		"full square":          {navy, 0.85},
-		"round on transparent": {paper, 1},
-		"round on white":       {paper, 1},
-		"dark mark":            {paper, breath},
-		"light mark":           {color.NRGBA{R: 0x0f, G: 0x76, B: 0x6e, A: 255}, breath},
-		"short wordmark":       {paper, breath},
+		"full square":    {navy, 0.85},
+		"dark mark":      {paper, breath},
+		"light mark":     {color.NRGBA{R: 0x0f, G: 0x76, B: 0x6e, A: 255}, breath},
+		"short wordmark": {paper, breath},
 	}
 	for name, want := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -148,10 +146,18 @@ func TestMaskableIconsAreMadeForACircle(t *testing.T) {
 	}
 }
 
-// A round logo is the circle: no ring of plate is left around it.
+// A round logo is the circle: no ring is left around it, and what is outside of the
+// circle has the colour of its edge, for a rounding of a pixel not to show another.
 func TestARoundLogoFillsTheCircle(t *testing.T) {
 	for _, name := range []string{"round on transparent", "round on white"} {
 		img := servedIcon(t, encodePNG(t, sampleMarks[name]()), "icon-maskable-512")
+		for y := range 512 {
+			for x := range 512 {
+				if r := math.Hypot(float64(x)-255.5, float64(y)-255.5); r > 256*maskableSafe*0.6 && !near(nrgbaAt(img, x, y), navy) {
+					t.Fatalf("%s: (%d,%d) is %v, want the colour of the edge of the logo", name, x, y, nrgbaAt(img, x, y))
+				}
+			}
+		}
 		for i := range 24 {
 			angle := 2 * math.Pi * float64(i) / 24
 			x, y := int(256+0.97*256*maskableSafe*math.Cos(angle)), int(256+0.97*256*maskableSafe*math.Sin(angle))

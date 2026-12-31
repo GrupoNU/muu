@@ -22,6 +22,9 @@ type mark struct {
 	x, y, radius float64
 	// round: what is drawn is that circle itself, such as a seal.
 	round bool
+	// rim is the colour of its edge all around, when that is one.
+	rim    color.NRGBA
+	hasRim bool
 	// slim is the short side of what is drawn, over the diameter of its circle.
 	slim float64
 }
@@ -93,14 +96,19 @@ func measure(img *image.RGBA) mark {
 	}
 	const directions = 72
 	filled := 0
+	var rim [][]uint8
 	for i := range directions {
 		angle := 2 * math.Pi * float64(i) / directions
 		x, y := int(cx+0.93*radius*math.Cos(angle)), int(cy+0.93*radius*math.Sin(angle))
 		if x >= 0 && y >= 0 && x < sw && y < sh && isInk(x, y) {
 			filled++
+			rim = append(rim, small.Pix[small.PixOffset(x, y):])
 		}
 	}
 	m.round = filled*100 >= directions*95
+	if m.round {
+		m.rim, m.hasRim = oneColour(rim)
+	}
 	m.slim = float64(min(box.Dx(), box.Dy())) / (2 * radius)
 	back := float64(w) / float64(sw)
 	m.x, m.y, m.radius = cx*back, cy*back, radius*back
@@ -120,23 +128,28 @@ func groundOf(img *image.RGBA) (color.NRGBA, bool) {
 	for y := range h {
 		border = append(border, img.Pix[img.PixOffset(0, y):], img.Pix[img.PixOffset(w-1, y):])
 	}
-	if len(border) == 0 {
+	return oneColour(border)
+}
+
+// oneColour is the mean of some pixels, if they are all about it.
+func oneColour(pixels [][]uint8) (color.NRGBA, bool) {
+	if len(pixels) == 0 {
 		return color.NRGBA{}, false
 	}
 	var sum [3]int
-	for _, p := range border {
+	for _, p := range pixels {
 		for c := range sum {
 			sum[c] += int(p[c])
 		}
 	}
-	n := len(border)
-	ground := color.NRGBA{R: uint8(sum[0] / n), G: uint8(sum[1] / n), B: uint8(sum[2] / n), A: 255} //nolint:gosec // means of bytes
-	for _, p := range border {
-		if farFrom(p, ground, groundTolerance) {
+	n := len(pixels)
+	mean := color.NRGBA{R: uint8(sum[0] / n), G: uint8(sum[1] / n), B: uint8(sum[2] / n), A: 255} //nolint:gosec // means of bytes
+	for _, p := range pixels {
+		if farFrom(p, mean, groundTolerance) {
 			return color.NRGBA{}, false
 		}
 	}
-	return ground, true
+	return mean, true
 }
 
 func farFrom(p []uint8, c color.NRGBA, tolerance int) bool {
@@ -155,6 +168,33 @@ func (m mark) plate(img *image.RGBA, primaryHex string) color.NRGBA {
 		return m.ground
 	}
 	return iconPlateColor(img, primaryHex)
+}
+
+// circlePlate is the plate of an icon made for a circle. Around a round logo it goes on
+// with the colour of its edge, or what is behind would show as a second ring.
+func (m mark) circlePlate(img *image.RGBA, primaryHex string) color.NRGBA {
+	if m.hasRim {
+		return m.rim
+	}
+	return m.plate(img, primaryHex)
+}
+
+// onlyRound is the image without what is outside of its circle, for circlePlate to go
+// up to it: the corners of its own ground, and its soft edge.
+func (m mark) onlyRound(img *image.RGBA) *image.RGBA {
+	if !m.hasRim {
+		return img
+	}
+	out := image.NewRGBA(img.Bounds())
+	within := m.radius * 0.985
+	for y := range img.Bounds().Dy() {
+		for x := range img.Bounds().Dx() {
+			if math.Hypot(float64(x)+0.5-m.x, float64(y)+0.5-m.y) <= within {
+				copy(out.Pix[out.PixOffset(x, y):][:4], img.Pix[img.PixOffset(x, y):][:4])
+			}
+		}
+	}
+	return out
 }
 
 // inCircle is the scale and the top left corner that put the mark in a circle of this

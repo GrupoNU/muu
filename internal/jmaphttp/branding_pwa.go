@@ -455,8 +455,12 @@ func renderBrandingIcon(logo *image.RGBA, spec iconSpec, primaryHex string) ([]b
 	m := measure(logo)
 	fills := m.hasGround && branding.IsRoughlySquare(lw, lh)
 	if spec.opaque || fills {
-		draw.Draw(canvas, canvas.Bounds(), image.NewUniform(m.plate(logo, primaryHex)),
-			image.Point{}, draw.Src)
+		plate := m.plate(logo, primaryHex)
+		if spec.maskable {
+			plate = m.circlePlate(logo, primaryHex)
+			logo = m.onlyRound(logo)
+		}
+		draw.Draw(canvas, canvas.Bounds(), image.NewUniform(plate), image.Point{}, draw.Src)
 	}
 
 	if lw > 0 && lh > 0 {
