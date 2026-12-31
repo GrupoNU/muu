@@ -8,8 +8,9 @@ server.
 **In development.** It adds real accounts, reads their mail and puts it in
 order, with undo, live while the app is open, with its design, images and attachments,
 searches it, and writes, answers, passes on and schedules it. On Android it keeps
-the mail on the phone, encrypted, and works without a connection. Notifications come next, following
-the [mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish). A
+the mail on the phone, encrypted, and works without a connection. On Android it can also
+tell of new mail while it is closed, in a build that has where to get notices from. The
+[mobile plan](../docs/specs/L3-mobile-app-plan.md) (in Spanish) says what comes next. A
 demonstration with invented mail is one tap away on the first screen, and later
 in Settings.
 
@@ -76,6 +77,7 @@ take in.
 | `src/accounts/` | Adding an account, its session, what can go wrong, taking it off the phone |
 | `src/device/`, `modules/muu-device/` | The key in the phone's security chip, the keychain, SRV records. The module is ours, in Kotlin and Swift |
 | `src/store/`, `modules/muu-store/` | The folders, keys and databases of what is kept on the phone: the mail, what somebody is writing, and what was done and its server does not have |
+| `src/push/`, `modules/muu-push/` | Notices with the app closed: subscribing, and what is done from them. The module opens and shows them, without JavaScript. In Kotlin only, so far |
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |
@@ -356,6 +358,52 @@ a message that is passed on go as they came.
 attached, a date can only be one of the suggested ones, and what is being written
 is in Drafts on the server but not on the phone.
 
+### Notifications
+
+[L2-push.md](../docs/specs/L2-push.md) is the design (in Spanish); §6.10 says how this half of
+it was built. A server seals each notice for one phone, a relay hands it to Google, and
+Google to the phone. Neither can read it.
+
+- **The module shows, without the app** (`modules/muu-push`). `core/` has the rules, without
+  Android in them: whose a notice is, what was shown already, what a stranger may write on a
+  lock screen. What cannot be opened says "New mail" and nothing else.
+- **The app subscribes, and does** (`src/push/`). `pusher.ts` keeps one subscription for each
+  sign-in. `acts.ts` does what somebody did from a notice, **in the same engine and through the same
+  `PhoneMail` as the screens**, whether there are any or not. Never make another one of those: each
+  would send what waits.
+- **Nothing happens until the person says yes**: no name is asked of Google and no relay is told.
+- **Never the text of a message**, nor a sender or a subject on the disk or in a log.
+
+A plain build has none of it, nor anything of Google's. For one that does:
+
+| Variable | What it does |
+|---|---|
+| `MUU_PUSH_RELAY` | The relay ([deploy/relay](../deploy/relay/README.md)) that serves this app id: `https://relay.example.com` |
+| `MUU_GOOGLE_SERVICES` | The file of the Firebase project, for this app id. Default: `google-services.json` here, that git ignores. It is not the service account, which is a secret and goes to the relay |
+| `MUU_PUSH_DOOR` | Test builds: `adb` can put a notice in, and without a Firebase project the phone gets an invented name |
+
+`com.google.firebase:firebase-messaging` comes in only then. It brings libraries of Google Play
+services that are **not free software**: whoever distributes that build needs the additional
+permission of the license. `tools/withPush.js` turns off everything Firebase does by itself.
+
+The rules have tests, and a script that breaks them one by one:
+
+```sh
+gradle -p modules/muu-push/jvm-test test
+node modules/muu-push/jvm-test/mutate.mjs
+```
+
+`tools/push-check` is a server with invented mail that sends notices, and a relay, for an emulator.
+Instead of Google, `run.mjs` puts them in through the door:
+
+```sh
+MUU_PUSH_LISTEN=8097 npx jest tools/push-check     # says what to ask it, at the top of the file
+MUU_PUSH_DOOR=1 MUU_PUSH_RELAY=https://relay.example.com EXPO_PUBLIC_MUU_TEST_TUNNEL="mail.example.com=8097,relay.example.com=8097" npm run apk -- --abi x86_64
+adb -s emulator-5554 reverse tcp:8097 tcp:8097
+node tools/push-check/run.mjs --serial emulator-5554
+curl "http://127.0.0.1:8097/check/arrive?from=Bea&subject=Hola"
+```
+
 ### Against a real server
 
 `src/accounts/live.test.ts` signs in and handles mail on a server of yours, with
@@ -421,6 +469,7 @@ React's version so that `npm ci` accepts it.
 | `react-native-svg` | Icons and logos, sharp at any size and in any colour |
 | `expo-localization` | The phone's languages and region |
 | `parse5` | The HTML parser of the sanitizer: the standard's algorithm, the same one a browser runs. MIT, with `entities` (BSD-2-Clause) |
+| `com.google.firebase:firebase-messaging` (Gradle, and only in a build with notices) | Google hands notices to an Android phone through it and nothing else. Without its parts that measure or report |
 | `@op-engineering/op-sqlite` | SQLite with SQLCipher, for the mail that is kept. MIT; it brings SQLCipher (BSD-3-Clause) and OpenSSL (Apache-2.0) |
 | `expo-network` | Whether there is a connection |
 | `expo-secure-store` | The tokens, in the Keychain or encrypted with the Android Keystore |

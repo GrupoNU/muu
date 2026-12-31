@@ -645,7 +645,13 @@ status(account): { lastSync, filling?, pending, offline, trouble }
 - After showing it, Android may start one round without a screen, in the same process and through the same line of the account: only with a network, without battery saver, and not on a small phone. If it does not run, the round is made on opening. `muu:seq` tells when there was a gap.
 - "Archive" and "Mark as read" from a notice are actions of §8, written to `own.db` by the app's process, which both systems wake for that.
 - `session.revoked`: ask the server; `wipe: true` goes to §6, whose native half needs no JavaScript.
-- M11 has to keep one renewal of tokens at a time for each session, and one line for each account: today both live in the memory of one JavaScript engine, and a headless one has to be the same.
+- **One renewal of tokens at a time for each session, and one line for each account.** Both live in the memory of one JavaScript engine. How a notice keeps it so (built in M11):
+  - Every part of the app is in **one process**: no component names another.
+  - React Native has **one engine for the process** (`ReactHost`). What Android runs without a screen (`Acting.kt`) asks for that one, and starts it if there is none; the screens that open meanwhile use it.
+  - In the engine there is **one `PhoneMail`** (`src/mail/phoneMail.ts`), with the sessions, the store, the wishes and the drafts. It used to be made by the screens, and each time they were made there was another. Now they and the task of the notices ask for the same one, and it is open while any of them uses it.
+  - What was done from a notice waits in a box of its own, sealed, until it is in `own.db`. Only one engine takes from it: the first that asks, until it leaves.
+  - **Closed between `own.db` and the box, the act is taken again.** An action says again how the same message has to end up (§8.1). An answer has the name of its act for its draft and for its Message-ID, and is looked for before it is made, like any message found on its way out (§8.5).
+  - An action on a message that this phone has not heard of has no proof but its id and its second (§8.3): it is looked for, and one of another time is not touched.
 
 ### 12.3 iOS
 
@@ -783,7 +789,7 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 - Building OpenSSL, its cost and its size; the patch of the extensions; SQLCipher over CommonCrypto with op-sqlite. None of the three was tried.
 - What SV-7 costs in a store with hundreds of thousands of messages: a new index, and the queries that were measured with the old one.
 - The contracts of A and B, in a server that has both.
-- What the system does with a process started by a notice on Android 12 with 2 GB (§12.2). M11 measures it.
+- What the system does with a process started by a notice on a phone with 2 GB (§12.2). On an emulator it is given the time; a real phone has to say.
 - The behaviour of the tools of each maker that copy app folders (§5.3).
 
 ## 18. Sources, read on 2026-12-24 and 25
@@ -911,7 +917,7 @@ What is done to the mail waits in `mobile/src/store/wishes.ts`, one line for eac
 - The counters of the menu are those that the server said last. What waits is not counted in them.
 - While the phone looks at everything again and its server is another one, a page that comes from the server is painted by the ids that are known so far.
 
-**Not done here:** an action on a message whose draft is open on this phone does not wait for it (end of §8.5); drafts after another epoch (§7.5); actions from a notification (M11).
+**Not done here:** an action on a message whose draft is open on this phone does not wait for it (end of §8.5); drafts after another epoch (§7.5).
 
 **Switched on** in `MailProvider`, and nowhere else (S8): `SignIns.keepMail` makes the one `KeptMails` with the keeper of the sign-ins, `sealed`, `isMetered` and `small`; `MailStore` takes it; `onHeard` goes to `MailStore.reread`, `onReport` to `MailStore.report`, `onWaiting` to `MailStore.waitingChanged` and `onTrouble` to `MailStore.copyChanged`; and it is told when the app comes to the screen and leaves it (`setFront`), when the network changes (`networkChanged`) and when Android asks for memory (`letGo`). `kept-app.test.tsx` breaks if one of them is missing.
 
