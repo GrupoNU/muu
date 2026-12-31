@@ -232,7 +232,7 @@ export class Pusher {
     this.options.native.configure(removal, made.length === 0 ? 0 : Math.min(...made) + RENEW_AFTER);
   }
 
-  /** Those of sign-ins that are not here any more, as after a crash. */
+  /** Whatever is left of any other sign-in goes: one that is not here, or that ended, as after a crash in the middle. */
   async keepOnly(signInIds: readonly string[]): Promise<void> {
     await this.load();
     const native = await this.options.native.subscriptions().catch(() => []);
@@ -460,11 +460,12 @@ export class Pusher {
     const isGone = await native.eraseSignIn(id).catch(() => false);
     try {
       await this.load();
-      const { current, next } = this.tended(id) ?? {};
+      const { slot, current, next } = this.tended(id) ?? {};
       await this.leaveBehind([current, next].filter((one) => one !== undefined));
       const isIts = (key: string): boolean => key.split("|")[1] === encodeURIComponent(id).replaceAll("~", "%7E").replaceAll("%", "~");
       const others = <T>(all: Readonly<Record<string, T>>): Readonly<Record<string, T>> => Object.fromEntries(Object.entries(all).filter(([key]) => !isIts(key)));
-      await this.write((kept) => ({ ...kept, tended: without(kept.tended, id), folders: others(kept.folders) }));
+      // With something of it left, its name stays: it is what the next start would know it by.
+      await this.write((kept) => ({ ...kept, tended: { ...without(kept.tended, id), ...(isGone || slot === undefined ? {} : { [id]: { slot } }) }, folders: others(kept.folders) }));
       this.patch({ folders: this.kept?.folders ?? {}, status: others(this.state.status) });
       this.told.delete(id);
       const { tended = {} } = ((await readJson(vault, NAME)) as Partial<Kept> | undefined) ?? {};

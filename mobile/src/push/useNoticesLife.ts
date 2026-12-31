@@ -69,10 +69,7 @@ export function useNoticesLife(phone: PhoneMail | undefined, settings: PhoneSett
         if (state === "active") come();
       }),
     ];
-    void pusher
-      ?.load()
-      .then(() => pusher.keepOnly(signIns.getState().signIns.map(({ id }) => id)))
-      .catch(() => undefined);
+    void notices.tidy().catch(() => undefined);
     come();
     return () => {
       clearTimeout(timer);

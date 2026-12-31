@@ -24,6 +24,7 @@ export class Notices {
     mail.signIns.pusher?.attach((id) => this.reach(id));
   }
 
+  /** Those whose session is good. */
   private get signInIds(): readonly string[] {
     return this.mail.signIns.getState().signIns.flatMap(({ id, ended }) => (ended === undefined ? [id] : []));
   }
@@ -40,6 +41,11 @@ export class Notices {
   get isOffered(): boolean {
     const { signIns, isBorrowed } = this.mail;
     return !isBorrowed && this.signInIds.some((id) => signIns.pusher?.isOffered(this.reach(id)?.client.currentSession) === true);
+  }
+
+  /** What is left of a sign-in that ended, or that is not here, goes. Its session cannot be asked for anything any more. */
+  async tidy(): Promise<void> {
+    if (!this.mail.isBorrowed) await this.mail.signIns.pusher?.keepOnly(this.signInIds);
   }
 
   /** Looks at the subscriptions of every sign-in that can be asked. */

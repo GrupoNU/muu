@@ -389,6 +389,31 @@ it("ends what is of a sign-in that is not here", async () => {
   expect(native.made.size).toBe(1);
 });
 
+it("ends what a session that ended left halfway, when the app starts", async () => {
+  await pusher().enable();
+  await notices.tend();
+  const mine = account().ref.signInId;
+  // The session ends, and what is of its notices cannot be erased.
+  native.leaves = true;
+  world.muu.endSessions("password_changed", false);
+  await signIns.check(mine);
+  await eventually(() => {
+    expect(native.erased).toEqual([mine]);
+    expect(native.made.size).toBe(1);
+  });
+  close();
+  native.leaves = false;
+  signIns = new SignIns(phone);
+  mail = new PhoneMail(signIns);
+  await mail.load();
+  leave = mail.use();
+  notices = new Notices(mail, native, { strings, settings: new PhoneSettingsStore({ read: () => null, write: () => undefined }) });
+  expect(signIns.find(mine)?.ended).toMatchObject({ wipe: false });
+  await notices.tidy();
+  expect(native.made.size).toBe(0);
+  expect(phone.stored.get("push")).not.toContain(mine);
+});
+
 it("tells the phone what its button does, and when to look again", async () => {
   await pusher().enable();
   await notices.tend();

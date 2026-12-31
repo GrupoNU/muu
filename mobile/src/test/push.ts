@@ -33,6 +33,8 @@ export class FakeNative implements NativeNotices {
   private readonly listeners = new Map<string, Set<() => void>>();
   /** The Keystore does not answer. */
   isStuck = false;
+  /** Or it does, and something is left. */
+  leaves = false;
 
   obstacle = () => this.blocked;
   token = (): Promise<string> => {
@@ -76,6 +78,7 @@ export class FakeNative implements NativeNotices {
   eraseSignIn = (signIn: string): Promise<boolean> => {
     if (this.isStuck) return new Promise(() => undefined);
     this.erased.push(signIn);
+    if (this.leaves) return Promise.resolve(false);
     this.described.delete(signIn);
     for (const [id, one] of this.made) if (one.signIn === signIn) this.made.delete(id);
     for (const [id, one] of this.box) if (one.signIn === signIn) this.box.delete(id);
