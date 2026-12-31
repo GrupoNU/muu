@@ -102,6 +102,9 @@ class Network implements MailSource {
   undo(): Promise<Outcome> {
     return turn().then(() => this.move(this.server.live().map(({ id }) => id), 0));
   }
+  marks(): Promise<readonly never[]> {
+    return Promise.resolve([]);
+  }
   again(): Promise<ReadonlyMap<string, Row>> {
     return Promise.resolve(new Map());
   }
@@ -151,6 +154,19 @@ it("reads from the phone, and what was archived does not come back while the lis
   await turn(() => phone.heard.length === 2);
   expect(ids((await source.page(INBOX, undefined, 9)).rows)).toEqual(ids(rows).slice(1));
   expect(network.asked).toBe(2);
+});
+
+it("a search is a question for the server, and does not wait for any round", async () => {
+  const [phone, server] = [await new Phone(["ana"]).start(), serverWith(2)];
+  const network = new Network(server);
+  const source = await phone.keep("ana", server, network);
+  await phone.equal("ana");
+  let go = (): void => undefined;
+  server.before = () => new Promise((resolve) => (go = resolve));
+  source.heed?.();
+  expect((await source.page({ kind: "search", text: "x", everyAccount: false } as never, undefined, 9)).rows[0]?.account).toBe("network");
+  expect(network.asked).toBe(1);
+  go();
 });
 
 it("news of the server are in the page that comes after them, and coming back to the screen is told", async () => {

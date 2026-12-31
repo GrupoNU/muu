@@ -2,7 +2,7 @@ import { JmapClient } from "@muu/core/api/jmap";
 import { ApiError, apiErrorFromThrown, type ApiErrorKind } from "@muu/core/api/errors";
 import { isTemporary, pause, pauseBeforeReopening, type Pause } from "@muu/core/api/patience";
 import { fetchBranding } from "@muu/core/branding/branding";
-import { fetchMailboxes } from "@muu/core/mail/api";
+import { fetchMailboxes, MailApiError } from "@muu/core/mail/api";
 import { isLabelKeyword } from "@muu/core/mail/labels";
 import {
   deriveLabels,
@@ -22,6 +22,8 @@ import {
 } from "@muu/core/mail/prefs";
 import { fetchScheduled } from "@muu/core/mail/scheduled";
 import { fetchMutedThreadIds, fetchSnoozes, sessionHasTriage, snoozeMailboxName } from "@muu/core/mail/triage";
+import { refusalFor } from "@muu/core/mail/search";
+import type { SearchSnippet } from "@muu/core/mail/snippet";
 import type { Email, Mailbox } from "@muu/core/mail/types";
 import { fetchUnsent, type UnsentMessage } from "@muu/core/mail/unsent";
 import { deletionOf, gathered, wishesFor, withoutNames, withWish, type Folders, type Verb, type Wish } from "@muu/core/mail/wishes";
@@ -42,6 +44,7 @@ import {
 import { NetworkReading, type Reading } from "./reading";
 import { compareRows, type Row } from "./rows";
 import type { KeptMails } from "./keptMail";
+import type { SearchView } from "./search";
 import { NetworkSource, type ActionId, type Known, type MailSource, type Outcome, type Page } from "./source";
 import { INBOX, mailboxOf, sameView, shownIn, type View } from "./view";
 
@@ -133,6 +136,8 @@ export interface ListState {
   readonly more: boolean;
   readonly refreshing: boolean;
   readonly error?: ApiErrorKind | undefined;
+  /** It failed because the server does not answer questions like this one: asking again is no use. */
+  readonly refused?: boolean;
 }
 
 export interface MailState {
@@ -147,6 +152,14 @@ export interface MailState {
   readonly view: View;
   readonly list: ListState;
   readonly selection: ReadonlySet<string>;
+  /**
+   * While there is a search on the list: everything as it was before it. The first
+   * screen, that is under the search, goes on drawing that, and has nothing to draw
+   * again when it is back in front.
+   */
+  readonly behind?: MailState | undefined;
+  /** The words that were found, by {@link markKey}. */
+  readonly marks: Readonly<Record<string, SearchSnippet>>;
   readonly undo?: UndoOffer | undefined;
   readonly failure?: Failure | undefined;
   /** What was done lately, oldest first: for a screen that read its mail before. */
@@ -163,6 +176,10 @@ export const PAGE_SIZE = 40;
 
 const LOADING: ListState = { status: "loading", rows: [], more: false, refreshing: false };
 const NO_SELECTION: ReadonlySet<string> = new Set();
+const NO_MARKS: MailState["marks"] = {};
+
+/** Two servers may use the same id for a message. */
+export const markKey = (account: AccountKey, emailId: string): string => `${account}/${emailId}`;
 
 export interface AccountRuntime {
   readonly account: Account;
@@ -191,6 +208,15 @@ interface Way {
 }
 type Place = Pick<MailState, "view" | "active">;
 
+/** What a search has under it, to put it back. */
+interface Behind {
+  readonly pages: Map<AccountKey, Page>;
+  /** What was done until then is painted on them already. */
+  readonly acts: number;
+  /** It was there whole, and nothing was taken back since: it only has to be brought up to date. */
+  whole: boolean;
+}
+
 /** Acts that are remembered for a reader that is open. */
 const ACTS = 200;
 
@@ -212,6 +238,7 @@ export class MailStore {
     view: INBOX,
     list: LOADING,
     selection: NO_SELECTION,
+    marks: NO_MARKS,
     acts: [],
     failedAction: 0,
   };
@@ -220,7 +247,10 @@ export class MailStore {
   private pages = new Map<AccountKey, Page>();
   /** Each list request takes a number; an answer to an old one is dropped. */
   private listRequest = 0;
-  private loadingMore = false;
+  /** The request whose next page is on its way. */
+  private loadingMore: number | undefined;
+  private behind: Behind | undefined;
+  private searched: SearchView | undefined;
   private actCount = 0;
   private connections = new Map<string, Connection>();
   private readonly retries = new Map<string, { readonly timer: ReturnType<typeof setTimeout> | undefined; readonly tries: number }>();
@@ -292,8 +322,9 @@ export class MailStore {
     this.pages.clear();
     this.news.clear();
     this.way = undefined;
+    this.behind = undefined;
     this.listRequest += 1;
-    this.patch({ ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, failure: undefined, acts: [], selection: NO_SELECTION });
+    this.patch({ behind: undefined, marks: NO_MARKS, view: INBOX, ready: false, accounts: [], active: undefined, mail: {}, trouble: {}, list: LOADING, undo: undefined, failure: undefined, acts: [], selection: NO_SELECTION });
   }
 
   /** Adds one sign-in to the others, and shows its inbox. */
@@ -323,6 +354,7 @@ export class MailStore {
 
   /** The mail of a sign-in, and what could bring it back, out of memory. */
   private forget(signInId: string): void {
+    this.uncover();
     clearTimeout(this.retries.get(signInId)?.timer);
     this.retries.delete(signInId);
     this.kept?.close(signInId);
@@ -353,7 +385,8 @@ export class MailStore {
     const { [signInId]: _before, ...others } = this.state.trouble;
     this.patch({ trouble: trouble === undefined ? others : { ...others, [signInId]: trouble } });
     if (trouble === undefined || trouble.kind === "unreachable") return;
-    // Off every list, also the one with all the inboxes.
+    // Off every list, also the one with all the inboxes and what a search found.
+    this.uncover();
     let left = false;
     for (const [key, { account }] of this.runtimes) {
       if (account.ref.signInId === signInId) left = this.pages.delete(key) || left;
@@ -400,7 +433,8 @@ export class MailStore {
     });
     const active = this.stillActive(accounts);
     this.patch({ ready: true, startError: undefined, accounts, active, mail: { ...this.state.mail, ...mail } });
-    if (this.state.view.kind === "allInboxes" || runtimes.some(({ account }) => account.key === active)) {
+    const { view } = this.state;
+    if (view.kind === "allInboxes" || (view.kind === "search" && view.everyAccount) || runtimes.some(({ account }) => account.key === active)) {
       await this.reload();
     }
   }
@@ -526,8 +560,13 @@ export class MailStore {
           const before = this.pages.get(runtime.account.key);
           // A list that changed meanwhile has asked for itself.
           if (top === undefined || request !== this.listRequest || this.writing > 0) return;
-          this.pages.set(runtime.account.key, before === undefined ? top : keepingSame(before, withNewTop(before, top)));
+          const kept = view.kind === "search" && before !== undefined ? await this.stillThere(runtime, view, before, top) : [];
+          if (request !== this.listRequest || this.writing > 0) return;
+          const next = before === undefined ? top : keepingSame(before, withNewTop(before, top));
+          this.pages.set(runtime.account.key, kept.length === 0 ? next : { ...next, rows: [...next.rows, ...kept].sort(compareRows) });
           this.publish();
+          const known = new Set(before?.rows.map(({ key }) => key));
+          void this.mark(runtime, view, top.rows.filter(({ key }) => !known.has(key)), request);
         }),
     );
   }
@@ -545,6 +584,19 @@ export class MailStore {
   /** Somebody is moving the list, or not any more. */
   setScrolling(scrolling: boolean): void {
     this.kept?.setScrolling(scrolling);
+  }
+
+  /**
+   * Results that a search would not give any more, and are where they were looked for.
+   * One that was unread and was just opened stays under the finger of who is reading.
+   */
+  private async stillThere({ source }: AccountRuntime, view: View, before: Page, top: Page): Promise<readonly Row[]> {
+    const merged = new Set(withNewTop(before, top).rows.map(({ key }) => key));
+    const missing = before.rows.filter(({ key }) => !merged.has(key));
+    if (missing.length === 0) return [];
+    // Nobody answered: they were there a moment ago.
+    const now = await source.again(view, missing).catch(() => undefined);
+    return now === undefined ? missing : missing.flatMap((row) => same(row, now.get(row.key)) ?? []);
   }
 
   client(key: AccountKey): JmapClient | undefined {
@@ -599,11 +651,12 @@ export class MailStore {
       snoozed: mail === undefined ? undefined : snoozedFolder(mail)?.id,
       snoozedName: mail?.snoozeMailboxName,
       hours: mail?.snoozes ?? {},
+      muted: mail?.muted ?? [],
     };
   }
 
   private activeRuntimes(view: View): readonly AccountRuntime[] {
-    if (view.kind === "allInboxes") {
+    if (view.kind === "allInboxes" || (view.kind === "search" && view.everyAccount)) {
       return [...this.runtimes.values()].filter(({ account }) => {
         const kind = this.state.trouble[account.ref.signInId]?.kind;
         return kind === undefined || kind === "unreachable";
@@ -626,8 +679,62 @@ export class MailStore {
   /** Shows another view, from its first page. */
   async show(view: View, force = false): Promise<void> {
     if (!force && sameView(view, this.state.view)) return;
-    this.patch({ view, list: LOADING, selection: NO_SELECTION });
+    this.behind = undefined;
+    this.patch({ view, list: LOADING, selection: NO_SELECTION, behind: undefined, marks: NO_MARKS });
     await this.reload();
+  }
+
+  /** To look for this in the account, or in all of them when their inboxes are together. */
+  searchFor(text: string): SearchView {
+    const { view } = this.state.behind ?? this.state;
+    return { kind: "search", text, at: Date.now(), everyAccount: view.kind === "allInboxes" };
+  }
+
+  /** Whether this one was made: a view that is not on the list any more was. */
+  hasSearched(view: SearchView): boolean {
+    return this.searched === view;
+  }
+
+  /** Once for each view. */
+  async search(view: SearchView): Promise<void> {
+    if (this.searched === view) return;
+    this.searched = view;
+    const { behind = this.state } = this.state;
+    this.behind ??= { pages: this.pages, acts: this.actCount, whole: this.state.list.status === "ready" };
+    this.pages = new Map();
+    this.patch({ view, list: LOADING, selection: NO_SELECTION, marks: NO_MARKS, behind });
+    await this.reload();
+  }
+
+  /** The list that was there before the search, at once, and then what is new in it. */
+  async leaveSearch(): Promise<void> {
+    const before = this.uncover();
+    if (before === undefined) return;
+    const [first, ...others] = this.activeRuntimes(this.state.view).map(({ account }) => account.key);
+    for (const key of others) this.news.add(key);
+    if (!before.whole) await this.reload();
+    else if (first !== undefined) await this.hear(first);
+  }
+
+  private uncover(): Behind | undefined {
+    const before = this.behind;
+    const { behind } = this.state;
+    this.behind = undefined;
+    if (before === undefined || behind === undefined) return undefined;
+    this.listRequest += 1;
+    this.pages = before.pages;
+    this.patch({ view: behind.view, list: { ...behind.list, refreshing: false }, selection: NO_SELECTION, behind: undefined, marks: NO_MARKS });
+    // What was done to the results was done to these too.
+    this.mapPages((rows) => rows.flatMap((row) => this.withWhatFollows(row, before.acts, behind.view) ?? []));
+    return before;
+  }
+
+  /** Marks the words of a search in what it found. */
+  private async mark({ account: { key }, source }: AccountRuntime, view: View, rows: readonly Row[], request: number): Promise<void> {
+    if (view.kind !== "search" || rows.length === 0) return;
+    const found = await source.marks(view, rows);
+    if (request !== this.listRequest || found.length === 0) return;
+    this.patch({ marks: { ...this.state.marks, ...Object.fromEntries(found.map((one) => [markKey(key, one.emailId), one])) } });
   }
 
   async refresh(): Promise<void> {
@@ -657,6 +764,10 @@ export class MailStore {
     if (pages.length > 0) {
       this.pages = new Map(pages);
       this.publish(failed === undefined ? undefined : apiErrorFromThrown(failed.reason).kind);
+      for (const [key, { rows }] of pages) {
+        const runtime = this.runtimes.get(key);
+        if (runtime !== undefined) void this.mark(runtime, view, rows, request);
+      }
     } else if (failed !== undefined) {
       const { kind } = apiErrorFromThrown(failed.reason);
       // What was already on screen stays: losing the network is no reason to
@@ -669,15 +780,16 @@ export class MailStore {
           more: false,
           refreshing: false,
           error: kind,
+          refused: failed.reason instanceof MailApiError && refusalFor(failed.reason.methodError?.type ?? "") !== undefined,
         },
       });
     }
   }
 
   async loadMore(): Promise<void> {
-    if (this.loadingMore || !this.state.list.more) return;
-    this.loadingMore = true;
     const request = this.listRequest;
+    if (this.loadingMore === request || !this.state.list.more) return;
+    this.loadingMore = request;
     const { view } = this.state;
     try {
       const next = await Promise.all(
@@ -700,20 +812,21 @@ export class MailStore {
         const known = new Set(before.rows.map((row) => row.key));
         const fresh = page.rows.filter((row) => !known.has(row.key));
         this.pages.set(key, { ...page, position: page.position + before.position - asked.position, rows: [...before.rows, ...fresh] });
+        const runtime = this.runtimes.get(key);
+        if (runtime !== undefined) void this.mark(runtime, view, fresh, request);
       }
       this.publish();
     } catch {
       // The rows on screen are still good. Scrolling again asks again.
     } finally {
-      this.loadingMore = false;
+      if (this.loadingMore === request) this.loadingMore = undefined;
     }
   }
 
   /** The next ones after `page`, with what was done here and its server may not have done yet. */
   private async fetchPage({ source }: AccountRuntime, view: View, page?: Page): Promise<Page> {
     const asked = this.actCount;
-    const row = page?.rows.at(-1);
-    const next = await source.page(view, page === undefined || row === undefined ? undefined : { row, position: page.position }, PAGE_SIZE);
+    const next = await source.page(view, page === undefined ? undefined : { row: page.rows.at(-1), position: page.position }, PAGE_SIZE);
     return { ...next, rows: next.rows.flatMap((one) => this.withWhatFollows(one, asked, view) ?? []) };
   }
 
@@ -881,6 +994,8 @@ export class MailStore {
       const done = count(outcomes);
       if (wrong) {
         const left = doneOf(wishes, outcomes);
+        // On the list under a search it was painted before, and has to come back too.
+        if (this.behind !== undefined) this.behind.whole = false;
         this.patch({ acts: this.state.acts.flatMap((act) => (act.id !== id ? act : Object.keys(left).length === 0 ? [] : { ...act, wishes: left, pending: false })) });
         this.putBack(rows, place);
         this.paint(left);
@@ -1029,6 +1144,7 @@ export class MailStore {
     }
     await this.settled(way.runs.map(({ account }) => account));
     // Another list has to ask: what came back may be anywhere in it.
+    if (!here && this.behind !== undefined) this.behind.whole = false;
     if (!here) await this.reload();
   }
 

@@ -9,7 +9,8 @@ import type { Page } from "./source";
 import { byRole, hiddenMailboxes, type View } from "./view";
 
 export type { Page };
-type After = { readonly row: Row; readonly position: number } | undefined;
+type After = { readonly row: Row | undefined; readonly position: number } | undefined;
+type AfterRow = { readonly row: Row; readonly position: number } | undefined;
 
 export interface Pages {
   page(view: View, after: After, count: number): Promise<Page>;
@@ -45,7 +46,9 @@ const SEAM = 10;
 export class StoredPages implements Pages {
   constructor(private readonly options: StoredPagesOptions) {}
 
-  async page(view: View, after: After, count: number): Promise<Page> {
+  async page(view: View, asked: After, count: number): Promise<Page> {
+    // With no row yet, everything that the server gave so far was hidden: on the phone it begins at the top.
+    const after: AfterRow = asked?.row === undefined ? undefined : { row: asked.row, position: asked.position };
     const { network, covered, ready } = this.options;
     await ready?.();
     const walk = walkOf(view, this.options.mailboxes());
@@ -65,7 +68,7 @@ export class StoredPages implements Pages {
       if (whole.length > 0) return { rows: whole, position: (after?.position ?? 0) + whole.length, more: true };
     }
     try {
-      return isSeam && after !== undefined ? await this.seam(view, after, count) : await network.page(view, after, count);
+      return isSeam && after !== undefined ? await this.seam(view, after, count) : await network.page(view, asked, count);
     } catch (thrown) {
       const { kind } = apiErrorFromThrown(thrown);
       // An answer that says no is an answer: a session that ended shows no mail.
@@ -80,7 +83,7 @@ export class StoredPages implements Pages {
    * The first page of the server under the ones of the phone. It begins at the last row of the
    * phone or above it: another device may have taken many away, and nobody told the phone yet.
    */
-  private async seam(view: View, after: NonNullable<After>, count: number): Promise<Page> {
+  private async seam(view: View, after: NonNullable<AfterRow>, count: number): Promise<Page> {
     for (let again = SEAM; ; again *= 4) {
       const position = Math.max(after.position - again, 0);
       const page = await this.options.network.page(view, { ...after, position }, count + after.position - position);
@@ -92,7 +95,7 @@ export class StoredPages implements Pages {
   }
 
   /** What there is on the phone, at once. Undefined for a view that it cannot answer. */
-  async stored(view: View, after: After, count: number): Promise<Page | undefined> {
+  async stored(view: View, after: AfterRow, count: number): Promise<Page | undefined> {
     const walk = walkOf(view, this.options.mailboxes());
     if (walk === undefined) return undefined;
     const copy = await this.options.copy();

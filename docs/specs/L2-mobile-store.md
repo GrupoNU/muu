@@ -834,15 +834,14 @@ What is kept is in `mobile/src/store/contents.ts`, when it comes in `bodies.ts`,
 | A session that ended | Nothing of the phone is given from the moment the server says no, also when the network fails afterwards, and the open conversation leaves the screen |
 | What left, or went to Spam | Is not given either, although it is still on the disk until things are put in order |
 
-**For who connects it** (`keepMail`, `MailStore.keep`):
+`KeptMails` (`mobile/src/state/keptMail.ts`) has all of it for each account, and `MailStore.reading` is where the reader gets it. **For who switches it on**, by handing one to `MailStore`:
 
-- `sealed.random` gives the names of the files: from the phone's cryptographic generator (`device/random.ts`), in letters, digits, `-` and `_`.
-- One `KeptMail` for each account, and only one: two would take for rubbish what the other is downloading.
-- `MailStore.close` forgets the readings, so each one is given again after `start`. Its `sync` is closed before the store of the account is erased or set aside.
+- `sealed` is the native module, and `sealed.random` gives the names of the files: from the phone's cryptographic generator (`device/random.ts`), in letters, digits, `-` and `_`.
+- An account is kept from when its server answers for the first time after the app starts. What it takes to read before that is there (`MailStore.account`, `Reading.folders`), and nobody uses it yet: the list would need it too.
 - `openBlock` brings 64 KB as text, and derives the key of the file for each block. To be measured on the A01 with a file of 100 MB before switching on.
 - With several accounts the limits are of each one: 650 MB, or 550 on a small phone. The 500 MB that are left free are of all.
 
-**Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; the plain text in `words` (S7); letting go of things when the disk fills (S8); and telling the store that a list moves (`MailSync.setScrolling`) and that it is here (`MailStore.keep`), that belong to switching it on.
+**Not done here:** "Keep on this phone" for a file that nobody opened; answering without a connection with what is kept, that quotes by asking the server; the plain text in `words` (S7); letting go of things when the disk fills (S8).
 
 ### What building S4 changed
 

@@ -4,7 +4,7 @@ import { ActivityIndicator, RefreshControl, StyleSheet, View, type ScrollViewPro
 
 import { useStrings } from "../i18n/useStrings";
 import { swipeOf } from "../settings/phoneSettings";
-import { snoozedFolder, type MailStore } from "../state/mailStore";
+import { markKey, snoozedFolder, type MailStore } from "../state/mailStore";
 import type { Row } from "../state/rows";
 import { mailboxOf } from "../state/view";
 import { useTheme } from "../theme/ThemeProvider";
@@ -24,6 +24,8 @@ export interface MailListProps {
   readonly onOpen: (row: Row) => void;
   /** Stable too. */
   readonly onVerb: Triage["run"];
+  /** These are the results of a search: what goes in their place, and after the last one. Without it, the list under it. */
+  readonly search?: { readonly empty: ReactElement; readonly foot: ReactElement | null } | undefined;
 }
 
 /**
@@ -34,12 +36,13 @@ const STAY = { autoscrollToTopThreshold: 24 } as const;
 
 const keyOf = (row: Row): string => row.key;
 
-export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps) {
+export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailListProps) {
   const { colors } = useTheme();
   const strings = useStrings();
   const { t } = strings;
   const store = useMailStore();
-  const { list, view, accounts, mail, selection } = useMail((state) => state);
+  // Under a search it goes on as it was, and draws nothing again.
+  const { list, view, accounts, mail, selection, marks } = useMail((state) => (search === undefined ? (state.behind ?? state) : state));
   const selecting = selection.size > 0;
 
   const scrolling = useScrolling(store);
@@ -80,7 +83,8 @@ export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps)
         <MailRow
           row={item}
           account={account}
-          showAccount={view.kind === "allInboxes"}
+          mark={marks[markKey(item.account, item.latest.id)]}
+          showAccount={view.kind === "allInboxes" || (view.kind === "search" && view.everyAccount)}
           labels={folder.labels}
           role={shown?.role}
           selected={selection.has(item.key)}
@@ -99,7 +103,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps)
         />
       );
     },
-    [accounts, mail, view, selection, selecting, strings, onOpen, handleSelect, handleAction, offers, settings],
+    [accounts, mail, view, marks, selection, selecting, strings, onOpen, handleSelect, handleAction, offers, settings],
   );
 
   if (list.status !== "ready" || list.rows.length === 0) {
@@ -110,14 +114,14 @@ export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps)
         <View style={styles.centre}>
           {list.status === "loading" ? (
             <ActivityIndicator accessibilityLabel={t("list.loading")} color={colors.accent} />
+          ) : search !== undefined ? (
+            search.empty
           ) : list.status === "failed" ? (
             <Empty title={t("list.loadFailed")}>
               <Button label={t("phone.tryAgain")} onPress={() => void store.refresh()} />
             </Empty>
           ) : inbox ? (
             <InboxZero />
-          ) : view.kind === "search" ? (
-            <Empty title={t("list.emptySearch")} />
           ) : (
             <Empty title={t("list.empty")} body={t("list.emptyBody")} />
           )}
@@ -140,7 +144,9 @@ export function MailList({ header, bottomSpace, onOpen, onVerb }: MailListProps)
           <View style={styles.more}>
             <ActivityIndicator accessibilityLabel={t("phone.loadingMore")} color={colors.muted} />
           </View>
-        ) : null
+        ) : (
+          (search?.foot ?? null)
+        )
       }
       contentContainerStyle={{ paddingBottom: bottomSpace }}
       maintainVisibleContentPosition={STAY}

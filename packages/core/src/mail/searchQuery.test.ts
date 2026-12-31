@@ -415,6 +415,11 @@ describe("withGroupPatch — what the chips and the panel call", () => {
     expect(withGroupPatch("", { unread: true }, NOW)).toBe("is:unread");
   });
 
+  it("keeps is:muted when another operator changes, and can take it away", () => {
+    expect(withGroupPatch("is:muted ana", { unread: true }, NOW)).toBe("is:unread is:muted ana");
+    expect(withGroupPatch("is:muted ana", { muted: undefined }, NOW)).toBe("ana");
+  });
+
   it("removes an operator when patched with undefined", () => {
     expect(withGroupPatch("from:ana is:unread", { unread: undefined }, NOW)).toBe(
       "from:ana",

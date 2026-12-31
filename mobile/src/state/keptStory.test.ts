@@ -55,6 +55,7 @@ async function story(seed: number): Promise<{ readonly wrong: readonly string[];
     }),
     undo: () => undefined,
     again: () => Promise.resolve(new Map()),
+    marks: () => Promise.resolve([]),
   };
   let source: MailSource = network;
   const keep = async (): Promise<void> => {

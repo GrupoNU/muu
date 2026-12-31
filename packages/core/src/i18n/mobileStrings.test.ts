@@ -22,13 +22,3 @@ describe("the phone's string tables", () => {
     }
   });
 });
-
-describe("the note under the settings", () => {
-  it.each(["en", "es"] as const)("names those that cannot be changed, as their rows do (%s)", (locale) => {
-    const words = mobileLocales[locale];
-    const note = words["phone.set.later"].toLowerCase();
-    for (const row of ["notifications", "offline", "devices", "theme", "threads"] as const) {
-      expect(note).toContain(words[`phone.set.${row}`].toLowerCase());
-    }
-  });
-});

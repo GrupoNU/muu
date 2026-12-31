@@ -200,6 +200,8 @@ class KeptSource implements MailSource {
   }
 
   async page(...asked: Parameters<MailSource["page"]>): Promise<Page> {
+    // The phone does not answer a search yet (S7), and what the server says of one has it all.
+    if (asked[0].kind === "search") return this.network.page(...asked);
     // Another one may begin while it waits.
     for (let round = this.round; round !== undefined; round = this.round) {
       if (this.failedAt !== undefined && this.sync.rounds > this.failedAt) this.round = undefined;
@@ -226,6 +228,10 @@ class KeptSource implements MailSource {
     const outcome = await work;
     this.heed();
     return outcome;
+  }
+
+  marks(...asked: Parameters<MailSource["marks"]>): ReturnType<MailSource["marks"]> {
+    return this.network.marks(...asked);
   }
 
   /** "As they are now" is a question for the server. */

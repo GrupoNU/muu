@@ -28,6 +28,7 @@ import {
   type JmapInvocation,
 } from "../api/jmap";
 import { ApiError } from "../api/errors";
+import { keywordInFilter } from "./labels";
 import {
   DETAIL_PROPERTIES,
   KEYWORD_FLAGGED,
@@ -253,10 +254,10 @@ export function toJmapFilter(filter: MailFilter): Record<string, unknown> | null
             operator: "AND",
             conditions: [
               { inMailbox: filter.mailboxId },
-              { hasKeyword: filter.keyword },
+              { hasKeyword: keywordInFilter(filter.keyword) },
             ],
           }
-        : { hasKeyword: filter.keyword };
+        : { hasKeyword: keywordInFilter(filter.keyword) };
     case "starred":
       /*
        * The only shape the server accepts for a starred view: the keyword needs
