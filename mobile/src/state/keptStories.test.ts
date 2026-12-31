@@ -113,8 +113,19 @@ class Story {
     return email.blobId ?? this.server.data.messages.get(email.id)?.blob ?? "?";
   }
 
-  /** Every conversation of a folder, as the list asks for them. */
+  /** Every conversation of a folder, with nothing changing on the phone between two of its pages: when it does, the list is read again. */
   private async list(name: string): Promise<readonly Row[] | undefined> {
+    const stamp = (): string => JSON.stringify([this.phone.writes, this.phone.mails.status(KEY), this.sync.rounds]);
+    for (let tries = 0; ; tries += 1) {
+      const before = stamp();
+      const rows = await this.pages(name);
+      if (this.phone.isDead || stamp() === before) return rows;
+      if (tries > 200) throw new Error("It never rests");
+      await turn();
+    }
+  }
+
+  private async pages(name: string): Promise<readonly Row[] | undefined> {
     const view = { kind: "mailbox", mailboxId: this.folders.find((folder) => folder.name === name)?.id ?? "" } as const;
     const rows = new Map<string, Row>();
     const count = 1 + this.random(9);
@@ -209,6 +220,9 @@ class Story {
     const isStored = outcome.refused.length === 0 || (this.phone.isDead && this.phone.actions("ana").some((action) => Number(action.seq) > seq));
     if (isErased && (outcome.lost || this.phone.isDead)) this.letGo(before.keys());
     else if (isStored) for (const [wish, blob] of mine) if (!outcome.missed.includes([...blobs].find(([, one]) => one === blob)?.[0] ?? "")) this.did(wish, blob);
+    // To a folder that somebody deleted, and the phone did not hear yet.
+    const names = new Set(server.data.folders.map((folder) => folder.name));
+    if (mine.some(([wish]) => (wish.kind === "move" && !names.has(this.nameOf(wish.to))) || ((wish.kind === "move" || wish.kind === "snooze") && !names.has(this.nameOf(wish.from))))) this.letGo(before.keys());
     this.last = reversible && isStored && !this.phone.isDead ? { id, before, inverse } : undefined;
     return `${verb.kind} ${[...before.keys()].join("+")} in ${name}${isStored ? "" : ", not stored"}`;
   }

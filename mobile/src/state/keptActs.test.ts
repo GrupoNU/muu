@@ -323,6 +323,11 @@ it("nothing leaves before asking which epoch it is, since the app started", asyn
   desk.server.between = (name) => {
     if (name === "Email/set") known ??= desk.server.sessions - sessions;
   };
+  const session = desk.server.session.bind(desk.server);
+  desk.server.session = async () => {
+    for (let n = 0; n < 40; n += 1) await turn();
+    return session();
+  };
   await desk.phone.start();
   desk.source = await desk.phone.keep("ana", desk.server, false);
   await desk.phone.equal("ana");
@@ -337,6 +342,11 @@ it("two things done to one message find it again in another epoch, the second wh
   const [again] = await desk.rows("Archive");
   await desk.act({ kind: "move", to: desk.folder("Works") }, again!, "Archive").settled;
   desk.server.refill();
+  // No round brings the first to the copy before the second leaves.
+  desk.server.spoil = (name, args) => {
+    if (name === "Email/changes" && desk.server.did.length === 1) throw new ApiError("network", "lost");
+    return [name, args];
+  };
   desk.online();
   await desk.phone.equal("ana");
   expect([desk.there("Works"), desk.phone.reports]).toEqual([[a!.latest.blobId], []]);
@@ -368,6 +378,11 @@ it("while the copy is not whole again, not having found a message says nothing o
   // The copy was damaged, and the server filled again.
   await desk.phone.keeper.eraseMail("ana", "a1");
   desk.server.refill();
+  let queries = 0;
+  desk.server.spoil = (name, args) => {
+    if (name === "Email/query" && (queries += 1) === 2) throw new ApiError("network", "lost");
+    return [name, args];
+  };
   desk.online();
   await desk.phone.equal("ana");
   expect([desk.there("Archive"), desk.phone.reports]).toEqual([[row.latest.blobId], []]);

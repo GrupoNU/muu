@@ -319,11 +319,16 @@ export class MailSync {
     return state === undefined || (state.checking && state.renewed) ? undefined : state.epoch;
   }
 
-  /** Asks the session which is its epoch now. If it is another one, the look at everything begins. Rejects when nobody answers. */
+  /**
+   * Asks the session which is its epoch now. Rejects when nobody answers. What the rounds know
+   * does not change with it: one that is under way was asked in the epoch of before, and has to
+   * find out by itself that there is another.
+   */
   async askEpoch(): Promise<string | null> {
-    await this.askSession();
-    const epoch = this.session?.epoch ?? null;
-    if (this.state !== undefined && this.state.epoch !== epoch) void this.hear();
+    const { signal } = this.abort;
+    const epoch = epochOf(await this.gated(() => this.options.server.session(signal)));
+    this.stillHere();
+    if (this.session !== undefined && this.session.epoch !== epoch) void this.hear();
     return epoch;
   }
 

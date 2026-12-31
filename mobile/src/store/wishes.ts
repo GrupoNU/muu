@@ -32,7 +32,7 @@ import { folderKey, type MailSync } from "./sync";
 export interface Link {
   readonly client: JmapClient;
   readonly accountId: string;
-  readonly sync: Pick<MailSync, "hear" | "rounds" | "heardEpoch" | "copyEpoch" | "askEpoch" | "folders" | "status">;
+  readonly sync: Pick<MailSync, "hear" | "rounds" | "heardEpoch" | "copyEpoch" | "askEpoch" | "folders" | "ready" | "status">;
   readonly copy: () => Promise<MailRows>;
   /** The folders as the server said them last. */
   readonly mailboxes: () => readonly Mailbox[];
@@ -126,6 +126,8 @@ export class Wishes {
   private readonly marks = new Map<number, number>();
   /** Answered too, and of the kind that is never stored: until a round has them. */
   private apart: readonly { readonly wish: Wish; readonly mark: number }[] = [];
+  /** What each folder was called, also those that another epoch gave another id: the screen may still have the one of before. */
+  private readonly keys = new Map<string, string>();
   /** Ids that another epoch changed. */
   private readonly renamed = new Map<string, string>();
   private untold: Untold | undefined;
@@ -150,6 +152,10 @@ export class Wishes {
     this.marks.clear();
     this.apart = this.apart.map(({ wish }) => ({ wish, mark: link.sync.rounds }));
     this.until = 0;
+    // The folders of the disk, before a round puts those of now in their place.
+    void link.sync.ready().then(() => {
+      this.noteFolders();
+    });
     void this.ready().then(() => {
       this.tell();
       void this.heard();
@@ -177,6 +183,7 @@ export class Wishes {
   async heard(): Promise<void> {
     const { link } = this;
     if (link === undefined || this.isClosed) return;
+    this.noteFolders();
     const unmarked = this.actions.filter(({ seq, answered }) => answered !== undefined && !this.marks.has(seq));
     if (unmarked.length > 0) {
       // Of before the app was closed, or of the rounds of another connection.
@@ -355,17 +362,12 @@ export class Wishes {
   }
 
   private keysOf(ids: readonly string[]): Readonly<Record<string, string>> {
-    const [here, there] = [this.link?.sync.folders ?? [], this.link?.mailboxes() ?? []];
-    return Object.fromEntries(
-      [...new Set(ids)].map((id) => {
-        if (id === SNOOZED) return [id, this.snoozedKey()];
-        for (const all of [here, there]) {
-          const folder = all.find((mailbox) => mailbox.id === id);
-          if (folder !== undefined) return [id, folderKey(all, folder)];
-        }
-        return [id, ""];
-      }),
-    );
+    this.noteFolders();
+    return Object.fromEntries([...new Set(ids)].map((id) => [id, id === SNOOZED ? this.snoozedKey() : (this.keys.get(id) ?? "")]));
+  }
+
+  private noteFolders(): void {
+    for (const all of [this.link?.mailboxes() ?? [], this.link?.sync.folders ?? []]) for (const folder of all) this.keys.set(folder.id, folderKey(all, folder));
   }
 
   private snoozedKey(): string {
@@ -570,7 +572,11 @@ export class Wishes {
       const outcome = await carryOut(link.client, link.accountId, wish, { again: isAgain });
       if (this.isClosed) return false;
       // What is not there may have got another id, in another epoch that nobody had heard of.
-      if ((outcome.gone.length > 0 || isFolderGone(outcome)) && (await this.askEpoch(link)) !== epoch) return true;
+      if ((outcome.gone.length > 0 || isFolderGone(outcome)) && (await this.askEpoch(link)) !== epoch) {
+        // The rounds look at everything first, and say so.
+        this.setTrouble("busy");
+        return false;
+      }
       if (this.tries < MOST_TRIES && Object.values(outcome.refused).some(({ type }) => isBusy(type))) throw new Busy();
       await this.conclude(batch, outcome, link);
       this.tries = 0;
