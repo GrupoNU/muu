@@ -1,0 +1,162 @@
+# Muu for iPhone, on GitHub's own Macs: there is no other Mac in this project.
+#
+#   native  the Swift of mobile/modules, tried in a simulator without React Native
+#   app     the whole app, compiled for the simulator and used there with invented mail
+#
+# Only the standard `macos-26` runner: it is free for public repositories, and the ones
+# called -large and -xlarge are not. Nothing is signed and no secret is read: signed
+# builds are made elsewhere.
+
+name: iOS
+
+on:
+  push:
+    branches: [feat/mobile-ios]
+    paths:
+      - "mobile/**"
+      - "packages/core/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  DEVICE: iPhone 17
+  APP_ID: com.example.muu
+
+jobs:
+  native:
+    name: Swift tests in the simulator
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mobile/modules/ios-test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Tests
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild test -project MuuTests.xcodeproj -scheme Unit \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/unit.xcresult" \
+            | tee "$RUNNER_TEMP/unit.log" | grep -E "error:|warning: .*muu|Test Case.*(passed|failed|skipped)|Executed|\*\* |: note: " || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/unit.log"
+
+      - name: Pictures and results
+        if: always()
+        run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/unit.xcresult" --output-path "$RUNNER_TEMP/unit-pictures" || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: native
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/unit.log
+            ${{ runner.temp }}/unit-pictures
+
+  app:
+    name: The app in the simulator
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # What Xcode compiles by itself is only compiled again when it changes, and it goes by
+      # the time of each file. The packages are the ones of the lock: they get one that stays.
+      - name: The packages have the same date every time
+        run: find node_modules -exec touch -h -t 202601010000 {} +
+
+      - name: Generate the native project
+        run: npx expo prebuild --no-install -p ios
+
+      - name: Pods and what was compiled before
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            mobile/ios/Pods
+            mobile/ios/Podfile.lock
+            ~/Library/Caches/CocoaPods
+            ${{ runner.temp }}/derived
+          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ github.sha }}
+          restore-keys: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-
+
+      - name: Pods
+        working-directory: mobile/ios
+        run: pod install
+
+      - name: Compile
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/Muu.xcworkspace -scheme Muu -configuration Release \
+            -destination "generic/platform=iOS Simulator" ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO \
+            -derivedDataPath "$RUNNER_TEMP/derived" build \
+            | tee "$RUNNER_TEMP/app.log" | grep -E "error:|\*\* |mobile/modules.*warning:" || true
+          grep -q "\*\* BUILD SUCCEEDED \*\*" "$RUNNER_TEMP/app.log"
+          ditto "$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/Muu.app" "$RUNNER_TEMP/Muu.app"
+
+      - name: Use it
+        run: |
+          set -o pipefail
+          id=$(xcrun simctl list devices available -j | jq -r --arg name "$DEVICE" '[.devices[][] | select(.name == $name)] | last | .udid')
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" "$RUNNER_TEMP/Muu.app"
+          xcrun simctl spawn "$id" log stream --level info --predicate 'process == "Muu"' > "$RUNNER_TEMP/device.log" &
+          xcodebuild test -project modules/ios-test/MuuTests.xcodeproj -scheme App -destination "id=$id" \
+            -derivedDataPath "$RUNNER_TEMP/derived-tests" -resultBundlePath "$RUNNER_TEMP/app.xcresult" \
+            | tee "$RUNNER_TEMP/use.log" | grep -E "error:|Test Case.*(passed|failed|skipped)|Executed|\*\* " || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/use.log"
+
+      - name: Pictures and crashes
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/app.xcresult" --output-path "$RUNNER_TEMP/pictures" || true
+          mkdir -p "$RUNNER_TEMP/crashes"
+          cp ~/Library/Logs/DiagnosticReports/Muu* "$RUNNER_TEMP/crashes/" 2>/dev/null || true
+          ditto -c -k --keepParent "$RUNNER_TEMP/Muu.app" "$RUNNER_TEMP/Muu-simulator.zip" || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: seen
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/pictures
+            ${{ runner.temp }}/crashes
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: Muu-simulator
+          retention-days: 3
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/Muu-simulator.zip
