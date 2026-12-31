@@ -2,36 +2,36 @@ import CryptoKit
 import XCTest
 
 final class DeviceTests: XCTestCase {
-  private let name = "a-sign-in"
+  private let signIn = "a-sign-in"
 
   override func setUpWithError() throws {
     for name in try DeviceKeys.names() { try DeviceKeys.delete(name) }
   }
 
   func testAKeySignsWhatItsPublicHalfVerifies() throws {
-    let made = try DeviceKeys.create(name)
+    let made = try DeviceKeys.create(signIn)
     let text = Data("header.payload".utf8)
     let key = try P256.Signing.PublicKey(x963Representation: Data([4]) + made.x + made.y)
-    let signature = try P256.Signing.ECDSASignature(derRepresentation: DeviceKeys.sign(name, text))
+    let signature = try P256.Signing.ECDSASignature(derRepresentation: DeviceKeys.sign(signIn, text))
     XCTAssertTrue(key.isValidSignature(signature, for: text))
     XCTAssertFalse(key.isValidSignature(signature, for: Data("header.other".utf8)))
-    let read = try XCTUnwrap(DeviceKeys.read(name))
+    let read = try XCTUnwrap(DeviceKeys.read(signIn))
     XCTAssertEqual(read.x + read.y, made.x + made.y)
   }
 
   /// It must never say "enclave" of a key that is not in one.
   func testItSaysWhereTheKeyIs() throws {
     #if targetEnvironment(simulator)
-      XCTAssertEqual(try DeviceKeys.create(name).storage, "software")
+      XCTAssertEqual(try DeviceKeys.create(signIn).storage, "software")
     #else
-      XCTAssertEqual(try DeviceKeys.create(name).storage, "enclave")
+      XCTAssertEqual(try DeviceKeys.create(signIn).storage, "enclave")
       var error: Unmanaged<CFError>?
-      XCTAssertNil(SecKeyCopyExternalRepresentation(try XCTUnwrap(DeviceKeys.find(name)), &error))
+      XCTAssertNil(SecKeyCopyExternalRepresentation(try XCTUnwrap(DeviceKeys.find(signIn)), &error))
     #endif
   }
 
   func testAKeyStaysOnThisPhone() throws {
-    _ = try DeviceKeys.create(name)
+    _ = try DeviceKeys.create(signIn)
     var found: CFTypeRef?
     let query: [CFString: Any] = [kSecClass: kSecClassKey, kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitAll]
     XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &found), errSecSuccess)
@@ -44,18 +44,18 @@ final class DeviceTests: XCTestCase {
   }
 
   func testMakingItAgainReplacesIt() throws {
-    let first = try DeviceKeys.create(name)
-    let second = try DeviceKeys.create(name)
+    let first = try DeviceKeys.create(signIn)
+    let second = try DeviceKeys.create(signIn)
     XCTAssertNotEqual(first.x, second.x)
-    XCTAssertEqual(try DeviceKeys.read(name)?.x, second.x)
-    XCTAssertEqual(try DeviceKeys.names(), [name])
+    XCTAssertEqual(try DeviceKeys.read(signIn)?.x, second.x)
+    XCTAssertEqual(try DeviceKeys.names(), [signIn])
   }
 
   func testOneThatIsNotThereIsNoError() throws {
-    XCTAssertNil(try DeviceKeys.read(name))
+    XCTAssertNil(try DeviceKeys.read(signIn))
     XCTAssertEqual(try DeviceKeys.names(), [])
-    XCTAssertNoThrow(try DeviceKeys.delete(name))
-    XCTAssertThrowsError(try DeviceKeys.sign(name, Data())) { error in
+    XCTAssertNoThrow(try DeviceKeys.delete(signIn))
+    XCTAssertThrowsError(try DeviceKeys.sign(signIn, Data())) { error in
       XCTAssertEqual((error as? DeviceFailure)?.code, "ERR_KEY_MISSING")
     }
   }
