@@ -134,7 +134,8 @@ export class Wishes {
   private sending: Promise<void> | undefined;
   private isWanted = false;
   private until = 0;
-  private tries = 0;
+  /** In a row: without an answer, and with one that says that it cannot now. A network that is not there says nothing of the server. */
+  private readonly tries = { network: 0, busy: 0 };
   private trouble: WishesStatus["trouble"];
   private timeout: ReturnType<typeof setTimeout> | undefined;
   private alarm = 0;
@@ -577,9 +578,10 @@ export class Wishes {
         this.setTrouble("busy");
         return false;
       }
-      if (this.tries < MOST_TRIES && Object.values(outcome.refused).some(({ type }) => isBusy(type))) throw new Busy();
+      this.tries.network = 0;
+      if (this.tries.busy < MOST_TRIES && Object.values(outcome.refused).some(({ type }) => isBusy(type))) throw new Busy();
       await this.conclude(batch, outcome, link);
-      this.tries = 0;
+      this.tries.busy = 0;
       this.setTrouble(undefined);
       return true;
     } catch (thrown) {
@@ -683,11 +685,12 @@ export class Wishes {
         this.wait("session", HOUR);
         return false;
       }
-      if (isBusy(type) && this.tries < MOST_TRIES) {
-        this.wait("busy", this.pause(new ApiError("server-error", "it could not now")));
+      this.tries.network = 0;
+      if (isBusy(type) && this.tries.busy < MOST_TRIES) {
+        this.wait("busy", this.pause("busy", new ApiError("server-error", "it could not now")));
         return false;
       }
-      this.tries = 0;
+      this.tries.busy = 0;
       // Refused whole, as by an account that cannot write. Or nobody knows, and it is not asked for ever.
       if (isBusy(type)) await this.conclude(batch, { refused: {}, elsewhere: [], gone: [] }, link, true);
       else await this.conclude(batch, { refused: Object.fromEntries(names.map((name) => [name, { type: type ?? "refused" }])), elsewhere: [], gone: [] }, link);
@@ -695,15 +698,15 @@ export class Wishes {
     }
     // Text that is no JSON is the page of a Wi-Fi that wants somebody to sign in, and not the server.
     const error = thrown instanceof SyntaxError ? new ApiError("network", "no answer") : apiErrorFromThrown(thrown);
-    if (isTemporary(error) || error.kind === "aborted") this.wait("network", this.pause(error));
+    if (isTemporary(error) || error.kind === "aborted") this.wait("network", this.pause("network", error));
     else if (error.kind === "jmap" || error.kind === "unknown") return this.failed(new Busy(), batch, link);
     else this.wait("session", HOUR);
     return false;
   }
 
-  private pause(error: ApiError): number {
-    this.tries += 1;
-    return pauseBeforeReopening(error, this.tries - 1);
+  private pause(why: "network" | "busy", error: ApiError): number {
+    this.tries[why] += 1;
+    return pauseBeforeReopening(error, this.tries[why] - 1);
   }
 
   private setTrouble(trouble: WishesStatus["trouble"]): void {

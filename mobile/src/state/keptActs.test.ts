@@ -262,6 +262,22 @@ it("a server that cannot now is asked again, each time less, and is not a refusa
   expect([desk.there("Archive").length, desk.phone.reports]).toEqual([1, []]);
 });
 
+it("minutes without a network do not count as a server that cannot", async () => {
+  const desk = await Desk.open();
+  const [a] = await desk.rows("Inbox");
+  desk.offline();
+  await desk.act({ kind: "archive" }, a!).settled;
+  for (let n = 0; n < 12; n += 1) {
+    await desk.phone.pass(61_000);
+    for (let turns = 0; turns < 8; turns += 1) await turn();
+  }
+  let asked = 0;
+  desk.server.refuses = () => ((asked += 1) === 1 ? { type: "serverFail" } : undefined);
+  desk.online();
+  await desk.phone.equal("ana");
+  expect([desk.there("Archive"), asked, desk.phone.reports]).toEqual([[a!.latest.blobId], 2, []]);
+});
+
 it("erasing for good is never stored: it asks for a connection, and for the mail to be where the person saw it", async () => {
   const desk = await Desk.open();
   const [a, b] = await desk.rows("Inbox");
