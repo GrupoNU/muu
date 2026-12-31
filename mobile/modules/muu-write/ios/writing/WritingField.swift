@@ -314,6 +314,8 @@ final class WritingField: UIView, UITextViewDelegate, NSTextStorageDelegate {
   override func layoutSubviews() {
     super.layoutSubviews()
     grown()
+    // The page has made room for one line more, and everything of it is in its place after this.
+    DispatchQueue.main.async { [weak self] in self?.showCaret() }
   }
 
   private func grown() {
@@ -326,8 +328,6 @@ final class WritingField: UIView, UITextViewDelegate, NSTextStorageDelegate {
     if wanted == height { return }
     height = wanted
     onHeight(wanted)
-    // Once the page around it has made room.
-    DispatchQueue.main.async { [weak self] in self?.showCaret() }
   }
 
   /// The page scrolls, and does not know where in this field somebody writes.

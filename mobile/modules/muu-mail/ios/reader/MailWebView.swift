@@ -40,36 +40,24 @@ final class MailWebView: UIView {
   /// The message cannot be shown here: say it in text.
   var onFail: (String) -> Void = { _ in }
 
-  let web: WKWebView
-  private let desk = Desk()
+  /// One for each document: none finds anything of another, not even how tall it was.
+  private(set) var web: WKWebView?
+  private var desk: Desk?
   private var page: (document: String, pictures: MailPictures, ground: UIColor)?
   private var watching: NSKeyValueObservation?
   private var isShown = false
-  /// How many documents there were.
-  private var shows = 0
   private var wasBroughtBack = false
   private var tall: CGFloat = 1
   private var across: CGFloat = 0
   /// How many times more it may ask for a taller view: a document as tall as its window would never end.
   private var growths = 0
 
+  /// Only for modules/ios-test: opens a door, to see that nothing is shown then.
+  var openForTests: (WKWebViewConfiguration) -> Void = { _ in }
+
   override init(frame: CGRect) {
-    web = WKWebView(frame: CGRect(x: 0, y: 0, width: frame.width, height: 1), configuration: Self.closed(desk))
     super.init(frame: frame)
-    desk.owner = self
-    web.navigationDelegate = desk
-    web.uiDelegate = desk
-    web.allowsLinkPreview = false
-    web.allowsBackForwardNavigationGestures = false
-    web.isOpaque = false
-    // The conversation scrolls, and this view only sideways or enlarged.
-    web.scrollView.bounces = false
-    web.scrollView.contentInsetAdjustmentBehavior = .never
-    web.scrollView.showsVerticalScrollIndicator = false
-    web.scrollView.scrollsToTop = false
-    addSubview(web)
     clipsToBounds = true
-    watching = web.scrollView.observe(\.contentSize) { [weak self] _, _ in self?.measure() }
   }
 
   required init?(coder: NSCoder) { nil }
@@ -94,8 +82,29 @@ final class MailWebView: UIView {
     return settings
   }
 
+  private func made(_ ground: UIColor) -> (WKWebView, Desk) {
+    let desk = Desk()
+    desk.owner = self
+    let web = WKWebView(frame: CGRect(x: 0, y: 0, width: bounds.width, height: 1), configuration: Self.closed(desk))
+    web.navigationDelegate = desk
+    web.uiDelegate = desk
+    web.allowsLinkPreview = false
+    web.allowsBackForwardNavigationGestures = false
+    web.isOpaque = false
+    web.backgroundColor = ground
+    web.underPageBackgroundColor = ground
+    let scroll = web.scrollView
+    scroll.backgroundColor = ground
+    // The conversation scrolls, and this view only sideways or enlarged.
+    scroll.bounces = false
+    scroll.contentInsetAdjustmentBehavior = .never
+    scroll.showsVerticalScrollIndicator = false
+    scroll.scrollsToTop = false
+    return (web, desk)
+  }
+
   /// What should be closed and is not. Asked before each document, not assumed.
-  func openDoors() -> [String] {
+  private func openDoors(_ web: WKWebView, _ desk: Desk) -> [String] {
     let settings = web.configuration
     var open: [String] = []
     if settings.defaultWebpagePreferences.allowsContentJavaScript { open.append("javascript") }
@@ -112,9 +121,6 @@ final class MailWebView: UIView {
     page = (document, pictures, ground)
     wasBroughtBack = false
     backgroundColor = ground
-    web.backgroundColor = ground
-    web.scrollView.backgroundColor = ground
-    web.underPageBackgroundColor = ground
     load()
   }
 
@@ -123,15 +129,29 @@ final class MailWebView: UIView {
     NetworkRules.get { [weak self] rules in
       guard let self, let page = self.page else { return }
       guard let rules else { return self.fail("rules") }
-      self.desk.install(rules, in: self.web.configuration.userContentController)
-      let open = self.openDoors()
+      self.takeDown()
+      let (web, desk) = self.made(page.ground)
+      desk.install(rules, in: web.configuration.userContentController)
+      self.openForTests(web.configuration)
+      let open = self.openDoors(web, desk)
       guard open.isEmpty else { return self.fail("open: \(open)") }
-      self.isShown = false
-      self.shows += 1
+      (self.web, self.desk) = (web, desk)
+      self.addSubview(web)
       self.restart()
-      self.desk.expect(Self.answered(page.document), page.pictures)
-      self.web.load(URLRequest(url: Self.documentAddress, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
+      self.watching = web.scrollView.observe(\.contentSize) { [weak self] _, _ in self?.measure() }
+      desk.expect(Self.answered(page.document), page.pictures)
+      web.load(URLRequest(url: Self.documentAddress, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
     }
+  }
+
+  private func takeDown() {
+    watching = nil
+    isShown = false
+    desk?.close()
+    desk = nil
+    web?.stopLoading()
+    web?.removeFromSuperview()
+    web = nil
   }
 
   /// The document as this system gets it: its pictures under the app's scheme, and its text as
@@ -147,13 +167,11 @@ final class MailWebView: UIView {
 
   func close() {
     page = nil
-    desk.close()
-    web.stopLoading()
+    takeDown()
   }
 
   private func fail(_ reason: String) {
     close()
-    web.isHidden = true
     onFail(reason)
   }
 
@@ -171,13 +189,17 @@ final class MailWebView: UIView {
   private func restart() {
     tall = 1
     growths = 6
-    web.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
+    web?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
+    // When it is as tall as before, WebKit does not say so again.
+    guard isShown else { return }
+    later { $0.measure() }
   }
 
   private func measure() {
+    guard isShown, across > 0, let web else { return }
     let scroll = web.scrollView
     // Enlarged by the person, it is as tall as before, and scrolls.
-    guard isShown, across > 0, scroll.zoomScale <= scroll.minimumZoomScale + 0.01 else { return }
+    guard scroll.zoomScale <= scroll.minimumZoomScale + 0.01 else { return }
     let wanted = min(scroll.contentSize.height.rounded(.up), Self.mostHeight)
     guard wanted > tall, growths > 0 else { return }
     growths -= 1
@@ -186,23 +208,28 @@ final class MailWebView: UIView {
     onHeight(tall)
   }
 
+  /// If it is still of the same document.
+  private func later(_ work: @escaping (MailWebView) -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak web] in
+      if let self, let web, web === self.web { work(self) }
+    }
+  }
+
   // MARK: What the desk tells
 
-  /// The document is this one now. Its pictures may take a while, and the height grows with them.
+  /// The text is there. Its pictures may take a while, and the height grows with them.
   fileprivate func committed() {
-    // What it says until now is of the document before, and a page is measured from below.
-    web.scrollView.contentSize = CGSize(width: across, height: 0)
     isShown = true
+    measure()
   }
 
   fileprivate func ended() {
     measure()
-    withoutDragging(web)
-    // A message with nothing in it. One with something is measured a moment after this.
-    let page = shows
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-      guard let self, self.shows == page, self.tall == 1 else { return }
-      self.onHeight(1)
+    if let web { withoutDragging(web) }
+    later {
+      $0.measure()
+      // A message with nothing in it.
+      if $0.tall == 1 { $0.onHeight(1) }
     }
   }
 
@@ -245,7 +272,9 @@ private final class Desk: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WK
     mayLoad = true
   }
 
+  /// Whatever its web view still says is of nobody.
   func close() {
+    owner = nil
     document = nil
     pictures = nil
     mayLoad = false

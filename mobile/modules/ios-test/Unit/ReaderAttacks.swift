@@ -189,6 +189,7 @@ final class ReaderAttacks: XCTestCase {
       view.onFail = { [weak self] in self?.failed.append($0) }
       view.onHeight = { [weak self] in self?.height = $0 }
       window.rootViewController?.view.addSubview(view)
+      view.setNeedsLayout()
       view.layoutIfNeeded()
       view.show(document, pictures, ground: .white)
     }
@@ -211,13 +212,13 @@ final class ReaderAttacks: XCTestCase {
     let mail = mail(hostile("<meta http-equiv=\"refresh\" content=\"0;url=\(canary.url)/refresh\">"))
     sleep(patience)
     XCTAssertEqual(canary.asked, [])
-    XCTAssertEqual(mail.view.web.url, MailWebView.documentAddress)
-    XCTAssertNotEqual(mail.view.web.title, "ran")
+    XCTAssertEqual(mail.view.web!.url, MailWebView.documentAddress)
+    XCTAssertNotEqual(mail.view.web!.title, "ran")
     XCTAssertEqual(mail.links, [])
     XCTAssertEqual(mail.failed, [])
     XCTAssertGreaterThan(mail.height, 20)
     let none = expectation(description: "no cookies")
-    mail.view.web.configuration.websiteDataStore.httpCookieStore.getAllCookies {
+    mail.view.web!.configuration.websiteDataStore.httpCookieStore.getAllCookies {
       XCTAssertEqual($0, [])
       none.fulfill()
     }
@@ -228,14 +229,14 @@ final class ReaderAttacks: XCTestCase {
   /// What answers when the policy does not: each address, straight to who answers.
   func testAloneWhoAnswersRefusesEverythingElse() throws {
     let mail = mail("<p>x")
-    let desk = try XCTUnwrap(mail.view.web.configuration.urlSchemeHandler(forURLScheme: MailWebView.scheme))
+    let desk = try XCTUnwrap(mail.view.web!.configuration.urlSchemeHandler(forURLScheme: MailWebView.scheme))
     for address in [
       "\(canary.url)/x", "file:///etc/hosts", "muu-mail://message.invalid/other", "muu-mail://message.invalid/",
       "muu-mail://image.invalid/x", "muu-mail://image.invalid/", "muu-mail://image.invalid/-1", "muu-mail://image.invalid/1/../2",
       "muu-mail://image.invalid.evil.example/1", "muu-mail://other/",
     ] {
       let task = FakeTask(address)
-      desk.webView(mail.view.web, start: task)
+      desk.webView(mail.view.web!, start: task)
       XCTAssertEqual(task.status, 403, address)
       XCTAssertEqual(task.data, Data(), address)
     }
@@ -256,10 +257,10 @@ final class ReaderAttacks: XCTestCase {
   func testATapOnALinkComesOutAndIsNotFollowed() {
     let link = "https://example.com/a?b=1&c=2"
     let mail = mail("<p>x")
-    let delegate = mail.view.web.navigationDelegate
+    let delegate = mail.view.web!.navigationDelegate
     func answer(_ action: FakeStep) -> WKNavigationActionPolicy? {
       var policy: WKNavigationActionPolicy?
-      delegate?.webView?(mail.view.web, decidePolicyFor: action, preferences: WKWebpagePreferences()) { said, preferences in
+      delegate?.webView?(mail.view.web!, decidePolicyFor: action, preferences: WKWebpagePreferences()) { said, preferences in
         policy = said
         XCTAssertFalse(preferences.allowsContentJavaScript)
       }
@@ -291,7 +292,7 @@ final class ReaderAttacks: XCTestCase {
 
   func testWithAnyDoorOpenNothingIsShown() {
     let mail = mail("<p>x")
-    XCTAssertEqual(mail.view.openDoors(), [])
+    XCTAssertEqual(mail.failed, [])
     mail.gone()
     let open: [(String, (WKWebViewConfiguration) -> Void)] = [
       ("javascript", { $0.defaultWebpagePreferences.allowsContentJavaScript = true }),
@@ -300,10 +301,11 @@ final class ReaderAttacks: XCTestCase {
     ]
     for (name, change) in open {
       let mail = self.mail("<p>x")
-      change(mail.view.web.configuration)
+      mail.view.openForTests = change
       mail.view.show("<p>y", mail.pictures, ground: .white)
       until(5) { !mail.failed.isEmpty }
       XCTAssertEqual(mail.failed, ["open: [\"\(name)\"]"])
+      XCTAssertNil(mail.view.web)
       mail.gone()
     }
   }
@@ -323,9 +325,9 @@ final class ReaderAttacks: XCTestCase {
   private func isDrawn(_ mail: Mail) -> Bool {
     let taken = expectation(description: "snapshot")
     var isRed = false
-    mail.view.web.takeSnapshot(with: nil) { image, _ in
+    mail.view.web!.takeSnapshot(with: nil) { image, _ in
       if let image = image?.cgImage {
-        let scale = CGFloat(image.width) / max(mail.view.web.bounds.width, 1)
+        let scale = CGFloat(image.width) / max(mail.view.web?.bounds.width ?? 1, 1)
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = CGContext(
           data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -485,7 +487,7 @@ final class ReaderAttacks: XCTestCase {
       width: width)
     sleep(0.5)
     defer { mail.gone() }
-    XCTAssertEqual(mail.failed, [])
+    XCTAssertEqual(mail.failed, [], "\(mail.view.web!.scrollView.contentSize) \(mail.view.web!.isLoading)")
     return mail.height
   }
 
@@ -514,13 +516,13 @@ final class ReaderAttacks: XCTestCase {
   func testARendererThatDiesDoesNotTakeTheAppWithIt() {
     let kill = Selector(("_killWebContentProcess"))
     let mail = mail("<!doctype html><meta name=\"viewport\" content=\"width=device-width\"><body style=\"margin:0\"><div style=\"height:70px\">x</div>")
-    guard mail.view.web.responds(to: kill) else { return XCTFail("nothing kills it here") }
+    guard mail.view.web!.responds(to: kill) else { return XCTFail("nothing kills it here") }
     mail.height = 0
-    mail.view.web.perform(kill)
+    mail.view.web!.perform(kill)
     until(10) { mail.height > 0 }
     XCTAssertEqual(mail.height, 70, accuracy: 2, "iOS took it: the message comes back")
     XCTAssertEqual(mail.failed, [])
-    mail.view.web.perform(kill)
+    mail.view.web!.perform(kill)
     until(10) { !mail.failed.isEmpty }
     XCTAssertEqual(mail.failed, ["renderer"])
     mail.gone()
