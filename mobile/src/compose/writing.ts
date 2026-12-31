@@ -447,6 +447,12 @@ export class Writing {
     void this.store(id).catch(() => undefined);
   }
 
+  /** What its notice says now. Undefined: it has nothing more to say. On the phone when it resolves. */
+  async told(id: string, how: string | undefined): Promise<void> {
+    this.change(id, (draft) => (draft.notice === undefined ? draft : how === undefined ? without(draft, "notice") : { ...draft, notice: { ...draft.notice, told: how } }));
+    await this.store(id).catch(() => undefined);
+  }
+
   /** The person changed something. Nothing changes once it is on its way. */
   edit(id: string, change: Change): void {
     const draft = this.find(id);
@@ -1077,7 +1083,7 @@ export class Writing {
       if (this.state.unstored.has(id)) await this.store(id);
       if (this.isTooLate(sending)) {
         // As if the person had called it back, and they are told.
-        await this.keep(id, (one) => (one.sending === undefined ? one : { ...one, cameBack: true, sending: { ...one.sending, stop: true } }));
+        await this.keep(id, (one) => (one.sending === undefined ? one : { ...one, cameBack: "late", sending: { ...one.sending, stop: true } }));
         continue;
       }
       switch (sending.stage) {
@@ -1320,7 +1326,7 @@ export class Writing {
     if (submissionId === undefined) return this.giveBack(id);
     const found = submissionId;
     // Late is not a reason to call back one that the server has: it left in time, and only its answer did not arrive.
-    const isLate = this.find(id)?.cameBack === true;
+    const isLate = this.find(id)?.cameBack === "late";
     await this.keep(id, (one) => ({
       ...(isLate ? without(one, "cameBack") : one),
       sending: { ...(isLate ? {} : common(one.sending ?? sending)), stage: "submitted", messageId, emailId, submissionId: found },

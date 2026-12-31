@@ -151,13 +151,19 @@ class Notices(private val context: Context) {
 
   fun notRevoked() = cancel(REVOKED)
 
-  private fun about(place: Place, what: String, title: String, body: String) {
+  /** An answer that did not leave and is a draft, that this opens. Null: there is no reason to say it any more. */
+  @Synchronized
+  fun kept(place: Place, draft: String, why: Int?) {
+    if (why == null) cancel("${place.group}draft/$draft") else about(place, "draft/$draft", text(R.string.muu_push_kept), text(why), draft)
+  }
+
+  private fun about(place: Place, what: String, title: String, body: String, draft: String? = null) {
     channels(place)
     val builder = NotificationCompat.Builder(context, ABOUT + place.channel)
       .setContentTitle(title)
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-      .setContentIntent(opening(place, null, what))
+      .setContentIntent(opening(place, null, what, draft))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(NotificationCompat.Builder(context, ABOUT + place.channel).setSmallIcon(R.drawable.muu_push_small).setContentTitle(title).build())
     notify(place.group + what, builder)
@@ -322,7 +328,7 @@ class Notices(private val context: Context) {
       .build()
   }
 
-  private fun opening(place: Place?, email: String?, name: String?): PendingIntent {
+  private fun opening(place: Place?, email: String?, name: String?, draft: String? = null): PendingIntent {
     val intent = Intent(context, OpenActivity::class.java)
       .setData(Uri.fromParts("muu", "open/${place?.group.orEmpty()}${name.orEmpty()}", null))
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -330,6 +336,7 @@ class Notices(private val context: Context) {
       .putExtra("account", place?.info?.id)
       .putExtra("email", email)
       .putExtra("thread", name)
+      .putExtra("draft", draft)
     return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
   }
 

@@ -7,7 +7,9 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { SignIns } from "./accounts/signIns";
 import ListScreen from "./app/index";
 import NotificationsScreen from "./app/settings/notifications";
+import { plain } from "./compose/richText";
 import { MailProvider, useMailStore } from "./mail/MailProvider";
+import { phoneMailOf } from "./mail/phoneMail";
 import { NoticeTaps } from "./push/NoticeTaps";
 import type { NoticesPhone } from "./push/pusher";
 import type { MailStore } from "./state/mailStore";
@@ -59,8 +61,10 @@ const App = ({ signIns, children }: { readonly signIns: SignIns; readonly childr
   </SafeAreaProvider>
 );
 
+let shown: SignIns | undefined;
 async function open(element: React.JSX.Element): Promise<void> {
-  const view = await render(<App signIns={new SignIns(phone)}>{element}</App>);
+  shown = new SignIns(phone);
+  const view = await render(<App signIns={shown}>{element}</App>);
   leave.push(async () => {
     await view.unmount();
     store.close();
@@ -263,6 +267,28 @@ describe("a tap on a notice", () => {
     await act(() => { answer(); });
     await eventually(() => {
       expect(mockRouter.push).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("opens the draft that an answer became, and the message if there is none", async () => {
+    await open(<ListScreen />);
+    const [row] = store.getState().list.rows;
+    const { ref } = store.getState().accounts[0]!;
+    const writing = phoneMailOf(shown!).writing;
+    const draft = { version: 1, id: "reply1", account: ref, intent: "reply", to: [{ name: null, email: "turnos@example.org" }], cc: [], bcc: [], typed: {}, subject: "Re: x", body: plain("Voy"), files: [], edits: 1, updatedAt: 1, cameBack: "check" } as const;
+    await act(async () => { await writing.begin(draft); writing.leave("reply1"); });
+    expect(await screen.findByText(/Iría a otra dirección/)).toBeTruthy();
+    const tap = async (name: string): Promise<void> => {
+      world.native.tapped = { signIn: ref.signInId, account: "a1", email: row!.latest.id, draft: name };
+      await act(() => { world.native.tell("onOpening"); });
+    };
+    await tap("reply1");
+    await eventually(() => {
+      expect(mockRouter.push.mock.calls).toEqual([[{ pathname: "/compose", params: { draft: "reply1" } }]]);
+    });
+    await tap("gone");
+    await eventually(() => {
+      expect(mockRouter.push).toHaveBeenLastCalledWith({ pathname: "/conversation", params: { account: row!.account, email: row!.latest.id } });
     });
   });
 

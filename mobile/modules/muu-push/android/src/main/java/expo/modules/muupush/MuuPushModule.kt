@@ -152,19 +152,26 @@ class MuuPushModule : Module() {
     AsyncFunction("actDone").Coroutine { id: String ->
       onDisk { push.acts.done(id) }
     }
-    /** How an answer goes, on its notice: `sent`, `waiting`, `late` or `failed`. And of anything else, `failed`. */
+    /**
+     * How an answer goes. `waiting` is said on the notice it was written on. `late`, `check` and
+     * `failed`: it is a draft, and a notice of its own opens it. `sent` and `over`: there is
+     * nothing more to say of it. And of anything else, `failed`.
+     */
     AsyncFunction("say").Coroutine { act: String, how: String ->
       inTurn {
         val one = requireNotNull(Act.read(act.toByteArray()))
         val place = Acting.placeOf(push, one.signIn, one.account) ?: return@inTurn
-        val note = when {
-          how == "sent" -> null
-          how == "waiting" -> R.string.muu_push_waiting
-          how == "late" -> R.string.muu_push_reply_late
-          one.verb == Act.REPLY -> R.string.muu_push_reply_failed
-          else -> R.string.muu_push_act_failed
-        }
-        one.emails.lastOrNull()?.let { push.notices.acted(place, it.threadId, one.emails, note?.let(push.notices::text)) }
+        val thread = one.emails.lastOrNull()?.threadId ?: return@inTurn
+        if (one.verb != Act.REPLY) return@inTurn push.notices.acted(place, thread, one.emails, push.notices.text(R.string.muu_push_act_failed))
+        if (how == "waiting") return@inTurn push.notices.acted(place, thread, one.emails, push.notices.text(R.string.muu_push_waiting))
+        // Only what was answered: more may have arrived in that conversation since.
+        push.notices.seen(place, one.emails.map { it.id }.toSet())
+        push.notices.kept(place, one.id, when (how) {
+          "sent", "over" -> null
+          "late" -> R.string.muu_push_kept_late
+          "check" -> R.string.muu_push_kept_check
+          else -> R.string.muu_push_kept_failed
+        })
       }
     }
     /** There is something that its server does not have, and the phone is asked for a moment when there is a connection. */

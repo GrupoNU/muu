@@ -24,6 +24,11 @@ export class Notices {
     mail.signIns.pusher?.attach((id) => this.reach(id));
   }
 
+  /** What is being written on this phone, with the answers from notices. */
+  get writing(): PhoneMail["writing"] {
+    return this.mail.writing;
+  }
+
   /** Those whose session is good. */
   private get signInIds(): readonly string[] {
     return this.mail.signIns.getState().signIns.flatMap(({ id, ended }) => (ended === undefined ? [id] : []));
@@ -73,6 +78,7 @@ export class Notices {
       await mail.write();
       await this.opened();
       await this.tend();
+      await this.acts.settled();
       const isWriting = [...mail.writing.getState().drafts.values()].some(({ sending }) => sending !== undefined && ["queued", "creating", "submitting"].includes(sending.stage));
       return !isAsked || !isTaken || areSent.includes(false) || isWriting || signIns.pusher?.isWaiting === true;
     } finally {
@@ -120,9 +126,9 @@ export class Notices {
   }
 
   /** What a tap asks to open, once its account is known. Undefined: nothing, or it left. */
-  opening(): { readonly account: AccountKey; readonly email: string | undefined } | undefined {
+  opening(): { readonly account: AccountKey; readonly email: string | undefined; readonly draft: string | undefined } | undefined {
     const asked = this.native.opening();
     const ref = asked === null ? undefined : refOf(this.mail, asked);
-    return ref === undefined ? undefined : { account: accountKey(ref), email: asked?.email ?? undefined };
+    return ref === undefined ? undefined : { account: accountKey(ref), email: asked?.email ?? undefined, draft: asked?.draft ?? undefined };
   }
 }

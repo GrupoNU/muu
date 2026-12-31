@@ -141,7 +141,7 @@ class OpenActivity : Activity() {
     super.onCreate(state)
     val (signIn, account, email, thread) = listOf("signIn", "account", "email", "thread").map(intent::getStringExtra)
     if (signIn != null && account != null) {
-      waiting = mapOf("signIn" to signIn, "account" to account, "email" to email)
+      waiting = mapOf("signIn" to signIn, "account" to account, "email" to email, "draft" to intent.getStringExtra("draft"))
       val context = applicationContext
       Thread { Acting.left(Push.of(context), signIn, account, if (email == null) null else thread) }.start()
     }

@@ -79,7 +79,7 @@ function OutgoingBanner({ item, count = 1 }: { readonly item: Outgoing; readonly
         };
       }
       case "cameBack":
-        return { icon: "error", title: format("phone.out.cameBack", people), body: t("phone.out.cameBackBody"), action: t("phone.out.fix") };
+        return { icon: "error", title: format("phone.out.cameBack", people), body: t(item.why === "late" ? "phone.out.lateBody" : item.why === "check" ? "phone.out.checkBody" : "phone.out.cameBackBody"), action: t("phone.out.fix") };
       case "unfinished":
         return { icon: "edit", title: t("phone.out.unfinished"), body: format("phone.out.unfinishedBody", draft.subject), action: t("phone.out.fix") };
     }

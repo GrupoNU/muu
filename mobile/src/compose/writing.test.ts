@@ -85,7 +85,7 @@ describe("sending", () => {
     bench.lose = () => false;
     bench.writing.resume();
     await bench.clock.pass(5 * MINUTE);
-    expect(bench.writing.find(id)).toMatchObject({ cameBack: true });
+    expect(bench.writing.find(id)).toMatchObject({ cameBack: "late" });
     expect(bench.writing.find(id)?.sending).toBeUndefined();
     expect(await bench.left(ANA)).toBe(0);
     // And it can still be sent, once.

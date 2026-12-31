@@ -1,6 +1,7 @@
 import { fetchMessageDetail } from "@muu/core/mail/api";
 import type { Email } from "@muu/core/mail/types";
 
+import { allRecipients, type LocalDraft } from "../compose/draft";
 import { answer, newMessage } from "../compose/quote";
 import { plain } from "../compose/richText";
 import { MOST_QUOTED, quoteWords, signatureFor } from "../compose/useOpening";
@@ -8,7 +9,7 @@ import { newName } from "../device/random";
 import type { Translator } from "../i18n/useStrings";
 import type { PhoneMail } from "../mail/phoneMail";
 import { accountKey, type Account, type AccountRef } from "../state/accounts";
-import type { Act, ActEmail, NativeNotices } from "./native";
+import type { Act, ActEmail, NativeNotices, Outcome } from "./native";
 import { until } from "./until";
 
 export interface Doing {
@@ -29,7 +30,25 @@ export class NoticeActs {
   private running: Promise<boolean> | undefined;
   private isAsked = false;
 
-  constructor(private readonly doing: Doing) {}
+  /** The one that is being written: until it is on its way, or not, nobody can say how it goes. */
+  private writingNow: string | undefined;
+  /** Those of this process that could not even be sent. */
+  private readonly failed = new Set<string>();
+  /** One after another, or the notice could end with what was said before. */
+  private saying: Promise<void> = Promise.resolve();
+
+  constructor(private readonly doing: Doing) {
+    const { writing } = doing.mail;
+    writing.subscribe(() => {
+      for (const draft of writing.getState().drafts.values()) {
+        if (draft.notice === undefined || draft.id === this.writingNow) continue;
+        const how = this.outcomeOf(draft);
+        if (how === undefined || how === draft.notice.told) continue;
+        void this.settle();
+        return;
+      }
+    });
+  }
 
   /**
    * Does what waits in the box. True when nothing is left there.
@@ -91,26 +110,25 @@ export class NoticeActs {
       }
       const account = store.account(accountKey(ref));
       if (account === undefined) return false;
-      if (!(await this.write(act, account))) {
-        await this.gone(act);
-        await native.say(text, isLate(act) ? "late" : "failed").catch(() => undefined);
-        return true;
+      this.writingNow = act.id;
+      try {
+        await this.write(act, account);
+      } finally {
+        this.writingNow = undefined;
       }
     }
     // It is on this phone, or it is told that it is not and the box keeps it.
     await writing.flush(({ id }) => id === act.id);
     if (writing.getState().unstored.has(act.id)) return false;
-    await this.gone(act);
-    await this.follow(act, text);
+    await native.actDone(act.id);
+    await this.settle();
+    if (!(await this.until(() => !this.isOnItsWay(act.id), writing.subscribe))) await this.settle(act.id);
+    await this.settled();
     return true;
   }
 
-  private gone(act: Act): Promise<void> {
-    return this.doing.native.actDone(act.id);
-  }
-
-  /** The draft, on its way. False: there is nothing to answer, nobody to answer to, or it is late, and what was typed is a draft. */
-  private async write(act: Act, account: Account): Promise<boolean> {
+  /** The draft, and on its way if it may leave. If it may not, what was typed is there for the person. */
+  private async write(act: Act, account: Account): Promise<void> {
     const { mail, strings } = this.doing;
     const { store, writing, signIns } = mail;
     const client = store.client(account.key);
@@ -128,32 +146,82 @@ export class NoticeActs {
       signature: signIns.drafts === undefined ? undefined : await signatureFor(store, signIns.drafts, account, "reply"),
     };
     const { draft, quote } = isIt ? answer(email, false, beginning, quoteWords(strings())) : newMessage(beginning);
-    const late = isLate(act);
-    // With one change made, or it would be an empty draft that nobody touched. One that is late is told on the list until somebody opens it.
-    await writing.begin({ ...draft, body: plain(act.text ?? ""), edits: 1, ...(late ? { cameBack: true } : {}) }, quote);
-    const isSent = isIt && !late && !account.readOnly && writing.send(act.id, { seed: act.id, until: act.at + LATE_MS }) === undefined;
-    if (!isSent) writing.leave(act.id);
-    return isSent;
+    // Until somebody opens it, the list tells one of these too.
+    const cameBack = isLate(act) ? "late" : isIt && !goesToSender(draft, email) ? "check" : undefined;
+    // Without what was typed, that is in the draft, nor who wrote.
+    const emails = act.emails.map(({ id, threadId, mailboxIds, receivedAt }) => ({ id, threadId, mailboxIds, receivedAt }));
+    const notice = { act: JSON.stringify({ ...act, text: undefined, emails }) };
+    // With one change made, or it would be an empty draft that nobody touched.
+    await writing.begin({ ...draft, body: plain(act.text ?? ""), edits: 1, notice, ...(cameBack === undefined ? {} : { cameBack }) }, quote);
+    const isSent = isIt && cameBack === undefined && !account.readOnly && writing.send(act.id, { seed: act.id, until: act.at + LATE_MS }) === undefined;
+    if (isSent) return;
+    // Nothing else says why: there is nothing to answer, or nobody to answer to.
+    if (cameBack === undefined) this.failed.add(act.id);
+    writing.leave(act.id);
   }
 
-  /** Says on the notice how it goes, for as long as somebody waits. */
-  private async follow({ id }: Act, text: string): Promise<void> {
-    const { mail, native } = this.doing;
-    const { writing } = mail;
-    const stage = (): string | undefined => writing.find(id)?.sending?.stage;
-    const isOver = (): boolean => {
-      const draft = writing.find(id);
-      // The server has it from here on, and only waits for the time to undo.
-      return draft?.sending === undefined || ["submitted", "gone", "refused"].includes(draft.sending.stage);
+  private isOnItsWay(id: string): boolean {
+    const draft = this.doing.mail.writing.find(id);
+    return draft !== undefined && this.outcomeOf(draft) === undefined;
+  }
+
+  /** Undefined while nobody knows. Once the server has it, it only waits for the time to undo. */
+  private outcomeOf({ id, sending, cameBack, discarded, notice }: LocalDraft): Outcome | undefined {
+    if (discarded === true) return "over";
+    switch (sending?.stage) {
+      case undefined:
+        if (cameBack !== undefined) return cameBack === true ? "failed" : cameBack;
+        return this.failed.has(id) || notice?.told === "failed" ? "failed" : "over";
+      case "refused":
+        return "failed";
+      case "submitted":
+      case "gone":
+        return "sent";
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * Says on the notices how the answers written there went, whenever it is known: one may leave
+   * hours later, from the line of the app. Once each, also after the app is closed. `slow`: one
+   * that somebody waits for, and that is not known yet.
+   */
+  private settle(slow?: string): Promise<void> {
+    const { writing } = this.doing.mail;
+    const work = async (): Promise<void> => {
+      for (const draft of [...writing.getState().drafts.values()]) {
+        const { id, notice } = writing.find(draft.id) ?? {};
+        if (id === undefined || notice === undefined || id === this.writingNow) continue;
+        const now = writing.find(id);
+        const how = (now === undefined ? undefined : this.outcomeOf(now)) ?? (id === slow ? "waiting" : undefined);
+        if (how === undefined || how === notice.told) continue;
+        await this.doing.native.say(notice.act, how).catch(() => undefined);
+        await writing.told(id, how === "sent" || how === "over" ? undefined : how);
+      }
     };
-    const isKnown = await this.until(isOver, writing.subscribe);
-    const how = !isKnown ? "waiting" : writing.find(id) === undefined || stage() === "submitted" || stage() === "gone" ? "sent" : "failed";
-    await native.say(text, how).catch(() => undefined);
+    this.saying = this.saying.then(work, work);
+    return this.saying;
+  }
+
+  /** Everything that is known was said. */
+  settled(): Promise<void> {
+    return this.saying;
   }
 
   private until(is: () => boolean, subscribe = this.doing.mail.store.subscribe): Promise<boolean> {
     return until(is, subscribe, this.doing.patienceMs ?? PATIENCE_MS);
   }
+}
+
+/**
+ * Whoever answers from a notice saw who wrote, and nothing else. What goes to another address, or
+ * to more people, as with a Reply-To or in answer to a message of one's own, is for them to see first.
+ */
+function goesToSender(draft: LocalDraft, { from }: Email): boolean {
+  const [to, ...others] = allRecipients(draft);
+  const sender = from?.length === 1 ? from[0]?.email : undefined;
+  return others.length === 0 && sender !== undefined && to?.email.trim().toLowerCase() === sender.trim().toLowerCase();
 }
 
 /** Also with a clock that went back: nobody knows then how long it waited. */

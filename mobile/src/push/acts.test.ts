@@ -5,6 +5,7 @@ import { fetchSubmissions } from "@muu/core/mail/delivery";
 import { SignIns } from "../accounts/signIns";
 import { answer } from "../compose/quote";
 import { quoteWords } from "../compose/useOpening";
+import { accountKey } from "../state/accounts";
 import { createTranslator } from "../i18n/useStrings";
 import { PhoneMail } from "../mail/phoneMail";
 import { PhoneSettingsStore } from "../settings/phoneSettings";
@@ -242,8 +243,8 @@ describe("an answer", () => {
   let native: FakeNative;
   let address: string;
   let one: Act;
-  /** What every message that arrived says of where to answer. */
-  let replyTo: Email["replyTo"];
+  /** What the server says of its messages. */
+  let alter: (email: Email) => Email;
   const alive: Process[] = [];
   const run = (): Process => {
     const process = new Process(phone, native);
@@ -265,10 +266,10 @@ describe("an answer", () => {
   };
 
   beforeEach(async () => {
-    replyTo = null;
+    alter = (email) => email;
     const muu = companyMuu(0, (data) => ({
       ...data,
-      accounts: data.accounts.map((account) => ({ ...account, emails: account.emails.map((email) => Object.defineProperty({ ...email }, "replyTo", { enumerable: true, get: () => replyTo })) })),
+      accounts: data.accounts.map((account) => ({ ...account, emails: account.emails.map((email) => new Proxy(email, { get: (it, name) => Reflect.get(name === "id" ? it : alter(it), name) as unknown })) })),
     }));
     address = `ana@${muu.options.domains[0] ?? ""}`;
     native = new FakeNative();
@@ -298,21 +299,63 @@ describe("an answer", () => {
   });
 
   it.each([
-    ["to where the message asks for it", [{ name: "Turnos", email: "turnos@example.org" }]],
-    ["to all of those", [{ name: null, email: "turnos@example.org" }, { name: null, email: "guardia@example.org" }]],
-    ["to who wrote, when it asks for it to come here", undefined],
-  ] as const)("goes %s, as Reply does on the screens", async (_name, asked) => {
-    replyTo = asked ?? [{ name: null, email: address }];
+    ["the message asks for it to go elsewhere", (email: Email) => email, [{ name: "Turnos", email: "turnos@example.org" }]],
+    ["it asks for it to go to several, with who wrote among them", (email: Email) => email, "both"],
+    ["it answers a message of one's own", (email: Email) => ({ ...email, to: email.from ?? [], from: [{ name: "Ana", email: address }] }), null],
+  ] as const)("does not leave when %s: the person sees first whom it goes to", async (_name, change, asked) => {
+    alter = (email) => {
+      const changed = change(email);
+      return { ...changed, replyTo: asked === "both" ? [...(email.from ?? []), { name: null, email: "guardia@example.org" }] : asked };
+    };
+    const process = run();
+    await process.notices.work();
+    expect(native.said).toEqual(["reply1 check"]);
+    expect(native.box.size).toBe(0);
+    const draft = process.mail.writing.find("reply1")!;
+    expect(draft).toMatchObject({ cameBack: "check", body: { text: one.text } });
+    // As the button of the app would write it.
+    const { account } = draft;
+    const { email } = await fetchMessageDetail(process.mail.store.client(accountKey(account))!, account.accountId, one.emails[0]!.id);
+    const { to } = answer(email!, false, { account, id: "x", now: 0, newId: () => "x", identities: [], ownAddresses: [address], signature: undefined }, quoteWords(createTranslator(["es-AR"], true))).draft;
+    expect(draft.to).toEqual(to);
+    process.kill();
+    // Said once, and nothing leaves by itself.
+    const again = run();
+    await again.notices.work();
+    expect(native.said).toEqual(["reply1 check"]);
+    expect(await sent()).toEqual([]);
+    // Opened, there is nothing more to say of it.
+    again.mail.writing.reopen("reply1");
+    await again.notices.acts.settled();
+    expect(native.said).toEqual(["reply1 check", "reply1 over"]);
+  });
+
+  it("leaves when it asks for it to go to who wrote, in other letters", async () => {
+    alter = (email) => ({ ...email, replyTo: (email.from ?? []).map(({ email: address }) => ({ name: "Otro", email: address.toUpperCase() })) });
     await run().notices.work();
     expect(native.said).toEqual(["reply1 sent"]);
-    const { mail } = await run().open();
-    const { key, ref, ownAddresses } = mail.store.getState().accounts[0]!;
-    const client = mail.store.client(key)!;
-    const { submissions } = await fetchSubmissions(client, ref.accountId, null);
-    const [there, here] = await Promise.all([submissions[0]!.emailId, one.emails[0]!.id].map(async (id) => (await fetchMessageDetail(client, ref.accountId, id)).email!));
-    const { draft } = answer(here!, false, { account: ref, id: "x", now: 0, newId: () => "x", identities: [], ownAddresses, signature: undefined }, quoteWords(createTranslator(["es-AR"], true)));
-    expect(there!.to?.map(({ email }) => email)).toEqual(draft.to.map(({ email }) => email));
-    expect(draft.to.map(({ email }) => email)).toEqual((asked ?? here!.from!).map(({ email }) => email));
+    expect(await sent()).toHaveLength(1);
+  });
+
+  it.each(["the app goes on", "the app is closed meanwhile"])("that leaves later settles what its notice said (%s)", async (fate) => {
+    const process = run();
+    const { writing } = process.mail;
+    const send = writing.send.bind(writing);
+    jest.spyOn(writing, "send").mockImplementation((...args) => {
+      phone.online = false;
+      return send(...args);
+    });
+    await process.notices.work();
+    expect(native.said).toEqual(["reply1 waiting"]);
+    expect(native.box.size).toBe(0);
+    if (fate !== "the app goes on") process.kill();
+    phone.online = true;
+    if (fate === "the app goes on") writing.resume();
+    else await run().open();
+    await eventually(() => {
+      expect(native.said).toEqual(["reply1 waiting", "reply1 sent"]);
+    });
+    expect(await sent()).toHaveLength(1);
   });
 
   it.each([["waited too long", -LATE_MS - 60_000], ["has an hour that nobody can believe", LATE_MS + 60_000]])("that %s does not leave: it is a draft, and it is told", async (_name, gap) => {
@@ -330,11 +373,12 @@ describe("an answer", () => {
     expect(draft?.body.text).toBe(one.text);
     expect(draft?.to).toHaveLength(1);
     // The list says it until somebody opens it.
-    expect(draft?.cameBack).toBe(true);
+    expect(draft?.cameBack).toBe("late");
     process.kill();
     const again = run();
     await again.notices.work();
-    expect(again.mail.writing.find("reply1")?.cameBack).toBe(true);
+    expect(again.mail.writing.find("reply1")?.cameBack).toBe("late");
+    expect(native.said).toEqual(["reply1 late"]);
     expect(await sent()).toEqual([]);
   });
 

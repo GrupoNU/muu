@@ -12,8 +12,8 @@ export type Outgoing =
   /** The server has it, and has not handed it over long after it could. */
   | { readonly kind: "slow"; readonly draft: LocalDraft }
   | { readonly kind: "refused"; readonly draft: LocalDraft; readonly code: string; readonly detail: string | undefined }
-  /** It was on its way, and does not go on: this phone lost where it was. */
-  | { readonly kind: "cameBack"; readonly draft: LocalDraft }
+  /** It was to go out, and does not: see {@link LocalDraft.cameBack}. */
+  | { readonly kind: "cameBack"; readonly draft: LocalDraft; readonly why: NonNullable<LocalDraft["cameBack"]> }
   /** Being written when the app was closed. */
   | { readonly kind: "unfinished"; readonly draft: LocalDraft };
 
@@ -31,7 +31,7 @@ export function outgoingOf(state: WritingState, now: number): readonly Outgoing[
     const waiting = state.waiting.has(id);
     switch (sending?.stage) {
       case undefined:
-        if (draft.cameBack === true) out.push({ kind: "cameBack", draft });
+        if (draft.cameBack !== undefined) out.push({ kind: "cameBack", draft, why: draft.cameBack });
         else if (!isEmptyDraft(draft) && (draft.onScreen === true || draft.saved?.edits !== draft.edits)) out.push({ kind: "unfinished", draft });
         break;
       case "gone":

@@ -32,11 +32,12 @@ export interface NativeNotices {
   /** What was done from notices and nobody took yet, as JSON of {@link Act}. Only for the first engine that asks. */
   acts(): Promise<readonly string[]>;
   actDone(id: string): Promise<void>;
-  say(act: string, how: "sent" | "waiting" | "late" | "failed"): Promise<void>;
+  /** How an answer goes, or that anything else `failed`. Those that end as a draft get a notice that opens it. */
+  say(act: string, how: Outcome | "waiting"): Promise<void>;
   /** Something is left for when there is a connection: the phone calls then, although the app is closed. */
   setWaiting(isWaiting: boolean): void;
   /** What a tap on a notice asks for, once. */
-  opening(): { readonly signIn: string; readonly account: string; readonly email?: string | null } | null;
+  opening(): { readonly signIn: string; readonly account: string; readonly email?: string | null; readonly draft?: string | null } | null;
   /** The person had these in front of them, or put them away. */
   seen(signIn: string, account: string, ids: readonly string[]): Promise<void>;
 
@@ -61,6 +62,12 @@ export interface NativeAccount {
   /** Something can be sent from it. */
   readonly canWrite: boolean;
 }
+
+/**
+ * How an answer ended. As a draft: `late`, it could not leave in time; `check`, it would go to
+ * somebody whom the notice did not show; `failed`. `over`: the person has it in their hands.
+ */
+export type Outcome = "sent" | "late" | "check" | "failed" | "over";
 
 export interface Act {
   /** Always the same for the same act, however many times it is taken. */
