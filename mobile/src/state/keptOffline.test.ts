@@ -1,3 +1,4 @@
+import { DiskSealed } from "../test/sealed";
 import { ActingServer } from "../test/actingServer";
 import { keyOf, ActingPhone, overHttp, refOf, SERVER, START, turn } from "../test/actingPhone";
 import type { Account } from "./accounts";
@@ -127,4 +128,138 @@ it("a phone with nothing kept waits for its server, as before", async () => {
   expect(bench.store.getState()).toMatchObject({ list: { status: "loading" }, trouble: { ana: { kind: "unreachable" } } });
   await bench.online();
   expect(bench.rows).toHaveLength(2);
+});
+
+describe("a search", () => {
+  const found = (bench: Bench) => bench.store.getState().list;
+  const all = async (count: number): Promise<Bench> => {
+    const bench = new Bench(count);
+    let names = 0;
+    bench.phone.extra = { sealed: { files: new DiskSealed(), random: () => `file${(names += 1)}` } };
+    await bench.open();
+    await bench.phone.equal("ana");
+    // Their texts too.
+    for (let reads = -1; reads !== bench.server.reads; ) {
+      ({ reads } = bench.server);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    return bench;
+  };
+
+  it("is for the server while it answers, and nothing says that it was the phone", async () => {
+    const bench = await all(3);
+    await bench.store.search(bench.store.searchFor("about"));
+    expect([bench.rows.length, found(bench).onPhone, found(bench).isPartlyOnPhone]).toEqual([3, undefined, false]);
+    // Only the phone looks for the beginning of a word: with a connection it is as it always was.
+    await bench.store.search(bench.store.searchFor("abou"));
+    expect(bench.rows).toEqual([]);
+  });
+
+  it("without a connection is for the phone: it says what it looked through, marks the words, and what waits is on it", async () => {
+    const bench = await all(4);
+    const { store, rows } = bench;
+    bench.offline();
+    await bench.restart();
+    const view = bench.store.searchFor("abou");
+    expect(bench.store.canSearchHere(view)).toBe(true);
+    await bench.store.search(view);
+    expect(store).not.toBe(bench.store);
+    expect([found(bench).status, bench.rows, found(bench).error]).toEqual(["ready", rows, undefined]);
+    expect(found(bench).onPhone).toEqual({ since: null, textSince: null, leavesSpamOut: false, cannot: [] });
+    await turn(() => Object.keys(bench.store.getState().marks).length === 4);
+    expect(Object.values(bench.store.getState().marks)[0]?.subject).toContain("<mark>About</mark>");
+
+    await bench.store.act("delete", [found(bench).rows[1]!]);
+    await bench.store.act("star", [found(bench).rows[0]!]);
+    await bench.store.search(bench.store.searchFor("about"));
+    expect(bench.rows).toEqual([rows[0], rows[2], rows[3]]);
+    await bench.store.search(bench.store.searchFor("about is:starred"));
+    expect(bench.rows).toEqual([rows[0]]);
+    await bench.store.search(bench.store.searchFor("in:trash about"));
+    expect(bench.rows).toEqual([rows[1]]);
+    // A filter alone looks in all the mail, whatever the server that did not answer does.
+    await bench.store.search(bench.store.searchFor("is:starred"));
+    expect(bench.rows).toEqual([rows[0]]);
+  });
+
+  it("looks in the text of the messages too", async () => {
+    const bench = await all(3);
+    bench.offline();
+    await bench.store.search(bench.store.searchFor('"by"'));
+    expect(bench.rows).toHaveLength(3);
+    await turn(() => Object.keys(bench.store.getState().marks).length === 3);
+    expect(Object.values(bench.store.getState().marks).every(({ preview }) => preview?.includes("<mark>by</mark>") === true)).toBe(true);
+  });
+
+  it("that finds nothing on the phone says that it looked there, and one that the phone cannot answer says why", async () => {
+    const bench = await all(2);
+    bench.offline();
+    await bench.store.search(bench.store.searchFor("zorzal"));
+    expect(found(bench)).toMatchObject({ status: "ready", rows: [], more: false, onPhone: { since: null, cannot: [] } });
+    await bench.store.search(bench.store.searchFor("about cc:bea"));
+    expect(found(bench)).toMatchObject({ status: "ready", rows: [], more: false, onPhone: { cannot: ["cc"] } });
+  });
+
+  it("goes on by pages on the phone that began it, and with the server only when somebody asks", async () => {
+    const bench = await all(70);
+    const { rows } = bench;
+    bench.offline();
+    await bench.store.search(bench.store.searchFor("abou"));
+    const first = bench.rows;
+    expect([first.length < 70, found(bench).more]).toEqual([true, true]);
+    await bench.online();
+    while (found(bench).more) await bench.store.loadMore();
+    expect(bench.rows).toHaveLength(70);
+    expect(bench.rows.slice(0, rows.length)).toEqual(rows);
+    // News do not put the server's list in the place of the one that is being read.
+    bench.server.change(() => bench.server.add(bench.folder("Inbox"), START / 1000 + 9));
+    await bench.store.hear(KEY);
+    await turn(() => bench.rows.length === 71);
+    expect(found(bench).onPhone).toBeDefined();
+    await bench.store.refresh();
+    expect([bench.rows, found(bench).onPhone]).toEqual([[], undefined]);
+  });
+
+  it("that the server began goes on with the phone when the connection goes, and repeats none", async () => {
+    const bench = await all(70);
+    await bench.store.search(bench.store.searchFor("about"));
+    expect(found(bench).onPhone).toBeUndefined();
+    const first = bench.rows;
+    bench.offline();
+    while (found(bench).more) await bench.store.loadMore();
+    expect([bench.rows.slice(0, first.length), bench.rows.length, new Set(bench.rows).size]).toEqual([first, 70, 70]);
+    expect(found(bench).onPhone).toBeDefined();
+  });
+
+  it("of before never comes under a newer one", async () => {
+    const bench = await all(3);
+    bench.offline();
+    const slow = bench.store.search(bench.store.searchFor("about"));
+    const newer = bench.store.search(bench.store.searchFor("zorzal"));
+    await Promise.all([slow, newer]);
+    await turn();
+    expect([bench.rows, bench.store.getState().marks]).toEqual([[], {}]);
+  });
+
+  it("with a session that ended, gives nothing of the phone", async () => {
+    const bench = await all(3);
+    bench.offline();
+    await bench.store.search(bench.store.searchFor("about"));
+    expect(bench.rows).toHaveLength(3);
+    bench.phone.mails.close("ana");
+    await bench.store.search(bench.store.searchFor("about "));
+    expect(found(bench)).toMatchObject({ status: "failed", rows: [] });
+  });
+
+  it("with what was done here on what the server found", async () => {
+    const bench = await all(3);
+    const { rows, store } = bench;
+    bench.server.refuses = () => ({ type: "serverFail" });
+    await store.act("delete", [found(bench).rows[0]!]);
+    await store.act("star", [found(bench).rows[0]!]);
+    await store.search(store.searchFor("about"));
+    expect(found(bench).onPhone).toBeUndefined();
+    expect(bench.rows).toEqual(rows.slice(1));
+    expect(found(bench).rows[0]?.latest.keywords?.$flagged).toBe(true);
+  });
 });

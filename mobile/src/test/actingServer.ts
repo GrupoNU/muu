@@ -85,12 +85,12 @@ export class ActingServer extends MailServer {
         return [name, { accountId, oldState: "x", newState: "x", updated, notUpdated, destroyed, notDestroyed }];
       }
       case "Email/query": {
-        const { filter, collapseThreads = false, position = 0, limit = 0 } = args as { readonly filter: { readonly inMailbox?: string }; readonly collapseThreads?: boolean; readonly position?: number; readonly limit?: number };
+        const { filter, collapseThreads = false, position = 0, limit = 0 } = args as { readonly filter: { readonly inMailbox?: string; readonly text?: string }; readonly collapseThreads?: boolean; readonly position?: number; readonly limit?: number };
         if (!collapseThreads) return super.answer(name, args);
         // The newest of each conversation, as the list asks for them.
         const seen = new Set<string>();
         const all = this.live()
-          .filter((message) => filter.inMailbox === undefined || placesOf(message).includes(filter.inMailbox))
+          .filter((message) => (filter.text === undefined ? filter.inMailbox === undefined : this.answers(message, filter.text)) || placesOf(message).includes(filter.inMailbox))
           .sort((a, b) => b.second - a.second || b.n - a.n)
           .filter(({ thread }) => !seen.has(thread) && seen.add(thread));
         return [name, { accountId, queryState: "x", position, ids: all.slice(position, position + limit).map(({ id }) => id) }];

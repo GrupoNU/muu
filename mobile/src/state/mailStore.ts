@@ -46,6 +46,7 @@ import {
 import { NetworkReading, type Reading } from "./reading";
 import { compareRows, type Row } from "./rows";
 import type { KeptMails } from "./keptMail";
+import { together, type OnPhone } from "./foundHere";
 import type { SearchView } from "./search";
 import { NetworkSource, type ActionId, type Known, type MailSource, type Outcome, type Page } from "./source";
 import { INBOX, mailboxOf, sameView, shownIn, type View } from "./view";
@@ -140,6 +141,10 @@ export interface ListState {
   readonly error?: ApiErrorKind | undefined;
   /** It failed because the server does not answer questions like this one: asking again is no use. */
   readonly refused?: boolean;
+  /** A search that a server did not answer: what the phone looked through instead. */
+  readonly onPhone?: OnPhone | undefined;
+  /** Of several accounts, the servers of the others did. */
+  readonly isPartlyOnPhone?: boolean;
 }
 
 export interface MailState {
@@ -623,7 +628,9 @@ export class MailStore {
       heard
         .filter((runtime) => this.activeRuntimes(view).includes(runtime))
         .map(async (runtime) => {
-          const top = await this.fetchPage(runtime, view).catch(() => undefined);
+          // What the phone found is read there again: the server's is another list, and nobody asked for it.
+          const isOnPhone = this.pages.get(runtime.account.key)?.onPhone !== undefined;
+          const top = await this.fetchPage(runtime, view, undefined, isOnPhone).catch(() => undefined);
           const before = this.pages.get(runtime.account.key);
           // A list that changed meanwhile has asked for itself.
           if (top === undefined || request !== this.listRequest || this.writing > 0) return;
@@ -633,7 +640,7 @@ export class MailStore {
           this.pages.set(runtime.account.key, kept.length === 0 ? next : { ...next, rows: [...next.rows, ...kept].sort(compareRows) });
           this.publish();
           const known = new Set(before?.rows.map(({ key }) => key));
-          void this.mark(runtime, view, top.rows.filter(({ key }) => !known.has(key)), request);
+          void this.mark(runtime, view, { ...top, rows: top.rows.filter(({ key }) => !known.has(key)) }, request);
         }),
     );
   }
@@ -756,8 +763,16 @@ export class MailStore {
     const { view } = this.state.behind ?? this.state;
     const search = { kind: "search", text, at: Date.now(), everyAccount: view.kind === "allInboxes" } as const;
     // Of several servers, what all of them do: the screen says one thing.
-    const filtersAlone = this.activeRuntimes({ ...search, filtersAlone: false }).every(({ client }) => searchesFiltersAlone(client.currentSession));
+    // The phone does too, and one that keeps mail may not have heard of its server yet.
+    const filtersAlone = this.activeRuntimes({ ...search, filtersAlone: false }).every(
+      ({ client, source }) => searchesFiltersAlone(client.currentSession) || (source.isKept === true && client.currentSession === undefined),
+    );
     return { ...search, filtersAlone };
+  }
+
+  /** Whether there is somewhere to look without a connection. */
+  canSearchHere(view: SearchView): boolean {
+    return this.activeRuntimes(view).some(({ source }) => source.isKept === true);
   }
 
   /** Whether this one was made: a view that is not on the list any more was. */
@@ -800,9 +815,9 @@ export class MailStore {
   }
 
   /** Marks the words of a search in what it found. */
-  private async mark({ account: { key }, source }: AccountRuntime, view: View, rows: readonly Row[], request: number): Promise<void> {
+  private async mark({ account: { key }, source }: AccountRuntime, view: View, { rows, onPhone }: Pick<Page, "rows" | "onPhone">, request: number): Promise<void> {
     if (view.kind !== "search" || rows.length === 0) return;
-    const found = await source.marks(view, rows);
+    const found = await source.marks(view, rows, onPhone !== undefined);
     if (request !== this.listRequest || found.length === 0) return;
     this.patch({ marks: { ...this.state.marks, ...Object.fromEntries(found.map((one) => [markKey(key, one.emailId), one])) } });
   }
@@ -811,10 +826,11 @@ export class MailStore {
     this.patch({ list: { ...this.state.list, refreshing: true } });
     await this.reopen();
     await Promise.all(this.activeRuntimes(this.state.view).map(async ({ source }) => await source.heed?.()));
-    await Promise.all([this.reload(), this.reloadFolders()]);
+    await Promise.all([this.reload(true), this.reloadFolders()]);
   }
 
-  private async reload(): Promise<void> {
+  /** `isAsked`: by the person. Without it, a search that the phone answered is not changed for the server's. */
+  private async reload(isAsked = false): Promise<void> {
     const request = ++this.listRequest;
     const { view } = this.state;
     const runtimes = this.activeRuntimes(view);
@@ -825,7 +841,10 @@ export class MailStore {
       return;
     }
     const answers = await Promise.allSettled(
-      runtimes.map(async (runtime) => [runtime.account.key, await this.fetchPage(runtime, view)] as const),
+      runtimes.map(async (runtime) => {
+        const { key } = runtime.account;
+        return [key, await this.fetchPage(runtime, view, undefined, !isAsked && this.pages.get(key)?.onPhone !== undefined)] as const;
+      }),
     );
     if (request !== this.listRequest) return;
     const pages = answers.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
@@ -834,9 +853,9 @@ export class MailStore {
     if (pages.length > 0) {
       this.pages = new Map(pages);
       this.publish(failed === undefined ? undefined : apiErrorFromThrown(failed.reason).kind);
-      for (const [key, { rows }] of pages) {
+      for (const [key, page] of pages) {
         const runtime = this.runtimes.get(key);
-        if (runtime !== undefined) void this.mark(runtime, view, rows, request);
+        if (runtime !== undefined) void this.mark(runtime, view, page, request);
       }
     } else if (failed !== undefined) {
       const { kind } = apiErrorFromThrown(failed.reason);
@@ -883,7 +902,7 @@ export class MailStore {
         const fresh = page.rows.filter((row) => !known.has(row.key));
         this.pages.set(key, { ...page, position: page.position + before.position - asked.position, rows: [...before.rows, ...fresh] });
         const runtime = this.runtimes.get(key);
-        if (runtime !== undefined) void this.mark(runtime, view, fresh, request);
+        if (runtime !== undefined) void this.mark(runtime, view, { ...page, rows: fresh }, request);
       }
       this.publish();
     } catch {
@@ -894,9 +913,9 @@ export class MailStore {
   }
 
   /** The next ones after `page`, with what was done here and its server may not have done yet. */
-  private async fetchPage({ source }: AccountRuntime, view: View, page?: Page): Promise<Page> {
+  private async fetchPage({ source }: AccountRuntime, view: View, page?: Page, onPhone = page?.onPhone !== undefined): Promise<Page> {
     const asked = this.actCount;
-    const next = await source.page(view, page === undefined ? undefined : { row: page.rows.at(-1), position: page.position }, PAGE_SIZE);
+    const next = await source.page(view, page === undefined ? undefined : { row: page.rows.at(-1), position: page.position }, PAGE_SIZE, onPhone);
     return { ...next, rows: next.rows.flatMap((one) => this.withWhatFollows(one, asked, view) ?? []) };
   }
 
@@ -923,6 +942,8 @@ export class MailStore {
         more: pages.some((page) => page.more),
         refreshing: false,
         error,
+        onPhone: together(pages.flatMap((page) => page.onPhone ?? [])),
+        isPartlyOnPhone: pages.some((page) => page.onPhone !== undefined) && pages.some((page) => page.onPhone === undefined),
       },
     });
   }
@@ -1333,7 +1354,7 @@ function withNewTop(before: Page, top: Page): Page {
   const older = before.rows.filter((row) => !fresh.has(row.key) && compareRows(row, last) > 0);
   return older.length === 0
     ? top
-    : { rows: [...top.rows, ...older], position: top.position + older.length, more: before.more };
+    : { rows: [...top.rows, ...older], position: top.position + older.length, more: before.more, onPhone: top.onPhone };
 }
 
 async function fetchTriage({ account, client }: Pick<AccountRuntime, "account" | "client">): Promise<Pick<AccountMail, "muted" | "snoozes">> {

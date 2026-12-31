@@ -36,6 +36,8 @@ export class ActingPhone {
   reports: Report[] = [];
   /** Who else is told. */
   told: Pick<KeptMailsOptions, "onHeard" | "onReport" | "onWaiting"> = {};
+  /** With somewhere for the files of messages, their text comes too. */
+  extra: Partial<KeptMailsOptions> = {};
   /** Transactions that were made. */
   writes = 0;
   /** Closes the app around a transaction: it was not made, or it was and nobody heard. */
@@ -102,6 +104,7 @@ export class ActingPhone {
         this.told.onReport?.(key, report);
       },
       onWaiting: (key) => this.told.onWaiting?.(key),
+      ...this.extra,
     });
     await this.keeper.start();
     for (const { id, address, ended } of this.owners) if (!ended) await this.keeper.listed(id, [{ id: this.accountId, address }]);

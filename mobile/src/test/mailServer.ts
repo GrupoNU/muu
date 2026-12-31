@@ -286,6 +286,13 @@ export class MailServer implements Server {
     }
   }
 
+  /** Whole words of the subject, and not in Spam nor in Trash. */
+  protected answers(message: Message, text: string): boolean {
+    const apart = this.data.folders.filter(({ role }) => role === "junk" || role === "trash").map(({ id }) => id);
+    const words = emailOf(message).subject?.toLowerCase().split(" ") ?? [];
+    return !placesOf(message).some((id) => apart.includes(id)) && text.toLowerCase().split(" ").every((word) => words.includes(word));
+  }
+
   private state(): string {
     if (this.kind === "muu") return `${this.epoch}-${this.data.seq}`;
     return String(Math.max(0, ...[...this.data.messages.values()].map(({ changed }) => changed)));

@@ -157,6 +157,8 @@ export class KeptMails {
       mailboxes: known,
       over: (rows) => wishes.over(rows),
       shown: (view, row) => shownIn(view, known(), row),
+      muted: () => said().muted,
+      isShut: () => sync.isShut,
     });
     sync.setScrolling(this.scrolling);
     this.all.set(key, { copy, signInId, accountId, sync, wishes, reading: new KeptReading({ ref, sync, copy, client, files }) });
@@ -316,8 +318,8 @@ class KeptSource implements MailSource {
     return emails.map((email) => over.paint(email));
   }
 
-  marks(...asked: Parameters<MailSource["marks"]>): ReturnType<MailSource["marks"]> {
-    return this.network.marks(...asked);
+  marks(...[view, rows, onPhone]: Parameters<MailSource["marks"]>): ReturnType<MailSource["marks"]> {
+    return onPhone === true ? this.pages.marks(view, rows).catch(() => []) : this.network.marks(view, rows);
   }
 
   triage<T extends Triage>(said: T): T {
