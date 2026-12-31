@@ -324,6 +324,16 @@ const en = {
   "phone.write.isScheduledBody": "To change it, cancel that first. It goes back to being a draft.",
   "phone.write.cancelAndEdit": "Cancel it and edit",
   "phone.write.cut": "[The rest of this long message is not quoted]",
+  "phone.share.from": "Which account do you write from?",
+  "phone.share.waiting": "What you shared is waiting",
+  "phone.share.waitingBody": "It opens when one of your accounts can write. It is kept here for a day.",
+  "phone.share.leaveDemo": "Leave the demonstration to write it with your account.",
+  "phone.share.closeOne": "Close one of the messages you are writing and it opens.",
+  "phone.share.discard": "Discard what you shared",
+  "phone.share.coming": "Your files are being brought here. You can write meanwhile.",
+  "phone.share.stillComing": "Wait a moment: the files are not here yet.",
+  "phone.share.refused": (count: number): string => (count === 1 ? "1 file could not be taken from the other app" : `${count} files could not be taken from the other app`),
+  "phone.share.cut": "What came was too long, and its end is missing.",
 
   // --- on its way ---
   "phone.out.sending": "Sending…",
@@ -758,6 +768,16 @@ const es: MobileStrings = {
   "phone.write.isScheduledBody": "Para cambiarlo, primero cancelá ese envío. Vuelve a ser un borrador.",
   "phone.write.cancelAndEdit": "Cancelar el envío y editar",
   "phone.write.cut": "[El resto de este correo largo no se cita]",
+  "phone.share.from": "¿Desde qué cuenta escribís?",
+  "phone.share.waiting": "Lo que compartiste está esperando",
+  "phone.share.waitingBody": "Se abre cuando una de tus cuentas pueda escribir. Se guarda acá por un día.",
+  "phone.share.leaveDemo": "Salí de la demostración para escribirlo con tu cuenta.",
+  "phone.share.closeOne": "Cerrá uno de los mensajes que estás escribiendo y se abre.",
+  "phone.share.discard": "Descartar lo que compartiste",
+  "phone.share.coming": "Tus archivos están llegando. Mientras tanto podés escribir.",
+  "phone.share.stillComing": "Esperá un momento: los archivos todavía no llegaron.",
+  "phone.share.refused": (count) => (count === 1 ? "No se pudo tomar 1 archivo de la otra app" : `No se pudieron tomar ${count} archivos de la otra app`),
+  "phone.share.cut": "Lo que llegó era demasiado largo, y le falta el final.",
 
   // --- on its way ---
   "phone.out.sending": "Enviando…",

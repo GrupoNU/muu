@@ -741,12 +741,12 @@ export class Writing {
    * Adds a file somebody chose. `copy` brings it into the app: until it has, the
    * file is another app's, that may take it back at any time.
    */
-  async attach(id: string, file: { readonly name: string; readonly type: string; readonly size: number }, copy: (path: string, most: number) => Promise<number>): Promise<void> {
+  async attach(id: string, file: { readonly id?: string; readonly name: string; readonly type: string; readonly size: number }, copy: (path: string, most: number) => Promise<number>): Promise<void> {
     const draft = this.find(id);
     if (draft === undefined || draft.sending !== undefined) return;
     const { each = MOST_BYTES, together = MOST_BYTES } = this.limits(draft.account);
     const rest = together - draft.files.reduce((sum, one) => sum + (one.problem === undefined ? one.size : 0), 0);
-    const fileId = this.desk.random();
+    const fileId = file.id ?? this.desk.random();
     const type = plainType(file.type);
     const problemOf = (size: number): DraftFile["problem"] =>
       isBlockedAttachment(file.name) ? "blocked" : size > Math.min(each, together) ? "tooLarge" : size > rest ? "tooMuch" : undefined;

@@ -6,6 +6,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import { thisPhone } from "../accounts/phone";
 import { SignIns } from "../accounts/signIns";
+import { Arriving } from "../compose/Arriving";
 import { SendBar } from "../compose/SendBar";
 import { MailProvider } from "../mail/MailProvider";
 import { useTheme } from "../theme/ThemeProvider";
@@ -40,6 +41,7 @@ function Screens() {
           contentStyle: { backgroundColor: colors.background },
         }}
       />
+      <Arriving />
       <SendBar />
     </>
   );
