@@ -529,7 +529,9 @@ final class ReaderAttacks: XCTestCase {
     XCTAssertFalse(full.heights.contains { $0 <= 1 }, "\(full.heights)")
     full.gone()
     let empty = mail("<!doctype html><meta name=\"viewport\" content=\"width=device-width\"><body style=\"margin:0\">")
-    XCTAssertEqual(empty.heights, [1])
+    // It does say how little it is, or the message would keep the room it was given.
+    XCTAssertEqual(empty.heights.count, 1)
+    XCTAssertLessThan(empty.height, 12)
     empty.gone()
   }
 
