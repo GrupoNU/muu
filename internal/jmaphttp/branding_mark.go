@@ -14,15 +14,15 @@ import (
 
 // mark is a brand's picture, measured. Lengths are in its own pixels.
 type mark struct {
-	// ground is the colour of an image that brings its own: opaque, with a border of
-	// one colour. The plate is that colour, and nobody sees where the image ends.
+	// ground is the color of an image that brings its own: opaque, with a border of
+	// one color. The plate is that color, and nobody sees where the image ends.
 	ground    color.NRGBA
 	hasGround bool
 	// The circle around everything that is drawn.
 	x, y, radius float64
 	// round: what is drawn is that circle itself, such as a seal.
 	round bool
-	// rim is the colour of its edge all around, when that is one.
+	// rim is the color of its edge all around, when that is one.
 	rim    color.NRGBA
 	hasRim bool
 	// slim is the short side of what is drawn, over the diameter of its circle.
@@ -41,7 +41,7 @@ const (
 	// its height is under it, and the initials say more.
 	slimmest = 0.25
 	// groundTolerance is how far a border may be from its mean in any channel. A JPEG
-	// of one flat colour is not exactly flat.
+	// of one flat color is not exactly flat.
 	groundTolerance = 14
 	// inkTolerance is how far from the ground a pixel is part of the drawing.
 	inkTolerance = 28
@@ -50,7 +50,7 @@ const (
 )
 
 // measure reads an image. One that is a photograph, or whose border has several
-// colours, is all drawing: none of it may be cut.
+// colors, is all drawing: none of it may be cut.
 func measure(img *image.RGBA) mark {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	shrink := math.Max(1, float64(max(w, h))/measuredSide)
@@ -81,7 +81,7 @@ func measure(img *image.RGBA) mark {
 		}
 	}
 	if box.Empty() {
-		// One flat colour, or nothing at all.
+		// One flat color, or nothing at all.
 		m.x, m.y, m.slim = float64(w)/2, float64(h)/2, 1
 		return m
 	}
@@ -107,7 +107,7 @@ func measure(img *image.RGBA) mark {
 	}
 	m.round = filled*100 >= directions*95
 	if m.round {
-		m.rim, m.hasRim = oneColour(rim)
+		m.rim, m.hasRim = oneColor(rim)
 	}
 	m.slim = float64(min(box.Dx(), box.Dy())) / (2 * radius)
 	back := float64(w) / float64(sw)
@@ -115,7 +115,7 @@ func measure(img *image.RGBA) mark {
 	return m
 }
 
-// groundOf is the colour of the border of an opaque image, when it is one.
+// groundOf is the color of the border of an opaque image, when it is one.
 func groundOf(img *image.RGBA) (color.NRGBA, bool) {
 	if !img.Opaque() {
 		return color.NRGBA{}, false
@@ -128,11 +128,11 @@ func groundOf(img *image.RGBA) (color.NRGBA, bool) {
 	for y := range h {
 		border = append(border, img.Pix[img.PixOffset(0, y):], img.Pix[img.PixOffset(w-1, y):])
 	}
-	return oneColour(border)
+	return oneColor(border)
 }
 
-// oneColour is the mean of some pixels, if they are all about it.
-func oneColour(pixels [][]uint8) (color.NRGBA, bool) {
+// oneColor is the mean of some pixels, if they are all about it.
+func oneColor(pixels [][]uint8) (color.NRGBA, bool) {
 	if len(pixels) == 0 {
 		return color.NRGBA{}, false
 	}
@@ -161,7 +161,7 @@ func farFrom(p []uint8, c color.NRGBA, tolerance int) bool {
 // avatar.
 func (m mark) readable() bool { return m.slim >= slimmest }
 
-// plate is the colour behind the mark, where there is one: its own ground, or the one
+// plate is the color behind the mark, where there is one: its own ground, or the one
 // it is seen on (iconPlateColor).
 func (m mark) plate(img *image.RGBA, primaryHex string) color.NRGBA {
 	if m.hasGround {
@@ -171,7 +171,7 @@ func (m mark) plate(img *image.RGBA, primaryHex string) color.NRGBA {
 }
 
 // circlePlate is the plate of an icon made for a circle. Around a round logo it goes on
-// with the colour of its edge, or what is behind would show as a second ring.
+// with the color of its edge, or what is behind would show as a second ring.
 func (m mark) circlePlate(img *image.RGBA, primaryHex string) color.NRGBA {
 	if m.hasRim {
 		return m.rim

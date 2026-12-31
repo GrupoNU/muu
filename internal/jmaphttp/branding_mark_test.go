@@ -147,14 +147,14 @@ func TestMaskableIconsAreMadeForACircle(t *testing.T) {
 }
 
 // A round logo is the circle: no ring is left around it, and what is outside of the
-// circle has the colour of its edge, for a rounding of a pixel not to show another.
+// circle has the color of its edge, for a rounding of a pixel not to show another.
 func TestARoundLogoFillsTheCircle(t *testing.T) {
 	for _, name := range []string{"round on transparent", "round on white"} {
 		img := servedIcon(t, encodePNG(t, sampleMarks[name]()), "icon-maskable-512")
 		for y := range 512 {
 			for x := range 512 {
 				if r := math.Hypot(float64(x)-255.5, float64(y)-255.5); r > 256*maskableSafe*0.6 && !near(nrgbaAt(img, x, y), navy) {
-					t.Fatalf("%s: (%d,%d) is %v, want the colour of the edge of the logo", name, x, y, nrgbaAt(img, x, y))
+					t.Fatalf("%s: (%d,%d) is %v, want the color of the edge of the logo", name, x, y, nrgbaAt(img, x, y))
 				}
 			}
 		}

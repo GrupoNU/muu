@@ -538,16 +538,6 @@ func parseHexColor(s string) (color.NRGBA, bool) {
 	return color.NRGBA{R: raw[0], G: raw[1], B: raw[2], A: 255}, true
 }
 
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
-}
-
 // bytesETag is a strong validator over a response body.
 func bytesETag(body []byte) string {
 	sum := sha256.Sum256(body)
