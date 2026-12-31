@@ -296,8 +296,12 @@ export class MailRows {
     return this.write({ mailboxes });
   }
 
-  /** Gives the disk back the room of what left. */
+  /** The disk is full: what leaves makes room for what comes. */
+  isTight = false;
+
+  /** Gives the disk back the room of what left, when it has enough. */
   async shrink(): Promise<void> {
+    if (this.isTight) return;
     await this.writer.all("PRAGMA incremental_vacuum(1000)");
   }
 

@@ -153,9 +153,13 @@ describe("a full disk", () => {
       if (sql.startsWith("DELETE FROM body")) isFull = false;
       return isFull && sql.startsWith("INSERT INTO message") ? FULL : undefined;
     };
-    desk.arrives();
-    expect(await desk.source.heed?.()).toBe(true);
+    const blob = desk.arrives();
+    // Meanwhile the list is of the server.
+    expect(await desk.source.heed?.()).toBe(false);
+    expect((await desk.list())[0]).toBe(blob);
     expect(isFull).toBe(false);
+    await desk.phone.pass(5_000);
+    expect(await desk.source.heed?.()).toBe(true);
     desk.offline();
     const { texts } = await mails.reading(ANA)!.read(messages);
     expect([...texts.keys()]).toEqual([messages[0]!.id]);
@@ -490,3 +494,38 @@ it("what cannot even be read holds up nothing that is asked for at once", async 
   const [row] = (await desk.source.page(INBOX, undefined, 99)).rows;
   expect((await desk.source.act([{ kind: "erase", ids: [row!.latest.id] }], row!.messages).settled).refused).toHaveLength(1);
 });
+
+it("what is let go of on a full disk stays in the file, and the rounds rest in between", async () => {
+  const desk = Desk.open(300);
+  desk.room = { free: 10_000_000_000, saving: false };
+  await desk.begin();
+  await turn(() => desk.server.reads >= 30);
+  await desk.phone.pass(1_000);
+  const { databases, mails } = desk.phone;
+  const said: string[] = [];
+  desk.room = { free: 0, saving: false };
+  databases.fails = (file, sql) => {
+    if (file === "mail.db") said.push(sql.split(" ").slice(0, 3).join(" "));
+    return file === "mail.db" && sql.startsWith("INSERT INTO message") ? FULL : undefined;
+  };
+  desk.arrives();
+  const asked = desk.server.requests.length;
+  await desk.source.heed?.();
+  await desk.calm();
+  expect(said.filter((sql) => sql.startsWith("DELETE FROM body"))).toHaveLength(1);
+  expect(said.filter((sql) => sql.includes("incremental_vacuum"))).toEqual([]);
+  expect(desk.server.requests.length - asked).toBeLessThan(4);
+  await desk.phone.pass(5_000);
+  await desk.source.heed?.();
+  await desk.calm();
+  expect(said.filter((sql) => sql.startsWith("DELETE FROM body")).length).toBeGreaterThan(1);
+  expect(said.filter((sql) => sql.includes("incremental_vacuum"))).toEqual([]);
+  // With room again it goes on, and gives back what it does not use.
+  desk.room = { free: 10_000_000_000, saving: false };
+  databases.fails = (file, sql) => { if (file === "mail.db") said.push(sql); return undefined; };
+  await desk.phone.pass(2 * DAY);
+  await desk.source.heed?.();
+  await desk.phone.equal("ana");
+  expect(mails.trouble(ANA)).toBeUndefined();
+  await turn(() => said.some((sql) => sql.includes("incremental_vacuum")));
+}, 30_000);

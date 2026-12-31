@@ -144,6 +144,7 @@ export class Bodies {
   /** Some of what nobody wants any more. False when it is in order. */
   async tidy(rows: MailRows): Promise<boolean> {
     const now = Math.floor(this.options.now() / 1000);
+    if (rows.isTight && !(await this.isShort())) rows.isTight = false;
     if (!this.isUntidy && Math.abs(now - this.tidiedAt) < DAY) return false;
     const stale = await rows.contents.stale(now - BODY_DAYS * DAY, TIDIED_AT_ONCE);
     if (stale.length > 0) {
@@ -163,13 +164,17 @@ export class Bodies {
     return free < LEAST_ROOM;
   }
 
-  /** There is no room for what the rounds bring: some of what nobody opened goes, with its words. False when there is none. */
+  /**
+   * There is no room for what the rounds bring: some of what nobody opened goes, with its words. The
+   * file stays as large: what goes back to the phone is somebody else's a moment later. False when
+   * there is none.
+   */
   async giveRoom(rows: MailRows): Promise<boolean> {
     this.until = this.options.now() + HOUR_MS;
+    rows.isTight = true;
     const unopened = await rows.contents.unopened(TIDIED_AT_ONCE);
     if (unopened.length === 0) return false;
     await rows.contents.drop(unopened);
-    await rows.shrink();
     return true;
   }
 

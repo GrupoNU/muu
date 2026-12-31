@@ -116,6 +116,8 @@ const MOST_WALKED = 2_000;
 /** A server that lets ask for fewer at a time would make a request for each message. */
 const LEAST_IN_GET = 50;
 const MONTH = 30 * DAY;
+/** Between letting go of something on a full disk and trying again. */
+const ROOM_PAUSE = 5 * SECOND;
 const MOST_METERED = 5_000;
 /** Messages in one transaction. With 100, the smallest phone stopped for up to 143 ms. */
 const BATCH = 50;
@@ -521,8 +523,10 @@ export class MailSync {
           // Cut because the app was not on the screen, and it is again.
           if (this.goesOn() && signal.aborted) continue;
           if (!this.goesOn()) break;
-          if (await this.makesRoom(thrown)) continue;
+          const madeRoom = await this.makesRoom(thrown);
           if (this.failed(kind, thrown)) continue;
+          // Soon, and not at once: each time it asks the server for the same.
+          if (madeRoom) this.until = { round: this.now() + ROOM_PAUSE, fill: this.now() + ROOM_PAUSE };
           if (this.trouble === "network") {
             this.wakeLater();
             isLater = true;
