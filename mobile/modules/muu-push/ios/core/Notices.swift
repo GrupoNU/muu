@@ -388,15 +388,15 @@ final class Notices {
 /// The system's own.
 struct SystemScreen: Screen {
   private var center: UNUserNotificationCenter { .current() }
-  /// It is another process, that may not answer.
-  private static let wait: TimeInterval = 5
+  /// Past it nobody waits for the system any more, whatever was asked.
+  var end = Date.distantFuture
 
   func shown() -> [Shown] {
-    Self.waiting { done in center.getDeliveredNotifications { done($0.map { Shown(id: $0.request.identifier, info: $0.request.content.userInfo) }) } } ?? []
+    Self.waiting(end) { done in center.getDeliveredNotifications { done($0.map { Shown(id: $0.request.identifier, info: $0.request.content.userInfo) }) } } ?? []
   }
 
   func put(_ id: String, _ content: UNNotificationContent) throws {
-    let failure: Error?? = Self.waiting { done in center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { done($0) } }
+    let failure: Error?? = Self.waiting(end) { done in center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { done($0) } }
     guard let failure else { throw Turn.TooLong() }
     if let failure { throw failure }
   }
@@ -407,15 +407,15 @@ struct SystemScreen: Screen {
 
   func number(_ count: Int) { center.setBadgeCount(count) { _ in } }
 
-  /// Nil when it did not answer.
-  static func waiting<T>(_ ask: (@escaping (T) -> Void) -> Void) -> T? {
+  /// Nil when it did not answer: it is another process, and is given 5 seconds, or until `end`.
+  static func waiting<T>(_ end: Date = .distantFuture, _ ask: (@escaping (T) -> Void) -> Void) -> T? {
     let (lock, answered) = (NSLock(), DispatchSemaphore(value: 0))
     var answer: T?
     ask { said in
       lock.withLock { answer = said }
       answered.signal()
     }
-    _ = answered.wait(timeout: .now() + wait)
+    _ = answered.wait(timeout: .now() + max(0, min(5, end.timeIntervalSinceNow)))
     return lock.withLock { answer }
   }
 }

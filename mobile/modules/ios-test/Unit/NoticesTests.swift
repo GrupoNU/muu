@@ -33,7 +33,7 @@ final class NoticesTests: XCTestCase {
     let service = NotificationService()
     // It makes its own: it is another process, and it cannot make keys.
     service.phone = { [root, keys] in PushPhone(root, keys, isApp: false) }
-    service.screen = { [screen] in screen }
+    service.screen = { [screen] _ in screen }
     let answered = expectation(description: "answered once")
     var said: UNNotificationContent?
     service.didReceive(UNNotificationRequest(identifier: "apple", content: content, trigger: nil)) {
@@ -145,6 +145,48 @@ final class NoticesTests: XCTestCase {
     screen.isStuck = true
     try arrive(ana, mailJson("a1", seq: 2, ["Uno", "Dos"]))
     XCTAssertEqual(screen.words, ["Ana Pérez / Uno", "Correo nuevo"], "and nothing that was there is gone")
+  }
+
+  /// A system that does not answer, asked several times for one notice: the time is one for all of it.
+  private struct SilentScreen: Screen {
+    let end: Date
+    func shown() -> [Shown] { SystemScreen.waiting(end) { (_: @escaping ([Shown]) -> Void) in } ?? [] }
+    func put(_ id: String, _ content: UNNotificationContent) throws {
+      let answer: Bool? = SystemScreen.waiting(end) { _ in }
+      if answer == nil { throw Turn.TooLong() }
+    }
+    func take(_ ids: [String]) {}
+    func number(_ count: Int) {}
+  }
+
+  func testWithASystemThatDoesNotAnswerItStillSpeaksInTime() throws {
+    let ana = try subscribe()
+    func arrive(_ json: [String: Any]) throws -> (said: String, seconds: TimeInterval) {
+      let content = UNMutableNotificationContent()
+      content.userInfo = ["muu": try payload(ana.keys, json)]
+      let service = NotificationService()
+      service.seconds = 1
+      service.phone = { [root, keys] in PushPhone(root, keys, isApp: false) }
+      service.screen = { SilentScreen(end: $0) }
+      let answered = expectation(description: "answered")
+      let start = Date()
+      var said = ""
+      service.didReceive(UNNotificationRequest(identifier: "apple", content: content, trigger: nil)) {
+        said = $0.title
+        answered.fulfill()
+      }
+      wait(for: [answered], timeout: 30)
+      return (said, Date().timeIntervalSince(start))
+    }
+    // Of one conversation it knows enough to say it, and remembers it.
+    let one = try arrive(mailJson(["Hola"]))
+    XCTAssertEqual(one.said, "Ana Pérez")
+    let again = try arrive(mailJson(["Hola"]))
+    XCTAssertEqual(again.said, "Correo nuevo")
+    // Another next to it cannot be put.
+    let three = try arrive(mailJson("a1", seq: 2, ["Uno", "Dos", "Tres"]))
+    XCTAssertEqual(three.said, "Correo nuevo")
+    for each in [one, again, three] { XCTAssertLessThan(each.seconds, 5) }
   }
 
   func testAClosedSessionTakesItsNoticesAndTheAppIsToAsk() throws {
