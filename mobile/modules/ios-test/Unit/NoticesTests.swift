@@ -333,6 +333,25 @@ final class NoticesTests: XCTestCase {
     XCTAssertEqual(try URL(fileURLWithPath: root.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
   }
 
+  /// iOS gives it 30 seconds and some 24 MB, and it tries each key until one opens: 16 is the most there can be (§6.1).
+  func testWithAllTheSubscriptionsThereCanBeItIsStillLittleWork() throws {
+    func footprint() -> Int {
+      var (about, count) = (task_vm_info_data_t(), mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size))
+      let status = withUnsafeMutablePointer(to: &about) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+      }
+      return status == KERN_SUCCESS ? Int(about.phys_footprint) : 0
+    }
+    let all = try (0..<16).map { try subscribe(signIn: "s\($0)") }
+    let (start, before) = (Date(), footprint())
+    for one in all { try arrive(one, mailJson(["Hola"])) }
+    let (each, more) = (Date().timeIntervalSince(start) / 16, footprint() - before)
+    print("A notice among 16 subscriptions: \(Int(each * 1000)) ms, and \(more / 1024) KB more after all of them")
+    XCTAssertEqual(screen.all.count, 16)
+    XCTAssertLessThan(each, 3)
+    XCTAssertLessThan(more, 8 * 1024 * 1024)
+  }
+
   /// Without its key the extension cannot make another: whatever it sealed with that one the app would not know of.
   func testTheExtensionMakesNoKeys() throws {
     let ana = try subscribe()
