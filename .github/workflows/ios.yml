@@ -206,7 +206,7 @@ jobs:
             sleep 10
             load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
             echo "load $load"
-            test "$load" -ge 6 || break
+            test "$load" -ge 140 || break
           done
           xcrun simctl terminate "$id" "$APP_ID"
 
