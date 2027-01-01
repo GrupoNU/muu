@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.13. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.14. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -1335,6 +1335,15 @@ Vale el código. Ninguna se corrige aquí.
 | `muuctl push test` | Respeta la sesión y sus alcances; no pasa por la cola, el presupuesto ni el interruptor, y su resultado no cuenta en contra de la suscripción. Usa un número de aviso, así que el teléfono lo muestra | §18 |
 | Direcciones en la auditoría | `push.vapid.rotate` es de toda la instalación: su línea no tiene dirección. Cada suscripción que destruye tiene la suya | §15 |
 | Un reloj que salta | Con el reloj en duda (`internal/clockguard`, el mismo guardián que las sesiones) push no descarta, no vence y no destruye nada: no hay "viejo", no corre el barrido, y un 404 o un 410 no se anota ni se cree. Se sigue avisando lo que se puede. Lo que pide la persona (cerrar la sesión, destruir la suscripción) vale igual. Al volver el reloj, las esperas que quedaron en el futuro se deshacen | §8.1, §8.3 |
+
+### De la v2.13 a la v2.14 (revisión de seguridad de la mitad de iPhone)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| Lo que hace un botón en iPhone | Sale del aviso solo si lleva la marca de Muu. Se dice qué puede mostrar todavía un relay hostil | §6.11 |
+| `PushVerification` repetido | El código se guarda solo mientras la suscripción está pendiente, en los dos teléfonos | §6.9, punto 5 |
+| Renovación solo con la app adelante | Se mantiene, y deja de ser silenciosa: se dice hasta cuándo llegan, y un aviso local lo recuerda | §6.11 |
+| El tiempo de la extensión | Un plazo para todo, de 20 segundos | §6.11 |
 
 ### De la v2.12 a la v2.13 (la mitad de iPhone)
 
