@@ -56,10 +56,13 @@ final class Work {
 
   /// A window starts it, and iOS may give none to an app that nobody opened. The window that comes later uses this one.
   private func startEngine() {
-    guard let factory = (UIApplication.shared.delegate as? ExpoReactNativeFactoryProvider)?.reactNativeFactory else { return }
+    guard let factory = (UIApplication.shared.delegate as? ExpoReactNativeFactoryProvider)?.reactNativeFactory,
+      factory.rootViewFactory.reactHost == nil
+    else { return }
+    // Not `.default()`: in an app that is not for development it gives nothing, where it says that it always gives one.
     factory.rootViewFactory.initializeReactHost(
       launchOptions: nil, bundleConfiguration: factory.bundleConfiguration,
-      devMenuConfiguration: factory.devMenuConfiguration ?? RCTDevMenuConfiguration.default())
+      devMenuConfiguration: factory.devMenuConfiguration ?? RCTDevMenuConfiguration())
   }
 }
 
