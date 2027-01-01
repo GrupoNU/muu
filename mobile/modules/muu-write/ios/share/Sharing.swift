@@ -77,14 +77,17 @@ final class Sharing {
   }
 
   private func text(_ provider: NSItemProvider) -> String? {
-    for type in [UTType.url, .plainText, .text] where provider.hasItemConformingToTypeIdentifier(type.identifier) {
+    if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+      let found: URL?? = waiting { done in Self.address(provider, .url, done) }
+      if let found, let found, !found.isFileURL { return found.absoluteString }
+    }
+    for type in [UTType.plainText, .text] where provider.hasItemConformingToTypeIdentifier(type.identifier) {
       let found: String?? = waiting { done in
         provider.loadItem(forTypeIdentifier: type.identifier, options: nil) { value, _ in
           switch value {
-          case let url as URL: done(url.isFileURL ? nil : url.absoluteString)
           case let text as String: done(text)
           case let text as NSAttributedString: done(text.string)
-          case let bytes as Data: done(type == .url ? URL(dataRepresentation: bytes, relativeTo: nil).flatMap { $0.isFileURL ? nil : $0.absoluteString } : String(data: bytes, encoding: .utf8))
+          case let bytes as Data: done(String(data: bytes, encoding: .utf8))
           default: done(nil)
           }
         }
@@ -106,8 +109,8 @@ final class Sharing {
     } else {
       // Only where it is, and it is this program that reads it.
       found = waiting { done in
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { value, _ in
-          guard let url = Self.address(value), url.isFileURL, !self.isOurs(url) else { return done(nobody) }
+        Self.address(provider, .fileURL) { url in
+          guard let url, url.isFileURL, !self.isOurs(url) else { return done(nobody) }
           done(self.take(url, nobody, at, making, most))
         }
       }
@@ -145,13 +148,18 @@ final class Sharing {
   private func name(_ provider: NSItemProvider) -> String {
     if let name = provider.suggestedName, !name.isEmpty { return name }
     guard provider.registeredTypeIdentifiers.contains(UTType.fileURL.identifier) else { return "" }
-    let found: String? = waiting { done in
-      provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { value, _ in done(Self.address(value)?.lastPathComponent ?? "") }
-    }
+    let found: String? = waiting { done in Self.address(provider, .fileURL) { done($0?.lastPathComponent ?? "") } }
     return found ?? ""
   }
 
-  private static func address(_ value: Any?) -> URL? { value as? URL ?? (value as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) } }
+  /// By the system's own reader of addresses: what an app lends may be one, or a list with one in it.
+  private static func address(_ provider: NSItemProvider, _ type: UTType, _ done: @escaping (URL?) -> Void) {
+    provider.loadItem(forTypeIdentifier: type.identifier, options: nil) { value, _ in
+      if let url = value as? URL { return done(url) }
+      guard provider.canLoadObject(ofClass: URL.self) else { return done(nil) }
+      _ = provider.loadObject(ofClass: URL.self) { url, _ in done(url) }
+    }
+  }
 
   /// With the ending that it has where it is, when the name that was suggested has none.
   private static func named(_ suggested: String, _ url: URL) -> String {
