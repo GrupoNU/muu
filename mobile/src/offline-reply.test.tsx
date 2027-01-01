@@ -92,6 +92,21 @@ it("passed on, its files are named from where they are, and the person reads tha
   expect(screen.getByText("Estos archivos están en el servidor, y van con el mensaje cuando haya conexión.")).toBeTruthy();
 });
 
+it("waits like any other, and leaves with everything when there is a connection", async () => {
+  await write("forward", await offlineWith());
+  await kept();
+  await fireEvent.changeText(screen.getByLabelText("Para"), "eva@example.net, ");
+  await fireEvent.press(screen.getByRole("button", { name: "Enviar" }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+  expect(bench.server.sent).toEqual([]);
+  mockNetwork.isConnected = true;
+  await act(async () => { await bench.online(); });
+  await waitFor(() => { expect(bench.server.sent).toHaveLength(1); }, { timeout: 5000 });
+  const [{ message }] = bench.server.sent as [(typeof bench.server.sent)[number]];
+  expect(message).toMatchObject({ from: [{ email: "sales@example.com" }], to: [{ email: "eva@example.net" }], attachments: [{ blobId: "plan-blob", name: "plano.pdf" }] });
+  expect(Object.values(message.bodyValues ?? {}).map(({ value }) => value).join()).toContain("Van las medidas");
+});
+
 describe("nothing is written from a part of it, and it is said", () => {
   const isSaid = async (): Promise<void> => {
     await waitFor(() => { expect(screen.getByText("Este teléfono no tiene el mensaje completo")).toBeTruthy(); });

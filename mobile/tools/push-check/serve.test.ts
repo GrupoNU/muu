@@ -22,6 +22,7 @@ import { seal } from "./seal";
  *   GET /check/queue      what waits to be handed to the phone, once
  *   GET /check/did        what was done at the server of ana
  *   GET /check/sent       what demo sent
+ *   GET /check/sent-by-ana  what ana sent: three of her messages are for answering without a connection
  *   GET /check/told       the subscriptions, and what the relay knows
  *   GET /check/arrive?who&from&subject&thread&count
  *                         mail that arrives, and its notice. With who=demo&row=1, one that wants its
@@ -68,7 +69,8 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
     const people = { ana: "ana@example.com", demo: "demo@example.com" } as const;
     const ana = new PushServer();
     const inbox = ana.folder("INBOX", "inbox");
-    for (const [name, role] of [["Archive", "archive"], ["Trash", "trash"], ["Junk", "junk"], ["Obras", null]] as const) ana.folder(name, role);
+    for (const [name, role] of [["Archive", "archive"], ["Trash", "trash"], ["Junk", "junk"], ["Drafts", "drafts"], ["Sent", "sent"], ["Obras", null]] as const) ana.folder(name, role);
+    ana.identities = [{ id: "i1", name: "Ana", email: people.ana }, { id: "i2", name: "Ventas", email: "sales@example.com" }];
     const [data] = demoServers(Date.now(), 0);
     const [company] = data?.accounts ?? [];
     if (data === undefined || company === undefined) throw new Error("no company");
@@ -84,6 +86,16 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
       ana.texts.set(message.blob, { subject, preview: words, hasAttachment: false, size: 900, from: [{ name: from, email: "nobody.7731@example.org" }], htmlBody: [part], textBody: [part], bodyValues: { "1": { value: `<p>${words}</p>`, isEncodingProblem: false, isTruncated: false } }, attachments: [] });
       return message;
     };
+    // For what is answered and passed on without a connection (L2-mobile-store.md §8.6).
+    const file = { partId: "2", blobId: "plan-blob", size: 9, name: "plano.pdf", type: "application/pdf", charset: null, disposition: "attachment", cid: null, language: null, location: null };
+    for (const [subject, change] of [
+      ["Plano para Ventas", { to: [{ name: null, email: "sales@example.com" }], cc: [{ name: "Luis", email: "luis@example.org" }], hasAttachment: true, attachments: [file] }],
+      ["Lista de la obra", { replyTo: [{ name: null, email: "lista@obras.example.com" }] }],
+      ["Un texto muy largo", { bodyValues: { "1": { value: "<p>Empieza, y el servidor lo corta", isEncodingProblem: false, isTruncated: true } } }],
+    ] as const) {
+      const { blob } = add("Bea Duarte", subject, undefined, 60);
+      ana.texts.set(blob, { ...ana.texts.get(blob), ...change });
+    }
     for (let n = 0; n < 12; n += 1) add(["Bea Duarte", "Luis Prado"][n % 2] ?? "", `Presupuesto ${n}`, undefined, 3600 * (n + 1));
 
     let address: string = people.ana;
@@ -178,6 +190,10 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
         const path = request.url ?? "";
         muu.now = Date.now();
         if (path === "/check/end") over();
+        if (path === "/check/sent-by-ana") {
+          response.end(`${JSON.stringify(ana.sent, null, 1)}\n`);
+          return;
+        }
         if (path === "/check/sent") {
           const asked = await demo.fetch(`${SERVER}/jmap/api`, { method: "POST", body: JSON.stringify({ using: [], methodCalls: [["EmailSubmission/get", { accountId: company.id, ids: null }, "s"]] }), headers: { "Content-Type": "application/json" } });
           response.end(await asked.text());

@@ -1,7 +1,8 @@
 import { CAP_TRIAGE } from "@muu/core/mail/triage";
 import type { JmapSession } from "@muu/core/api/jmap";
+import type { Email } from "@muu/core/mail/types";
 
-import { MailServer, placesOf, type Message } from "./mailServer";
+import { bodyOf, MailServer, placesOf, type Message } from "./mailServer";
 
 export const SNOOZED = "Snoozed";
 interface Refusal {
@@ -12,10 +13,14 @@ interface Refusal {
  * The same server, that lets a client change its mail, with muud's rules (internal/sync/write.go):
  * one folder for each message, a move that was done already is done, one to a folder that is not
  * there is "not found", and what is destroyed out of Trash goes to Trash.
+ *
+ * With `identities` it also takes messages and sends them, each one at once.
  */
 export class ActingServer extends MailServer {
   readonly snoozes = new Map<string, string>();
   readonly muted = new Set<string>();
+  /** What was sent, oldest first. */
+  readonly sent: { readonly id: string; readonly emailId: string; readonly sendAt: string; readonly message: Partial<Email> }[] = [];
   /** What a client did, one line for each message. */
   readonly did: { readonly blob: string; readonly what: string }[] = [];
   /** Where a client was told that each message is, the last time that it asked. */
@@ -65,6 +70,7 @@ export class ActingServer extends MailServer {
         const notUpdated: Record<string, Refusal> = {};
         const notDestroyed: Record<string, Refusal> = {};
         const destroyed: string[] = [];
+        if (this.identities !== undefined && Object.keys(create).length > 0) return [name, this.take(create)];
         for (const [id, patch] of Object.entries(update)) {
           const refusal = this.patch(id, patch);
           if (refusal === undefined) updated[id] = null;
@@ -123,6 +129,12 @@ export class ActingServer extends MailServer {
         }
         return [name, { accountId, oldState: "x", newState: "x", created, notCreated }];
       }
+      case "EmailSubmission/query":
+        return [name, { accountId, queryState: "x", position: 0, ids: [] }];
+      case "EmailSubmission/get":
+        return [name, { accountId, state: String(this.sent.length), list: this.sent.map(({ id, emailId, sendAt }) => ({ id, emailId, sendAt, undoStatus: "final", deliveryStatus: {} })), notFound: [] }];
+      case "EmailSubmission/set":
+        return [name, this.send(args)];
       case "Mute/get":
         return [name, { accountId, state: "x", list: [...this.muted].map((id) => ({ id })), notFound: [] }];
       case "Mute/set":
@@ -132,6 +144,35 @@ export class ActingServer extends MailServer {
       default:
         return super.answer(name, args);
     }
+  }
+
+  /** A file is taken only if some message has it, as muud does. */
+  private take(create: Record<string, Partial<Email>>): Record<string, unknown> {
+    const files = new Set(this.live().flatMap((message) => (this.texts.get(message.blob)?.attachments ?? bodyOf(message, this.policy).attachments ?? []).map(({ blobId }) => blobId)));
+    const created: Record<string, unknown> = {};
+    const notCreated: Record<string, unknown> = {};
+    for (const [key, { mailboxIds = {}, keywords = {}, ...email }] of Object.entries(create)) {
+      const lost = (email.attachments ?? []).find(({ blobId }) => !files.has(blobId));
+      if (lost !== undefined) {
+        notCreated[key] = { type: "blobNotFound", notFound: [lost.blobId] };
+        continue;
+      }
+      const message = this.add(Object.keys(mailboxIds)[0] ?? "", Math.floor(this.now() / 1000), { keywords: keywords as Record<string, true> });
+      this.texts.set(message.blob, email);
+      created[key] = { id: message.id, blobId: message.blob, threadId: message.thread, size: 1 };
+    }
+    return { accountId: this.accountId, oldState: "x", newState: "x", created, notCreated };
+  }
+
+  private send({ create = {}, onSuccessUpdateEmail = {} }: { readonly create?: Record<string, { readonly emailId: string }>; readonly onSuccessUpdateEmail?: Record<string, Record<string, true | null>> }): Record<string, unknown> {
+    const created: Record<string, unknown> = {};
+    for (const [key, { emailId }] of Object.entries(create)) {
+      const one = { id: `sub${this.sent.length + 1}`, emailId, sendAt: new Date(this.now()).toISOString(), message: this.texts.get(this.find(emailId)?.blob ?? "") ?? {} };
+      this.sent.push(one);
+      created[key] = { id: one.id, undoStatus: "final", sendAt: one.sendAt };
+      this.patch(emailId, onSuccessUpdateEmail[`#${key}`] ?? {});
+    }
+    return { accountId: this.accountId, oldState: "x", newState: "x", created };
   }
 
   private find(id: string): Message | undefined {

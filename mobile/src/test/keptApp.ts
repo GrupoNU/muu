@@ -27,6 +27,8 @@ export class KeptApp {
     const inbox = server.folder("Inbox", "inbox");
     server.folder("Archive", "archive");
     server.folder("Trash", "trash");
+    server.folder("Drafts", "drafts");
+    server.folder("Sent", "sent");
     for (let n = 0; n < count; n += 1) server.add(inbox, START / 1000 - n);
   }
 
