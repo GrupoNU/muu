@@ -469,7 +469,7 @@ The engine already does nothing to a message by its id alone: to submit, call ba
 | 1 | Session, folders, preferences, identities | |
 | 2 | S, and it is the cursor from here on | What changes while the rest arrives is heard |
 | 3 | The first 50 conversations of the Inbox | There is something to read, as fast as today |
-| 4 | Inbox, 90 days, and its bodies of 30 | |
+| 4 | Inbox, 90 days, and its bodies of 30. The text of the newest 200 messages takes turns with its pages | What somebody reads first does not wait for the list of three months |
 | 5 | The other folders, 90 days | |
 | 6 | The rest of the Inbox | |
 
@@ -484,6 +484,8 @@ Inside one past second positions almost never move. If they do and a message is 
 A second with more than 100,000 messages, which is as far as the server lets anybody walk, is cut there, and the screen says that there is more on the server.
 
 Each page is a transaction that also writes how far it got, so that a cut loses one page. At the end of a window its count is compared with the folder's; if they differ, §7.4 for that window.
+
+**The next page is asked for while the one before is written.** It is used only if nothing was heard in between: a round lets go of it. Not with data that costs money, nor while everything is looked at again.
 
 While it lasts the app works as today, asking the server for what it does not have. It goes on only with the app on the screen; a bar says how much is left, and nothing waits for it.
 
@@ -820,6 +822,22 @@ Each one has a test with its name. "Phone" means on a device or an emulator; the
 | What was set aside | — | Who may see it, an order reaches it by server and address, ninety days at most, back as a draft after one (§6.2, §6.5) |
 | Library | Chosen | With three conditions (§3.3) |
 | Acceptance | 23 | 39, and one that promised more than it could prove was corrected (10) |
+
+### What making it fast changed
+
+Every number is of an emulator (Android 15, x86_64, four cores), with 100,000 invented messages and the same release build but for the change. **On the A01 they have to be measured again** (`mobile/tools/speed-check`).
+
+| | |
+|---|---|
+| **Searching without a connection** | It took 1.1 to 1.3 s with 43,000 texts, and takes 0.3 to 0.5 s. The words were found in some milliseconds; what took long was `textSince`, that goes through every message with a text until one has none, each time and before looking. Now it goes at the same time, what it said is good until something is written, and it is looked for when there is nothing else to do |
+| A search when nobody answered a moment ago | Is for the phone from the beginning, and does not wait to hear it again. "Try on the server" and a network that comes back ask |
+| The words that were found | Are marked before the list is drawn, for up to 150 ms, and not in a second drawing of all of it |
+| **The texts** | 55 in a second, and now some 350. Between one and the next the thread of the screen gave way with a timer, that waits for the next frame: now only after 8 ms of work. Ten in each request and not five, within the same bytes. What there is is counted again only when it may be too much, and what is missing is looked for from the last one on, and not from the top |
+| **The list** | 1,030 headers in a second, and now 1,440, with a server that took 95 ms for each page |
+| Opening a database | Its settings are sent together. They are still seen one by one, and nothing else is asked until all of them are right. What says that it is encrypted goes before, alone |
+| The first list | Is asked for before the first screen is drawn. What was drawn from the phone is not drawn again when the server says the same |
+
+**A file of 100 MB takes 200 MB, and both halves are needed.** One is sealed and stays (§5.5). The other is in clear, because an app that opens it reads a file and not our keys; it goes after an hour, or when the process starts if it was not lent to anybody. Giving it from the sealed one, block by block, would save it, and is another design: every app that reads it would wait for this one to be alive.
 
 ### What building S8 changed
 
