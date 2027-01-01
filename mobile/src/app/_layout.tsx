@@ -11,6 +11,7 @@ import { mark } from "../build/mark";
 import { SendBar } from "../compose/SendBar";
 import { Arriving } from "../compose/Arriving";
 import { MailProvider } from "../mail/MailProvider";
+import { phoneMailOf } from "../mail/phoneMail";
 import { NoticeTaps } from "../push/NoticeTaps";
 import { followTheme } from "../settings/theme";
 import { thisPhonesSettings } from "../settings/thisPhone";
@@ -19,6 +20,7 @@ import { OpenBuildMark } from "../ui/OpenBuildMark";
 
 // Before the first screen.
 followTheme(thisPhonesSettings);
+phoneMailOf(thisSignIns).begin();
 // The root view of the gestures looks for their native half as soon as it is on the screen, and
 // closes the app when it is not there. By themselves they ask for it later, when a module runs
 // only on its first use (metro.config.js).
