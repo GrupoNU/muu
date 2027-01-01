@@ -74,6 +74,8 @@ final class PhoneToken {
   func ask(_ done: @escaping (Result<String, Error>) -> Void) {
     #if targetEnvironment(simulator)
       // Apple is not reached from here: an invented one, for the relay of a test. No app for a phone has this line.
+      // Registered all the same: without it iOS hands no silent one to the app.
+      DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
       done(.success(String(repeating: "5a", count: 32)))
     #else
       let known = lock.withLock { () -> String? in

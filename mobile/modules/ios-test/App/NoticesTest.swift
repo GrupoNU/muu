@@ -64,13 +64,20 @@ final class NoticesTest: MuuTest {
     XCTAssertFalse(one.label.contains("Plano"), one.label)
   }
 
-  /// With the app behind: it says what the extension would, with the same code.
-  private func arrive(_ from: String, _ subject: String) throws -> XCUIElement {
+  /// With the app in front, that does what the extension did not, with the same code. Without a sound nor a
+  /// banner, so it is looked for in the list. `isBehind`: as a silent one, that iOS gives to the app behind.
+  private func arrive(_ from: String, _ subject: String, isBehind: Bool = false) throws -> XCUIElement {
     app.activate()
     wait("Compose", 60)
-    XCUIDevice.shared.press(.home)
+    if isBehind { XCUIDevice.shared.press(.home) }
     sleep(3)
-    try ask("arrive?byApp=1&from=\(from)&subject=\(subject.replacingOccurrences(of: " ", with: "%20"))")
+    try ask("arrive?from=\(from)&subject=\(subject.replacingOccurrences(of: " ", with: "%20"))\(isBehind ? "&byApp=1" : "")")
+    sleep(5)
+    if !isBehind {
+      XCUIDevice.shared.press(.home)
+      sleep(2)
+      openTheListOfNotices()
+    }
     let one = notice(subject)
     XCTAssertTrue(one.waitForExistence(timeout: 30), springboard.debugDescription)
     return one
@@ -111,12 +118,15 @@ final class NoticesTest: MuuTest {
   /// Silent, for the app itself: what was read somewhere else leaves the screen.
   func test6WhatWasReadElsewhereGoes() throws {
     _ = try arrive("Marta", "Reunion del lunes")
-    sleep(8)
-    openTheListOfNotices()
-    XCTAssertTrue(notice("Reunion del lunes").exists, springboard.debugDescription)
     try ask("read?n=1")
     sleep(5)
     picture("read-elsewhere")
     XCTAssertFalse(notice("Reunion del lunes").exists, springboard.debugDescription)
+  }
+
+  func test7OneForTheAppBehindIsSaidByIt() throws {
+    let one = try arrive("Bea", "Medidas nuevas", isBehind: true)
+    picture("behind")
+    XCTAssertTrue(one.label.contains("Bea"), one.label)
   }
 }
