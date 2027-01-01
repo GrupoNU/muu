@@ -30,12 +30,20 @@ public final class SealingKeys {
   private static let making = NSLock()
 
   private let service: String
+  /// Of the Keychain. Nil is the app's own, that no extension can read.
+  private let group: String?
   var closing: String { "muu.sealing." + service }
 
-  public init(_ service: String) { self.service = service }
+  /// `group`: an App Group, that is a group of the Keychain too. Whoever has it can read these, and only
+  /// whoever it was given to has it. What is asked with a group is not looked for in any other.
+  public init(_ service: String, group: String? = nil) {
+    self.service = service
+    self.group = group
+  }
 
   private func query(_ name: String? = nil) -> [CFString: Any] {
     var query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrSynchronizable: false]
+    if let group { query[kSecAttrAccessGroup] = group }
     if let name { query[kSecAttrAccount] = name }
     return query
   }
@@ -55,7 +63,7 @@ public final class SealingKeys {
   /// Never over one that is there.
   public func create(_ name: String) throws {
     let bytes = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-    let own = try Self.making.withLock { try EnclaveKeys.find(closing) ?? EnclaveKeys.make(closing) }
+    let own = try Self.making.withLock { try EnclaveKeys.find(closing, group) ?? EnclaveKeys.make(closing, group) }
     // Seen to open before anything is sealed with it.
     guard let closed = Self.close(bytes, own), Self.unclose(closed, own) == bytes else { throw KeychainFailure(status: errSecNotAvailable) }
     let item = query(name).merging([
@@ -73,7 +81,7 @@ public final class SealingKeys {
 
   public func deleteAll() throws {
     for name in try names() { try delete(name) }
-    try EnclaveKeys.delete(closing)
+    try EnclaveKeys.delete(closing, group)
   }
 
   /// As the Keychain has it. Nil is only "it is not there": a phone that nobody unlocked since it started throws.
@@ -88,7 +96,7 @@ public final class SealingKeys {
   private func key(_ name: String) throws -> SymmetricKey {
     guard let item = try item(name) else { throw KeyFailure.missing }
     // Both are closed until the same moment: with this one there, "it is not there" is what it says.
-    guard item.first == Self.version, let own = try EnclaveKeys.find(closing) else { throw KeyFailure.wrong }
+    guard item.first == Self.version, let own = try EnclaveKeys.find(closing, group) else { throw KeyFailure.wrong }
     if let bytes = Self.unclose(item.dropFirst(), own), bytes.count == 32 { return SymmetricKey(data: bytes) }
     // The Enclave does not say why. If it opens something else now, it was this one.
     let other = Data("other".utf8)

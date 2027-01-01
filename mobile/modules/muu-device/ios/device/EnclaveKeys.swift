@@ -14,7 +14,7 @@ enum EnclaveKeys {
   #endif
 
   /// It does not look whether there is one already.
-  static func make(_ tag: String) throws -> SecKey {
+  static func make(_ tag: String, _ group: String? = nil) throws -> SecKey {
     var error: Unmanaged<CFError>?
     // After the first unlock, so that a notification can be fetched with the
     // phone locked; never on another device, not even from a backup.
@@ -22,14 +22,10 @@ enum EnclaveKeys {
       let access = SecAccessControlCreateWithFlags(
         nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, isThere ? .privateKeyUsage : [], &error)
     else { throw DeviceFailure.key(words(error)) }
+    var own: [CFString: Any] = [kSecAttrIsPermanent: true, kSecAttrApplicationTag: Data(tag.utf8), kSecAttrAccessControl: access]
+    if let group { own[kSecAttrAccessGroup] = group }
     var attributes: [CFString: Any] = [
-      kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-      kSecAttrKeySizeInBits: 256,
-      kSecPrivateKeyAttrs: [
-        kSecAttrIsPermanent: true,
-        kSecAttrApplicationTag: Data(tag.utf8),
-        kSecAttrAccessControl: access,
-      ] as [CFString: Any],
+      kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256, kSecPrivateKeyAttrs: own,
     ]
     if isThere { attributes[kSecAttrTokenID] = kSecAttrTokenIDSecureEnclave }
     guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else { throw DeviceFailure.key(words(error)) }
@@ -38,9 +34,9 @@ enum EnclaveKeys {
 
   /// Nil when it is not there. A phone that was not unlocked since it started, or a Keychain
   /// that does not answer, is not that: it throws.
-  static func find(_ tag: String) throws -> SecKey? {
+  static func find(_ tag: String, _ group: String? = nil) throws -> SecKey? {
     var item: CFTypeRef?
-    let wanted = query(tag).merging([kSecReturnRef: true]) { current, _ in current }
+    let wanted = query(tag, group).merging([kSecReturnRef: true]) { current, _ in current }
     let status = SecItemCopyMatching(wanted as CFDictionary, &item)
     if status == errSecItemNotFound { return nil }
     guard status == errSecSuccess, let item, CFGetTypeID(item) == SecKeyGetTypeID() else {
@@ -49,13 +45,15 @@ enum EnclaveKeys {
     return (item as! SecKey)
   }
 
-  static func delete(_ tag: String) throws {
-    let status = SecItemDelete(query(tag) as CFDictionary)
+  static func delete(_ tag: String, _ group: String? = nil) throws {
+    let status = SecItemDelete(query(tag, group) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else { throw DeviceFailure.key("delete \(status)") }
   }
 
-  private static func query(_ tag: String) -> [CFString: Any] {
-    [kSecClass: kSecClassKey, kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrApplicationTag: Data(tag.utf8)]
+  private static func query(_ tag: String, _ group: String?) -> [CFString: Any] {
+    var query: [CFString: Any] = [kSecClass: kSecClassKey, kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrApplicationTag: Data(tag.utf8)]
+    if let group { query[kSecAttrAccessGroup] = group }
+    return query
   }
 
   static func words(_ error: Unmanaged<CFError>?) -> String {
