@@ -245,6 +245,10 @@ jobs:
           node tools/push-check/run.mjs --simulator "$PHONE" --port 8099 > "$RUNNER_TEMP/carried.log" 2>&1 &
           sh modules/ios-test/use.sh "$PHONE" NoticesTest
 
+      - name: What the system did with each notice
+        if: failure() && matrix.part == 'notices'
+        run: xcrun simctl spawn "$PHONE" log show --last 15m --info --predicate 'process IN {"SpringBoard", "apsd", "usernotificationsd", "Muu"} AND eventMessage CONTAINS "com.example.muu" AND eventMessage CONTAINS[c] "notif"' > "$RUNNER_TEMP/system.log" 2>&1
+
       # From another app, with the share sheet of the system.
       - name: Share, and find it written
         if: matrix.part == 'share'

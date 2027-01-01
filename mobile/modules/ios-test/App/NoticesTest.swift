@@ -95,9 +95,13 @@ final class NoticesTest: MuuTest {
     XCTAssertTrue(one.label.contains("Luis"), one.label)
     XCTAssertFalse(one.label.contains("no tiene que verse"), one.label)
     app.terminate()
-    one.press(forDuration: 1.5)
     let archive = springboard.buttons["Archive"]
-    XCTAssertTrue(archive.waitForExistence(timeout: 15), springboard.debugDescription)
+    // The list may be a pile at the foot of the screen, and the first touch only spreads it.
+    for _ in 0..<3 where !archive.exists {
+      one.press(forDuration: 1.5)
+      _ = archive.waitForExistence(timeout: 8)
+    }
+    XCTAssertTrue(archive.exists, springboard.debugDescription)
     XCTAssertTrue(springboard.buttons["Reply"].exists)
     XCTAssertTrue(springboard.buttons["Mark as read"].exists)
     picture("buttons")
@@ -110,8 +114,11 @@ final class NoticesTest: MuuTest {
     let one = try arrive("Nora", "Turno del martes")
     XCTAssertTrue(one.exists, springboard.debugDescription)
     app.terminate()
-    one.tap()
-    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), springboard.debugDescription)
+    for _ in 0..<3 where app.state != .runningForeground {
+      one.tap()
+      _ = app.wait(for: .runningForeground, timeout: 10)
+    }
+    XCTAssertEqual(app.state, .runningForeground, springboard.debugDescription)
     wait("Reply", 60)
     wait("Turno del martes")
     picture("opened")
