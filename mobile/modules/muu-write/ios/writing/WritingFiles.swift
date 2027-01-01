@@ -230,6 +230,23 @@ struct WritingFiles {
     return Int64(written)
   }
 
+  /// A new one, with what `work` writes in it. When that fails there is none.
+  func make<T>(_ path: String, _ work: (FileHandle) throws -> T) throws -> T {
+    let file = try makeRoom(path)
+    let made = open(file.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+    guard made >= 0 else { throw WritingFailure("The file could not be made") }
+    let output = FileHandle(fileDescriptor: made, closeOnDealloc: true)
+    defer { try? output.close() }
+    do {
+      let result = try work(output)
+      try output.synchronize()
+      return result
+    } catch {
+      unlink(file.path)
+      throw error
+    }
+  }
+
   /// Without any, neither it nor what is being written can go on.
   private static let leftFree = 50 * 1024 * 1024
 }

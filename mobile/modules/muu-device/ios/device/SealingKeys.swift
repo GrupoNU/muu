@@ -23,7 +23,7 @@ public struct KeychainFailure: Error {
 ///
 /// The Keychain outlives the app: a new installation finds what the former one left.
 public final class SealingKeys {
-  private static let way = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
+  private static let way = Latch.way
   /// The way the item is written, before it. Not a key as it is, whatever its length.
   private static let version: UInt8 = 1
   /// Two closing keys with one tag would be one that is not found.

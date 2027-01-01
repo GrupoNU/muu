@@ -13,6 +13,7 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
   s.dependency 'MuuDevice'
 
-  s.source_files = '**/*.swift'
+  # share/ is the share sheet's, that is another program (tools/withExtensions.js).
+  s.source_files = '*.swift', 'door/**/*.swift', 'writing/**/*.swift'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
 end

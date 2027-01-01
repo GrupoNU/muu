@@ -9,7 +9,7 @@ private let writing = WritingFiles(
   keys: SealingKeys(WritingFiles.keys))
 
 /// One for the life of the app: a link may come before any JavaScript.
-private let arrivals = Arrivals(writing)
+private let arrivals = Arrivals(writing, shared: Letterbox.here.map { (box: $0, key: LatchKey("door")) })
 
 /// The parts of writing a message that no JavaScript can do.
 public final class MuuWriteModule: Module {
@@ -113,6 +113,9 @@ public final class WritingStart: ExpoAppDelegateSubscriber {
       "muu.write.installed", in: .standard, folder: support.appendingPathComponent("writing", isDirectory: true), keys: SealingKeys(WritingFiles.keys))
     return true
   }
+
+  /// Whoever comes from the share sheet finds it written.
+  public func applicationDidBecomeActive(_ application: UIApplication) { arrivals.collect() }
 
   /// A link that writes a mail, from another app. The router is told of it too, as of any address, and
   /// opens no screen for one from outside (src/app/+native-intent.tsx).

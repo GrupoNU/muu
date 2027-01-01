@@ -18,7 +18,7 @@ final class HostScene: UIResponder, UIWindowSceneDelegate {
   func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
     guard let scene = scene as? UIWindowScene else { return }
     let window = UIWindow(windowScene: scene)
-    window.rootViewController = CommandLine.arguments.contains("-twoFields") ? TwoFields.first() : UIViewController()
+    window.rootViewController = CommandLine.arguments.contains("-twoFields") ? TwoFields.first() : CommandLine.arguments.contains("-share") ? Sharer() : UIViewController()
     window.rootViewController?.view.backgroundColor = .white
     window.makeKeyAndVisible()
     self.window = window
