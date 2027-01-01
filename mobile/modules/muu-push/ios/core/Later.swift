@@ -10,10 +10,8 @@ enum Later {
 
   static func ask() {
     guard let name else { return }
-    let request = BGAppRefreshTaskRequest(identifier: name)
-    request.earliestBeginDate = Date(timeIntervalSinceNow: 60)
-    // A simulator has none of this.
-    try? BGTaskScheduler.shared.submit(request)
+    // Without an hour: asked again with each notice, it would put itself off. A simulator has none of this.
+    try? BGTaskScheduler.shared.submit(BGAppRefreshTaskRequest(identifier: name))
   }
 
   static func cancel() {
