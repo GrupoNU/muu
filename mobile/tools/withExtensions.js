@@ -16,13 +16,15 @@ const SHARED = {
   NSExtensionActivationSupportsMovieWithMaxCount: 30,
   NSExtensionActivationSupportsFileWithMaxCount: 30,
 };
-/** What an extension that reads dates and sizes of its own files has to say of itself. */
-const PRIVACY = {
+/** What a program that looks at dates and sizes of its own files has to say of itself, and one that asks for the room that is left. */
+const TIMES = { NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryFileTimestamp", NSPrivacyAccessedAPITypeReasons: ["C617.1"] };
+const ROOM = { NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryDiskSpace", NSPrivacyAccessedAPITypeReasons: ["E174.1"] };
+const privacyOf = (used) => ({
   NSPrivacyTracking: false,
   NSPrivacyTrackingDomains: [],
   NSPrivacyCollectedDataTypes: [],
-  NSPrivacyAccessedAPITypes: [{ NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryFileTimestamp", NSPrivacyAccessedAPITypeReasons: ["C617.1"] }],
-};
+  NSPrivacyAccessedAPITypes: used,
+});
 
 /**
  * The programs that iOS runs next to the app (docs/specs/L2-push.md §6.11). Each one has a group of its
@@ -39,6 +41,7 @@ function extensionsOf(appId, { push, share }) {
             name: "MuuNotices",
             id: `${appId}.notices`,
             group: pushGroup(appId),
+            uses: [TIMES],
             code: ["muu-push/ios/core", "muu-push/ios/service", ...KEYS],
             info: {
               NSExtension: { NSExtensionPointIdentifier: "com.apple.usernotifications.service", NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).NotificationService" },
@@ -54,6 +57,7 @@ function extensionsOf(appId, { push, share }) {
             name: "MuuShare",
             id: `${appId}.share`,
             group: shareGroup(appId),
+            uses: [TIMES, ROOM],
             code: ["muu-write/ios/door", "muu-write/ios/share", ...["DeviceFailure", "Latch", "PrivateFolder"].map(device)],
             info: {
               NSExtension: {
@@ -168,7 +172,7 @@ function withExtensions(config, options) {
   config = withDangerousMod(config, [
     "ios",
     (mod) => {
-      for (const { name, group, info } of all) {
+      for (const { name, group, uses, info } of all) {
         const folder = join(mod.modRequest.platformProjectRoot, name);
         mkdirSync(folder, { recursive: true });
         const about = {
@@ -187,7 +191,7 @@ function withExtensions(config, options) {
         };
         writeFileSync(join(folder, "Info.plist"), plist.build(about));
         writeFileSync(join(folder, `${name}.entitlements`), plist.build({ "com.apple.security.application-groups": [group] }));
-        writeFileSync(join(folder, "PrivacyInfo.xcprivacy"), plist.build(PRIVACY));
+        writeFileSync(join(folder, "PrivacyInfo.xcprivacy"), plist.build(privacyOf(uses)));
       }
       return mod;
     },

@@ -111,6 +111,8 @@ it("puts both, each with its own group, and the share sheet has no key that open
   expect(info).toMatchObject({ MuuShareGroup: "group.com.example.muu.share" });
   expect(read("MuuShare/MuuShare.entitlements").match(/<string>.*<\/string>/g)).toEqual(["<string>group.com.example.muu.share</string>"]);
   expect(read("MuuShare/Info.plist")).not.toContain(".push");
+  // It asks how much room is left.
+  expect(read("MuuShare/PrivacyInfo.xcprivacy")).toContain("E174.1");
   const files = codeOf(objects, named(targets, "MuuShare"));
   expect(files.map((path) => path.split("/").slice(-2).join("/"))).toEqual(["door/Arrival.swift", "door/Letterbox.swift", "door/Parcel.swift", "share/ShareController.swift", "share/ShareSay.swift", "share/Sharing.swift", "device/DeviceFailure.swift", "device/Latch.swift", "device/PrivateFolder.swift"]);
   for (const path of files) expect(textOf(path)).not.toMatch(/LatchKey\(|SealingKeys|EnclaveKeys|SecItem|URLSession|NSLog|print\(/);
