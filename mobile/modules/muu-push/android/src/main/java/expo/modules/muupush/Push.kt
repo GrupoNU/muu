@@ -11,6 +11,7 @@ import android.system.Os
 import android.system.OsConstants
 import expo.modules.muupush.core.Acts
 import expo.modules.muupush.core.Base64Url
+import expo.modules.muupush.core.Renewal
 import expo.modules.muupush.core.Seal
 import expo.modules.muupush.core.Shelf
 import expo.modules.muupush.core.Subscriptions
@@ -40,6 +41,11 @@ class Push private constructor(context: Context) {
   val turn = Any()
   /** What is not of anybody. */
   val settings: SharedPreferences = context.getSharedPreferences("muu.push", Context.MODE_PRIVATE)
+
+  /** When the app has to look at its subscriptions: [Renewal]. */
+  var renewAt: Long
+    get() = settings.getLong("renewAt", Renewal.NEVER)
+    set(day) = settings.edit().putLong("renewAt", day).apply()
 
   fun newName(): String = Base64Url.encode(ByteArray(16).also(random::nextBytes))
 

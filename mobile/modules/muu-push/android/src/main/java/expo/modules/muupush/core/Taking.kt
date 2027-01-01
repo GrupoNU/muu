@@ -44,7 +44,7 @@ class Taking(private val subscriptions: Subscriptions, private val acts: Acts, p
     // one that was seen; but a session that may be over is asked about in any case.
     if (isShown || verdict is Verdict.Revoked) trying { remember(verdict) }
     if (verdict is Verdict.Revoked) trying(host::now)
-    trying { if (renewAt < clock() || isAppNeeded()) host.later() }
+    trying { if (Renewal.isDue(renewAt, clock()) || isAppNeeded()) host.later() }
   }
 
   /**

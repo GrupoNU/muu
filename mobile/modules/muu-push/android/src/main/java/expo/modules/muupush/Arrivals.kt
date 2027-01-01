@@ -19,7 +19,7 @@ object Arrivals {
     // With an account that leaves at this moment, it is before or after, and never in the middle.
     synchronized(push.turn) {
       Taking(push.subscriptions, push.acts, Screen(context, push), System::currentTimeMillis)
-        .take(version, sealed, isVisible, isErasing(context), push.settings.getLong("renewAt", Long.MAX_VALUE))
+        .take(version, sealed, isVisible, isErasing(context), push.renewAt)
     }
   }
 

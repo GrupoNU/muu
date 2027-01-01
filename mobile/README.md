@@ -427,6 +427,8 @@ Google to the phone. Neither can read it.
   sign-in. `acts.ts` does what somebody did from a notice, **in the same engine and through the same
   `PhoneMail` as the screens**, whether there are any or not. Never make another one of those: each
   would send what waits.
+- **A subscription ends at 90 days and is renewed from day 30 on.** On Android also when nothing arrives
+  and nobody opens the app: `RenewJob` looks at the date once a day, and starts the app only when it came.
 - **Nothing happens until the person says yes**: no name is asked of Google and no relay is told.
 - **Never the text of a message**, nor a sender or a subject on the disk or in a log.
 

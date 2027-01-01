@@ -75,6 +75,13 @@ const MUTATIONS = {
     "noise for a repetition": ["isVisible && now?.isBehind(clock()) == true", "isVisible"],
     "noise for what is silent": ["is Verdict.Neutral -> if (isVisible)", "is Verdict.Neutral -> if (true)"],
   },
+  "Renewal.kt": {
+    "every day is the day": ["renewAt < now", "true"],
+    "the day never comes": ["renewAt < now", "false"],
+    "somebody comes back for nothing": ["renewAt != NEVER", "true"],
+    "nobody comes back": ["renewAt != NEVER", "false"],
+    "0 is a day": ["if (said > 0) said.toLong() else NEVER", "said.toLong()"],
+  },
   "Acts.kt": {
     "a second tap is a second act": ["    if (checked(act.id) in shelf.names()) return false\n", "    checked(act.id)\n"],
     "two engines": ["if (owner !== who) return emptyList()", ""],

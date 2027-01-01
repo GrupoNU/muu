@@ -458,6 +458,22 @@ it("tells the phone what its button does, and when to look again", async () => {
   expect(native.settings).toEqual(["archive", phone.time + 30 * DAY]);
 });
 
+it("is renewed on its day by the work that the phone does by itself, with no notice and no screen", async () => {
+  await pusher().enable();
+  await notices.tend();
+  const [before] = [...desk.made.keys()];
+  close();
+  phone.time += 31 * DAY;
+  // As RenewJob does: the app is not open, and nothing arrived.
+  signIns = new SignIns(phone);
+  mail = new PhoneMail(signIns);
+  notices = new Notices(mail, native, { strings, settings: new PhoneSettingsStore({ read: () => null, write: () => undefined }) });
+  await notices.work();
+  expect([desk.made.size, desk.made.has(before!), sentTo(), native.made.size]).toEqual([1, false, ["phone1"], 1]);
+  // And it has nothing to do for other 30 days.
+  expect(native.settings).toEqual(["archive", phone.time + 30 * DAY]);
+});
+
 describe("on an iPhone", () => {
   let isInFront = true;
   beforeEach(async () => {

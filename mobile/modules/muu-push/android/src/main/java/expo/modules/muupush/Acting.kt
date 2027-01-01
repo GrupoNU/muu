@@ -27,6 +27,7 @@ import com.facebook.react.jstasks.HeadlessJsTaskEventListener
 import expo.modules.muupush.core.Act
 import expo.modules.muupush.core.Base64Url
 import expo.modules.muupush.core.MailItem
+import expo.modules.muupush.core.Renewal
 import java.security.MessageDigest
 import org.json.JSONArray
 
@@ -283,5 +284,42 @@ class LaterJob : JobService() {
     }
 
     fun cancel(context: Context) = scheduler(context).cancel(ID)
+  }
+}
+
+/** To subscribe again it also waits for what the server sends to prove it. */
+private const val RENEW_SECONDS = 60
+
+/**
+ * Comes back for the subscriptions when nothing arrives and nobody opens the app: they would end at
+ * 90 days without a word. It is once a day and stays when the phone is turned off. It looks at a date,
+ * and only from that day on runs the app, that is who asks the servers.
+ */
+class RenewJob : JobService() {
+  override fun onStartJob(params: JobParameters): Boolean {
+    if (!Renewal.isDue(Push.of(this).renewAt, System.currentTimeMillis())) return false
+    Engine.run(this, RENEW_SECONDS) { jobFinished(params, false) }
+    return true
+  }
+
+  /** What was left halfway is found and finished by the next one, tomorrow. */
+  override fun onStopJob(params: JobParameters): Boolean = false
+
+  companion object {
+    private const val ID = 0x4d757502
+    private const val DAY = 86_400_000L
+
+    /** One that is there stays: with another in its place, opening the app each day would put it off for ever. */
+    fun keep(context: Context, renewAt: Long) {
+      val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+      if (!Renewal.isKept(renewAt)) return scheduler.cancel(ID)
+      if (scheduler.getPendingJob(ID) != null) return
+      val job = JobInfo.Builder(ID, ComponentName(context, RenewJob::class.java))
+        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        .setPeriodic(DAY)
+        .setPersisted(true)
+        .build()
+      scheduler.schedule(job)
+    }
   }
 }

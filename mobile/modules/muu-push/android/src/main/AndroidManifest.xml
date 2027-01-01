@@ -3,6 +3,8 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <!-- What was done from a notice leaves before the phone sleeps again. -->
   <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <!-- What comes back for the subscriptions stays when the phone is turned off (RenewJob). Nobody is asked for it. -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <application>
     <!-- Nobody outside of the app reaches any of these. What a notice opens is not an address,
          that another app could write: it goes through here, where only the system can. -->
@@ -24,6 +26,10 @@
     <service android:name="expo.modules.muupush.ActService" android:exported="false" />
     <service
       android:name="expo.modules.muupush.LaterJob"
+      android:exported="false"
+      android:permission="android.permission.BIND_JOB_SERVICE" />
+    <service
+      android:name="expo.modules.muupush.RenewJob"
       android:exported="false"
       android:permission="android.permission.BIND_JOB_SERVICE" />
   </application>

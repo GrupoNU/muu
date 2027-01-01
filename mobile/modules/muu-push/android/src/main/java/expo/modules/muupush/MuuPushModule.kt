@@ -15,6 +15,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.muupush.core.AccountInfo
 import expo.modules.muupush.core.Act
 import expo.modules.muupush.core.Base64Url
+import expo.modules.muupush.core.Renewal
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -150,7 +151,9 @@ class MuuPushModule : Module() {
       }
     }
     Function("configure") { removal: String, renewAt: Double ->
-      push.settings.edit().putString("removal", removal).putLong("renewAt", if (renewAt > 0) renewAt.toLong() else Long.MAX_VALUE).apply()
+      push.settings.edit().putString("removal", removal).apply()
+      push.renewAt = Renewal.dayOf(renewAt)
+      RenewJob.keep(context, push.renewAt)
     }
 
     // -------------------------------------------------------------------------
