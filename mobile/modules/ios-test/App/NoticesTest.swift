@@ -62,7 +62,7 @@ final class NoticesTest: MuuTest {
   /// With the app in front, that does what the extension did not, with the same code. It is over the app for
   /// some seconds.
   private func arrive(_ from: String, _ subject: String) throws -> XCUIElement {
-    app.activate()
+    app.launch()
     wait("Compose", 60)
     sleep(3)
     try ask("arrive?from=\(from)&subject=\(subject.replacingOccurrences(of: " ", with: "%20"))")
