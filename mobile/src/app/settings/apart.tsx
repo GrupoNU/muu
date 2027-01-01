@@ -121,8 +121,8 @@ function Apart({ item }: { readonly item: KeptApart }) {
               : day === undefined ? t("phone.kept.lost") : format("phone.kept.lostUntil", day)}
       </GroupNote>}
       {failed && <GroupNote>{t("phone.kept.notDone")}</GroupNote>}
-      {access === "lost" && <Button outlined icon="refresh" label={t("phone.tryAgain")} onPress={() => { doing(own?.tryAgain()); }} />}
-      {access === "signIn" && <Button outlined icon="person_add" label={t("phone.signInAgain")} onPress={() => { router.push("/accounts/add"); }} />}
+      {access === "lost" && <View style={styles.button}><Button outlined icon="refresh" label={t("phone.tryAgain")} onPress={() => { doing(own?.tryAgain()); }} /></View>}
+      {access === "signIn" && <View style={styles.button}><Button outlined icon="person_add" label={t("phone.signInAgain")} onPress={() => { router.push("/accounts/add"); }} /></View>}
       <Dialog open={question !== undefined} onClose={() => { setQuestion(undefined); }} from="bottom">
         {question?.kind === "take" ? (
           <>
@@ -152,4 +152,5 @@ const styles = StyleSheet.create({
   draft: { padding: 16, gap: 6, borderBottomWidth: 1 },
   actions: { gap: 10, marginTop: 8 },
   question: { padding: 24, gap: 12 },
+  button: { paddingHorizontal: 16, paddingTop: 12 },
 });
