@@ -209,6 +209,7 @@ final class NoticesTests: XCTestCase {
     Silent.take(try payload(ana.keys, mailJson(["Hola"])), phone, screen, isVisible: true) { false }
     XCTAssertEqual(screen.words, ["Ana Pérez / Hola"])
     XCTAssertNil(screen.all[0].content.sound)
+    XCTAssertEqual(screen.all[0].content.interruptionLevel, .active)
   }
 
   func testAnAccountThatLeavesTakesItsNotices() throws {

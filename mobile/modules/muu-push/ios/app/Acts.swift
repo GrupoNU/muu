@@ -159,8 +159,9 @@ final class Silent: Host {
 
   func show(_ verdict: Verdict) throws {
     func put(_ place: Place, _ content: UNMutableNotificationContent) throws {
-      // With the app in front nothing sounds.
-      try screen.put("\(place.group)\(UUID().uuidString)", isVisible ? Notices.quiet(content) : content)
+      // With the app in front nothing sounds, and it is seen as one that the extension opened.
+      if isVisible { content.sound = nil }
+      try screen.put("\(place.group)\(UUID().uuidString)", content)
     }
     switch verdict {
     case .picture(let of, let account, let picture): try notices.keepOnly(Place(signIn: of.signIn, info: account), picture)

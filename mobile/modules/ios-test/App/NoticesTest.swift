@@ -31,12 +31,6 @@ final class NoticesTest: MuuTest {
     springboard.descendants(matching: .any).matching(NSPredicate(format: "identifier CONTAINS 'NotificationShortLookView' AND label CONTAINS %@", words)).firstMatch
   }
 
-  private func openTheListOfNotices() {
-    let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.001))
-    top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.9)))
-    sleep(2)
-  }
-
   func test1TheServerProvesThatItReachesThisPhone() throws {
     try ask("told")
     app.launch()
@@ -65,67 +59,38 @@ final class NoticesTest: MuuTest {
     XCTAssertFalse(one.label.contains("Plano"), one.label)
   }
 
-  /// With the app in front, that does what the extension did not, with the same code. Without a sound nor a
-  /// banner, so it is looked for in the list.
+  /// With the app in front, that does what the extension did not, with the same code. It is over the app for
+  /// some seconds.
   private func arrive(_ from: String, _ subject: String) throws -> XCUIElement {
     app.activate()
     wait("Compose", 60)
     sleep(3)
     try ask("arrive?from=\(from)&subject=\(subject.replacingOccurrences(of: " ", with: "%20"))")
-    sleep(5)
-    return findInTheList(subject)
-  }
-
-  private func findInTheList(_ subject: String) -> XCUIElement {
-    XCUIDevice.shared.press(.home)
-    sleep(2)
     let one = notice(subject)
-    // The first time in a phone that was just made, the finger is not always taken for what it is.
-    for _ in 0..<3 where !one.exists {
-      openTheListOfNotices()
-      _ = one.waitForExistence(timeout: 5)
-    }
+    XCTAssertTrue(one.waitForExistence(timeout: 60), springboard.debugDescription)
     return one
   }
 
-  /// The app is closed: the button starts it, and nobody sees it.
+  /// The button starts the app, that was closed meanwhile, and nobody sees it.
   func test3ANoticeSaysWhoAndWhatAndItsButtonWorksWithTheAppClosed() throws {
     let one = try arrive("Luis", "Factura de enero")
-    XCTAssertTrue(one.exists, springboard.debugDescription)
-    picture("notice")
     XCTAssertTrue(one.label.contains("Luis"), one.label)
     XCTAssertFalse(one.label.contains("no tiene que verse"), one.label)
-    app.terminate()
+    one.press(forDuration: 1.5)
     let archive = springboard.buttons["Archive"]
-    // The list may be a pile at the foot of the screen, and the first touch only spreads it.
-    let ways: [(String, () -> Void)] = [
-      ("press", { one.press(forDuration: 3) }), ("press-again", { one.press(forDuration: 3) }), ("down", { one.swipeDown(velocity: .slow) }), ("longer", { one.press(forDuration: 6) }),
-    ]
-    for (name, touch) in ways where !archive.exists {
-      touch()
-      _ = archive.waitForExistence(timeout: 6)
-      picture(name)
-    }
-    XCTAssertTrue(archive.exists, springboard.debugDescription)
+    XCTAssertTrue(archive.waitForExistence(timeout: 15), springboard.debugDescription)
     XCTAssertTrue(springboard.buttons["Reply"].exists)
     XCTAssertTrue(springboard.buttons["Mark as read"].exists)
     picture("buttons")
+    app.terminate()
+    XCTAssertTrue(archive.exists, springboard.debugDescription)
     archive.tap()
     try waitFor("Factura de enero", in: "did", 90)
     XCTAssertNotEqual(app.state, .runningForeground)
   }
 
   func test4ATapOpensItsMessage() throws {
-    let one = try arrive("Nora", "Turno del martes")
-    XCTAssertTrue(one.exists, springboard.debugDescription)
-    app.terminate()
-    for _ in 0..<3 where app.state != .runningForeground {
-      // A touch may also only uncover the button that says it.
-      let open = springboard.buttons["Open"]
-      if open.exists { open.tap() } else { one.tap() }
-      _ = app.wait(for: .runningForeground, timeout: 10)
-    }
-    XCTAssertEqual(app.state, .runningForeground, springboard.debugDescription)
+    try arrive("Nora", "Turno del martes").tap()
     wait("Reply", 60)
     wait("Turno del martes")
     picture("opened")
