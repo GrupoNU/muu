@@ -400,8 +400,9 @@ A plain build has none of it, nor anything of Google's. For one that does:
 | `MUU_PUSH_RELAY` | The relay ([deploy/relay](../deploy/relay/README.md)) that serves this app id: `https://relay.example.com` |
 | `MUU_GOOGLE_SERVICES` | The file of the Firebase project, for this app id. Default: `google-services.json` here, that git ignores. It is not the service account, which is a secret and goes to the relay |
 | `MUU_PUSH_DOOR` | Test builds: `adb` can put a notice in, and without a Firebase project the phone gets an invented name. Gradle makes no other build with it: only one that can be debugged, that no store takes |
+| `MUU_PUSH_APNS` | The relay has Apple's keys for this app id. The iPhone app gets its extension and its permissions, and asks for no file of Firebase |
 
-`com.google.firebase:firebase-messaging` comes in only then. It brings libraries of Google Play
+`com.google.firebase:firebase-messaging` comes in only with Google's file. It brings libraries of Google Play
 services that are **not free software**: whoever distributes that build needs the additional
 permission of the license. `tools/withPush.js` turns off everything Firebase does by itself.
 
@@ -411,6 +412,11 @@ The rules have tests, and a script that breaks them one by one:
 gradle -p modules/muu-push/jvm-test test
 node modules/muu-push/jvm-test/mutate.mjs
 ```
+
+**On iOS** it is another program that shows them, `MuuNotices`: iOS runs it when a notice arrives, without the
+app. `ios/core` is the same rules in Swift and what both programs have, `ios/service` is only that one's, and
+`ios/app` only the app's. Tests: `PushTests` and `NoticesTests` in `modules/ios-test`. What they share is a
+decision (L2-push.md §6.11): a change there is one to look at.
 
 `tools/push-check` is a server with invented mail that sends notices, and a relay, for an emulator.
 Instead of Google, `run.mjs` puts them in through the door:
@@ -422,6 +428,9 @@ adb -s emulator-5554 reverse tcp:8097 tcp:8097
 node tools/push-check/run.mjs --serial emulator-5554
 curl "http://127.0.0.1:8097/check/arrive?from=Bea&subject=Hola"
 ```
+
+For a simulator of Xcode, `run.mjs --simulator <its id>` puts them in with `xcrun simctl push`, and the build
+needs `MUU_PUSH_APNS=1` and no door. `NoticesTest` uses it so, with the app closed.
 
 ### What other apps can ask
 
@@ -455,9 +464,11 @@ MUU_SHARE_LISTEN=8101,8102 npx jest tools/test-tunnel   # invented mail for an e
 node modules/muu-write/android-test/run.mjs        # another app, that asks for what it should not
 ```
 
-**On iOS** the links come in, by `Arrivals.swift`: the same list, with the same limits, that takes the
-words of a `mailto:` and no file. The share sheet does not exist yet. Until Apple gives a permission this app
-cannot be the phone's mail app, and iOS opens the links with the one that is.
+**On iOS** the links come in by `Arrivals.swift`: the same list, with the same limits. Until Apple gives a
+permission this app cannot be the phone's mail app, and iOS opens the links with the one that is. What the
+share sheet takes comes in there too, but another program takes it (`ios/share`, `MuuShare`), that iOS runs
+without the app. `ios/door` is what both have: a folder where that one can put things and that only the app
+can read (L2-mobile-store.md, §12.4). iOS lets no share sheet open its app, so the person does.
 
 ### What is set, and where
 
@@ -535,18 +546,13 @@ sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be i
   that kind. One that cannot be opened loses no writing: §12.3 of L2-mobile-store.md.
 - A simulator has no Secure Enclave, takes no photo, and closes no file when it is locked. Those need an iPhone.
 
-**What it does not have yet.** Each of the first two is another program inside the app, with an identifier, a
-provisioning profile and an entitlement of its own, so none can be finished without an Apple account.
+- **Two more programs go inside the app**, for the notices and for the share sheet. `tools/withExtensions.js`
+  adds them to the project that `prebuild` makes. Each one has an App Group with the app that the other has not,
+  and no key nor code of the mail. For a signed build each needs an identifier and a profile with its group;
+  EAS makes them from `extra.eas`, that `app.config.ts` writes.
 
-- *Notifications.* A Notification Service Extension that opens the sealed notice with the keys of its
-  subscription and writes who and what (docs/specs/L2-push.md §6.9), in some 24 MB and 30 seconds. It is
-  the Kotlin of `modules/muu-push` again: the decryption, what was already seen, the words. Its keys and
-  its counters go in a Keychain group and an App Group that it shares with the app, and **nothing of the mail
-  does**: the databases stay in the app's own container. The app registers the token, declares the
-  categories with their actions, and takes notices away in the background when iOS lets it.
-- *Share.* An extension that shows our sheet in other apps. It copies what is shared to the App Group and
-  the app makes the draft from there, through the same door as Android and as the links (`Arrivals.swift`,
-  that takes no files yet).
+**What it does not have yet.**
+
 - *The keys of an external keyboard* (`modules/muu-keys`). Without them the settings do not offer them.
 - *To be the mail app of the phone.* Apple has to grant `com.apple.developer.mail-client`, on request.
 

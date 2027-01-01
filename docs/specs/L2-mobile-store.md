@@ -668,6 +668,32 @@ The folder and the native half of §5 and §6, in Swift. Two differences: the ha
 - `onTrimMemory` is sent when iOS warns of memory and when the app leaves the screen.
 - SQLCipher is over CommonCrypto, by a patch of two lines to the podspec. The pod of OpenSSL is not in the app.
 
+### 12.4 What other apps share, on iOS
+
+On Android the app itself is asked, and copies what it was lent to its own folder. On iOS the share sheet runs **another program**, `MuuShare`, without the app, and what it takes has to go through a folder that both have: an App Group of their own, `group.<id>.share`, that is not the one of the notices (push §6.11).
+
+**The share sheet can put things in and cannot read any.** That is what decides the rest:
+
+- The app makes a P-256 key in the Secure Enclave, in its own part of the Keychain, and hangs the public half in the group. That half is all that the extension gets from the app: no Keychain group, no key of the mail, of the writing or of a session, and no name of any account. Neither is the code that uses those compiled in it (`tools/withExtensions.test.ts`).
+- Each thing that is shared is sealed with a key that is made for it (AES-256-GCM, in blocks, each with its number and whether it is the last), and that key is closed with the public half (ECIES). Once closed, not even the extension opens it.
+- In the group there are names that are random, sizes, and nothing in clear but the public half. Files have the protection of the rest: closed until the first unlock, in no backup.
+- It is made under a name that the app does not look at, and renamed when all of it is on the disk. One that was left halfway goes after an hour.
+
+The app takes it in each time that it is opened (`LetterboxKey.swift`, `Arrivals.swift`): it opens it into its own folder, where the files of a message that is being written live, and erases it from the group. From there on it is the same as on Android and as a link: one draft of each, that nobody sends but the person.
+
+| Limit | As on Android |
+|---|---|
+| Waiting at once | 5, in the group and again in the app. One more is refused, and the sheet says so |
+| For how long | A day |
+| Files of each | 30, and 50 MB together. What does not fit is named in the message |
+| Words | 200,000 of text, 10,000 of subject |
+| An app that never gives what it offers | 5 minutes for each file, and the person can leave at any moment |
+
+- **A file of ours is not taken.** Another app may say only where a file is, and then it is the extension that reads it: one inside our own folders, also through a link, is refused. A folder that looks like a file is too.
+- **The last account that leaves, and an order to erase, take what waits** in the group too, and the key with it: a copy of the folder opens with nothing.
+- **It does not open the app.** iOS gives a share extension no way to, and the ways around it are not for a published app. So the sheet says that it is in Muu and that the app has to be opened, and the message is there when somebody does.
+- **Two things are different from Android:** while the app is open beside another one on an iPad, what is shared is taken in when the person goes back to it; and the app has to have been opened once since it was installed.
+
 ## 13. Threats
 
 | # | Threat | Answer |

@@ -1,6 +1,6 @@
 # Spec L2 — Push desde el servidor (M2) y relay de notificaciones (M3)
 
-> **Estado:** v2.12. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
+> **Estado:** v2.13. La v2.1 fue **aprobada para construir** (2026-12-23), tras una auditoría independiente en dos pasadas; las versiones siguientes incorporan lo que mostró construir y revisar el relay (registro de cambios al final).
 > **Fecha:** 2026-12-23 · **Nivel:** L2 · **Autor:** mantenedores de Muu
 > **Base:** `L3-mobile-app-plan.md` §2 (P2, P4, P7), §3 (A-M5, A-M7…A-M10), §4 (M2, M3, M11), §7, §8 · ADR-001 §2, §4, §5 · `L2-device-sessions.md` §5.11, §6.3, §7 · `L2-jmap-write.md` (W-A4) · `L2-sync-engine.md` §2.5 · canon `research/08` §12
 > **Hito de cierre:** un correo entregado por SMTP a una casilla de prueba aparece como notificación con remitente y asunto en un iPhone y en un Android reales, con la app cerrada, sin que el relay, Apple ni Google puedan leer nada; apagar el relay dos horas no pierde ni duplica avisos.
@@ -335,7 +335,44 @@ El modelo de amenazas de §4 depende de esto. Cada punto es un criterio de acept
 
 **Lo que la app no hace todavía:** la ronda de sincronización después de un aviso (`L2-mobile-store.md` §12.2 la permite y no la exige): se hace al abrir. UnifiedPush: `Transport.kt` es el lugar.
 
-**La mitad de iPhone necesita:** la extensión de avisos en Swift con las reglas de `core/` (abrir, repetir, contar, limpiar el texto) y los mismos vectores; las claves en el llavero compartido con la extensión, accesibles después del primer desbloqueo; un grupo de app para `muu:seq` y la política; `apns-expiration` y la medición 0 de §19; categorías con `UNNotificationAction` y `authenticationRequired`, y `UNTextInputNotificationAction`; el texto de reemplazo de la categoría para el contenido oculto; el permiso `aps-environment` y, para agrupar, `threadIdentifier`. Las acciones llegan al proceso de la app: la caja y `src/push` sirven igual.
+### 6.11 Cómo quedó la mitad de iPhone (M11)
+
+Las mismas reglas en Swift (`mobile/modules/muu-push/ios/core`), con los mismos vectores y los mismos tests. Lo que cambia es **quién muestra**: un programa aparte, la extensión de avisos (`ios/service`), que iOS arranca cuando llega un aviso visible, con la app abierta o cerrada, y que tiene unos 24 MB y 30 segundos. No usa red, ni JavaScript, ni bases, y no escribe ningún registro.
+
+**Qué comparten los dos programas, y nada más:**
+
+| Qué | Dónde | Por qué hace falta |
+|---|---|---|
+| Un archivo por suscripción: su clave privada, su `auth`, las cuentas (dirección y si se puede escribir), los 64 `muu:seq`, los `updated`, el código de verificación, la marca de `session.revoked` y cuántos correos sin leer hay | Grupo de app `group.<id>.push`, sellado con AES-256-GCM | Es lo que pide §6.9: abrir, no repetir y decir de qué cuenta es. La app lee ahí el código y la marca |
+| La clave que sella cada archivo, cerrada con otra del Secure Enclave | Llavero, en el grupo **del mismo nombre** | Sin ella la extensión no abre nada. "Después del primer desbloqueo, solo en este teléfono" |
+| `settings`: qué hace el botón (archivar o eliminar) y cuándo hay que renovar | El mismo grupo, **en claro** | No dice nada de nadie, y se lee también cuando el resto no se puede abrir |
+| `turn`: un archivo vacío | El mismo grupo | Es la cerradura (`flock`) con la que los dos procesos van de a uno |
+
+- **No comparte** la base del correo ni sus claves, las claves de lo que se escribe, los tokens ni la clave DPoP. Están en el grupo propio del llavero de la app, que la extensión no tiene en sus permisos, y el código para usarlos no se compila en ella (`tools/withExtensions.test.ts`).
+- **El grupo del llavero es el grupo de app**, y no uno de `keychain-access-groups`. Con uno de esos, la primera entrada pasa a ser el grupo por defecto, y todo lo que la app guarda sin nombrar un grupo podría quedar a la vista de la extensión.
+- **Cada extensión tiene su grupo.** La de compartir (L2-mobile-store §12.4) no lee nada de los avisos, ni al revés.
+- La extensión **no hace claves**: solo cambia lo que la app creó.
+- La clave privada de una suscripción está en memoria lo que tarda en abrirse un aviso, como en Android. El Secure Enclave sabe hacer ECDH P-256 y podría tenerla adentro; no se hizo porque los vectores de la norma y los de `muud` no se podrían probar por el mismo camino, y quien pueda leer la memoria de la extensión ya lee el aviso.
+
+| Regla | En iPhone |
+|---|---|
+| Lo que no se puede abrir | "Correo nuevo", escrito por la extensión. Si ni siquiera corre o se le acaba el tiempo, iOS muestra las palabras que nombra el relay (`push_fallback_title` y `push_fallback_body`, en la app). Antes del primer desbloqueo las claves no abren: también "Correo nuevo". |
+| Un aviso repetido | **iOS no deja que una extensión oculte un aviso** sin un permiso que Apple da a pedido (`usernotifications.filtering`). Lo que ya se vio, o no se puede mostrar, dice "Correo nuevo", sin sonido y sin encender la pantalla. Nunca su contenido. |
+| `PushVerification` | Con la app adelante no se presenta. La app **no crea ni renueva suscripciones si no está adelante** (`isInFront`), así que no debería llegar de otra forma; si llega, dice que el servidor ya alcanza este teléfono. |
+| Agrupación | Un aviso por conversación: lo que había de ella se saca y el nuevo lo junta. `threadIdentifier` es la cuenta. Lo que llega junto suena una vez. Qué hay en la pantalla se lee del sistema: ningún remitente ni asunto va al disco de Muu. |
+| De qué cuenta es | Se dice solo cuando hay más de una en el teléfono. No hay canales: el sonido es uno para toda la app. |
+| Pantalla bloqueada | Decide iOS con "Mostrar previsualizaciones". Oculto, dice "Correos nuevos: N" (el texto de reemplazo de la categoría), sin remitente, asunto ni dirección. |
+| Insignia | iOS tiene un solo número: la suma de los sin leer de Recibidos de todas las cuentas. La fija la extensión con cada aviso y la app cuando cambia algo. |
+| Acciones | Las de Android, en categorías que la app registra al arrancar. Todas con `authenticationRequired`: iOS pide desbloquear **antes** de entregarlas, en todas las versiones que la app admite, así que no hay una segunda mirada. Llegan al proceso de la app, también cerrada: la caja está en su propia carpeta, no en el grupo, y las hace el mismo motor de JavaScript (`ios/Work.swift`), con el tiempo que iOS da, unos 30 segundos. |
+| Sin conexión | No hay un trabajo que espere la red. Se pide una tarea de fondo (`BGAppRefreshTask`) y **iOS decide cuándo, o nunca** si la persona cerró la app a mano; lo que quedó sale a más tardar al abrirla. La regla de las 12 horas y la de la dirección que la persona no vio son las mismas, porque son el mismo código. |
+| `session.revoked` | La extensión saca de la pantalla lo de esa sesión y deja la marca. No puede despertar a la app en el momento: la pregunta al servidor se hace en la tarea de fondo o al abrir. |
+| Un borrado a medias | La extensión no ve las órdenes de borrado, que están en la carpeta de la app. Por eso **las claves de esos avisos se van junto con la orden** (`hush`) y no después: sin ellas no puede decir nada de esa cuenta. |
+| Una cuenta que se va | Borrar y mostrar van de a uno (`turn`), pero lo que la extensión le entrega a iOS aparece un instante después. La app vuelve a mirar a los dos segundos y cada vez que se abre, y saca lo que sea de una cuenta que no está. |
+| Descarte al leer en otro lado | Con el push silencioso, en el proceso de la app y sin JavaScript. Es de mejor esfuerzo (§7.4). |
+| `0xdead10cc` | iOS cierra una app que suspende con un archivo de un grupo bloqueado. Quien toma `turn` pide tiempo para terminar y lo suelta en milisegundos; quien espera se rinde a los 8 segundos y dice "Correo nuevo". |
+| Token | `apns` o `apns-sandbox` según el perfil con que se firmó la app, que es lo que Apple mira. En el simulador es inventado, y ese código no existe en una app para un teléfono. |
+
+**Qué falta ver en un iPhone real:** la medición 0 de §19, el token y su entorno, el Secure Enclave y las clases de protección con el teléfono bloqueado, la memoria de la extensión, la tarea de fondo y cuánto tarda una acción con la app cerrada.
 
 ## 7. Qué dispara un aviso y qué no
 
@@ -1285,6 +1322,14 @@ Vale el código. Ninguna se corrige aquí.
 | `muuctl push test` | Respeta la sesión y sus alcances; no pasa por la cola, el presupuesto ni el interruptor, y su resultado no cuenta en contra de la suscripción. Usa un número de aviso, así que el teléfono lo muestra | §18 |
 | Direcciones en la auditoría | `push.vapid.rotate` es de toda la instalación: su línea no tiene dirección. Cada suscripción que destruye tiene la suya | §15 |
 | Un reloj que salta | Con el reloj en duda (`internal/clockguard`, el mismo guardián que las sesiones) push no descarta, no vence y no destruye nada: no hay "viejo", no corre el barrido, y un 404 o un 410 no se anota ni se cree. Se sigue avisando lo que se puede. Lo que pide la persona (cerrar la sesión, destruir la suscripción) vale igual. Al volver el reloj, las esperas que quedaron en el futuro se deshacen | §8.1, §8.3 |
+
+### De la v2.12 a la v2.13 (la mitad de iPhone)
+
+| Tema | Cambio o lectura | Dónde |
+|---|---|---|
+| Cómo quedó | Sección nueva, con lo que comparten los dos programas y por qué | §6.11 |
+| Un aviso repetido en iOS | No se puede ocultar: dice "Correo nuevo" sin sonido. El permiso de Apple para filtrarlos queda para más adelante | §6.9, punto 3; §6.11 |
+| Claves y orden de borrado | En iPhone las claves de los avisos se van con la orden, y no después | §6.11 |
 
 ### De la v2.11 a la v2.12 (respuestas desde un aviso)
 
