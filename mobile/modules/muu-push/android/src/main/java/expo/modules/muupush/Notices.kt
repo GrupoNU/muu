@@ -164,6 +164,9 @@ class Notices(private val context: Context) {
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setContentIntent(opening(place, null, what, draft))
+      // Each one by itself. Android gathers those that say no group, and a tap on its pile opens
+      // the app and nothing else, and takes all of them off the screen.
+      .setGroup(place.group + what)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(NotificationCompat.Builder(context, ABOUT + place.channel).setSmallIcon(R.drawable.muu_push_small).setContentTitle(title).build())
     notify(place.group + what, builder)
