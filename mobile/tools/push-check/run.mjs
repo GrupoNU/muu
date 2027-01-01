@@ -25,15 +25,17 @@ function toAndroid({ m, silent }) {
 /** Byte by byte what the relay gives to Apple (internal/relay/apns.go). */
 function toIphone({ m, silent }) {
   const aps = silent ? { "content-available": 1 } : { alert: { "title-loc-key": "push_fallback_title", "loc-key": "push_fallback_body" }, "mutable-content": 1, sound: "default" };
-  const { status, stdout, stderr } = spawnSync("xcrun", ["simctl", "push", values.simulator, values.app, "-"], { encoding: "utf8", input: JSON.stringify({ aps, muu: { v: 1, m } }) });
+  const { status, stdout, stderr } = spawnSync("xcrun", ["simctl", "push", values.simulator, values.app, "-"], { encoding: "utf8", timeout: 60_000, input: JSON.stringify({ aps, muu: { v: 1, m } }) });
   return status === 0 ? undefined : `${stdout}${stderr}`;
 }
 
 const { fetch } = globalThis;
-for (;;) {
+/** In a row. A server that is busy drops a question now and then; one that ended answers none. */
+let unanswered = 0;
+while (unanswered < 20) {
   const queue = await fetch(`http://127.0.0.1:${values.port}/check/queue`).then((answer) => answer.json(), () => undefined);
-  if (queue === undefined) break;
-  for (const one of queue) {
+  unanswered = queue === undefined ? unanswered + 1 : 0;
+  for (const one of queue ?? []) {
     const problem = values.simulator === undefined ? toAndroid(one) : toIphone(one);
     console.log(`${one.silent ? "silent" : "visible"} ${problem === undefined ? "taken" : `not taken: ${problem}`}`);
   }
