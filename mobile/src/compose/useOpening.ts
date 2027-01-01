@@ -8,11 +8,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { newName } from "../device/random";
 import { useStrings, type Translator } from "../i18n/useStrings";
 import { useDraftFiles, useMailStore, useWriting } from "../mail/MailProvider";
+import { until } from "../push/until";
 import { sanitizeForSending } from "../reader/html/sanitize";
 import { contentOf } from "../reader/content";
 import type { Account, AccountKey } from "../state/accounts";
 import type { MailStore } from "../state/mailStore";
-import { writers } from "./Arriving";
+import { isSettled, PATIENCE_MS, writers } from "./Arriving";
 import { arrivals } from "./phoneArrivals";
 import { signatureOf, type SignatureText } from "./draft";
 import type { DraftFolder } from "./draftFiles";
@@ -78,6 +79,8 @@ async function open(
   strings: Translator,
 ): Promise<Opening> {
   if (arrival !== undefined && key === undefined) {
+    // The app may have been left and be coming back: its accounts open again, and this is faster.
+    await until(() => store.getState().accounts.length > 0 && isSettled(store.getState()), store.subscribe, PATIENCE_MS);
     const able = writers(store, store.getState());
     if (able[0] === undefined) return { status: "failed" };
     if (able.length > 1) return { status: "choose", accounts: able };

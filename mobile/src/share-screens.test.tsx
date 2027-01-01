@@ -9,6 +9,7 @@ import FirstScreen from "./app/index";
 import { redirectSystemPath } from "./app/+native-intent";
 import { Arrivals } from "./compose/arrivals";
 import { Arriving } from "./compose/Arriving";
+import type { DraftFiles } from "./compose/draftFiles";
 import { FakeDoor } from "./test/door";
 import { companyMuu, TestPhone } from "./test/phone";
 import { openStore, renderWith } from "./test/render";
@@ -18,9 +19,12 @@ let mockOpened: Record<string, string>[] = [];
 const mockWatchers = new Set<() => void>();
 const mockRouter = {
   push: jest.fn((to: { readonly params: Record<string, string> }) => {
-    mockOpened = [...mockOpened, to.params];
-    mockParams = to.params;
-    for (const watcher of mockWatchers) watcher();
+    // The system's stack shows it a moment later.
+    setTimeout(() => {
+      mockOpened = [...mockOpened, to.params];
+      mockParams = to.params;
+      for (const watcher of mockWatchers) watcher();
+    }, 0);
   }),
   back: jest.fn(),
 };
@@ -99,7 +103,7 @@ function App() {
     </>
   );
 }
-const start = () => renderWith(undefined, <App />, signIns, undefined, phone.drafts);
+const start = (drafts: DraftFiles | null = phone.drafts) => renderWith(undefined, <App />, signIns, undefined, drafts);
 const subject = async (): Promise<string> => String((await screen.findByLabelText("Asunto", {}, { timeout: 8000 })).props.value);
 
 it("opens what was shared as a draft, and sends nothing", async () => {
@@ -173,6 +177,24 @@ it("keeps it while nobody is signed in, and opens it after", async () => {
   await act(async () => { await enter(ANA); });
   await waitFor(() => { expect(mockOpened).toEqual([{ arrival: "s1" }]); }, { timeout: 8000 });
   expect(screen.queryByText(WAITING)).toBeNull();
+});
+
+it("opens what comes after the person left the app with its back button, and the process stayed", async () => {
+  await enter(ANA);
+  const { unmount } = await start(null);
+  await screen.findByRole("button", { name: "Redactar" }, { timeout: 8000 });
+  await act(async () => { await unmount(); });
+  // Every account opens again, and for a moment there is none to write with.
+  const { fetch } = servers[ANA]!;
+  Object.assign(servers[ANA]!, {
+    fetch: async (...request: Parameters<typeof fetch>) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return fetch(...request);
+    },
+  });
+  door.ask("s1", { subject: "Fotos" });
+  await start(null);
+  expect(await subject()).toBe("Fotos");
 });
 
 it("can be left while it waits", async () => {

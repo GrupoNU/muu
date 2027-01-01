@@ -21,13 +21,13 @@ export async function openStore(olderCount = 3): Promise<MailStore> {
   return store;
 }
 
-/** Renders inside everything the real root layout provides. */
+/** Renders inside everything the real root layout provides. Without `drafts`, as in the app: those of `signIns`, that are still there when the screens are not. */
 export function renderWith(
   store: MailStore | undefined,
   element: ReactElement,
   signIns?: SignIns,
   files: MailFiles = new MemoryFiles(),
-  drafts: DraftFiles = new DraftFiles(new MemoryWriting()),
+  drafts: DraftFiles | null = new DraftFiles(new MemoryWriting()),
   searches: RecentSearches = new RecentSearches(inMemory()),
 ): ReturnType<typeof render> {
   return render(
@@ -38,7 +38,7 @@ export function renderWith(
       }}
     >
       <GestureHandlerRootView>
-        <MailProvider searches={searches} files={files} drafts={drafts} settings={new PhoneSettingsStore({ read: () => null, write: () => undefined })} {...(store && { store })} {...(signIns && { signIns })}>
+        <MailProvider searches={searches} files={files} {...(drafts && { drafts })} settings={new PhoneSettingsStore({ read: () => null, write: () => undefined })} {...(store && { store })} {...(signIns && { signIns })}>
             {element}</MailProvider>
       </GestureHandlerRootView>
     </SafeAreaProvider>,

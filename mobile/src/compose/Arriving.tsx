@@ -15,7 +15,7 @@ import { Text } from "../ui/Text";
 import { arrivals } from "./phoneArrivals";
 
 /** Accounts that are still opening get this long before a message is begun without them. */
-const PATIENCE_MS = 4000;
+export const PATIENCE_MS = 4000;
 /** And before saying that it waits. */
 const QUIET_MS = 2500;
 /** So many on the screen, one over another. The next one waits for the person to close one. */
@@ -24,6 +24,10 @@ const MOST_OPEN = 3;
 /** The accounts a message can be written with now. */
 export const writers = (store: MailStore, { accounts, mail }: Pick<MailState, "accounts" | "mail">): readonly Account[] =>
   accounts.filter(({ key, readOnly }) => !readOnly && mail[key] !== undefined && store.client(key) !== undefined);
+
+/** Of each account it is known whether a message can be written with it. */
+export const isSettled = ({ accounts, mail, trouble }: Pick<MailState, "accounts" | "mail" | "trouble">): boolean =>
+  accounts.every(({ key, ref }) => mail[key] !== undefined || trouble[ref.signInId] !== undefined);
 
 /**
  * What waits is of nobody yet, but it is somebody's. It goes when the last account of the
@@ -79,11 +83,10 @@ export function Arriving() {
   const [late, setLate] = useState<string>();
 
   const able = writers(store, { accounts, mail });
-  const isSettled = accounts.every(({ key, ref }) => mail[key] !== undefined || trouble[ref.signInId] !== undefined);
   // The invented mail writes to nobody. What somebody shares is not for it. A link in it is.
   const isReal = !demo.on || next?.account !== undefined;
   const isFull = arrivals.countShown(open) >= MOST_OPEN;
-  const canOpen = isReal && stage === "mail" && isLoaded && able.length > 0 && (isSettled || late === id) && !isFull;
+  const canOpen = isReal && stage === "mail" && isLoaded && able.length > 0 && (isSettled({ accounts, mail, trouble }) || late === id) && !isFull;
 
   useEffect(() => {
     if (id === undefined) return undefined;
