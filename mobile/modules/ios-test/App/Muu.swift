@@ -86,7 +86,11 @@ class MuuTest: XCTestCase {
     let enter = sheet.links["Entrar"]
     XCTAssertTrue(enter.waitForExistence(timeout: 40), "the page did not open")
     picture("sign-in")
-    enter.tap()
+    // While the sheet comes up, or is still loading, a touch goes nowhere.
+    for _ in 0..<5 where !find("Compose").exists {
+      if enter.exists, enter.isHittable { enter.tap() }
+      _ = find("Compose").waitForExistence(timeout: 15)
+    }
     wait("Compose", 60)
   }
 
