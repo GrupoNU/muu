@@ -430,7 +430,9 @@ curl "http://127.0.0.1:8097/check/arrive?from=Bea&subject=Hola"
 ```
 
 For a simulator of Xcode, `run.mjs --simulator <its id>` puts them in with `xcrun simctl push`, and the build
-needs `MUU_PUSH_APNS=1` and no door. `NoticesTest` uses it so, with the app closed.
+needs `MUU_PUSH_APNS=1` and no door. **No simulator runs the extension for those**: what is on the screen is
+what iOS says by itself. With `&byApp` a notice goes to the app behind, that says it with the same code; the
+extension is tried in `NoticesTests`, where the test takes the place of iOS. `NoticesTest` uses both.
 
 ### What other apps can ask
 
