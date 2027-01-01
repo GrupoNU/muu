@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { AppState, Switch } from "react-native";
+import { AppState, Platform, Switch } from "react-native";
 
 import { useStrings } from "../../i18n/useStrings";
 import { formatMailbox } from "../../mail/labels";
@@ -119,7 +119,7 @@ export default function NotificationsScreen() {
           )}
           <GroupTitle>{t("phone.thisPhone")}</GroupTitle>
           <Card>
-            <SettingRow first icon="settings" title={t("phone.notices.system")} body={t("phone.notices.systemBody")} onPress={() => native?.openSettings()} />
+            <SettingRow first icon="settings" title={t("phone.notices.system")} body={t(Platform.OS === "ios" ? "phone.notices.systemBodyIphone" : "phone.notices.systemBody")} onPress={() => native?.openSettings()} />
           </Card>
         </>
       )}
