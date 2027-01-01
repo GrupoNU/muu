@@ -31,22 +31,35 @@ export function formatListDate(
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
 
-  if (sameDay) {
-    return new Intl.DateTimeFormat(locale, {
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date);
-  }
+  if (sameDay) return formatDate(date, locale, TIME);
+  return formatDate(date, locale, date.getFullYear() === now.getFullYear() ? DAY : DAY_AND_YEAR);
+}
 
-  if (date.getFullYear() === now.getFullYear()) {
-    return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(date);
-  }
+const TIME = { hour: "2-digit", minute: "2-digit" } as const;
+const DAY = { day: "numeric", month: "short" } as const;
+const DAY_AND_YEAR = { ...DAY, year: "numeric" } as const;
 
-  return new Intl.DateTimeFormat(locale, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  }).format(date);
+const formats = new Map<string, Intl.DateTimeFormat>();
+/** More than a person has in one day: past it, somebody asks for ever new ones. */
+const MOST_FORMATS = 50;
+
+/**
+ * The same as a new `Intl.DateTimeFormat`, that is made once. Making one costs a
+ * hundred times what using it does, more than all the rest of a row of the list, and
+ * on a phone it is asked of the system each time.
+ *
+ * A format keeps the time zone in which it was made, so another one is made
+ * when the offset of the clock changes.
+ */
+export function formatDate(date: Date, locale: string, options: Intl.DateTimeFormatOptions): string {
+  const key = `${locale} ${new Date().getTimezoneOffset()} ${JSON.stringify(options)}`;
+  let format = formats.get(key);
+  if (format === undefined) {
+    if (formats.size >= MOST_FORMATS) formats.clear();
+    format = new Intl.DateTimeFormat(locale, options);
+    formats.set(key, format);
+  }
+  return format.format(date);
 }
 
 /** The full, unambiguous date for a reading pane and for a row's tooltip. */

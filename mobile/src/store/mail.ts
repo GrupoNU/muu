@@ -167,6 +167,10 @@ export class MailRows {
   private line: Promise<unknown> = Promise.resolve();
   /** No folder changed since it was looked at. */
   private isFollowed = false;
+  /** How many times something was written of the messages. */
+  private changes = 0;
+  /** What {@link textSince} said. It goes through every message with a text, so it is asked once until something changes. */
+  private texts: { readonly stamp: string; readonly since: Promise<number | null | undefined> } | undefined;
   /** What was left when it began to go. */
   private forgetting: { readonly left: Value; readonly erased: Value } | undefined;
   /** What is inside of these messages. */
@@ -185,7 +189,11 @@ export class MailRows {
 
   /** All of it or nothing, and doing it twice gives the same. */
   write(change: Change): Promise<void> {
-    return this.inLine(() => this.writeNow(change));
+    return this.inLine(async () => {
+      await this.writeNow(change);
+      // After it: who asks meanwhile may have read what there was.
+      this.changes += 1;
+    });
   }
 
   private inLine<T>(work: () => Promise<T>): Promise<T> {
@@ -344,10 +352,10 @@ export class MailRows {
         if (!isLate && !(isDue && isQuiet)) return false;
         this.forgetting = { left, erased };
       }
-      const before = await this.changes();
+      const before = await this.changedRows();
       await this.writer.batch([FORGET]);
       // What SQLite says to look at: a step with nothing to do changes one row at most.
-      if ((await this.changes()) - before >= 2) return true;
+      if ((await this.changedRows()) - before >= 2) return true;
       await this.writer.batch(forgotten(this.forgetting, now));
       this.forgetting = undefined;
       // What was there is in the file of the last changes too.
@@ -357,7 +365,7 @@ export class MailRows {
     });
   }
 
-  private async changes(): Promise<number> {
+  private async changedRows(): Promise<number> {
     const [row] = await this.writer.all("SELECT total_changes() AS n");
     return Number(row?.n ?? 0);
   }
@@ -555,7 +563,19 @@ export class MailRows {
    * From when on the text of every message is here: null for all of them, undefined when the
    * newest does not have it. Of the others there is the beginning.
    */
-  async textSince(): Promise<number | null | undefined> {
+  textSince(): Promise<number | null | undefined> {
+    const stamp = `${this.changes} ${this.contents.changes}`;
+    if (this.texts?.stamp !== stamp) {
+      const since = this.lookForTexts();
+      const texts = (this.texts = { stamp, since });
+      since.catch(() => {
+        if (this.texts === texts) this.texts = undefined;
+      });
+    }
+    return this.texts.since;
+  }
+
+  private async lookForTexts(): Promise<number | null | undefined> {
     const [missing] = await this.contents.missing(0, new Set(), 1);
     if (missing === undefined) return null;
     const [row] = await this.reader.all("SELECT max(pk) >> 20 AS second FROM message");

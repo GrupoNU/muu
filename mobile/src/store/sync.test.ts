@@ -908,6 +908,51 @@ describe("a walk", () => {
     expect(await bench.differences()).toEqual([]);
   });
 
+  describe("asks for the next page while it writes the one before", () => {
+    const PAGE = "Email/query,Email/get,Thread/get";
+    /** Stops at the write of the second page, until it is told to go on. */
+    async function halted(): Promise<{ readonly bench: PhoneBench; readonly server: ReturnType<typeof filled>; readonly pages: () => number; readonly go: () => void }> {
+      const server = filled(900);
+      const bench = await new PhoneBench(server).open();
+      const pages = (): number => server.requests.filter((names) => names.join() === PAGE).length;
+      const write = bench.rows.write.bind(bench.rows);
+      let go: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { go = resolve; });
+      jest.spyOn(bench.rows, "write").mockImplementation(async (change) => {
+        if (pages() >= 2) await held;
+        await write(change);
+      });
+      await settled(() => pages() >= 3);
+      return { bench, server, pages, go };
+    }
+
+    it("one, and no more, and uses it", async () => {
+      const { bench, server, pages, go } = await halted();
+      for (let turns = 0; turns < 50; turns += 1) await settled();
+      expect(pages()).toBe(3);
+      go();
+      await bench.quiet();
+      expect(await bench.differences()).toEqual([]);
+      const asked = server.requests.filter((names) => names.join() === PAGE).length;
+      // Both folders in pages of two hundred, and the short one at the beginning: none was asked for twice.
+      expect(asked).toBeLessThanOrEqual(12);
+    });
+
+    it("and lets go of it when there is something to hear: it is of before", async () => {
+      const { bench, server, go } = await halted();
+      const leaving = server.live().filter(({ folder }) => folder === server.inbox)[300]!;
+      server.change((touch) => {
+        leaving.isDead = true;
+        touch(leaving);
+      });
+      void bench.sync.hear();
+      go();
+      await bench.quiet();
+      expect((await bench.rows.known([leaving.id])).size).toBe(0);
+      expect([bench.lies, await bench.differences()]).toEqual([[], []]);
+    });
+  });
+
   it("goes on from where it was, also when the clock had been a year ahead", async () => {
     const server = filled(400);
     const bench = await phoneOf(server);

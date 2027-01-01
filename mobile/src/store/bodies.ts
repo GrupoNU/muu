@@ -38,12 +38,18 @@ export const MOST_BYTES = { small: 50 * MB, other: 150 * MB } as const;
 export const ENOUGH_ROOM = 500 * MB;
 /** And with less than this, only what changed. */
 export const LEAST_ROOM = 200 * MB;
-/** One request: so many, or as soon as they may be this large. The answer is parsed in one go. */
-const AT_ONCE = { small: 5, other: 10 } as const;
+/**
+ * One request: so many, or as soon as they may be this large. The answer is parsed in one go, and
+ * it is the size of it that counts. Each request has a price of its own, a signature of the
+ * Keystore among it, that a few short messages did not pay.
+ */
+const AT_ONCE = { small: 10, other: 20 } as const;
 const BYTES_AT_ONCE = { small: 256 * 1024, other: 512 * 1024 } as const;
 /** The most of each half of a message that the server is asked for, as the reader always did. */
 const MOST_VALUE = 512 * 1024;
 const TIDIED_AT_ONCE = 50;
+/** The newest messages, whose text does not wait for the rest of the list to be here. */
+export const SOON = 200;
 
 export const bodiesCall = (accountId: string, ids: readonly string[], id: string): JmapInvocation => [
   "Email/get",
@@ -66,6 +72,10 @@ export class Bodies {
   private isNarrow = false;
   private failures = 0;
   private until = 0;
+  /** Nothing newer than this second is missing: it was looked at, and nothing arrived since. */
+  private upTo = Infinity;
+  /** The text of the newest ones is here. */
+  private isSoonDone = false;
 
   constructor(private readonly options: BodiesOptions) {}
 
@@ -73,6 +83,8 @@ export class Bodies {
   news(): void {
     this.isWanted = true;
     this.isUntidy = true;
+    this.isSoonDone = false;
+    this.upTo = Infinity;
   }
 
   /** While a finger moves the list, nothing competes with it. */
@@ -90,24 +102,33 @@ export class Bodies {
     return MOST_BYTES[this.options.small ? "small" : "other"];
   }
 
-  /** Some of the newest that are missing. False: nothing to bring, or not now. */
-  async ahead(rows: MailRows, policy: () => string | undefined): Promise<boolean> {
+  /** Some of the newest that are missing. False: nothing to bring, or not now. `isSoon`: only of the {@link SOON} newest messages. */
+  async ahead(rows: MailRows, policy: () => string | undefined, isSoon = false): Promise<boolean> {
     const { conditions, now, small, get, isAboutThem } = this.options;
-    if (conditions === undefined || !this.isWanted || this.scrolling || now() < this.until) return false;
+    if (conditions === undefined || !this.isWanted || (isSoon && this.isSoonDone) || this.scrolling || now() < this.until) return false;
     // Not knowing how the phone is, is not a reason to fill it.
     const { free, saving } = await conditions().catch((): Conditions => ({ free: 0, saving: true }));
     if (saving || free < ENOUGH_ROOM) return false;
     const second = Math.floor(now() / 1000);
-    const { size, least } = await rows.contents.room();
-    const from = second - (this.options.isMetered() ? METERED_DAYS : BODY_DAYS) * DAY;
+
+    const recent = second - (this.options.isMetered() ? METERED_DAYS : BODY_DAYS) * DAY;
+    const from = isSoon ? Math.max(recent, await rows.contents.secondAt(SOON)) : recent;
     // With no room, only what is newer than the least wanted: it takes its place. Anything else would come and go for ever.
-    const isFull = size >= this.most * 0.95;
-    const found = await rows.contents.missing(isFull ? Math.max(from, least + 1) : from, this.passing, this.isNarrow ? 1 : AT_ONCE[small ? "small" : "other"]);
+    const isFull = await rows.contents.isOver(this.most * 0.95);
+    const found = await rows.contents.missing(isFull ? Math.max(from, (await rows.contents.room()).least + 1) : from, this.passing, this.isNarrow ? 1 : AT_ONCE[small ? "small" : "other"], this.upTo);
     const some = firstOf(found, BYTES_AT_ONCE[small ? "small" : "other"]);
     if (some.length === 0) {
-      this.isWanted = false;
+      if (this.upTo !== Infinity) {
+        // From the top once more: something may have made room for something else.
+        this.upTo = Infinity;
+        return this.ahead(rows, policy, isSoon);
+      }
+      if (isSoon) this.isSoonDone = true;
+      else this.isWanted = false;
       return false;
     }
+    // The next ones are not looked for among those that are here already.
+    this.upTo = some[0]?.second ?? Infinity;
     const before = policy();
     let emails: readonly Email[];
     try {

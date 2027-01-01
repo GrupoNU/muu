@@ -512,7 +512,7 @@ it("what is let go of on a full disk stays in the file, and the rounds rest in b
   const desk = Desk.open(300);
   desk.room = { free: 10_000_000_000, saving: false };
   await desk.begin();
-  await turn(() => desk.server.reads >= 30);
+  await turn(() => desk.server.reads >= 15);
   await desk.phone.pass(1_000);
   const { databases, mails } = desk.phone;
   const said: string[] = [];

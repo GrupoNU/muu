@@ -146,6 +146,9 @@ interface Progress {
   readonly cut?: true;
 }
 
+const TOP: NonNullable<Progress["at"]> = { position: 0, tail: [] };
+const startOf = ({ position, tail }: NonNullable<Progress["at"]>): number => Math.max(position - tail.length, 0);
+
 interface State {
   /** Null: a server that does not say it. */
   readonly epoch: string | null;
@@ -238,8 +241,12 @@ export class MailSync {
   private trouble: SyncTrouble | undefined;
   private evenIfMetered = false;
   private isWaiting = false;
+  /** What was asked for before its turn ({@link askEarly}). */
+  private early: { readonly question: string; readonly sent: Promise<JmapResponse> } | undefined;
   /** The last step was of the index: the next one is of something else. */
   private wordsWent = false;
+  /** The last step was of the text of the newest messages. */
+  private textsWent = false;
   /** Folders that did not have as many as the server says, the last time that they were counted. */
   private odd: ReadonlySet<string> = new Set();
 
@@ -282,7 +289,7 @@ export class MailSync {
     } else {
       this.alarm += 1;
       clearTimeout(this.timeout);
-      this.abort.abort();
+      this.cut();
       this.tellHearers();
     }
   }
@@ -315,7 +322,7 @@ export class MailSync {
   sleep(): void {
     this.asleep = true;
     this.wanted = true;
-    this.abort.abort();
+    this.cut();
     this.abort = new AbortController();
     this.loading = undefined;
     this.rows = undefined;
@@ -418,6 +425,11 @@ export class MailSync {
   /** Nothing of what is on the phone is to be given: its server says so, or this ended. */
   get isShut(): boolean {
     return this.closed || this.isRefused;
+  }
+
+  /** The last time that its server was asked, nobody answered. */
+  get isAlone(): boolean {
+    return this.trouble === "network";
   }
 
   /** Told when what was read is of a policy that the server does not have any more, and should be read again. */
@@ -650,6 +662,7 @@ export class MailSync {
     // Nothing is done with what is here until the server says that it is still the same one.
     if (this.session === undefined) await this.askSession();
     if (kind === "round") {
+      this.early = undefined;
       const pass = this.state === undefined ? "first" : this.needsPass(this.state);
       if (pass !== undefined) await this.begin(pass);
       this.wanted = false;
@@ -729,7 +742,7 @@ export class MailSync {
 
   /** The copy is being erased. What was on its way is not written, and it begins again from what there is. */
   reset(): void {
-    this.abort.abort();
+    this.cut();
     this.abort = new AbortController();
     this.loading = undefined;
     this.rows = undefined;
@@ -737,6 +750,11 @@ export class MailSync {
     this.mailboxes = [];
     this.odd = new Set();
     if (this.front) void this.hear();
+  }
+
+  private cut(): void {
+    this.abort.abort();
+    this.early = undefined;
   }
 
   private gated<T>(work: () => Promise<T>): Promise<T> {
@@ -747,11 +765,15 @@ export class MailSync {
     return typeof this.session?.epoch === "string";
   }
 
-  /** Asks, and does not give an answer that is of another epoch. */
-  private async ask(calls: readonly JmapInvocation[]): Promise<Answers> {
+  private send(calls: readonly JmapInvocation[]): Promise<JmapResponse> {
     const { signal } = this.abort;
     this.stillHere();
-    const response = await this.gated(() => this.options.server.call(calls, signal));
+    return this.gated(() => this.options.server.call(calls, signal));
+  }
+
+  /** Asks, and does not give an answer that is of another epoch. */
+  private async ask(calls: readonly JmapInvocation[], sent = this.send(calls)): Promise<Answers> {
+    const response = await sent;
     this.stillHere();
     if (!Array.isArray(response.methodResponses)) throw new Unsound("no answers");
     const { session } = this;
@@ -1112,6 +1134,9 @@ export class MailSync {
     if (this.wordsWent) return true;
     // First the list of what is recent, then its text, and then the rest of the Inbox.
     if (!state.checking && (this.isWaiting || walk === undefined || walk.floor === null) && (await this.ahead())) return true;
+    // But what somebody reads first is of today, and may not wait for the list of ninety days: it takes turns with it.
+    this.textsWent = !this.textsWent && !state.checking && Object.keys(state.walks).length > 0 && (await this.ahead(true));
+    if (this.textsWent) return true;
     if (this.isWaiting) return this.words(true);
     // What is here is looked at again also with little room: until then nothing that waits can leave (§7.5).
     if (walk !== undefined && (state.checking || !(await this.bodies.isShort()))) await this.page(walk.id, walk.floor);
@@ -1119,9 +1144,48 @@ export class MailSync {
     else {
       this.evenIfMetered = false;
       const { rows } = this;
-      return (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim()) || (await this.words(true));
+      const did = (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim()) || (await this.words(true));
+      if (!did) await this.look();
+      return did;
     }
     return true;
+  }
+
+  /**
+   * The next page of a walk, asked for while the one before is written: a phone takes as long to
+   * write one as a server to give it. It is written only if nothing else was heard in between.
+   * A round lets go of it, because what it told would be undone by an answer from before; and
+   * what changed after it was asked for is told by the next round, as with any other page.
+   */
+  private askEarly(mailbox: string, progress: Progress, floor: number | null): void {
+    const goesOn = progress.at !== undefined && progress.cut !== true && progress.from !== null && (floor === null || (progress.from ?? Infinity) > floor);
+    if (!goesOn || !this.exact || this.wanted || !this.goesOn() || this.options.isMetered?.() === true) return;
+    const calls = this.pageCalls(mailbox, progress, this.limit);
+    const sent = this.send(calls);
+    // Whoever takes it hears that it failed. If nobody does, it is nobody's.
+    sent.catch(() => undefined);
+    this.early = { question: JSON.stringify(calls), sent };
+  }
+
+  private pageCalls(mailbox: string, { at = TOP }: Progress, limit: number): readonly JmapInvocation[] {
+    return [
+      this.call(
+        "Email/query",
+        {
+          filter: { inMailbox: mailbox, ...(at.before === undefined ? {} : { before: dateOf(at.before) }) },
+          sort: [{ property: "receivedAt", isAscending: false }],
+          position: startOf(at),
+          limit,
+        },
+        "q",
+      ),
+      this.getCall("g", backRef("ids", { resultOf: "q", name: "Email/query", path: "/ids" }), this.known.checking),
+      this.threadsCall("t", "g"),
+    ];
+  }
+
+  private get limit(): number {
+    return Math.min(PAGE, this.session?.inGet ?? PAGE);
   }
 
   /** Some of what the index has to do by itself (words.ts). False: nothing, or not now. */
@@ -1134,6 +1198,11 @@ export class MailSync {
     return true;
   }
 
+  /** With nothing else to do, what a search without a connection says first is looked for, and it does not wait for it. */
+  private async look(): Promise<void> {
+    await this.rows?.textSince().catch(() => undefined);
+  }
+
   /** Nobody answers, and what needs no answer is done. Who waits for one does not wait for this. */
   private async alone(): Promise<void> {
     this.settle(false);
@@ -1142,36 +1211,28 @@ export class MailSync {
     const isFree = (): boolean => this.goesOn() && !this.again;
     try {
       while (isFree() && (await this.words(true)));
+      if (isFree()) await this.look();
     } catch {
       // The next time that somebody asks for something.
     }
   }
 
-  private async ahead(): Promise<boolean> {
-    return this.rows !== undefined && (await this.bodies.ahead(this.rows, () => this.session?.policy));
+  private async ahead(isSoon = false): Promise<boolean> {
+    return this.rows !== undefined && (await this.bodies.ahead(this.rows, () => this.session?.policy, isSoon));
   }
 
   private async page(mailbox: string, floor: number | null): Promise<void> {
     const { exact } = this;
     const { checking, walks } = this.known;
     const walk = walks[mailbox] ?? {};
-    const at = walk.at ?? { position: 0, tail: [] };
-    const start = Math.max(at.position - at.tail.length, 0);
-    const limit = Math.min(Object.keys(walks).length === 0 ? FIRST_PAGE : PAGE, this.session?.inGet ?? PAGE);
-    const answers = await this.ask([
-      this.call(
-        "Email/query",
-        {
-          filter: { inMailbox: mailbox, ...(at.before === undefined ? {} : { before: dateOf(at.before) }) },
-          sort: [{ property: "receivedAt", isAscending: false }],
-          position: start,
-          limit,
-        },
-        "q",
-      ),
-      this.getCall("g", backRef("ids", { resultOf: "q", name: "Email/query", path: "/ids" }), checking),
-      this.threadsCall("t", "g"),
-    ]);
+    const { at = TOP } = walk;
+    const start = startOf(at);
+    // The very first one is short: there is something to read.
+    const limit = Math.min(Object.keys(walks).length === 0 ? FIRST_PAGE : PAGE, this.limit);
+    const calls = this.pageCalls(mailbox, walk, limit);
+    const { early } = this;
+    this.early = undefined;
+    const answers = await this.ask(calls, early?.question === JSON.stringify(calls) ? early.sent : undefined);
     const { ids, most } = answers.query("q", limit);
     const { list, notFound } = answers.emails("g", ids);
     const again = Math.min(at.tail.length, at.position);
@@ -1220,6 +1281,7 @@ export class MailSync {
     } else progress = { ...next, ...(from === Infinity ? {} : { from }), ...(isWhole ? {} : { partial: true }) };
     const isFull = (walk.pages ?? 0) + 1 >= MOST_WALKED || ((await this.rows?.countIn(mailbox)) ?? 0) >= this.most;
     if (progress.from !== null && isFull) progress = { ...progress, cut: true };
+    this.askEarly(mailbox, progress, floor);
     await this.take({ full: checking ? [] : list, light: checking ? list : [], gone: notFound, threads: answers.threads("t", list) }, put(progress), undefined, isInWindow);
   }
 

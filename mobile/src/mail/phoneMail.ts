@@ -38,6 +38,8 @@ export class PhoneMail {
   private isReading = false;
   private isOpen = false;
   private users = 0;
+  /** One of them is nobody yet: {@link begin} keeps the place of the first who comes. */
+  private isKeptOpen = false;
   /** The demonstration has the store. */
   private isLent = false;
 
@@ -59,11 +61,29 @@ export class PhoneMail {
   }
 
   /**
+   * Opens the accounts as soon as it is known which ones there are, for the screens that are
+   * about to come: meanwhile the disk reads the first list. Not for what is done without any.
+   */
+  begin(): void {
+    this.load().then(
+      () => {
+        if (this.users > 0) return;
+        this.isKeptOpen = true;
+        this.users = 1;
+        this.open();
+      },
+      // The screens ask again, and say it.
+      () => undefined,
+    );
+  }
+
+  /**
    * Shows the accounts to the store, until what it gives is called. False: the demonstration has
    * it, and nothing of the real mail is to be touched.
    */
   use(): () => void {
-    this.users += 1;
+    if (!this.isKeptOpen) this.users += 1;
+    this.isKeptOpen = false;
     this.open();
     let isDone = false;
     return () => {

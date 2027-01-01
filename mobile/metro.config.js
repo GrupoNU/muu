@@ -9,6 +9,15 @@ const config = getDefaultConfig(__dirname);
 config.watchFolders = [path.resolve(__dirname, "../packages/core")];
 config.resolver.nodeModulesPaths = [path.resolve(__dirname, "node_modules")];
 
+// A module runs when something of it is first used, as in React Native's own
+// setup. Expo leaves this off, and then all two thousand of them run before the first screen.
+// What has to run at the start for what it does is imported without a name, as in index.ts.
+const { getTransformOptions } = config.transformer;
+config.transformer.getTransformOptions = async (...asked) => {
+  const options = await getTransformOptions(...asked);
+  return { ...options, transform: { ...options.transform, inlineRequires: true } };
+};
+
 // One bundler process per half of the processors is too much for a machine that
 // is building the native side at the same time (tools/build-apk.mjs).
 if (process.env.MUU_METRO_WORKERS) config.maxWorkers = Number(process.env.MUU_METRO_WORKERS);

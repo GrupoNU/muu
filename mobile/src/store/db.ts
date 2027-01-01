@@ -129,10 +129,7 @@ async function openOnce(driver: Driver, folder: string, key: string, kind: Kind,
     // Searches and writing come from more than one thread, and anything else corrupts memory.
     const compiled = await connection.all("PRAGMA compile_options");
     if (!compiled.some((row) => Object.values(row)[0] === "THREADSAFE=1")) throw new StoreError("unsafe");
-    for (const [name, value, answer] of settings(kind, small)) {
-      await connection.all(`PRAGMA ${name} = ${value}`);
-      if (answer !== undefined && (await ask(connection, name)) !== answer) throw new StoreError("unsafe");
-    }
+    await set(connection, settings(kind, small));
     // The first page, that says whether the key is the one.
     await connection.all("SELECT count(*) AS n FROM sqlite_schema");
     // After it: with a page that does not open, the answer to this is about the page.
@@ -141,6 +138,24 @@ async function openOnce(driver: Driver, folder: string, key: string, kind: Kind,
   } catch (error) {
     await connection?.close().catch(() => undefined);
     throw storeError(error);
+  }
+}
+
+/**
+ * All of them are asked for at once, and the connection does them in that order, on its one
+ * thread. Each answer that is waited for costs a turn of the thread of the screen, that is busy
+ * with the first screen while this goes on. Nothing else is asked until all of them are right.
+ */
+async function set(connection: Connection, all: ReturnType<typeof settings>): Promise<void> {
+  const asked = all.flatMap(([name, value, answer]) => [
+    connection.all(`PRAGMA ${name} = ${value}`).then(() => true),
+    ...(answer === undefined ? [] : [ask(connection, name).then((said) => said === answer)]),
+  ]);
+  const answers = await Promise.allSettled(asked);
+  for (const answer of answers) {
+    // The first that failed is the one that says why.
+    if (answer.status === "rejected") throw answer.reason;
+    if (!answer.value) throw new StoreError("unsafe");
   }
 }
 

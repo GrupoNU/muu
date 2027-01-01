@@ -156,13 +156,47 @@ when it is closed halfway and when the disk is full is seen from the other side.
 
 ```sh
 MUU_KEPT_LISTEN=8099 npx jest tools/kept-check     # says what to ask it, at the top of the file
-MUU_OPEN_BUILD=1 EXPO_PUBLIC_MUU_TEST_TUNNEL="mail.example.com=8099" npm run apk -- --abi x86_64
+MUU_OPEN_BUILD=1 MUU_CLIENT_NAME="Test build" EXPO_PUBLIC_MUU_TEST_TUNNEL="mail.example.com=8099" npm run apk -- --abi x86_64
 adb -s emulator-5554 reverse tcp:8099 tcp:8099
 ```
+
+As a real server does, it keeps the name "Muu" for the published app, and refuses it to any other: a
+build with an app id of its own needs another `MUU_CLIENT_NAME`. `MUU_KEPT_COUNT=100000` is a
+full mailbox, and `MUU_KEPT_LARGE=100` puts a file of 100 MB in the newest message.
 
 Sign in with `ana@example.com`. Airplane mode does not cut `adb reverse`: take it off too
 (`adb reverse --remove tcp:8099`). That build can be looked into with `run-as`, so it is for nobody's mail: `OPEN-not-for-real-mail` is in the
 name of its file, and it says so on the screen.
+
+`tools/speed-check` says how fast the app is on a phone: from the tap to the list, the frames while it
+scrolls, and a search. It takes two minutes, on the same server and the same kind of build, **without
+`MUU_OPEN_BUILD`**:
+
+```sh
+MUU_KEPT_LISTEN=8099 MUU_KEPT_COUNT=100000 npx jest tools/kept-check
+MUU_CLIENT_NAME="Test build" EXPO_PUBLIC_MUU_TEST_TUNNEL="mail.example.com=8099" npm run apk -- --abi armeabi-v7a
+adb -s <serial> reverse tcp:8099 tcp:8099          # install it, sign in with ana@example.com, and then:
+node tools/speed-check/run.mjs --serial <serial>
+node tools/speed-check/run.mjs --serial <serial> --only search --offline
+curl http://127.0.0.1:8099/check/pace              # how the first download goes
+```
+
+**Never measure a build that can be debugged**, which is what `MUU_OPEN_BUILD` makes. Android checks
+each call between its two languages in it, and compiles almost nothing ahead: on one same emulator it
+took four times as long to start. The other one can be looked into with the system's profilers
+(`simpleperf record --app`, `atrace -a`), that do not slow it down.
+
+What keeps it fast, and is easy to undo without noticing:
+
+- **A module runs when something of it is first used** (`metro.config.js`). A screen, and what it
+  imports, costs nothing until it opens. What has to run at the start is imported without a name.
+- **What the phone has to say is asked for before the first screen** (`accounts/first.ts`,
+  `PhoneMail.begin`), because it answers while that one is being made.
+- **A row of the list is drawn with what changed**: a stable function for each thing that can be done, a
+  gesture that is made once for each view and not for each conversation (`SwipeRow.tsx`), and no
+  `Intl` of its own (`formatDate` of `@muu/core`).
+- **Whoever works on the thread of the screen gives way by the clock, and not after each thing**: a timer
+  of zero waits for the next frame.
 
 The library of the databases is in `src/store/opSqlite.ts` and nowhere else. `npm ci` changes
 two places of its native code (`tools/patch-native.mjs`), so that no database can load code,

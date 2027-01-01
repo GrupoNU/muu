@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { nodeDriver } from "../test/database";
 import { emailOf, MailServer, type Message } from "../test/mailServer";
-import { ENOUGH_ROOM, MOST_BYTES, type Conditions } from "./bodies";
+import { ENOUGH_ROOM, MOST_BYTES, SOON, type Conditions } from "./bodies";
 import { openDatabase, type Connection } from "./db";
 import { MailRows, prepareMail } from "./mail";
 import { MailSync, type SyncOptions } from "./sync";
@@ -103,6 +103,39 @@ describe("before somebody opens them", () => {
     expect(firstText).toBeGreaterThan(1);
     expect(lastQuery).toBeGreaterThan(firstText);
     expect(await bodies()).toHaveLength(31);
+  });
+
+  it("the text of the newest messages does not wait for the list of ninety days", async () => {
+    server.limits.query = 25;
+    for (let n = 0; n < 500; n += 1) server.add(inbox, NOW - n * 60);
+    const sync = begin();
+    await sync.hear();
+    // Each text gives way to whatever else there is to do, so they take a while.
+    while (isRunning(sync)) await new Promise((resolve) => setTimeout(resolve, 20));
+    const last = server.requests.map((names) => names.join());
+    const texts = last.flatMap((names, n) => (names === "Email/get" ? [n] : []));
+    const [firstText = 0, twentieth = 0, lastQuery] = [texts[0], texts[SOON / 20 - 1], last.lastIndexOf("Email/query,Email/get,Thread/get")];
+    expect(firstText).toBeLessThan(5);
+    // One, and a page of the list, by turns.
+    expect(twentieth - firstText).toBeGreaterThan(5);
+    // The others do.
+    expect(texts.filter((n) => n < lastQuery).length).toBeLessThanOrEqual(SOON / 20 + 1);
+    expect(await bodies()).toHaveLength(500);
+  });
+
+  it("does not go through what is here to find what is missing, and finds also what is missing above", async () => {
+    for (let n = 0; n < 100; n += 1) server.add(inbox, NOW - DAY - n * 60);
+    const missing = jest.spyOn(rows.contents, "missing");
+    const sync = begin();
+    await quiet(sync);
+    const from = missing.mock.calls.map(([, , , to = Infinity]) => to);
+    expect(from.filter((to) => to !== Infinity).length).toBeGreaterThan(2);
+    // The last word is of a look at all of them.
+    expect(from.at(-1)).toBe(Infinity);
+    await connection.batch([["DELETE FROM body WHERE blob = (SELECT blob FROM body ORDER BY received DESC LIMIT 1)"]]);
+    server.change((touch) => { touch(server.add(inbox, NOW - 2 * DAY)); });
+    await quiet(sync);
+    expect(await bodies()).toHaveLength(101);
   });
 
   it.each<[string, () => void, () => void]>([

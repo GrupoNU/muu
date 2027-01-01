@@ -244,9 +244,11 @@ export class MailServer implements Server {
         return [name, { accountId, state, list, notFound: (ids ?? []).filter((_id, n) => found[n]?.isDead !== false) }];
       }
       case "Thread/get": {
-        const live = this.live();
-        const list = (ids ?? []).map((id) => ({ id, emailIds: live.filter(({ thread }) => thread === id).map((message) => message.id) })).filter(({ emailIds }) => emailIds.length > 0);
-        return [name, { accountId, state: "x", list, notFound: (ids ?? []).filter((id) => !list.some((thread) => thread.id === id)) }];
+        // Once through all of them, and not once for each id: with 100,000 that took a second.
+        const members = new Map((ids ?? []).map((id): [string, string[]] => [id, []]));
+        for (const { id, thread, isDead } of this.data.messages.values()) if (!isDead) members.get(thread)?.push(id);
+        const list = [...members].map(([id, emailIds]) => ({ id, emailIds })).filter(({ emailIds }) => emailIds.length > 0);
+        return [name, { accountId, state: "x", list, notFound: [...members].filter(([, { length }]) => length === 0).map(([id]) => id) }];
       }
       case "Mailbox/get":
         return [name, { accountId, state: "x", list: this.mailboxes(), notFound: [] }];
@@ -323,11 +325,14 @@ export class MailServer implements Server {
   }
 
   mailboxes(): readonly Mailbox[] {
-    const live = this.live();
-    return this.data.folders.map(({ id, name, role }) => {
-      const here = live.filter((message) => placesOf(message).includes(id));
-      return { id, name, role, parentId: null, totalEmails: here.length, unreadEmails: here.filter(({ keywords }) => keywords.$seen !== true).length } as unknown as Mailbox;
-    });
+    const counts = new Map<string, { total: number; unread: number }>();
+    for (const message of this.live()) {
+      for (const id of placesOf(message)) {
+        const { total, unread } = counts.get(id) ?? { total: 0, unread: 0 };
+        counts.set(id, { total: total + 1, unread: unread + (message.keywords.$seen === true ? 0 : 1) });
+      }
+    }
+    return this.data.folders.map(({ id, name, role }) => ({ id, name, role, parentId: null, totalEmails: counts.get(id)?.total ?? 0, unreadEmails: counts.get(id)?.unread ?? 0 }) as unknown as Mailbox);
   }
 }
 

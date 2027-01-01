@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Platform, StyleSheet, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { mark } from "../build/mark";
 import { useStrings } from "../i18n/useStrings";
 import { useListKeys } from "../keyboard/listKeys";
 import { MailList } from "../mail/MailList";
@@ -83,6 +84,7 @@ export default function SearchScreen() {
       write(query);
       return;
     }
+    mark("asked");
     input.current?.blur();
     setText(query);
     setWriting(false);

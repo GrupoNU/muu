@@ -5,7 +5,7 @@ import type { MailServer } from "./mailServer";
 
 /** A {@link MailServer} for the real client: the same answers, over HTTP. */
 export const fetchOf =
-  (server: MailServer, address: string, downloads: (blobId: string) => string = () => ""): typeof fetch =>
+  (server: MailServer, address: string, downloads: (blobId: string) => string | Uint8Array<ArrayBuffer> = () => ""): typeof fetch =>
   async (input, init) => {
     const { pathname } = new URL(input as string);
     const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });

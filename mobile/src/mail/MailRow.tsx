@@ -3,7 +3,7 @@ import { labelColor } from "@muu/core/mail/labelPalette";
 import type { SearchSnippet } from "@muu/core/mail/snippet";
 import type { MailboxRole } from "@muu/core/mail/types";
 import type { Density } from "@muu/core/mail/prefs";
-import { memo, useMemo } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { Pressable, StyleSheet, View, type AccessibilityActionEvent } from "react-native";
 
 import type { Translator } from "../i18n/useStrings";
@@ -112,6 +112,14 @@ export const MailRow = memo(function MailRow({
     ...verbs.split(",").map((verb) => ({ name: verb, label: t(VERBS[verb as RowVerb].label) })),
     { name: "select", label: t("action.selectRow") },
   ];
+  // Always the same function: the star is not drawn again when another conversation comes to this view.
+  const now = useRef({ row, starred, onAction });
+  useLayoutEffect(() => {
+    now.current = { row, starred, onAction };
+  }, [row, starred, onAction]);
+  const handleStar = useCallback(() => {
+    now.current.onAction(now.current.starred ? "unstar" : "star", now.current.row);
+  }, []);
   const onAccessibilityAction = ({ nativeEvent }: AccessibilityActionEvent): void => {
     if (nativeEvent.actionName === "select") onSelect(row);
     else onAction(nativeEvent.actionName as RowVerb, row);
@@ -221,23 +229,34 @@ export const MailRow = memo(function MailRow({
                 </View>
               )}
             </View>
-            <Pressable
-              testID="mail-row-star"
-              importantForAccessibility="no"
-              accessible={false}
-              onPress={() => {
-                onAction(starred ? "unstar" : "star", row);
-              }}
-              style={styles.star}
-            >
-              <Icon name={starred ? "star_fill" : "star"} color={starred ? "star" : muted} />
-            </Pressable>
+            <Star starred={starred} muted={muted} onPress={handleStar} />
           </View>
         </View>
       </Pressable>
     </SwipeRow>
   );
 });
+
+const Star = memo(function Star({ starred, muted, onPress }: { readonly starred: boolean; readonly muted: keyof Colors; readonly onPress: () => void }) {
+  return (
+    <Pressable
+      testID="mail-row-star"
+      // The row says and does this for a screen reader.
+      importantForAccessibility="no"
+      accessible={false}
+      onPress={onPress}
+      style={styles.star}
+    >
+      <Icon name={starred ? "star_fill" : "star"} color={starred ? "star" : muted} />
+    </Pressable>
+  );
+});
+
+/** Rows of one kind have the same parts, and the list gives the view of one to another of its kind. */
+export function kindOfRow(row: Row): string {
+  const withFile = row.messages.some((email) => email.hasAttachment === true);
+  return !withFile ? "plain" : isRowUnread(row) && row.latest.attachments?.[0] !== undefined ? "named" : "file";
+}
 
 export function FileIcon({ type, size }: { readonly type: string; readonly size: number }) {
   const [name, color]: readonly [IconName, keyof Colors] = type.includes("pdf")
