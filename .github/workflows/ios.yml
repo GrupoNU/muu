@@ -178,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [kept, notices, share, demonstration, writing]
+        part: [kept, notices, share, demonstration, writing, writing-2, writing-3]
     defaults:
       run:
         working-directory: mobile
@@ -286,7 +286,7 @@ jobs:
       # A field that loses the keyboard now and then is only seen by asking many times.
       - name: Write a message, again and again
         id: writing
-        if: matrix.part == 'writing'
+        if: startsWith(matrix.part, 'writing')
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 8
 

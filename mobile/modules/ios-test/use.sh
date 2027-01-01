@@ -21,7 +21,9 @@ xcrun simctl spawn "$1" log stream --level debug --predicate \
   'process IN {"Muu", "Host"} AND subsystem == "com.apple.UIKit" AND (category CONTAINS[c] "gesture" OR category CONTAINS[c] "touch" OR category CONTAINS[c] "event" OR category CONTAINS[c] "responder")' \
   > "$seen/touches.log" 2>&1 &
 listener=$!
-trap 'kill $camera $listener' EXIT
+python3 "$here/stalls.py" "$1" "$seen" > "$seen/stalls.log" 2>&1 &
+watcher=$!
+trap 'kill $camera $listener $watcher' EXIT
 xcodebuild test -project "$here/MuuTests.xcodeproj" -scheme App -destination "id=$1" -only-testing "App/$2" \
   ${3:+-test-iterations "$3" -run-tests-until-failure} -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 \
   -derivedDataPath "$out/derived-tests" -resultBundlePath "$result" > "$log" 2>&1
