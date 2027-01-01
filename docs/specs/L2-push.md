@@ -374,7 +374,7 @@ Las mismas reglas en Swift (`mobile/modules/muu-push/ios/core`), con los mismos 
 
 **El simulador no corre la extensión, y en CI tampoco le da a la app los silenciosos:** con `simctl push`, iOS muestra las palabras de relleno aunque `mutable-content` esté (comprobado en CI, y es lo que se informa afuera). Por eso la extensión se prueba entera en `NoticesTests`, con el llavero y la carpeta reales y el test en el lugar de iOS, y CI mira en el programa armado que esté la clase que iOS va a pedir y que sus permisos sean los de arriba. Lo que se ve en la pantalla, los botones y el toque se prueban con avisos que escribe la app con el mismo código.
 
-**Qué falta ver en un iPhone real:** la extensión corriendo de verdad (medición 0 de §19), el token y su entorno, el Secure Enclave y las clases de protección con el teléfono bloqueado, la memoria de la extensión, la tarea de fondo y cuánto tarda una acción con la app cerrada.
+**Qué falta ver en un iPhone real:** la extensión corriendo de verdad (medición 0 de §19), el token y su entorno, el Secure Enclave y las clases de protección con el teléfono bloqueado, la memoria de la extensión, la tarea de fondo y que un botón tocado con la app cerrada la arranque y haga lo suyo: en el simulador se probó con la app abierta, porque el aviso se va al cerrarla.
 
 ## 7. Qué dispara un aviso y qué no
 

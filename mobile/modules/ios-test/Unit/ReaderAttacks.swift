@@ -540,7 +540,8 @@ final class ReaderAttacks: XCTestCase {
     let mail = mail(page(900))
     XCTAssertEqual(mail.height, 900, accuracy: 2)
     mail.view.show(page(80), mail.pictures, ground: .black)
-    until(10) { mail.height < 100 }
+    // For an instant WebKit has the new one without what it says.
+    until(10) { abs(mail.height - 80) < 2 }
     XCTAssertEqual(mail.height, 80, accuracy: 2)
     mail.gone()
   }

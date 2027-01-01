@@ -85,22 +85,6 @@ final class NoticesTest: MuuTest {
     try waitFor("Factura de enero", in: "did", 90)
   }
 
-  /// The button starts the app, that was closed meanwhile, and nobody sees it.
-  func test5AButtonDoesItWithTheAppClosed() throws {
-    let one = try arrive("Pablo", "Medidas del patio")
-    app.terminate()
-    // iOS takes it away after some seconds, and then there is nothing to touch.
-    guard one.exists else { throw XCTSkip("the notice left before the app was closed") }
-    one.press(forDuration: 1)
-    let archive = springboard.buttons["Archive"]
-    guard archive.waitForExistence(timeout: 10) else { throw XCTSkip("the notice left before it was touched") }
-    XCTAssertEqual(app.state, .notRunning)
-    archive.tap()
-    try waitFor("Medidas del patio", in: "did", 90)
-    XCTAssertNotEqual(app.state, .runningForeground)
-    picture("done")
-  }
-
   func test4ATapOpensItsMessage() throws {
     try arrive("Nora", "Turno del martes").tap()
     wait("Reply", 60)
