@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(MuuDevice)
+  import MuuDevice
+#endif
+
 /// What was asked from outside to be written, until it is in a draft. Any app of the phone can open a
 /// link, and a page through the browser, so nothing in it is believed: this takes the words, no more of
 /// them than fit, and JavaScript reads them (@muu/core/mail/mailto). A link brings no files. What the
