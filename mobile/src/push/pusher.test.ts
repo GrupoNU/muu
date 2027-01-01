@@ -442,3 +442,71 @@ it("tells the phone what its button does, and when to look again", async () => {
   await notices.tend();
   expect(native.settings).toEqual(["archive", phone.time + 30 * DAY]);
 });
+
+describe("on an iPhone", () => {
+  let isInFront = true;
+  beforeEach(async () => {
+    isInFront = true;
+    native.platform = () => "apns-sandbox";
+    phone.notices = { native, relay: RELAY, appId: APP, isInFront: () => isInFront };
+    close();
+    await open();
+    await pusher().enable();
+  });
+
+  it("is registered for Apple", async () => {
+    await notices.tend();
+    expect(status()).toBe("on");
+    expect([...relay.registered.values()]).toMatchObject([{ platform: "apns-sandbox", app: APP }]);
+  });
+
+  it("makes no subscription with nobody looking: its proof would be on the screen", async () => {
+    isInFront = false;
+    await notices.tend();
+    expect(status()).toBe("starting");
+    expect([desk.tried, relay.registered.size]).toEqual([[], 0]);
+    isInFront = true;
+    await notices.tend();
+    expect(status()).toBe("on");
+    // One whose time came goes on until somebody opens the app.
+    phone.time += 31 * DAY;
+    world.muu.now += 31 * DAY;
+    isInFront = false;
+    await notices.tend(true);
+    expect([status(), desk.tried.length, native.made.size]).toEqual(["on", 1, 1]);
+    isInFront = true;
+    await notices.tend(true);
+    expect([status(), desk.tried.length, native.made.size]).toEqual(["on", 2, 1]);
+  });
+
+  it("loses the keys of a sign-in with the order to erase, and not after", async () => {
+    await notices.tend();
+    const did: string[] = [];
+    native.hush = (id) => {
+      did.push(`hush ${id}`);
+      return Promise.resolve();
+    };
+    const { eraseSignIn } = native;
+    native.eraseSignIn = (id) => {
+      did.push(`erase ${id}`);
+      return eraseSignIn(id);
+    };
+    const mine = account().ref.signInId;
+    await signIns.remove(mine);
+    expect(did.slice(0, 2)).toEqual([`hush ${mine}`, `erase ${mine}`]);
+  });
+
+  it("says how many are not read, once for each change", async () => {
+    const told: string[] = [];
+    native.unread = (_signIn, id, count) => {
+      told.push(`${id} ${count}`);
+      return Promise.resolve();
+    };
+    notices.follow();
+    notices.follow();
+    expect(told).toEqual([`${account().ref.accountId} 3`]);
+    // A subscription that was just made knows nothing of it.
+    await notices.tend();
+    expect(told).toHaveLength(2);
+  });
+});

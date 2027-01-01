@@ -1,7 +1,7 @@
 import * as Linking from "expo-linking";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 
 import { APP_COMMIT, APP_SOURCE, APP_VERSION } from "../../build/appInfo";
 import { useStrings } from "../../i18n/useStrings";
@@ -69,7 +69,7 @@ export default function AboutScreen() {
         <SettingRow
           icon="shield_person"
           title={t("legal.privacy")}
-          body={t(privacy ? "phone.about.privacyText" : "phone.about.privacyBody")}
+          body={privacy ? format("phone.about.privacyText", Platform.OS === "ios" ? "Apple" : "Google") : t("phone.about.privacyBody")}
           end={<Icon name="keyboard_arrow_down" size={20} color="muted" />}
           onPress={() => {
             setPrivacy(!privacy);

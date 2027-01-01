@@ -6,6 +6,7 @@ import type { ExpoConfig } from "expo/config";
 
 import { resolveBuildInfo } from "./src/build/buildInfo.ts";
 import { resolvePush } from "./src/build/pushInfo.ts";
+import { appExtensions } from "./tools/withExtensions.js";
 
 /**
  * The native projects are generated from this file (`npm run prebuild`).
@@ -23,6 +24,14 @@ const push = resolvePush(process.env, appId, (path) => {
   const file = resolve(__dirname, path);
   return existsSync(file) ? readFileSync(file, "utf8") : undefined;
 });
+
+/** The programs that iOS runs next to the app (tools/withExtensions.js). */
+const extensions = { push: push.apns };
+/** What iOS says by itself of a notice, when nobody could open it: the relay names these (internal/relay). */
+const UNOPENED = {
+  en: { push_fallback_title: "New mail", push_fallback_body: "Open the app to see it" },
+  es: { push_fallback_title: "Correo nuevo", push_fallback_body: "Abrí la app para verlo" },
+};
 
 const INK = "#111418";
 const DARK_BACKGROUND = "#0f1118";
@@ -71,7 +80,10 @@ const config: ExpoConfig = {
       ],
     },
   },
-  locales: { en: { ios: { NSCameraUsageDescription: CAMERA.en } }, es: { ios: { NSCameraUsageDescription: CAMERA.es } } },
+  locales: {
+    en: { ios: { NSCameraUsageDescription: CAMERA.en, "Localizable.strings": UNOPENED.en } },
+    es: { ios: { NSCameraUsageDescription: CAMERA.es, "Localizable.strings": UNOPENED.es } },
+  },
   android: {
     package: appId,
     // Mail and sessions must not travel to a cloud backup, nor to another phone
@@ -105,6 +117,7 @@ const config: ExpoConfig = {
     "./tools/withNoBackup.js",
     "./tools/withCheckedOpenssl.js",
     ["./tools/withPush.js", { firebase: push.firebase, hasDoor: push.hasDoor }],
+    ["./tools/withExtensions.js", extensions],
     // Test builds only: tools/test-tunnel/wire.ts.
     ...(process.env.EXPO_PUBLIC_MUU_TEST_TUNNEL ? ["./tools/test-tunnel/withTunnel.js"] : []),
     "expo-status-bar",
@@ -119,7 +132,7 @@ const config: ExpoConfig = {
       },
     ],
   ],
-  extra: { appId, clientName, commit, sourceUrl, isOpen, pushRelay: push.relay },
+  extra: { appId, clientName, commit, sourceUrl, isOpen, pushRelay: push.relay, eas: { build: { experimental: { ios: { appExtensions: appExtensions(appId, extensions) } } } } },
   primaryColor: INK,
 };
 

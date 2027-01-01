@@ -5,6 +5,8 @@
 export interface NativeNotices {
   /** `none`: this app was built without. `play-services`: the phone does not have what brings them. */
   obstacle(): "none" | "play-services" | null;
+  /** Which service of Apple's knows this app. Android has only one, and does not say. */
+  platform?(): "apns" | "apns-sandbox";
   /** The name of this phone for whoever brings them. Asked for only when somebody wants notices. */
   token(): Promise<string>;
   forgetToken(): Promise<null>;
@@ -16,7 +18,7 @@ export interface NativeNotices {
 
   /** Those of this phone, whoever made them. One that does not open is not here. */
   subscriptions(): Promise<readonly NativeSubscription[]>;
-  /** With keys of its own. `accounts`: {@link NativeAccount}s, as JSON. */
+  /** With keys of its own, that never come here. `accounts`: {@link NativeAccount}s, as JSON. */
   create(signIn: string, accounts: string): Promise<{ readonly id: string; readonly p256dh: string; readonly auth: string }>;
   describe(signIn: string, accounts: string): Promise<void>;
   notRevoked(signIn: string): Promise<void>;
@@ -26,6 +28,8 @@ export interface NativeNotices {
   clear(signIn: string): Promise<void>;
   /** Everything of a sign-in: keys, notices, channels, and what was done from them. True when nothing is left. */
   eraseSignIn(signIn: string): Promise<boolean>;
+  /** The keys of a sign-in, and nothing else of it: from here nobody can say what arrives for it. Where who shows it sees the orders to erase, it is not needed. */
+  hush?(signIn: string): Promise<void>;
   /** Whether the button archives or deletes, and from when somebody should look at the subscriptions (0: never). */
   configure(removal: "archive" | "delete", renewAt: number): void;
 
@@ -36,12 +40,17 @@ export interface NativeNotices {
   say(act: string, how: Outcome | "waiting"): Promise<void>;
   /** Something is left for when there is a connection: the phone calls then, although the app is closed. */
   setWaiting(isWaiting: boolean): void;
+  /** iOS has no task of its own for JavaScript: it is told with "onWork", and asks here if there is something to do. Once each time. */
+  takeWork?(): Promise<boolean>;
+  workDone?(): Promise<void>;
+  /** How many are not read in an account. iOS has one number for the whole app, and nobody else puts it. */
+  unread?(signIn: string, account: string, count: number): Promise<void>;
   /** What a tap on a notice asks for, once. */
   opening(): { readonly signIn: string; readonly account: string; readonly email?: string | null; readonly draft?: string | null } | null;
   /** The person had these in front of them, or put them away. */
   seen(signIn: string, account: string, ids: readonly string[]): Promise<void>;
 
-  addListener(event: "onToken" | "onVerification" | "onOpening", listener: () => void): { remove(): void };
+  addListener(event: "onToken" | "onVerification" | "onOpening" | "onWork", listener: () => void): { remove(): void };
 }
 
 export interface NativeSubscription {

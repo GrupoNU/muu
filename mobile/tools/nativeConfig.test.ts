@@ -37,7 +37,7 @@ it("makes signed builds on a machine that does not change by itself", () => {
 it("asks for the same iOS everywhere: one whose decoders have the fixes of 2023", () => {
   const target = configOf().ios?.deploymentTarget;
   expect(target).toBe("16.7");
-  for (const [module, name] of [["muu-device", "MuuDevice"], ["muu-mail", "MuuMail"], ["muu-store", "MuuStore"], ["muu-write", "MuuWrite"]] as const) {
+  for (const [module, name] of [["muu-device", "MuuDevice"], ["muu-mail", "MuuMail"], ["muu-push", "MuuPush"], ["muu-store", "MuuStore"], ["muu-write", "MuuWrite"]] as const) {
     expect(read(`modules/${module}/ios/${name}.podspec`)).toContain(`:ios => '${target ?? ""}'`);
   }
   const tests = read("modules/ios-test/MuuTests.xcodeproj/project.pbxproj").match(/IPHONEOS_DEPLOYMENT_TARGET = [\d.]+/g);

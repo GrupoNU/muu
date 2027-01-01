@@ -14,6 +14,8 @@ export class Notices {
   readonly acts: NoticeActs;
   /** Of the store, up to where the notices heard. */
   private heard = 0;
+  /** What was said of how many are not read, by account. */
+  private readonly told = new Map<string, number>();
 
   constructor(
     private readonly mail: PhoneMail,
@@ -59,6 +61,9 @@ export class Notices {
     if (isBorrowed) return;
     await signIns.pusher?.tend(this.signInIds, isForced);
     this.configure();
+    // One that was just made does not know yet.
+    this.told.clear();
+    this.count();
   }
 
   /**
@@ -114,6 +119,7 @@ export class Notices {
 
   /** What was read, or put away, on the screens leaves the notices. Call it when the store changes. */
   follow(): void {
+    this.count();
     const { acts, accounts } = this.mail.store.getState();
     const fresh = acts.filter(({ id }) => id > this.heard);
     if (fresh.length === 0) return;
@@ -122,6 +128,19 @@ export class Notices {
     for (const { key, ref } of accounts) {
       const ids = fresh.flatMap(({ wishes }) => (wishes[key] ?? []).flatMap((wish) => (wish.kind === "mute" || (wish.kind === "keywords" && wish.set.$seen !== true) ? [] : wish.ids)));
       if (ids.length > 0) void this.native.seen(ref.signInId, ref.accountId, ids).catch(() => undefined);
+    }
+  }
+
+  /** The number on the icon is the Inbox's, as the one that the server sends with each notice. */
+  private count(): void {
+    const { native } = this;
+    if (native.unread === undefined || this.mail.isBorrowed) return;
+    const { store } = this.mail;
+    for (const { key, ref } of store.getState().accounts) {
+      const count = store.mailboxes(key).find(({ role }) => role === "inbox")?.unreadEmails;
+      if (count === undefined || this.told.get(key) === count) continue;
+      this.told.set(key, count);
+      void native.unread(ref.signInId, ref.accountId, count).catch(() => this.told.delete(key));
     }
   }
 

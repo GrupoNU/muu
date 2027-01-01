@@ -7,6 +7,8 @@ export interface PushInfo {
   /** Of the relay: an origin, https. */
   readonly relay: string | undefined;
   readonly firebase: FirebaseProject | undefined;
+  /** The relay has Apple's keys for this app: its iPhone half can have notices. */
+  readonly apns: boolean;
   /** A way in for tests. */
   readonly hasDoor: boolean;
 }
@@ -30,12 +32,15 @@ export function resolvePush(env: Readonly<Record<string, string | undefined>>, a
   if (path !== undefined && text === undefined) throw new Error("MUU_GOOGLE_SERVICES names a file that is not there");
   const firebase = text === undefined ? undefined : projectOf(text, appId);
   const hasDoor = said("MUU_PUSH_DOOR") !== undefined;
-  // With the door there is a way in that is not Google.
-  if ((relay === undefined) !== (firebase === undefined) && !(hasDoor && relay !== undefined)) {
+  const apns = said("MUU_PUSH_APNS") !== undefined;
+  if (apns && relay === undefined) throw new Error("MUU_PUSH_APNS is set and MUU_PUSH_RELAY is not");
+  // With the door there is a way in that is not Google. And an app for iPhone alone needs none of it:
+  // the one for Android made with the same settings says that it has no notices.
+  if ((relay === undefined) !== (firebase === undefined) && !((hasDoor || apns) && relay !== undefined)) {
     // One without the other registers phones that nothing can reach.
-    throw new Error(relay === undefined ? `${path ?? GOOGLE_SERVICES} is there and MUU_PUSH_RELAY is not` : `MUU_PUSH_RELAY is set and there is no ${GOOGLE_SERVICES}`);
+    throw new Error(relay === undefined ? `${path ?? GOOGLE_SERVICES} is there and MUU_PUSH_RELAY is not` : `MUU_PUSH_RELAY is set and there is neither ${GOOGLE_SERVICES} nor MUU_PUSH_APNS`);
   }
-  return { relay: relay === undefined ? undefined : relayOf(relay), firebase, hasDoor };
+  return { relay: relay === undefined ? undefined : relayOf(relay), firebase, apns, hasDoor };
 }
 
 function relayOf(text: string): string {

@@ -324,7 +324,10 @@ export class MailServer implements Server {
 
   mailboxes(): readonly Mailbox[] {
     const live = this.live();
-    return this.data.folders.map(({ id, name, role }) => ({ id, name, role, parentId: null, totalEmails: live.filter((message) => placesOf(message).includes(id)).length }) as unknown as Mailbox);
+    return this.data.folders.map(({ id, name, role }) => {
+      const here = live.filter((message) => placesOf(message).includes(id));
+      return { id, name, role, parentId: null, totalEmails: here.length, unreadEmails: here.filter(({ keywords }) => keywords.$seen !== true).length } as unknown as Mailbox;
+    });
   }
 }
 

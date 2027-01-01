@@ -113,17 +113,24 @@ export class FakeNative implements NativeNotices {
     this.put.push(`${account} ${ids.join()}`);
     return Promise.resolve();
   };
+  /** As on iOS. Undefined on Android. */
+  platform?: () => "apns" | "apns-sandbox";
+  hush?: (signIn: string) => Promise<void>;
+  unread?: (signIn: string, account: string, count: number) => Promise<void>;
+  takeWork?: () => Promise<boolean>;
+  workDone?: () => Promise<void>;
   addListener = (event: string, listener: () => void) => {
     const all = this.listeners.get(event) ?? new Set();
     this.listeners.set(event, all.add(listener));
     return { remove: () => all.delete(listener) };
   };
-  tell(event: "onToken" | "onVerification" | "onOpening"): void {
+  tell(event: "onToken" | "onVerification" | "onOpening" | "onWork"): void {
     for (const listener of this.listeners.get(event) ?? []) listener();
   }
 }
 
 interface Registered {
+  readonly platform: string;
   readonly token: string;
   readonly vapidKey: string;
   readonly slot: number;

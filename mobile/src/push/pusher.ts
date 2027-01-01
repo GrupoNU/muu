@@ -14,6 +14,11 @@ export interface NoticesPhone {
   /** The relay of whoever published this app. */
   readonly relay: string;
   readonly appId: string;
+  /**
+   * The app is in front of somebody. Undefined: it does not matter. On iOS the proof that the server
+   * asks for would be on the screen with the app closed (docs/specs/L2-push.md §6.9, point 5).
+   */
+  readonly isInFront?: (() => boolean) | undefined;
 }
 
 export interface PusherOptions extends NoticesPhone {
@@ -359,6 +364,8 @@ export class Pusher {
       await this.note(id, (tended) => ({ ...tended, checkedAt: now(), current: { ...rest, maps, ...(suspendedAt === undefined ? {} : { suspendedAt }) } }));
       return "on";
     }
+    // Whoever opens the app finds it still to do.
+    if (this.options.isInFront?.() === false) return current === undefined ? "starting" : "on";
     return await this.renew(id, api, wishes, { offer, token, maps, others: subscriptions.map((one) => one.id).filter((one) => one !== current?.serverId || state === undefined) });
   }
 
@@ -393,7 +400,7 @@ export class Pusher {
     try {
       await keep({});
       const { slot } = this.tended(id) ?? { slot: 0 };
-      await keep(await this.relay.register({ platform: "fcm", app: appId, token: await this.token(), vapidKey: offer.vapidKey, slot }));
+      await keep(await this.relay.register({ platform: native.platform?.() ?? "fcm", app: appId, token: await this.token(), vapidKey: offer.vapidKey, slot }));
       await keep({ maps, serverId: await api.create({ deviceClientId: name, url: next.endpoint ?? "", keys: { p256dh, auth }, wishes }) });
     } catch (error) {
       // It may not be written down: it left meanwhile, or there is no room.
@@ -495,6 +502,14 @@ export class Pusher {
       const isOver = one.expiresAt <= this.options.now() || (await this.relay.revoke(one).catch(() => false));
       if (isOver) await this.write((kept) => ({ ...kept, farewells: kept.farewells.filter(({ endpoint }) => endpoint !== one.endpoint) })).catch(() => undefined);
     }
+  }
+
+  /**
+   * Nothing of a sign-in is told any more, from this moment. An order to erase comes before this on the
+   * disk of the app, that the extension of iOS cannot see: without its keys it can say nothing.
+   */
+  hush(id: string): void {
+    void this.options.native.hush?.(id).catch(() => undefined);
   }
 
   /** Something of this waits for a connection. */

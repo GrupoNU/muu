@@ -1,5 +1,5 @@
 import * as Network from "expo-network";
-import { Platform, Settings } from "react-native";
+import { AppState, Platform, Settings } from "react-native";
 
 import native from "../../modules/muu-device";
 import { nativeMail } from "../../modules/muu-mail";
@@ -35,7 +35,7 @@ export const thisPhone: Phone = {
   stores: nativeStores,
   driver: opSqlite,
   keeping: nativeStores === undefined ? undefined : { sealed: nativeStores, isMetered, isSmall: isSmall(), onMemory },
-  notices: nativeNotices === undefined || PUSH_RELAY === undefined ? undefined : { native: nativeNotices, relay: PUSH_RELAY, appId: APP_ID },
+  notices: nativeNotices === undefined || PUSH_RELAY === undefined ? undefined : { native: nativeNotices, relay: PUSH_RELAY, appId: APP_ID, isInFront: Platform.OS === "ios" ? () => AppState.currentState === "active" : undefined },
   openPage,
   resolveSrv: systemSrv(native),
   isNewInstall,

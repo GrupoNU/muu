@@ -575,8 +575,9 @@ const en = {
   "phone.about.thirdParty": "Components by others",
   "phone.about.thirdPartyBody": "Their authors and licenses",
   "phone.about.privacyBody": "Nobody in the middle reads your mail",
-  "phone.about.privacyText":
-    "The app talks to the server of your mail, and measures nothing. To find it, it asks for your company's domain, never for your address. You write your password on your company's page, and the app does not see it.\n\nThis phone keeps, encrypted, part of your mail so that you can read it without a connection, what you write until it is sent, and your latest searches. All of it is erased when you remove the account, or when your company orders it. The mail is erased too after 90 days without reaching its server. The key of your session is in the security chip of the phone.\n\nIf you turn notifications on, they come encrypted, through the relay of whoever publishes the app and through Google. Both see that there is one for this phone, and when. The relay also sees which server it comes from. Neither sees for which account it is, who wrote or what it says.",
+  /** `carrier`: who brings notices to this kind of phone. */
+  "phone.about.privacyText": (carrier: string): string =>
+    `The app talks to the server of your mail, and measures nothing. To find it, it asks for your company's domain, never for your address. You write your password on your company's page, and the app does not see it.\n\nThis phone keeps, encrypted, part of your mail so that you can read it without a connection, what you write until it is sent, and your latest searches. All of it is erased when you remove the account, or when your company orders it. The mail is erased too after 90 days without reaching its server. The key of your session is in the security chip of the phone.\n\nIf you turn notifications on, they come encrypted, through the relay of whoever publishes the app and through ${carrier}. Both see that there is one for this phone, and when. The relay also sees which server it comes from. Neither sees for which account it is, who wrote or what it says.`,
   "phone.opensBrowser": "Opens in the browser",
 };
 
@@ -1119,8 +1120,8 @@ const es: MobileStrings = {
   "phone.about.thirdParty": "Componentes de otros",
   "phone.about.thirdPartyBody": "Sus autores y licencias",
   "phone.about.privacyBody": "Nadie en el medio lee tu correo",
-  "phone.about.privacyText":
-    "La app habla con el servidor de tu correo y no mide nada. Para encontrarlo pregunta por el dominio de tu empresa, nunca por tu dirección. La contraseña se escribe en la página de tu empresa, y la app no la ve.\n\nEste teléfono guarda, cifrados, parte de tu correo para que puedas leerlo sin conexión, lo que escribís hasta que se envía y tus últimas búsquedas. Todo eso se borra cuando sacás la cuenta o cuando tu empresa lo ordena. El correo se borra también después de 90 días sin llegar a su servidor. La llave de tu sesión está en el chip de seguridad del teléfono.\n\nSi activás los avisos, llegan cifrados, por el relay de quien publica la app y por Google. Los dos ven que hay un aviso para este teléfono y a qué hora. El relay ve también de qué servidor viene. Ninguno ve para qué cuenta es, quién escribió ni qué dice.",
+  "phone.about.privacyText": (carrier) =>
+    `La app habla con el servidor de tu correo y no mide nada. Para encontrarlo pregunta por el dominio de tu empresa, nunca por tu dirección. La contraseña se escribe en la página de tu empresa, y la app no la ve.\n\nEste teléfono guarda, cifrados, parte de tu correo para que puedas leerlo sin conexión, lo que escribís hasta que se envía y tus últimas búsquedas. Todo eso se borra cuando sacás la cuenta o cuando tu empresa lo ordena. El correo se borra también después de 90 días sin llegar a su servidor. La llave de tu sesión está en el chip de seguridad del teléfono.\n\nSi activás los avisos, llegan cifrados, por el relay de quien publica la app y por ${carrier}. Los dos ven que hay un aviso para este teléfono y a qué hora. El relay ve también de qué servidor viene. Ninguno ve para qué cuenta es, quién escribió ni qué dice.`,
   "phone.opensBrowser": "Se abre en el navegador",
 };
 

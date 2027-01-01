@@ -11,13 +11,14 @@ const RELAY = { MUU_PUSH_RELAY: "https://relay.example.com" };
 const resolve = (env: Record<string, string>, text?: string) => resolvePush(env, "com.example.muu", () => text);
 
 it("builds an app without notices when it was given nothing", () => {
-  expect(resolve({})).toEqual({ relay: undefined, firebase: undefined, hasDoor: false });
+  expect(resolve({})).toEqual({ relay: undefined, firebase: undefined, apns: false, hasDoor: false });
 });
 
 it("takes the names of its own app from the project", () => {
   expect(resolve(RELAY, FILE)).toEqual({
     relay: "https://relay.example.com",
     firebase: { app: "1:1:android:abc", key: "invented-key", project: "invented", sender: "123456789012" },
+    apns: false,
     hasDoor: false,
   });
 });
@@ -34,7 +35,13 @@ it("builds nothing with half of it", () => {
 });
 
 it("needs no Google when it has a way in for tests", () => {
-  expect(resolve({ ...RELAY, MUU_PUSH_DOOR: "1" })).toEqual({ relay: "https://relay.example.com", firebase: undefined, hasDoor: true });
+  expect(resolve({ ...RELAY, MUU_PUSH_DOOR: "1" })).toEqual({ relay: "https://relay.example.com", firebase: undefined, apns: false, hasDoor: true });
+});
+
+it("needs no Google for an iPhone, and a relay all the same", () => {
+  expect(resolve({ ...RELAY, MUU_PUSH_APNS: "1" })).toEqual({ relay: "https://relay.example.com", firebase: undefined, apns: true, hasDoor: false });
+  expect(resolve({ ...RELAY, MUU_PUSH_APNS: "1" }, FILE)).toMatchObject({ apns: true, firebase: { project: "invented" } });
+  expect(() => resolve({ MUU_PUSH_APNS: "1" })).toThrow("MUU_PUSH_RELAY");
 });
 
 it.each(["http://relay.example.com", "https://relay.example.com/", "https://relay.example.com/p", "https://user@relay.example.com", "relay.example.com", "https://a b"])("does not take %s for a relay", (relay) => {

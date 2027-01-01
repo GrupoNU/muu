@@ -1003,6 +1003,7 @@ export class SignIns {
     const written = item === undefined || keeper === undefined ? Promise.resolve() : keeper.order(ownerOf(item), reason).then((one) => {
       erasure = one;
     });
+    this.pusher?.hush(id);
     // On the disk before anything else says it: a power cut must not leave a key gone and a record as it was.
     await this.limited(written.catch(() => undefined), undefined, LIMIT_MS - TELL_MS);
     // What is in memory says it at once. The vault is the Keystore too, and may never answer.
