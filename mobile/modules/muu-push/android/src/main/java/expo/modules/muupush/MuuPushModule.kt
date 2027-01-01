@@ -17,12 +17,19 @@ import expo.modules.muupush.core.Act
 import expo.modules.muupush.core.Base64Url
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
 internal class NoTransportException : CodedException("ERR_NO_TRANSPORT", "Nobody brings notices to this app", null)
 
 internal class TransportException(cause: Throwable) : CodedException("ERR_TRANSPORT", "The phone could not be registered (${cause.javaClass.simpleName})", null)
+
+/**
+ * The system keeps on the screen by itself, with what was typed, a notice that goes right after
+ * somebody answered from it. It would go on saying that the answer is on its way.
+ */
+private const val AFTER_TYPING_MS = 1_500L
 
 /**
  * What the app asks of the notices (src/push/native.ts). No private key passes through here, nor
@@ -162,8 +169,9 @@ class MuuPushModule : Module() {
      * nothing more to say of it. And of anything else, `failed`.
      */
     AsyncFunction("say").Coroutine { act: String, how: String ->
+      val one = requireNotNull(Act.read(act.toByteArray()))
+      if (one.verb == Act.REPLY) delay((one.at + AFTER_TYPING_MS - System.currentTimeMillis()).coerceIn(0, AFTER_TYPING_MS))
       inTurn {
-        val one = requireNotNull(Act.read(act.toByteArray()))
         val place = Acting.placeOf(push, one.signIn, one.account) ?: return@inTurn
         val thread = one.emails.lastOrNull()?.threadId ?: return@inTurn
         if (one.verb != Act.REPLY) return@inTurn push.notices.acted(place, thread, one.emails, push.notices.text(R.string.muu_push_act_failed))
