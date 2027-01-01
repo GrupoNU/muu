@@ -173,6 +173,20 @@ describe("with the mail kept on the phone", () => {
     expect(open.mail.store.getState().list.rows.map(({ latest }) => latest.id)).not.toContain(one.id);
   });
 
+  it("does it to one that the phone has not heard of, when what it keeps was closed for lack of memory", async () => {
+    const open = await run().open();
+    await eventually(() => {
+      expect(open.mail.kept?.status(open.mail.store.getState().active!)?.phase).toBe("equal");
+    });
+    // Behind, and with another account in front of this one.
+    open.mail.kept?.setFront(false);
+    open.mail.kept?.letGo(new Set());
+    const message = world.server.add(world.server.data.folders[0]!.id, phone.now() / 1000 + 5);
+    act("archive", message);
+    expect(await open.notices.work()).toBe(false);
+    expect(did()).toEqual([`${message.blob} Inbox to Archive`]);
+  });
+
   it("without a connection keeps it, and says that something waits", async () => {
     const message = first();
     act("archive", message);

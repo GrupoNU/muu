@@ -905,6 +905,8 @@ export class Wishes {
    */
   private async find(action: Action, link: Link, epoch: string): Promise<boolean> {
     const { wish } = action;
+    // The phone may have closed the copy to make room, and with the app behind nobody else opens it.
+    if (action.epoch !== epoch) await link.sync.ready();
     // While the copy has ids of before, nobody knows what they are now.
     if (action.epoch !== epoch && link.sync.copyEpoch !== epoch) return false;
     // It was asked for already, and the rounds say something at each step.
