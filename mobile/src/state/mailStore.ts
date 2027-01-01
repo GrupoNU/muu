@@ -535,7 +535,7 @@ export class MailStore {
         // The default brand is also what a request that failed looks like.
         ...(lost ? { ...before.brand, name: before.name } : {}),
       });
-      const runtimes = await Promise.all(
+      const opened = await Promise.all(
         accounts.map(async (account) => {
           const source = new NetworkSource(account.key, client, account.ref.accountId, () => this.known(account.key), this.wait);
           const runtime = { account, client, fetchImpl, live: connection.live === true, source };
@@ -546,6 +546,12 @@ export class MailStore {
       this.retries.delete(id);
       this.setTrouble(id, undefined);
       onAccounts?.(accounts);
+      // Most often nothing changed since the last time, and what is drawn already stays.
+      const runtimes = opened.map((runtime) => ({
+        ...runtime,
+        account: same(this.state.accounts.find(({ key }) => key === runtime.account.key), runtime.account),
+        mail: { ...runtime.mail, labels: same(this.state.mail[runtime.account.key]?.labels, runtime.mail.labels) },
+      }));
       const { kept } = this;
       if (kept === undefined) return runtimes;
       // Only now that it stays: what is kept is asked for until somebody says that it ends.
@@ -901,7 +907,9 @@ export class MailStore {
     const failed = answers.find((answer) => answer.status === "rejected");
     // Of several accounts, those that answered are shown.
     if (pages.length > 0) {
-      this.pages = new Map(pages);
+      const before = this.pages;
+      // As when its server answers what the phone had shown: a row that says the same is not drawn again.
+      this.pages = new Map(pages.map(([key, page]) => [key, keepingSame(before.get(key), page)]));
       this.publish(failed === undefined ? undefined : apiErrorFromThrown(failed.reason).kind);
       for (const [key, page] of pages) {
         const runtime = this.runtimes.get(key);
@@ -1413,7 +1421,8 @@ export function mergePages(pages: readonly Pick<Page, "rows" | "more">[]): reado
 const same = <T>(before: T | undefined, next: T): T =>
   before !== undefined && JSON.stringify(before) === JSON.stringify(next) ? before : next;
 
-function keepingSame(before: Page, next: Page): Page {
+function keepingSame(before: Page | undefined, next: Page): Page {
+  if (before === undefined) return next;
   const known = new Map(before.rows.map((row) => [row.key, row]));
   return { ...next, rows: next.rows.map((row) => same(known.get(row.key), row)) };
 }

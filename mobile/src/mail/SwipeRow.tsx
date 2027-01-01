@@ -1,4 +1,4 @@
-import { useEffect, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View, type ViewStyle } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
@@ -6,6 +6,7 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 
@@ -51,59 +52,83 @@ export function SwipeRow({ rowKey, left, right, onSwipe, children }: SwipeRowPro
   const reducedMotion = useReducedMotion();
   const offset = useSharedValue(0);
   const width = useSharedValue(360);
+  // What is behind is drawn for the row that a finger moves, and for no other: it was half of
+  // what a list has to make, and to go through while it scrolls.
+  const [moved, setMoved] = useState<string>();
+
+  /** The conversation that is here, as the thread of the finger knows it, and the one that it took. */
+  const here = useSharedValue(rowKey);
+  const taken = useSharedValue("");
 
   useEffect(() => {
     offset.set(0);
-  }, [rowKey, offset]);
+    here.set(rowKey);
+  }, [rowKey, offset, here]);
 
   const goesRight = right !== undefined;
   const goesLeft = left !== undefined;
   const rightLeaves = right?.leaves === true;
   const leftLeaves = left?.leaves === true;
-  const gone = (side: "left" | "right"): void => {
-    onSwipe(side);
-    // It was not taken after all, or somebody undid it at once.
-    setTimeout(() => {
-      if (Math.abs(offset.get()) === width.get()) offset.set(0);
-    }, BACK_MS);
-  };
 
-  const pan = usePanGesture({
-    enabled: goesLeft || goesRight,
-    // Sideways first: a finger going down the list must scroll it.
-    activeOffsetX: [-16, 16],
-    failOffsetY: [-12, 12],
-    onUpdate: (event) => {
-      "worklet";
-      offset.set(Math.min(goesRight ? width.get() : 0, Math.max(goesLeft ? -width.get() : 0, event.translationX)));
-    },
-    onDeactivate: (event) => {
-      "worklet";
-      const far = Math.abs(event.translationX) > width.get() * DISTANCE;
-      const fast =
-        Math.abs(event.velocityX) > VELOCITY && event.velocityX * event.translationX > 0;
-      const toRight = event.translationX > 0;
-      const meant = !event.canceled && (far || fast) && (toRight ? goesRight : goesLeft);
-      if (meant && (toRight ? rightLeaves : leftLeaves)) {
-        offset.set(
-          withTiming(toRight ? width.get() : -width.get(), { duration: reducedMotion ? 0 : 160 }, (finished) => {
-            if (finished === true) scheduleOnRN(gone, toRight ? "right" : "left");
-          }),
-        );
-        return;
-      }
-      offset.set(withTiming(0, { duration: reducedMotion ? 0 : 180 }));
-      if (meant) scheduleOnRN(onSwipe, toRight ? "right" : "left");
-    },
-  });
+  // The list gives this view one conversation after another, and the gesture is the same one:
+  // making it again each time was the most expensive part of a row.
+  const now = useRef({ rowKey, onSwipe });
+  useLayoutEffect(() => {
+    now.current = { rowKey, onSwipe };
+  }, [rowKey, onSwipe]);
+  const pan = usePanGesture(
+    useMemo(() => {
+      const swipe = (side: "left" | "right", key: string): void => {
+        // Never to another one, that came here in between.
+        if (now.current.rowKey === key) now.current.onSwipe(side);
+      };
+      const gone = (side: "left" | "right", key: string): void => {
+        swipe(side, key);
+        // It was not taken after all, or somebody undid it at once.
+        setTimeout(() => {
+          if (Math.abs(offset.get()) === width.get()) offset.set(0);
+        }, BACK_MS);
+      };
+      return {
+        enabled: goesLeft || goesRight,
+        // Sideways first: a finger going down the list must scroll it.
+        activeOffsetX: [-16, 16] as [number, number],
+        failOffsetY: [-12, 12] as [number, number],
+        onActivate: () => {
+          "worklet";
+          taken.set(here.get());
+          scheduleOnRN(setMoved, here.get());
+        },
+        onUpdate: (event: { readonly translationX: number }) => {
+          "worklet";
+          offset.set(Math.min(goesRight ? width.get() : 0, Math.max(goesLeft ? -width.get() : 0, event.translationX)));
+        },
+        onDeactivate: (event: { readonly translationX: number; readonly velocityX: number; readonly canceled: boolean }) => {
+          "worklet";
+          const far = Math.abs(event.translationX) > width.get() * DISTANCE;
+          const fast =
+            Math.abs(event.velocityX) > VELOCITY && event.velocityX * event.translationX > 0;
+          const toRight = event.translationX > 0;
+          const meant = !event.canceled && (far || fast) && (toRight ? goesRight : goesLeft);
+          if (meant && (toRight ? rightLeaves : leftLeaves)) {
+            offset.set(
+              withTiming(toRight ? width.get() : -width.get(), { duration: reducedMotion ? 0 : 160 }, (finished) => {
+                if (finished === true) scheduleOnRN(gone, toRight ? "right" : "left", taken.get());
+              }),
+            );
+            return;
+          }
+          offset.set(withTiming(0, { duration: reducedMotion ? 0 : 180 }));
+          if (meant) scheduleOnRN(swipe, toRight ? "right" : "left", taken.get());
+        },
+      };
+    }, [goesLeft, goesRight, leftLeaves, rightLeaves, reducedMotion, offset, width, here, taken]),
+  );
 
   const moving = useAnimatedStyle(() => {
     const active = offset.get() !== 0;
     return { transform: [{ translateX: offset.get() }], borderRadius: active ? 16 : 0 };
   });
-  // Where the finger goes, what is behind comes out from the other end.
-  const behindRight = useAnimatedStyle(() => ({ opacity: offset.get() > 0 ? 1 : 0 }));
-  const behindLeft = useAnimatedStyle(() => ({ opacity: offset.get() < 0 ? 1 : 0 }));
 
   return (
     <View
@@ -111,10 +136,11 @@ export function SwipeRow({ rowKey, left, right, onSwipe, children }: SwipeRowPro
         width.set(event.nativeEvent.layout.width);
       }}
     >
-      {right !== undefined && <Behind side={right} style={behindRight} place={styles.left} />}
-      {left !== undefined && <Behind side={left} style={behindLeft} place={styles.right} />}
+      {moved === rowKey && right !== undefined && <Behind side={right} offset={offset} sign={1} place={styles.left} />}
+      {moved === rowKey && left !== undefined && <Behind side={left} offset={offset} sign={-1} place={styles.right} />}
       <GestureDetector gesture={pan}>
-        <Animated.View style={[styles.front, { backgroundColor: colors.background }, moving]}>
+        {/* A ground of its own only over what is behind: otherwise all of them would be painted twice in each frame. */}
+        <Animated.View style={[styles.front, moved === rowKey && { backgroundColor: colors.background }, moving]}>
           {children}
         </Animated.View>
       </GestureDetector>
@@ -122,11 +148,13 @@ export function SwipeRow({ rowKey, left, right, onSwipe, children }: SwipeRowPro
   );
 }
 
-function Behind({ side, style, place }: { readonly side: SwipeSide; readonly style: ComponentProps<typeof Animated.View>["style"]; readonly place: ViewStyle }) {
+/** What the gesture does. Where the finger goes, it comes out from the other end. */
+function Behind({ side, offset, sign, place }: { readonly side: SwipeSide; readonly offset: SharedValue<number>; readonly sign: 1 | -1; readonly place: ViewStyle }) {
   const { colors } = useTheme();
+  const shown = useAnimatedStyle(() => ({ opacity: offset.get() * sign > 0 ? 1 : 0 }));
   return (
     <Animated.View
-      style={[StyleSheet.absoluteFill, { backgroundColor: colors[side.color] }, style]}
+      style={[StyleSheet.absoluteFill, { backgroundColor: colors[side.color] }, shown]}
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden
     >

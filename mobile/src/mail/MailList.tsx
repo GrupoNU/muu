@@ -13,7 +13,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { useMail, useMailStore, usePhoneSettings } from "./MailProvider";
-import { MailRow } from "./MailRow";
+import { kindOfRow, MailRow } from "./MailRow";
 import { Empty, InboxZero } from "./notices";
 import type { Triage } from "./useTriage";
 import { formatWake, rememberedVerbs, verbOfSwipe, type RowVerb } from "./verbs";
@@ -143,6 +143,7 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
       data={list.rows}
       extraData={renderItem}
       keyExtractor={keyOf}
+      getItemType={kindOfRow}
       renderItem={renderItem}
       onLoad={() => {
         mark(search === undefined ? "list" : "found");
