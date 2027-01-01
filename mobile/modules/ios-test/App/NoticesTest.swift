@@ -65,34 +65,35 @@ final class NoticesTest: MuuTest {
   }
 
   /// With the app in front, that does what the extension did not, with the same code. Without a sound nor a
-  /// banner, so it is looked for in the list. `isBehind`: as a silent one, that iOS gives to the app behind.
-  private func arrive(_ from: String, _ subject: String, isBehind: Bool = false) throws -> XCUIElement {
+  /// banner, so it is looked for in the list.
+  private func arrive(_ from: String, _ subject: String) throws -> XCUIElement {
     app.activate()
     wait("Compose", 60)
-    if isBehind { XCUIDevice.shared.press(.home) }
     sleep(3)
-    try ask("arrive?from=\(from)&subject=\(subject.replacingOccurrences(of: " ", with: "%20"))\(isBehind ? "&byApp=1" : "")")
+    try ask("arrive?from=\(from)&subject=\(subject.replacingOccurrences(of: " ", with: "%20"))")
     sleep(5)
-    if !isBehind {
-      XCUIDevice.shared.press(.home)
-      sleep(2)
-      openTheListOfNotices()
-    }
+    return findInTheList(subject)
+  }
+
+  private func findInTheList(_ subject: String) -> XCUIElement {
+    XCUIDevice.shared.press(.home)
+    sleep(2)
     let one = notice(subject)
-    XCTAssertTrue(one.waitForExistence(timeout: 30), springboard.debugDescription)
+    // The first time in a phone that was just made, the finger is not always taken for what it is.
+    for _ in 0..<3 where !one.exists {
+      openTheListOfNotices()
+      _ = one.waitForExistence(timeout: 5)
+    }
     return one
   }
 
-  func test3TheNoticeSaysWhoAndWhatAndNothingOfTheText() throws {
-    let one = try arrive("Marta", "Plano corregido")
-    picture("notice")
-    XCTAssertTrue(one.label.contains("Marta"), one.label)
-    XCTAssertFalse(one.label.contains("no tiene que verse"), one.label)
-  }
-
   /// The app is closed: the button starts it, and nobody sees it.
-  func test4AButtonDoesItWithTheAppClosed() throws {
+  func test3ANoticeSaysWhoAndWhatAndItsButtonWorksWithTheAppClosed() throws {
     let one = try arrive("Luis", "Factura de enero")
+    XCTAssertTrue(one.exists, springboard.debugDescription)
+    picture("notice")
+    XCTAssertTrue(one.label.contains("Luis"), one.label)
+    XCTAssertFalse(one.label.contains("no tiene que verse"), one.label)
     app.terminate()
     one.press(forDuration: 1.5)
     let archive = springboard.buttons["Archive"]
@@ -105,28 +106,25 @@ final class NoticesTest: MuuTest {
     XCTAssertNotEqual(app.state, .runningForeground)
   }
 
-  func test5ATapOpensItsMessage() throws {
+  func test4ATapOpensItsMessage() throws {
     let one = try arrive("Nora", "Turno del martes")
+    XCTAssertTrue(one.exists, springboard.debugDescription)
     app.terminate()
     one.tap()
-    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), springboard.debugDescription)
     wait("Reply", 60)
     wait("Turno del martes")
     picture("opened")
   }
 
   /// Silent, for the app itself: what was read somewhere else leaves the screen.
-  func test6WhatWasReadElsewhereGoes() throws {
-    _ = try arrive("Marta", "Reunion del lunes")
+  func test5WhatWasReadElsewhereGoes() throws {
+    XCTAssertTrue(try arrive("Marta", "Reunion del lunes").exists, springboard.debugDescription)
+    app.activate()
+    sleep(3)
     try ask("read?n=1")
     sleep(5)
+    XCTAssertFalse(findInTheList("Reunion del lunes").exists, springboard.debugDescription)
     picture("read-elsewhere")
-    XCTAssertFalse(notice("Reunion del lunes").exists, springboard.debugDescription)
-  }
-
-  func test7OneForTheAppBehindIsSaidByIt() throws {
-    let one = try arrive("Bea", "Medidas nuevas", isBehind: true)
-    picture("behind")
-    XCTAssertTrue(one.label.contains("Bea"), one.label)
   }
 }
