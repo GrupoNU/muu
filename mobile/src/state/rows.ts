@@ -1,4 +1,4 @@
-import { formatListDate } from "@muu/core/mail/format";
+import { formatDate, formatListDate } from "@muu/core/mail/format";
 import { labelsFor, type Label } from "@muu/core/mail/labelStore";
 import { previewText } from "@muu/core/mail/previewText";
 import {
@@ -155,7 +155,7 @@ export function rowDate(
   const date = new Date(iso ?? "");
   if (Number.isNaN(date.getTime())) return "";
   if (isSameDay(date, now)) {
-    const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+    const time = formatDate(date, locale, { hour: "numeric", minute: "2-digit" });
     // Android's own formatter pads the hour whatever it is asked.
     return time.replace(/^0(?=\d)/, "");
   }
