@@ -175,10 +175,11 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
-        part: [kept, notices, share, demonstration, writing, subject, control]
+        part: [kept, notices, share, demonstration, writing, before, before-2]
     defaults:
       run:
         working-directory: mobile
@@ -191,6 +192,15 @@ jobs:
         with:
           name: Muu-simulator
           path: ${{ runner.temp }}
+
+      # For a few runs: the app as it was when its subject lost the keyboard.
+      - name: The app of before
+        if: startsWith(matrix.part, 'before')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm "$RUNNER_TEMP/Muu-simulator.zip"
+          gh run download 53123343179 --repo "$GITHUB_REPOSITORY" --name Muu-simulator --dir "$RUNNER_TEMP"
 
       - name: A phone with the app in it
         run: |
@@ -289,16 +299,10 @@ jobs:
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 8
 
-      # Now and then its first letter takes the keyboard with it. The app's own field, and two fields with
-      # nothing of ours, on a machine that has too much to do: whose fault it is, is what both say together.
       - name: The subject, many times
-        if: matrix.part == 'subject' || matrix.part == 'control'
+        if: startsWith(matrix.part, 'before')
         timeout-minutes: 45
-        env:
-          WHAT: ${{ matrix.part == 'subject' && 'DemonstrationTest/testASubjectIsWritten' || 'ControlTest' }}
-        run: |
-          for _ in $(seq 12); do yes > /dev/null & done
-          EVERY=1 sh modules/ios-test/use.sh "$PHONE" "$WHAT" 40
+        run: EVERY=1 sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testASubjectIsWritten 70
 
       - name: Pictures and crashes
         if: always()
