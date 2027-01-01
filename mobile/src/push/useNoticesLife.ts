@@ -65,6 +65,10 @@ export function useNoticesLife(phone: PhoneMail | undefined, settings: PhoneSett
       native?.addListener("onToken", () => {
         tend(true);
       }),
+      // Nobody may be waiting for it any more: it took its time to arrive.
+      native?.addListener("onVerification", () => {
+        tend();
+      }),
       AppState.addEventListener("change", (state) => {
         if (state === "active") come();
       }),

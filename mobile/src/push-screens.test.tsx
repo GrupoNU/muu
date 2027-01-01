@@ -210,6 +210,25 @@ it("what a session that ended could not take with it goes when the app is opened
   expect(signIns.getState().signIns[0]?.ended).toMatchObject({ wipe: false });
 });
 
+it("the proof that took too long is given back when it comes, and not an hour later", async () => {
+  const { prove } = world.desk;
+  let late: (() => void) | undefined;
+  world.desk.prove = (one) => { late = () => { prove(one); }; };
+  // Nobody waits for it: each wait ends at once.
+  Object.assign(phone, { setTimer: (work: () => void) => { setImmediate(work); } });
+  await open(<ListScreen />);
+  await fireEvent.press(await screen.findByRole("button", { name: "Activar" }));
+  await eventually(() => {
+    expect(late).toBeDefined();
+  });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  expect([...world.desk.made.values()].map(({ state }) => state)).toEqual(["pending"]);
+  await act(() => { late?.(); });
+  await eventually(() => {
+    expect([...world.desk.made.values()].map(({ state }) => state)).toEqual(["active"]);
+  });
+});
+
 describe("a tap on a notice", () => {
   const tapped = (email: string | null): void => {
     world.native.tapped = { signIn: store.getState().accounts[0]!.ref.signInId, account: "a1", email };
