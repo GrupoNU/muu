@@ -244,9 +244,11 @@ export class MailServer implements Server {
         return [name, { accountId, state, list, notFound: (ids ?? []).filter((_id, n) => found[n]?.isDead !== false) }];
       }
       case "Thread/get": {
-        const live = this.live();
-        const list = (ids ?? []).map((id) => ({ id, emailIds: live.filter(({ thread }) => thread === id).map((message) => message.id) })).filter(({ emailIds }) => emailIds.length > 0);
-        return [name, { accountId, state: "x", list, notFound: (ids ?? []).filter((id) => !list.some((thread) => thread.id === id)) }];
+        // Once through all of them, and not once for each id: with 100,000 that took a second.
+        const members = new Map((ids ?? []).map((id): [string, string[]] => [id, []]));
+        for (const { id, thread, isDead } of this.data.messages.values()) if (!isDead) members.get(thread)?.push(id);
+        const list = [...members].map(([id, emailIds]) => ({ id, emailIds })).filter(({ emailIds }) => emailIds.length > 0);
+        return [name, { accountId, state: "x", list, notFound: [...members].filter(([, { length }]) => length === 0).map(([id]) => id) }];
       }
       case "Mailbox/get":
         return [name, { accountId, state: "x", list: this.mailboxes(), notFound: [] }];
@@ -323,8 +325,9 @@ export class MailServer implements Server {
   }
 
   mailboxes(): readonly Mailbox[] {
-    const live = this.live();
-    return this.data.folders.map(({ id, name, role }) => ({ id, name, role, parentId: null, totalEmails: live.filter((message) => placesOf(message).includes(id)).length }) as unknown as Mailbox);
+    const totals = new Map<string, number>();
+    for (const message of this.data.messages.values()) if (!message.isDead) for (const id of placesOf(message)) totals.set(id, (totals.get(id) ?? 0) + 1);
+    return this.data.folders.map(({ id, name, role }) => ({ id, name, role, parentId: null, totalEmails: totals.get(id) ?? 0 }) as unknown as Mailbox);
   }
 }
 

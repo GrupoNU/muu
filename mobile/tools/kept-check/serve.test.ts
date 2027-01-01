@@ -20,15 +20,25 @@ import { fetchOf } from "../../src/test/muuFetch";
  *
  *   GET  /check/did      what the app asked to be done, in order
  *   GET  /check/asked    how many requests there were, and how many were for the text of messages
+ *   GET  /check/pace     how the first download goes: how many headers and texts it gave, and when, in seconds
  *   POST /check/arrive   new mail; with ?500, so many
  *   POST /check/refuse   from now on it says no to every change; again, and it does not
  *   POST /check/wipe     orders to erase
  *   POST /check/end      it is over
+ *
+ * MUU_KEPT_COUNT is how many messages ana has: 300, or up to 100000 to measure. With
+ * MUU_KEPT_LARGE=100 the newest one brings a file of 100 MB.
  */
-const { MUU_KEPT_LISTEN = "", MUU_KEPT_COUNT = "300" } = process.env;
+const { MUU_KEPT_LISTEN = "", MUU_KEPT_COUNT = "300", MUU_KEPT_LARGE = "" } = process.env;
 const DAY = 86_400;
 const SUBJECTS = ["Presupuesto de la obra", "Reunión del jueves", "Factura de octubre", "Fotos del viaje", "Turno con el médico", "Cambio de horario", "Las zanahorias del domingo", "Plano corregido"];
 const PEOPLE = ["Bea Duarte", "Luis Prado", "Estudio Aurora", "Marta Gil", "Nora Ibáñez"];
+
+const LARGE = "large";
+const largeSize = Number(MUU_KEPT_LARGE) * 1024 * 1024;
+const fileOf = (blob: string): string | Uint8Array<ArrayBuffer> => (blob === `${LARGE}-2` ? new Uint8Array(largeSize).fill(37) : `Plano de la casa, hoja ${blob}. nobody.7731 `.repeat(4000));
+/** Of {@link fileOf}, without making it for each message. */
+const SHEET = fileOf("-2").length;
 
 function serverWith(count: number): ActingServer {
   const server = new ActingServer();
@@ -36,7 +46,18 @@ function serverWith(count: number): ActingServer {
   const inbox = server.folder("INBOX", "inbox");
   for (const [name, role] of [["Archive", "archive"], ["Trash", "trash"], ["Junk", "junk"], ["Sent", "sent"], ["Drafts", "drafts"], ["Obras", null]] as const) server.folder(name, role);
   for (let n = 0; n < count; n += 1) add(server, inbox, now - 60 - Math.floor((n * n * 40 * DAY) / (count * count)), n);
+  if (MUU_KEPT_LARGE !== "") addLarge(server, inbox, now);
   return server;
+}
+
+function addLarge(server: ActingServer, folder: string, second: number): void {
+  const { blob } = server.add(folder, second, { blob: LARGE });
+  const part = { partId: "1", blobId: null, size: 20, name: null, type: "text/html", charset: "utf-8", disposition: null, cid: null, language: null, location: null };
+  server.texts.set(blob, {
+    subject: "Planos completos", preview: "Van todos juntos.", hasAttachment: true, size: largeSize, from: [{ name: "Estudio Aurora", email: "nobody.7731@example.org" }],
+    htmlBody: [part], textBody: [part], bodyValues: { "1": { value: "<p>Van todos juntos.</p>", isEncodingProblem: false, isTruncated: false } },
+    attachments: [{ ...part, partId: "2", blobId: `${LARGE}-2`, name: "planos.pdf", type: "application/pdf", size: largeSize, disposition: "attachment" }],
+  });
 }
 
 function add(server: ActingServer, folder: string, second: number, n: number): void {
@@ -50,11 +71,40 @@ function add(server: ActingServer, folder: string, second: number, n: number): v
     from: [{ name: PEOPLE[n % PEOPLE.length] ?? "", email: `nobody.7731.${n % PEOPLE.length}@example.org` }],
     htmlBody: [part], textBody: [part],
     bodyValues: { "1": { value: `<p>${words}</p><p>Un saludo.</p>`, isEncodingProblem: false, isTruncated: false } },
-    attachments: isFile ? [{ ...part, partId: "2", blobId: `${blob}-2`, name: `plano-${n}.txt`, type: "text/plain", size: fileOf(`${blob}-2`).length, disposition: "attachment" }] : [],
+    attachments: isFile ? [{ ...part, partId: "2", blobId: `${blob}-2`, name: `plano-${n}.txt`, type: "text/plain", size: SHEET + blob.length * 4000, disposition: "attachment" }] : [],
   });
 }
 
-const fileOf = (blob: string): string => `Plano de la casa, hoja ${blob}. nobody.7731 `.repeat(4000);
+/** What one request asked for, by what the server answered: headers of a list, and texts. */
+class Pace {
+  private began = 0;
+  private headers = 0;
+  private texts = 0;
+  private firstText: number | undefined;
+  private lastHeader = 0;
+  private lastText = 0;
+
+  heard(body: string, answer: string): void {
+    const now = Date.now();
+    if (this.began === 0) this.began = now;
+    const { methodResponses = [] } = JSON.parse(answer) as { readonly methodResponses?: readonly (readonly [string, { readonly list?: readonly object[] }])[] };
+    const [emails = 0] = methodResponses.flatMap(([name, { list = [] }]) => (name === "Email/get" ? [list.length] : []));
+    if (emails === 0) return;
+    if (body.includes("fetchHTMLBodyValues")) {
+      this.texts += emails;
+      this.firstText ??= now;
+      this.lastText = now;
+    } else {
+      this.headers += emails;
+      this.lastHeader = now;
+    }
+  }
+
+  get said(): object {
+    const at = (when: number | undefined): number | undefined => (when === undefined || when === 0 ? undefined : (when - this.began) / 1000);
+    return { headers: this.headers, texts: this.texts, firstText: at(this.firstText), lastHeader: at(this.lastHeader), lastText: at(this.lastText), now: this.began === 0 ? undefined : at(Date.now()) };
+  }
+}
 
 async function bodyOf(request: IncomingMessage): Promise<string> {
   const parts: Buffer[] = [];
@@ -83,6 +133,7 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
     });
     let count = 10_000;
     let isRefusing = false;
+    const pace = new Pace();
     const check = (url: string): unknown => {
       const [path = "", most] = url.split("?");
       const many = Number(most ?? 1) || 1;
@@ -93,6 +144,8 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
           return did();
         case "/check/asked":
           return [...mail].map(([who, { requests, reads, sessions }]) => ({ who, requests: requests.length, reads, sessions, last: requests.slice(-3) }));
+        case "/check/pace":
+          return pace.said;
         case "/check/arrive":
           ana.change(() => {
             for (let n = 0; n < many; n += 1) add(ana, ana.data.folders[0]?.id ?? "", Math.floor(Date.now() / 1000), (count += 1));
@@ -138,6 +191,7 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
         const bytes = Buffer.from(await from.arrayBuffer());
         response.setHeader("Content-Length", bytes.length);
         response.end(bytes);
+        if (path === "/jmap/api" && from.status === 200) pace.heard(body, bytes.toString("utf8"));
       };
       answer().catch((error: unknown) => {
         response.statusCode = 500;
