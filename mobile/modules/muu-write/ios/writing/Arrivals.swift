@@ -122,8 +122,8 @@ final class Arrivals {
       waiting.removeAll { !spared.contains($0.id) }
     }
     // The line reads what was on the disk before it comes to this.
+    if let (box, key) = shared { line.async { try? box.clear(key) } }
     line.async { [self] in
-      if let (box, key) = shared { try? box.clear(key) }
       erase((try? files.list(Self.folder)) ?? [])
     }
     tell()
