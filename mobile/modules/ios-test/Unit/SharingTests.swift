@@ -278,14 +278,17 @@ final class SharingTests: XCTestCase {
     // An app that never gives what it offers.
     let never = NSItemProvider()
     never.registerFileRepresentation(forTypeIdentifier: UTType.pdf.identifier, fileOptions: [], visibility: .all) { _ in nil }
+    let items = [item([never], text: "x")]
     let done = expectation(description: "left")
+    var result: Result<Bool, Error>?
     DispatchQueue.global().async {
-      XCTAssertThrowsError(try sharing.take([self.item([never], text: "x")])) { XCTAssertTrue($0 is Sharing.Left) }
+      result = Result { try sharing.take(items) }
       done.fulfill()
     }
     Thread.sleep(forTimeInterval: 1)
     sharing.leave()
     wait(for: [done], timeout: 10)
+    XCTAssertThrowsError(try XCTUnwrap(result).get()) { XCTAssertTrue($0 is Sharing.Left) }
     XCTAssertEqual(try waiting(), [])
   }
 
