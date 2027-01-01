@@ -360,6 +360,8 @@ export class Pusher {
     const isTired = suspendedAt !== undefined && now() - suspendedAt >= SUSPENDED_FOR;
     if (current?.serverId !== undefined && state !== undefined && state !== "closing" && state !== "pending" && isGood && !isTired) {
       if (current.maps !== maps) await api.change(current.serverId, wishes);
+      // The app was closed between the two.
+      if (typeof here.get(current.id)?.code === "string") await native.proved(current.id).catch(() => undefined);
       const { suspendedAt: _before, ...rest } = current;
       await this.note(id, (tended) => ({ ...tended, checkedAt: now(), current: { ...rest, maps, ...(suspendedAt === undefined ? {} : { suspendedAt }) } }));
       return "on";
@@ -411,7 +413,7 @@ export class Pusher {
     return (await this.prove(id, api, next)) ? "on" : "starting";
   }
 
-  /** Gives back to the server what it sent there. False: it did not arrive yet, and it is looked at again. */
+  /** Gives back to the server what it sent there, of one that it still waits for. False: it did not arrive yet, and it is looked at again. */
   private async prove(id: string, api: PushSubscriptions, next: Subscription): Promise<boolean> {
     const { native, now, timer } = this.options;
     const codeNow = async (): Promise<string | null | undefined> => (await native.subscriptions()).find((one) => one.id === next.id)?.code;
@@ -425,6 +427,7 @@ export class Pusher {
     await api.verify(next.serverId, code);
     const { current: old } = this.tended(id) ?? {};
     await this.note(id, ({ next: _next, ...tended }) => ({ ...tended, current: next, checkedAt: now() }));
+    await native.proved(next.id).catch(() => undefined);
     if (old !== undefined) await this.end([old], api);
     return true;
   }

@@ -66,7 +66,7 @@ struct Incoming {
       one.account(id).map(make) ?? (isVisible ? .neutral : .nothing("no such account"))
     }
     switch notice {
-    case .verification(let code): return .verify(one, code: code)
+    case .verification(let code): return one.isProved ? .nothing("proved already") : .verify(one, code: code)
     case .sessionRevoked(let seq): return .revoked(one, seq: seq)
     case .mail(let mail): return of(mail.account) { .mail(one, $0, mail) }
     case .sendFailed(let account, let seq): return of(account) { .sendFailed(one, $0, seq: seq) }

@@ -99,6 +99,11 @@ class TakingTest {
   @Test fun `the proof is kept, and the app hears of it`() {
     assertEquals(listOf("verified s0"), take(JSONObject().put("@type", "PushVerification").put("verificationCode", "c0de")))
     assertEquals("c0de", all.one(ana.id)!!.code)
+    // Once the server took it, one that somebody kept is nothing: nobody asks the server again for it.
+    all.prove(ana.id)
+    assertEquals(emptyList<String>(), take(JSONObject().put("@type", "PushVerification").put("verificationCode", "old")))
+    assertNull(all.one(ana.id)!!.code)
+    assertTrue(all.one(ana.id)!!.isProved)
   }
 
   @Test fun `a server that counts from before gets another subscription, and nothing of it is shown until then`() {

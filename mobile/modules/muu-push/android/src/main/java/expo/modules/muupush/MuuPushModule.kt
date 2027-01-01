@@ -92,6 +92,10 @@ class MuuPushModule : Module() {
         mapOf("id" to made.id, "p256dh" to Base64Url.encode(made.keys.public), "auth" to Base64Url.encode(made.keys.auth))
       }
     }
+    /** The server took its proof: from here no other is kept. */
+    AsyncFunction("proved").Coroutine { id: String ->
+      onDisk { push.subscriptions.prove(id) }
+    }
     /** What is known now of the accounts of a sign-in, for what its notices say and offer. */
     AsyncFunction("describe").Coroutine { signIn: String, accounts: String ->
       inTurn {

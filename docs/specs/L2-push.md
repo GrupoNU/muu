@@ -300,7 +300,7 @@ El modelo de amenazas de §4 depende de esto. Cada punto es un criterio de acept
 2. **Aceptar solo lo que descifra** con una clave propia; lo demás no produce contenido (en iOS queda el relleno).
 3. **Descartar repeticiones:** por suscripción, guardar los últimos 64 `muu:seq` vistos; un valor ya visto no se muestra. **Tres seguidos que no son nuevos**: el servidor puede estar contando desde antes (una restauración), y la app hace otra suscripción (§6.10). Aceptar desorden (APNs puede desordenar). Un hueco dispara una sincronización, no un error.
 4. **`EmailCount`:** ignorar el que no sea más nuevo que el último procesado.
-5. **Crear y renovar la suscripción solo con la app en primer plano**, y no presentar el `PushVerification`.
+5. **Crear y renovar la suscripción solo con la app en primer plano**, y no presentar el `PushVerification`. Su código se guarda y se devuelve **solo mientras la suscripción está pendiente**: cuando el servidor lo aceptó se borra, y uno que llega después es uno que alguien guardó y repite, y no es nada.
 6. **Renovar el endpoint a los 30 días** (vence a los 90) creando una suscripción nueva y destruyendo la vieja. Quien solo lee avisos y **no abre la app en 90 días deja de recibirlos**, igual que su sesión de dispositivo vence a los 90 días sin uso: se declara, y la app lo avisa al volver a abrirse. En Android, M11 puede renovar desde el servicio en segundo plano.
 7. **Al quitar una cuenta:** destruir la suscripción y revocar el registro en el relay; si no hay conexión, reintentar al recuperarla (§10.4).
 8. **Vigilar `sessionState`**: si cambia `applicationServerKey`, registrarse de nuevo y recrear (§5.4). Si `muu:state` es `suspended` durante más de un día, recrear.

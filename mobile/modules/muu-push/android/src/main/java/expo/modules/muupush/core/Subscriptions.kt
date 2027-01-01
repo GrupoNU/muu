@@ -74,6 +74,8 @@ class Subscription(
   val madeAt: Long,
   /** How many arrived in a row that were not new. */
   val repeats: Int,
+  /** The app gave the code back and the server took it: no other is waited for, and one that comes is one that somebody kept and sends again. */
+  val isProved: Boolean = false,
 ) {
   /**
    * The server seems to count again from an earlier number, as after it was restored: what it
@@ -92,7 +94,8 @@ class Subscription(
     code: String? = this.code,
     isRevoked: Boolean = this.isRevoked,
     repeats: Int = this.repeats,
-  ) = Subscription(id, signIn, keys, accounts, seen, code, isRevoked, madeAt, repeats)
+    isProved: Boolean = this.isProved,
+  ) = Subscription(id, signIn, keys, accounts, seen, code, isRevoked, madeAt, repeats, isProved)
 
   fun account(id: String): AccountInfo? = accounts.find { it.id == id }
 
@@ -108,6 +111,7 @@ class Subscription(
     .put("revoked", isRevoked)
     .put("madeAt", madeAt)
     .put("repeats", repeats)
+    .put("proved", isProved)
     .toString()
     .toByteArray()
 
@@ -129,6 +133,7 @@ class Subscription(
         json.optBoolean("revoked", false),
         json.optLong("madeAt"),
         json.optInt("repeats"),
+        json.optBoolean("proved", false),
       )
     } catch (_: JSONException) {
       null
@@ -181,6 +186,12 @@ class Subscriptions(private val shelf: Shelf, private val seal: Seal, private va
   @Synchronized
   @Throws(IOException::class)
   fun change(id: String, change: (Subscription) -> Subscription): Subscription? = one(id)?.let(change)?.also(::put)
+
+  /** The server took the proof. */
+  @Throws(IOException::class)
+  fun prove(id: String) {
+    change(id) { it.with(code = null, isProved = true) }
+  }
 
   private fun put(one: Subscription) = shelf.write(checked(one.id), seal.close(one.id, one.toBytes()))
 

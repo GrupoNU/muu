@@ -18,7 +18,7 @@ export class FakeNative implements NativeNotices {
   asked = 0;
   name: string | undefined;
   names = 0;
-  readonly made = new Map<string, { signIn: string; code: string | null; isRevoked: boolean; accounts: string; isBehind?: boolean }>();
+  readonly made = new Map<string, { signIn: string; code: string | null; isRevoked: boolean; accounts: string; isBehind?: boolean; isProved?: boolean }>();
   private count = 0;
   readonly box = new Map<string, Act>();
   readonly said: string[] = [];
@@ -62,6 +62,14 @@ export class FakeNative implements NativeNotices {
     const id = `n${(this.count += 1)}`;
     this.made.set(id, { signIn, accounts, code: null, isRevoked: false });
     return Promise.resolve({ id, p256dh: `p-${id}`, auth: `a-${id}` });
+  };
+  /** The app is closed just before it says it. */
+  losesProof = false;
+  proved = (id: string): Promise<void> => {
+    const one = this.made.get(id);
+    if (this.losesProof) return Promise.reject(new Error("closed"));
+    if (one !== undefined) [one.code, one.isProved] = [null, true];
+    return Promise.resolve();
   };
   /** Those whose address is in the settings of the phone. */
   readonly described = new Set<string>();

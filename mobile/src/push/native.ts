@@ -20,6 +20,8 @@ export interface NativeNotices {
   subscriptions(): Promise<readonly NativeSubscription[]>;
   /** With keys of its own, that never come here. `accounts`: {@link NativeAccount}s, as JSON. */
   create(signIn: string, accounts: string): Promise<{ readonly id: string; readonly p256dh: string; readonly auth: string }>;
+  /** The server took the code of this one. Another that comes later is one that somebody kept, and is not. */
+  proved(id: string): Promise<void>;
   describe(signIn: string, accounts: string): Promise<void>;
   notRevoked(signIn: string): Promise<void>;
   /** The keys of one. True when nothing is left. */
@@ -56,7 +58,7 @@ export interface NativeNotices {
 export interface NativeSubscription {
   readonly id: string;
   readonly signIn: string;
-  /** What the server sent there, for this phone to give it back. */
+  /** What the server sent there, for this phone to give it back. Null again once it did ({@link NativeNotices.proved}). */
   readonly code: string | null;
   /** The server said that the session is over. Only the server, asked, can be believed. */
   readonly isRevoked: boolean;

@@ -301,6 +301,11 @@ final class PushTests: XCTestCase {
     let ana = try all.create("ana", [info])
     XCTAssertEqual(try take(ana, ["@type": "PushVerification", "verificationCode": "c0de"]), [])
     XCTAssertEqual(try all.one(ana.id)?.code, "c0de")
+    // Once the server took it, one that somebody kept is nothing: nobody asks the server again for it.
+    try all.prove(ana.id)
+    XCTAssertEqual(try take(ana, ["@type": "PushVerification", "verificationCode": "old"]), [])
+    XCTAssertEqual(try read(ana, ["@type": "PushVerification", "verificationCode": "old"]), .nothing("proved already"))
+    XCTAssertEqual([try all.one(ana.id)?.code, try all.one(ana.id).map { "\($0.isProved)" }], [nil, "true"])
   }
 
   func testAPictureFromBeforeTheLastOneChangesNothing() throws {

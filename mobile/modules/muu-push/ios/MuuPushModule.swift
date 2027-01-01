@@ -87,6 +87,10 @@ public final class MuuPushModule: Module {
         return ["id": made.id, "p256dh": Base64Url.encode(made.keys.open), "auth": Base64Url.encode(made.keys.auth)]
       }
     }.runOnQueue(PushApp.line)
+    /// The server took its proof: from here no other is kept.
+    AsyncFunction("proved") { (id: String) in
+      try self.inTurn { try $0.subscriptions.prove(id) }
+    }.runOnQueue(PushApp.line)
     /// What is known now of the accounts of a sign-in, for what its notices say and offer.
     AsyncFunction("describe") { (signIn: String, accounts: String) in
       try self.inTurn { phone in

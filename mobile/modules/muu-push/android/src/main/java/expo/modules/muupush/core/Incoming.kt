@@ -77,7 +77,7 @@ class Incoming(private val subscriptions: Subscriptions) {
     fun of(id: String?, make: (AccountInfo) -> Verdict): Verdict =
       id?.let(one::account)?.let(make) ?: if (isVisible) Verdict.Neutral else Verdict.Nothing("no such account")
     return when (notice) {
-      is Notice.Verification -> Verdict.Verify(one, notice.code)
+      is Notice.Verification -> if (one.isProved) Verdict.Nothing("proved already") else Verdict.Verify(one, notice.code)
       is Notice.SessionRevoked -> Verdict.Revoked(one, notice.seq)
       is Notice.Mail -> of(notice.account) { Verdict.Mail(one, it, notice) }
       is Notice.SendFailed -> of(notice.account) { Verdict.SendFailed(one, it, notice.seq) }

@@ -87,6 +87,9 @@ struct Subscription: Equatable {
   var seen = Seen()
   /// What the server sent to prove that this phone is there, for the app to give it back.
   var code: String?
+  /// The app gave it back and the server took it: no other is waited for, and one that comes is one that
+  /// somebody kept and sends again.
+  var isProved = false
   /// The server closed the session, by what it says: the app has to ask.
   var isRevoked = false
   let madeAt: Int64
@@ -106,7 +109,7 @@ struct Subscription: Equatable {
     var fields: [String: Any] = [
       "signIn": signIn, "private": Base64Url.encode(keys.secret), "public": Base64Url.encode(keys.open), "auth": Base64Url.encode(keys.auth),
       "accounts": accounts.map(\.fields), "seqs": seen.seqs, "counted": seen.counted, "revoked": isRevoked, "madeAt": madeAt, "repeats": repeats,
-      "unread": unread,
+      "unread": unread, "proved": isProved,
     ]
     if let code { fields["code"] = code }
     return try JSONSerialization.data(withJSONObject: fields)
@@ -121,7 +124,7 @@ struct Subscription: Equatable {
     return Subscription(
       id: id, signIn: signIn, keys: PushKeys(secret: secret, open: open, auth: auth), accounts: accounts.compactMap(AccountInfo.read),
       seen: Seen(seqs: seqs.map(\.int64Value), counted: counted.mapValues(\.int64Value)), code: fields["code"] as? String,
-      isRevoked: fields["revoked"] as? Bool ?? false, madeAt: (fields["madeAt"] as? NSNumber)?.int64Value ?? 0, repeats: fields["repeats"] as? Int ?? 0,
+      isProved: fields["proved"] as? Bool ?? false, isRevoked: fields["revoked"] as? Bool ?? false, madeAt: (fields["madeAt"] as? NSNumber)?.int64Value ?? 0, repeats: fields["repeats"] as? Int ?? 0,
       unread: fields["unread"] as? [String: Int] ?? [:])
   }
 }
@@ -165,6 +168,14 @@ final class Subscriptions {
     change(&after)
     if after != before { try put(after) }
     return after
+  }
+
+  /// The server took the proof.
+  func prove(_ id: String) throws {
+    try change(id) {
+      $0.isProved = true
+      $0.code = nil
+    }
   }
 
   private func put(_ one: Subscription) throws { try shelf.write(checked(one.id), seal.close(one.id, one.toBytes())) }

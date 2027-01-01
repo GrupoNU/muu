@@ -114,6 +114,21 @@ it("goes from a yes to a phone that the server can reach, and says so", async ()
   expect(JSON.parse([...native.made.values()][0]?.accounts ?? "")).toEqual([{ id: "a1", server: "https://mail.example.com", address: ANA, canWrite: true }]);
 });
 
+it("keeps no proof once the server took it, also when it was closed between the two", async () => {
+  native.losesProof = true;
+  await pusher().enable();
+  await notices.tend();
+  expect(status()).toBe("on");
+  expect([...native.made.values()]).toMatchObject([{ code: "code P1" }]);
+  native.losesProof = false;
+  await notices.tend(true);
+  expect([...native.made.values()]).toMatchObject([{ code: null, isProved: true }]);
+  // One that somebody sends again reaches nobody: there is nothing to give to the server.
+  native.tell("onVerification");
+  await notices.tend(true);
+  expect(desk.tried).toEqual(["create"]);
+});
+
 it("does not go on when the system says no", async () => {
   native.willAllow = false;
   expect(await pusher().enable()).toBe(false);
