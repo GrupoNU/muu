@@ -566,9 +566,8 @@ xcodebuild test -project modules/ios-test/MuuTests.xcodeproj -scheme Unit \
 sh modules/ios-test/use.sh <simulator> DemonstrationTest   # the app has to be installed in it
 ```
 
-`use.sh` leaves a folder `seen-…` with what was on the screen. When the keyboard had a letter and the app
-did not put it in the field for a second and a half, it also has where every thread of the app was
-(`stalls.py`).
+`use.sh` leaves a folder `seen-…` with what was on the screen. When the app
+took too long with a letter, it also has where every thread of the app was (`stalls.py`).
 
 - **What does something has no Expo in it**: `device/`, `reader/`, `writing/` and `folder/` inside each
   module's `ios/`. The files around them only hand things to JavaScript. That is what `Unit` compiles.

@@ -87,9 +87,9 @@ final class DemonstrationTest: MuuTest {
     XCTAssertTrue(find("Planos de la casa Rivas").waitForNonExistence(timeout: 10))
   }
 
-  /// The one of the screen in front: the ones behind it may still be there.
+  /// The one of the screen in front: the ones behind it may still be there. Some have a cross.
   private func back() {
-    let all = app.buttons.matching(NSPredicate(format: "label == 'Back'")).allElementsBoundByIndex
+    let all = app.buttons.matching(NSPredicate(format: "label IN {'Back', 'Close'}")).allElementsBoundByIndex
     guard let one = all.last(where: \.isHittable) else { return XCTFail(app.debugDescription) }
     one.tap()
     sleep(1)

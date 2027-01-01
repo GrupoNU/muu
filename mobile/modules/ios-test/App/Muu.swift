@@ -52,10 +52,20 @@ class MuuTest: XCTestCase {
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), file: file, line: line)
     sleep(1)
     for letter in text {
+      // stalls.py looks at the app if this does not come back.
+      tell("letter/\(bundle.hasSuffix("host") ? "Host" : "Muu")")
       field.typeText(String(letter))
+      tell("done")
       usleep(100_000)
     }
     XCTAssertEqual(field.value as? String, text, file: file, line: line)
+  }
+
+  /// Without an answer, as when nobody started stalls.py, nothing is lost.
+  private func tell(_ what: String) {
+    let isOver = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: URL(string: "http://localhost:8098/\(what)")!) { _, _, _ in isOver.signal() }.resume()
+    _ = isOver.wait(timeout: .now() + 2)
   }
 
   func picture(_ name: String) {

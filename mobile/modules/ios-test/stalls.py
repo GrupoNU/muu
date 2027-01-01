@@ -1,59 +1,68 @@
-"""Says where an app is while the system's keyboard waits for it: python3 stalls.py <simulator> <folder>
+"""Says where an app is while the keyboard waits for it: python3 stalls.py <folder>
 
-The keyboard says when it has a letter, and when it puts it in a field. Between the two the main thread of
-the app works, for some milliseconds. When that takes longer than a person would forgive, what every thread
-of the app does is written down. Before that the app is not touched: looking at it all the time changes it.
+The test says here when it types a letter and when the app is done with it (`write`, in App/Muu.swift). When
+that takes longer than a person would forgive, what every thread of the app does is written down. Before
+that the app is not touched: looking at it all the time changes what happens.
 """
 
+import http.server
 import os
-import re
 import subprocess
 import sys
 import threading
+import time
 
-PATIENCE = 1.5
+PORT = 8098
+PATIENCE = 2.5
 MOST = 6
 
-phone, folder = sys.argv[1:3]
-asked = 'process IN {"Muu", "Host"} AND subsystem == "com.apple.UIKit" AND category == "KeyboardUI"'
-log = subprocess.Popen(
-    ["xcrun", "simctl", "spawn", phone, "log", "stream", "--level", "default", "--style", "compact", "--predicate", asked],
-    stdout=subprocess.PIPE,
-    text=True,
-    errors="replace",
-)
-waiting = {}
-letters = {}
+folder = sys.argv[1]
+letters = 0
 taken = 0
+waiting = None
 
 
-def look(pid, since):
+def look(app, since):
     global taken
     if taken >= MOST:
         return
     taken += 1
-    print(f"process {pid} has had a letter since {since} and did not put it in", flush=True)
-    for part in ("a", "b"):
-        subprocess.run(
-            ["sample", pid, "1", "10", "-mayDie", "-file", os.path.join(folder, f"stall-{taken}{part}.txt")],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+    name = os.path.join(folder, f"stall-{taken}")
+    print(f"{time.strftime('%H:%M:%S')} {app} has had a letter for {time.monotonic() - since:.1f} s", flush=True)
+    pid = subprocess.run(["pgrep", "-n", "-x", app], capture_output=True, text=True, check=False).stdout.strip()
+    print(subprocess.run(["ps", "-o", "pid,stat,%cpu,time", "-p", pid], capture_output=True, text=True, check=False).stdout, subprocess.run(["uptime"], capture_output=True, text=True, check=False).stdout, flush=True)
+    for part, command in [
+        ("a", ["sudo", "sample", pid, "1", "10", "-mayDie", "-file", f"{name}a.txt"]),
+        ("b", ["sudo", "spindump", pid, "1", "10", "-file", f"{name}b.txt"]),
+    ]:
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        print(part, done.returncode, done.stderr[-300:], flush=True)
+    subprocess.run(["sudo", "chmod", "-R", "a+r", folder], check=False)
 
 
-for line in log.stdout:
-    who = re.search(r"(?:Muu|Host)\[(\d+)", line)
-    if who is None:
-        continue
-    pid = who[1]
-    if "Keyboard adds a string" in line:
-        waiting[pid] = threading.Timer(PATIENCE, look, (pid, line[:23]))
-        waiting[pid].daemon = True
-        waiting[pid].start()
-        letters[pid] = letters.get(pid, 0) + 1
-        if letters[pid] == 1:
-            # Without these lines nobody was listening, and no stall is not a good sign.
-            print(f"process {pid} is writing, since {line[:23]}", flush=True)
-    elif "Keyboard inserts text" in line and pid in waiting:
-        waiting.pop(pid).cancel()
+class Heard(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        global letters, waiting
+        now = time.monotonic()
+        if waiting is not None:
+            timer, since = waiting
+            timer.cancel()
+            waiting = None
+            if now - since > PATIENCE:
+                print(f"{time.strftime('%H:%M:%S')} it took {now - since:.1f} s", flush=True)
+        if self.path.startswith("/letter/"):
+            letters += 1
+            if letters % 50 == 1:
+                print(f"{time.strftime('%H:%M:%S')} {letters} letters", flush=True)
+            timer = threading.Timer(PATIENCE, look, (self.path.rsplit("/", 1)[1], now))
+            timer.daemon = True
+            waiting = (timer, now)
+            timer.start()
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Heard).serve_forever()
