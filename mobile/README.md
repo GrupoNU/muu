@@ -78,7 +78,7 @@ take in.
 | `src/accounts/` | Adding an account, its session, what can go wrong, taking it off the phone |
 | `src/device/`, `modules/muu-device/` | The key in the phone's security chip, the keychain, SRV records. The module is ours, in Kotlin and Swift |
 | `src/store/`, `modules/muu-store/` | The folders, keys and databases of what is kept on the phone: the mail, what somebody is writing, and what was done and its server does not have |
-| `src/push/`, `modules/muu-push/` | Notices with the app closed: subscribing, and what is done from them. The module opens and shows them, without JavaScript. In Kotlin only, so far |
+| `src/push/`, `modules/muu-push/` | Notices with the app closed: subscribing, and what is done from them. The module opens and shows them, without JavaScript. In Kotlin and Swift |
 | `src/live/` | The event stream, while the app is in front |
 | `src/state/` | The mail store: accounts, views, lists, actions and undo. No React in it |
 | `src/mail/`, `src/reader/` | The list with its menu and accounts; the conversation. `useTriage.tsx` has everything that can be done to conversations, for every screen |

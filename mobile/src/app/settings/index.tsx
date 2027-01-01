@@ -7,6 +7,7 @@ import { nativeKeys } from "../../../modules/muu-keys";
 import { useStrings } from "../../i18n/useStrings";
 import { useActiveAccount, useDemo, useKept, useMail, useMailStore, usePhoneSettings, usePhoneSettingsStore } from "../../mail/MailProvider";
 import { VERBS, type RowVerb } from "../../mail/verbs";
+import type { MailStore } from "../../state/mailStore";
 import { swipeOf, SWIPES, type Side, type Swipe } from "../../settings/phoneSettings";
 import { useTheme } from "../../theme/ThemeProvider";
 import { MARGIN } from "../../theme/tokens";
@@ -37,6 +38,7 @@ export default function SettingsScreen() {
   const [failed, setFailed] = useState(false);
   /** Of each row that shows how the app will be, and does nothing today. */
   const later = t("phone.set.later");
+  const copy = useMail(() => (account === undefined ? undefined : store.copyOf(account.key)));
   const arrow = <Icon name="chevron_right" size={20} color="muted" />;
 
   const close = (): void => {
@@ -169,7 +171,7 @@ export default function SettingsScreen() {
           title={t("settings.undoSend.label")}
           {...(undo === undefined ? {} : { value: format("settings.undoSend.seconds", undo), onPress: () => { setChoosing("undo"); } })}
         />
-        <SettingRow icon="cloud_download" title={t("phone.set.offline")} body={later} />
+        <SettingRow icon="cloud_download" title={t("phone.set.offline")} {...(copy === undefined ? {} : { body: t(COPY_WORDS[copy]) })} />
         <SettingRow
           icon="image"
           title={t("phone.set.images")}
@@ -192,7 +194,7 @@ export default function SettingsScreen() {
             }}
           />
         )}
-        <SettingRow icon="devices" title={t("phone.set.devices")} body={later} />
+        <SettingRow icon="devices" title={t("phone.set.devices")} body={t("phone.set.devicesBody")} />
       </Card>
       {failed && <GroupNote>{t("phone.set.failed")}</GroupNote>}
       <Dialog open={choosing !== undefined} onClose={close} from="bottom">
@@ -291,6 +293,15 @@ export default function SettingsScreen() {
     </Screen>
   );
 }
+
+const COPY_WORDS = {
+  kept: "phone.set.offlineKept",
+  filling: "phone.set.offlineFilling",
+  refilling: "phone.copy.refillingBody",
+  full: "phone.copy.fullBody",
+  failing: "phone.copy.failing",
+  none: "phone.set.offlineNone",
+} as const satisfies Record<ReturnType<MailStore["copyOf"]>, string>;
 
 const THEME_WORDS = {
   light: { icon: "light_mode", title: "phone.set.themeLight" },

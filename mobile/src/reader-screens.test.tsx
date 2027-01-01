@@ -355,10 +355,8 @@ describe("the preference", () => {
     await screen.unmount();
     await renderWith(store, <SettingsScreen />, undefined, files);
     // Each row that does nothing yet says so itself, to a screen reader too, and shows no value it does not have.
-    for (const name of ["Correo sin conexión", "Tus dispositivos", "Agrupar respuestas"]) {
-      expect(screen.getByLabelText(`${name}, Todavía no disponible`)).toBeTruthy();
-    }
-    expect(screen.getAllByText("Todavía no disponible")).toHaveLength(3);
+    expect(screen.getByLabelText("Agrupar respuestas, Todavía no disponible")).toBeTruthy();
+    expect(screen.getAllByText("Todavía no disponible")).toHaveLength(1);
     await press(/^Mostrar imágenes/);
     await fireEvent.press(screen.getByRole("radio", { name: "Preguntar antes" }));
     await waitFor(() => { expect(store.getState().mail[store.getState().active!]?.imagesPolicy).toBe("ask"); });

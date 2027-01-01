@@ -5,6 +5,7 @@ import { AccessibilityInfo, Dimensions } from "react-native";
 import ListScreen from "./app/index";
 import SettingsScreen from "./app/settings/index";
 import type { MailStore } from "./state/mailStore";
+import { KeptApp } from "./test/keptApp";
 import { openStore, renderWith } from "./test/render";
 
 const mockRouter = { push: jest.fn(), back: jest.fn(), dismissAll: jest.fn() };
@@ -67,5 +68,38 @@ describe("what is set", () => {
     await press(/^Tema/);
     await fireEvent.press(screen.getByRole("radio", { name: "Oscuro" }));
     expect(screen.getByRole("button", { name: /^Tema.*Oscuro/ })).toBeTruthy();
+  });
+});
+
+describe("the mail without a connection", () => {
+  let bench: KeptApp;
+  afterEach(() => bench.end());
+  const says = async (text: RegExp): Promise<void> => {
+    await renderWith(bench.store, <SettingsScreen />);
+    expect(screen.getByLabelText(text)).toBeTruthy();
+  };
+
+  it("is here when the phone keeps it, with its server or without", async () => {
+    bench = await new KeptApp(3).withTexts();
+    await says(/^Correo sin conexión, Tu correo reciente está en este teléfono/);
+    await screen.unmount();
+    bench.offline();
+    await bench.restart();
+    await says(/^Correo sin conexión, Tu correo reciente está en este teléfono/);
+  });
+
+  it("is said to be on its way until it is here", async () => {
+    bench = await new KeptApp(3).open();
+    await says(/^Correo sin conexión, Tu correo reciente se está trayendo/);
+  });
+
+  it("is said not to be here when its server cannot, and in the demonstration", async () => {
+    bench = new KeptApp(3);
+    Object.assign(bench.server, { kind: "old" });
+    await bench.open();
+    await says(/^Correo sin conexión, El correo de esta cuenta no se guarda/);
+    await screen.unmount();
+    await renderWith(await openStore(), <SettingsScreen />);
+    expect(screen.getByLabelText(/^Correo sin conexión, El correo de esta cuenta no se guarda/)).toBeTruthy();
   });
 });

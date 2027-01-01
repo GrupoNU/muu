@@ -291,7 +291,7 @@ export class MailStore {
    */
   constructor(
     private readonly wait: Pause = pause,
-    private readonly kept?: Pick<KeptMails, "keep" | "close" | "reading" | "setScrolling" | "recall" | "remember" | "waiting" | "settleHeld" | "saw" | "trouble" | "keepAgain">,
+    private readonly kept?: Pick<KeptMails, "keep" | "close" | "reading" | "setScrolling" | "recall" | "remember" | "waiting" | "settleHeld" | "saw" | "trouble" | "keepAgain" | "status">,
   ) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -640,6 +640,16 @@ export class MailStore {
     const { [key]: _before, ...others } = this.state.copies;
     const trouble = this.kept?.trouble(key);
     this.patch({ copies: trouble === undefined ? others : { ...others, [key]: trouble } });
+  }
+
+  /**
+   * Whether the phone keeps the mail of an account. `filling`: it is being brought. `none`: this
+   * phone, or the server of that account, cannot; and the demonstration does not.
+   */
+  copyOf(key: AccountKey): CopyTrouble | "kept" | "filling" | "none" {
+    const status = this.kept?.status(key);
+    if (status === undefined || status.oldServer) return "none";
+    return this.kept?.trouble(key) ?? (status.phase === "equal" ? "kept" : "filling");
   }
 
   /** The person asks for the mail to be kept again, although its copy was damaged so many times. */

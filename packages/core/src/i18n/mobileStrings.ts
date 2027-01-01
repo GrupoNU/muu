@@ -501,12 +501,6 @@ const en = {
   "phone.search.failed": "The search could not be made",
   "phone.search.failedBody": "The server did not answer as expected. Your mail is where it was.",
 
-  // --- the screens that only show their shape ---
-  "phone.sample": "Sample screen",
-  "phone.notificationsSample": "This is how a notification will look",
-  "phone.notificationsSampleBody":
-    "Only the sender and the subject, never the text. The app does not send any yet.",
-
   // --- settings ---
   "phone.settings": "Settings",
   "phone.thisAccount": "This account",
@@ -536,12 +530,16 @@ const en = {
   "phone.set.signatureHint": "Your name, or whatever you sign with",
   "phone.set.signatureBody": "Without it, messages from this phone carry the signature you chose on the computer. This one is kept on this phone only.",
   "phone.set.offline": "Mail without a connection",
+  "phone.set.offlineKept": "Your recent mail is on this phone: you can read it, search it and answer it. Older mail, and files you never opened, need a connection.",
+  "phone.set.offlineFilling": "Your recent mail is being brought to this phone. It goes on while the app is open.",
+  "phone.set.offlineNone": "This account's mail is not kept on this phone: it is seen with a connection.",
   "phone.set.images": "Show images",
   "phone.set.imagesAlways": "Always",
   "phone.set.imagesAsk": "Ask first",
   "phone.set.imagesBody": "Images come through your company's server, so that senders do not learn when or where you read them. In Spam they never load, and they wait for a tap when the sender's domain does not confirm the message.",
   "phone.set.failed": "The change could not be saved",
   "phone.set.devices": "Your devices",
+  "phone.set.devicesBody": "You see them, and close them, on the computer.",
   "phone.set.removal": "When removing mail",
   "phone.set.removalBody": "What a swipe does until you choose something else for it.",
   "phone.set.swipeRight": "Swipe right",
@@ -1055,11 +1053,6 @@ const es: MobileStrings = {
   "phone.search.failed": "No se pudo buscar",
   "phone.search.failedBody": "El servidor no respondió como se esperaba. Tu correo está donde estaba.",
 
-  "phone.sample": "Pantalla de muestra",
-  "phone.notificationsSample": "Así se va a ver un aviso",
-  "phone.notificationsSampleBody":
-    "Solo quién escribe y el asunto, nunca el texto. La app todavía no manda ninguno.",
-
   "phone.settings": "Ajustes",
   "phone.thisAccount": "Esta cuenta",
   "phone.thisPhone": "Este teléfono",
@@ -1088,12 +1081,16 @@ const es: MobileStrings = {
   "phone.set.signatureHint": "Tu nombre, o lo que uses para firmar",
   "phone.set.signatureBody": "Sin ella, lo que mandás desde este teléfono lleva la firma que elegiste en la computadora. Esta se guarda solo en este teléfono.",
   "phone.set.offline": "Correo sin conexión",
+  "phone.set.offlineKept": "Tu correo reciente está en este teléfono: podés leerlo, buscarlo y responderlo. El más viejo, y los archivos que nunca abriste, necesitan conexión.",
+  "phone.set.offlineFilling": "Tu correo reciente se está trayendo a este teléfono. Sigue mientras la app esté abierta.",
+  "phone.set.offlineNone": "El correo de esta cuenta no se guarda en este teléfono: se ve con conexión.",
   "phone.set.images": "Mostrar imágenes",
   "phone.set.imagesAlways": "Siempre",
   "phone.set.imagesAsk": "Preguntar antes",
   "phone.set.imagesBody": "Las imágenes llegan por el servidor de tu empresa, así quien escribe no se entera de cuándo ni dónde las leés. En Spam no se cargan nunca, y esperan un toque cuando el dominio de quien escribe no confirma el correo.",
   "phone.set.failed": "No se pudo guardar el cambio",
   "phone.set.devices": "Tus dispositivos",
+  "phone.set.devicesBody": "Los ves, y los cerrás, desde la computadora.",
   "phone.set.removal": "Al quitar correos",
   "phone.set.removalBody": "Lo que hace deslizar, mientras no elijas otra cosa.",
   "phone.set.swipeRight": "Deslizar a la derecha",

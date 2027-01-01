@@ -757,7 +757,7 @@ describe("with mail kept on the phone", () => {
     const calls: string[] = [];
     const links = demoConnections(NOW, 0);
     const store = new TestStore(undefined, {
-      recall: () => Promise.resolve(undefined),
+      status: () => undefined, recall: () => Promise.resolve(undefined),
       remember: () => undefined,
       waiting: () => undefined,
       trouble: () => undefined,
