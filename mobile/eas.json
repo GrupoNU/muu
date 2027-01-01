@@ -7,7 +7,7 @@
   "build": {
     "base": {
       "node": "22.24.0",
-      "ios": { "image": "macos-tahoe-26.6-xcode-27.1" },
+      "ios": { "image": "macos-tahoe-26.5-xcode-26.6" },
       "android": { "buildType": "app-bundle" }
     },
     "simulator": {
