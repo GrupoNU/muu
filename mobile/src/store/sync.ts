@@ -455,21 +455,9 @@ export class MailSync {
    * is as the server gave it: **whoever shows it cleans it first**. Never rejects.
    */
   async read(messages: readonly Email[]): Promise<Texts> {
-    const rows = await this.load().then(
-      () => this.rows,
-      () => undefined,
-    );
-    // What is here may be of a policy that the server does not have any more.
-    await this.heardSession();
-    const texts = new Map<string, Email>();
-    // Looked at after the wait: that may be when the server said no.
-    const kept = this.isShut ? undefined : await rows?.contents.bodies(messages.flatMap(({ blobId }) => blobId ?? [])).catch(() => undefined);
-    for (const message of messages) {
-      const body = kept?.get(message.blobId ?? "");
-      if (body !== undefined) texts.set(message.id, { ...body, ...message });
-    }
+    const texts = new Map(await this.kept(messages));
+    const { rows } = this;
     const now = Math.floor(this.now() / SECOND);
-    if (kept !== undefined && kept.size > 0) rows?.contents.opened([...kept.keys()], now).catch(() => undefined);
     const missing = new Map(messages.filter(({ id }) => !texts.has(id)).map((message) => [message.id, message]));
     if (missing.size === 0) return { texts };
     try {
@@ -485,6 +473,26 @@ export class MailSync {
     } catch (thrown) {
       return { texts, error: apiErrorFromThrown(thrown).kind };
     }
+  }
+
+  /** Those of these messages whose text is on the phone, with it, and without asking anybody. Never rejects. */
+  async kept(messages: readonly Email[]): Promise<ReadonlyMap<string, Email>> {
+    const rows = await this.load().then(
+      () => this.rows,
+      () => undefined,
+    );
+    // What is here may be of a policy that the server does not have any more.
+    await this.heardSession();
+    // Looked at after the wait: that may be when the server said no.
+    const bodies = this.isShut ? undefined : await rows?.contents.bodies(messages.flatMap(({ blobId }) => blobId ?? [])).catch(() => undefined);
+    if (bodies === undefined || bodies.size === 0) return new Map();
+    rows?.contents.opened([...bodies.keys()], Math.floor(this.now() / SECOND)).catch(() => undefined);
+    return new Map(
+      messages.flatMap((message): [string, Email][] => {
+        const body = bodies.get(message.blobId ?? "");
+        return body === undefined ? [] : [[message.id, { ...body, ...message }]];
+      }),
+    );
   }
 
   private async heardSession(): Promise<void> {

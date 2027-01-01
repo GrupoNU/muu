@@ -14,6 +14,8 @@ import type { DraftFile, LocalDraft } from "./draft";
 
 /** The files that go with the message. A picture inside the quotation is part of it, and not listed. */
 export function FileCards({ draft }: { readonly draft: LocalDraft }) {
+  const { t } = useStrings();
+  const offline = useOffline();
   const files = draft.files.filter(({ cid, problem }) => cid === undefined || problem !== undefined);
   if (files.length === 0) return null;
   return (
@@ -21,6 +23,11 @@ export function FileCards({ draft }: { readonly draft: LocalDraft }) {
       {files.map((file) => (
         <FileCard key={file.id} draft={draft} file={file} />
       ))}
+      {offline && files.some(({ blobId, copy, problem }) => blobId !== undefined && copy === undefined && problem === undefined) && (
+        <Text size="note" color="muted">
+          {t("phone.write.filesThere")}
+        </Text>
+      )}
     </View>
   );
 }

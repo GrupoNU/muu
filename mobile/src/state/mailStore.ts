@@ -82,6 +82,8 @@ export interface AccountMail {
   readonly imagesPolicy: ImagesPolicy;
   /** The addresses it can write from. Undefined: the server did not say, and nothing can be sent yet. */
   readonly identities: readonly Identity[] | undefined;
+  /** The ones that it said the last time, kept on the phone: to write with them, and not to send. See {@link identitiesOf}. */
+  readonly lastIdentities?: readonly Identity[] | undefined;
   /** The signatures the person chose, for new messages and for answers. */
   readonly signatures: SignaturePrefs;
   /** For how long a message can be called back. The server holds it. */
@@ -562,7 +564,7 @@ export class MailStore {
       return runtimes.map((runtime) => {
         const { account, mail } = runtime;
         const source = kept.keep({ account, client, source: runtime.source, known: () => this.known(account.key) });
-        kept.remember(account.key, aboutOf(mail));
+        kept.remember(account.key, aboutOf(mail, this.state.mail[account.key]));
         return { ...runtime, source, mail: source.triage?.(mail) ?? mail };
       });
     } catch (thrown) {
@@ -1020,7 +1022,7 @@ export class MailStore {
         try {
           const { key } = runtime.account;
           const mail = await loadAccountMail(runtime);
-          this.kept?.remember(key, aboutOf(mail));
+          this.kept?.remember(key, aboutOf(mail, this.state.mail[key]));
           return [key, same(this.state.mail[key], runtime.source.triage?.(mail) ?? mail)] as const;
         } catch {
           return undefined;
@@ -1495,7 +1497,16 @@ async function loadAccountMail({ account, client }: Pick<AccountRuntime, "accoun
 /** What is kept on the phone of an account, for when its server does not answer. */
 export type AboutMail = Omit<AccountMail, "mailboxes" | "identities" | "unsent" | "scheduled">;
 
-const aboutOf = ({ mailboxes: _mailboxes, identities: _identities, unsent: _unsent, scheduled: _scheduled, ...about }: AccountMail): AboutMail => about;
+/** `before`: what was known, for what the server did not say this time. */
+const aboutOf = ({ mailboxes: _mailboxes, identities, unsent: _unsent, scheduled: _scheduled, ...about }: AccountMail, before: AccountMail | undefined): AboutMail => ({
+  ...about,
+  lastIdentities: identities ?? before?.identities ?? before?.lastIdentities,
+});
+
+/** From which addresses an account writes: as its server says now, or as it said last. */
+export const identitiesOf = (mail: AccountMail | undefined): readonly Identity[] => mail?.identities ?? mail?.lastIdentities ?? NO_IDENTITIES;
+/** Always the same, for who looks at whether it changed. */
+const NO_IDENTITIES: readonly Identity[] = [];
 
 /** The picture of a company, for a circle. Its address changes when it does: the phone keeps it by that. */
 export function pictureOf(server: string, { isDefault, avatar, logoUrl, iconUrl }: Branding): Pick<AccountBrand, "picture" | "plate"> {

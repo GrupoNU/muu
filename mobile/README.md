@@ -385,6 +385,9 @@ more than its code:
   would leave at another hour, and one that leaves early cannot be called back.
   "Scheduled" is only said of the date that the server answers.
 
+An answer begins from `Reading.original`, that gives a message whole or not at all: from the phone
+when it has all of it, also without a connection (L2-mobile-store.md §8.6).
+
 What is written is text with marks (`richText.ts`), never HTML: the field reads no
 markup, and the HTML that is sent is written here, from escaped text and a fixed
 set of tags. The quoted message is not edited. It goes as it came, through

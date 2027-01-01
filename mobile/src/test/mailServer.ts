@@ -1,6 +1,7 @@
 import { ApiError } from "@muu/core/api/errors";
 import type { JmapInvocation, JmapResponse, JmapSession } from "@muu/core/api/jmap";
 import type { Email, Mailbox } from "@muu/core/mail/types";
+import type { Identity } from "@muu/core/mail/write";
 
 import { CAP_SYNC, type Server } from "../store/sync";
 
@@ -52,6 +53,8 @@ export class MailServer implements Server {
   policy = "1";
   /** What a message says, by its bytes. Without it, one line. */
   readonly texts = new Map<string, Partial<Email>>();
+  /** What it can write from. Undefined: it is a server that only gives mail. */
+  identities: readonly Partial<Identity>[] | undefined;
   private epochs = 1;
   private next = 1;
   /** What it gives at once. */
@@ -240,7 +243,7 @@ export class MailServer implements Server {
         if (properties.includes("bodyValues")) this.reads += 1;
         const state = this.state();
         const found = (ids ?? []).map((id) => this.data.messages.get(id));
-        const list = found.flatMap((message) => (message === undefined || message.isDead ? [] : [Object.fromEntries(Object.entries({ ...emailOf(message), ...bodyOf(message, this.policy), ...this.texts.get(message.blob) }).filter(([key]) => properties.includes(key)))]));
+        const list = found.flatMap((message) => (message === undefined || message.isDead ? [] : [Object.fromEntries(Object.entries({ ...NOT_SAID, ...emailOf(message), ...bodyOf(message, this.policy), ...this.texts.get(message.blob) }).filter(([key]) => properties.includes(key)))]));
         return [name, { accountId, state, list, notFound: (ids ?? []).filter((_id, n) => found[n]?.isDead !== false) }];
       }
       case "Thread/get": {
@@ -250,6 +253,8 @@ export class MailServer implements Server {
         const list = [...members].map(([id, emailIds]) => ({ id, emailIds })).filter(({ emailIds }) => emailIds.length > 0);
         return [name, { accountId, state: "x", list, notFound: [...members].filter(([, { length }]) => length === 0).map(([id]) => id) }];
       }
+      case "Identity/get":
+        return this.identities === undefined ? ["error", { type: "unknownMethod" }] : [name, { accountId, state: "x", list: this.identities, notFound: [] }];
       case "Mailbox/get":
         return [name, { accountId, state: "x", list: this.mailboxes(), notFound: [] }];
       case "Email/query": {
@@ -337,6 +342,9 @@ export class MailServer implements Server {
 }
 
 export const placesOf = ({ folder, also }: Message): readonly string[] => [...new Set([folder, ...also])];
+
+/** As muud answers for what a message does not have. */
+const NOT_SAID = { cc: null, bcc: null, replyTo: null, sender: null, messageId: null, inReplyTo: null, references: null, sentAt: null };
 
 export function emailOf(message: Message): Email {
   const { id, blob, thread, keywords, second } = message;

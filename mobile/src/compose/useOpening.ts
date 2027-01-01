@@ -1,8 +1,8 @@
-import { fetchMessageDetail } from "@muu/core/mail/api";
 import { cancelSubmissionOf, fetchPending } from "@muu/core/mail/delivery";
 import { formatFullDate } from "@muu/core/mail/format";
 import { resolveSignature } from "@muu/core/mail/prefs";
 import type { ComposeIntent } from "@muu/core/mail/quoting";
+import type { Email } from "@muu/core/mail/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { newName } from "../device/random";
@@ -12,16 +12,14 @@ import { until } from "../push/until";
 import { sanitizeForSending } from "../reader/html/sanitize";
 import { contentOf } from "../reader/content";
 import type { Account, AccountKey } from "../state/accounts";
-import type { MailStore } from "../state/mailStore";
+import { identitiesOf, type MailStore } from "../state/mailStore";
+import { NotWholeError } from "../state/reading";
 import { isSettled, PATIENCE_MS, writers } from "./Arriving";
 import { arrivals } from "./phoneArrivals";
 import { signatureOf, type SignatureText } from "./draft";
 import type { DraftFolder } from "./draftFiles";
 import { answer, forward, newMessage, resume, type Beginning, type QuoteWords } from "./quote";
 import type { Writing } from "./writing";
-
-/** Of the message being answered. What a phone shows of one is less, and here none may be missing. */
-export const MOST_QUOTED = 4 * 1024 * 1024;
 
 export interface OpeningParams {
   readonly account?: string | undefined;
@@ -36,6 +34,8 @@ export interface OpeningParams {
 
 export type Opening =
   | { readonly status: "loading" | "failed" | "tooLong" | "readOnly" }
+  /** Its server does not answer, and what the phone has would be cut, or go to who knows whom. */
+  | { readonly status: "notWhole" }
   /** It has a date, and leaves by itself. Changing it without cancelling that would send both. */
   | { readonly status: "scheduled"; readonly sendAt: string; readonly submissionId: string }
   /** It came from outside, and more than one could write it. */
@@ -64,7 +64,7 @@ export async function signatureFor(
   const own = (await files.settings(ref.signInId)).signatures[ref.accountId];
   if (own !== undefined) return signatureOf(own);
   const mail = store.getState().mail[key];
-  const [identity] = mail?.identities ?? [];
+  const [identity] = identitiesOf(mail);
   const named = mail === undefined ? undefined : resolveSignature(mail.signatures, intent === "new" ? "new" : "reply");
   const { text, html } = named ?? { text: identity?.textSignature ?? "", html: identity?.htmlSignature ?? "" };
   // It is the person's own, and it goes out with the message: cleaned like the rest.
@@ -95,7 +95,7 @@ async function open(
     id: arrival ?? newName(),
     now: Date.now(),
     newId: newName,
-    identities: store.getState().mail[account.key]?.identities ?? [],
+    identities: identitiesOf(store.getState().mail[account.key]),
     ownAddresses: account.ownAddresses,
     signature: await signatureFor(store, files, account, intent),
   };
@@ -112,9 +112,9 @@ async function open(
     await writing.begin(newMessage(beginning).draft);
     return { status: "ready", id: beginning.id };
   }
-  const client = store.client(account.key);
-  if (client === undefined) return { status: "failed" };
   if (intent === "draft") {
+    const client = store.client(account.key);
+    if (client === undefined) return { status: "failed" };
     const waiting = (await fetchPending(client, accountId)).find((one) => one.emailId === emailId);
     if (waiting !== undefined) return { status: "scheduled", sendAt: waiting.sendAt, submissionId: waiting.id };
     const here = writing.ofEmail(account.key, emailId);
@@ -123,8 +123,18 @@ async function open(
       return { status: "ready", id: here.id };
     }
   }
-  const { email } = await fetchMessageDetail(client, accountId, emailId, { maxBodyValueBytes: MOST_QUOTED });
+  let email: Email | undefined;
+  try {
+    email = await store.reading(account.key)?.original(emailId);
+  } catch (error) {
+    // A draft says its own, as what it has there may be waiting for a date.
+    if (error instanceof NotWholeError && intent !== "draft") return { status: "notWhole" };
+    throw error;
+  }
   if (email === undefined) return { status: "failed" };
+  // Nobody knows which addresses it writes from, and it could leave from another one than it was written to.
+  const { identities, lastIdentities } = store.getState().mail[account.key] ?? {};
+  if (intent !== "draft" && identities === undefined && lastIdentities === undefined) return { status: "notWhole" };
   // Saving it would cut it.
   if (intent === "draft" && contentOf(email).truncated) return { status: "tooLong" };
   const { draft, quote } =

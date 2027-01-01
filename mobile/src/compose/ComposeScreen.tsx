@@ -11,6 +11,7 @@ import { useAddressBook, useDraftFiles, useMail, useMailFiles, useMailStore, use
 import { MailHtml } from "../reader/MailHtml";
 import { QuotedToggle } from "../reader/QuotedToggle";
 import { accountKey, type Account } from "../state/accounts";
+import { identitiesOf } from "../state/mailStore";
 import { useTheme } from "../theme/ThemeProvider";
 import { MARGIN } from "../theme/tokens";
 import { Card, GroupTitle } from "../ui/Card";
@@ -66,7 +67,7 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   const offline = useOffline();
   const key = accountKey(draft.account);
   const account = useMail((state) => state.accounts.find((one) => one.key === key));
-  const identities = useMail((state) => state.mail[key]?.identities) ?? [];
+  const identities = useMail((state) => identitiesOf(state.mail[key]));
   const others = useMail((state) => state.accounts.length > 1);
   const unstored = useWritten((state) => state.unstored.has(id));
   const isComing = useSyncExternalStore(arrivals.subscribe, () => arrivals.isComing(id));
@@ -349,7 +350,7 @@ function FromSheet({ open, draft, chosen, onClose }: { readonly open: boolean; r
   const free = draft.intent === "new" && draft.files.length === 0;
   const options = accounts
     .filter((account) => !account.readOnly && (account.key === here || (free && store.reach(account.ref) !== undefined)))
-    .flatMap((account) => (mail[account.key]?.identities ?? []).map((identity) => ({ account, identity })));
+    .flatMap((account) => identitiesOf(mail[account.key]).map((identity) => ({ account, identity })));
   const choose = async (account: Account, identity: Identity): Promise<void> => {
     onClose();
     if (account.key === here) {

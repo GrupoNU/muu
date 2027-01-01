@@ -4,11 +4,12 @@ import type { Email } from "@muu/core/mail/types";
 import { allRecipients, type LocalDraft } from "../compose/draft";
 import { answer, newMessage } from "../compose/quote";
 import { plain } from "../compose/richText";
-import { MOST_QUOTED, quoteWords, signatureFor } from "../compose/useOpening";
+import { quoteWords, signatureFor } from "../compose/useOpening";
 import { newName } from "../device/random";
 import type { Translator } from "../i18n/useStrings";
 import type { PhoneMail } from "../mail/phoneMail";
 import { accountKey, type Account, type AccountRef } from "../state/accounts";
+import { MOST_QUOTED } from "../state/reading";
 import type { Act, ActEmail, NativeNotices, Outcome } from "./native";
 import { until } from "./until";
 

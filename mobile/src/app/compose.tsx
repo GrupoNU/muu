@@ -46,7 +46,11 @@ export default function ComposeRoute() {
           <Empty title={t("phone.write.tooLong")} body={t("phone.write.tooLongBody")} />
         ) : (
           <>
-            <Empty title={t("phone.write.openFailed")} body={t("phone.write.openFailedBody")} />
+            {opening.status === "notWhole" ? (
+              <Empty title={t("phone.write.notWhole")} body={t("phone.write.notWholeBody")} />
+            ) : (
+              <Empty title={t("phone.write.openFailed")} body={t("phone.write.openFailedBody")} />
+            )}
             <View style={styles.actions}>
               <Button label={t("phone.tryAgain")} onPress={again} />
               <Button outlined label={t("phone.back")} onPress={back} />
