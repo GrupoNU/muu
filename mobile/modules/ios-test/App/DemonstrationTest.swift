@@ -47,6 +47,54 @@ final class DemonstrationTest: MuuTest {
     picture("search")
   }
 
+  /// A module of the app runs only when something of it is first used, so a screen that nobody opens here
+  /// could be one that does not start.
+  func testEveryScreenOpens() {
+    openDemonstration()
+    tap(wait("Open the menu"))
+    tap(wait("Scheduled"))
+    wait("Nothing is scheduled", 30)
+    back()
+    tap(wait("Open the menu"))
+    tap(scrollTo("Settings"))
+    wait("This phone")
+    for (name, words) in [("Notifications", "you see who wrote"), ("Phone signature", "A signature for this phone")] {
+      tap(scrollTo(name))
+      wait(words)
+      picture(name)
+      back()
+    }
+    tap(wait("Switch: Your accounts"))
+    tap(wait("Add another account"))
+    wait("Continue")
+    picture("add")
+    back()
+    wait("Accounts on this phone")
+    back()
+    tap(scrollTo("About"))
+    tap(wait("Components by others"))
+    wait("MIT")
+    picture("licenses")
+  }
+
+  /// The gestures have a native half that is asked for by name.
+  func testARowIsPutAwayWithAFinger() {
+    openDemonstration()
+    let row = wait("Planos de la casa Rivas")
+    row.swipeLeft(velocity: .slow)
+    wait("Undo")
+    picture("swiped")
+    XCTAssertTrue(find("Planos de la casa Rivas").waitForNonExistence(timeout: 10))
+  }
+
+  /// The one of the screen in front: the ones behind it may still be there.
+  private func back() {
+    let all = app.buttons.matching(NSPredicate(format: "label == 'Back'")).allElementsBoundByIndex
+    guard let one = all.last(where: \.isHittable) else { return XCTFail(app.debugDescription) }
+    one.tap()
+    sleep(1)
+  }
+
   func testAnAttachedPageOpensInTheSystemsViewer() {
     openDemonstration()
     tap(scrollTo("Contrato firmado"))
