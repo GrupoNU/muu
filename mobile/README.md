@@ -430,7 +430,7 @@ curl "http://127.0.0.1:8097/check/arrive?from=Bea&subject=Hola"
 ```
 
 For a simulator of Xcode, `run.mjs --simulator <its id>` puts them in with `xcrun simctl push`, and the build
-needs `MUU_PUSH_APNS=1` and no door. **No simulator runs the extension for those**: what is on the screen is
+needs `MUU_PUSH_APNS=1` and no door. **No simulator runs the extension for those**, and the silent ones did not reach the app in CI: what is on the screen is
 what iOS says by itself. With the app in front, the app opens it and puts it in the list with the same code; the
 extension is tried in `NoticesTests`, where the test takes the place of iOS. `NoticesTest` uses both.
 

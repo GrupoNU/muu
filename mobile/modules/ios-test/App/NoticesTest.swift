@@ -1,7 +1,8 @@
 import XCTest
 
 /// With `tools/push-check`, a Muu with invented mail that sends notices, and `xcrun simctl push` in the
-/// place of Apple. In this order. The extension itself is tried in `NoticesTests`: no simulator runs it.
+/// place of Apple. In this order. What no simulator of CI gets is tried in `NoticesTests`: the extension, and
+/// the silent ones.
 final class NoticesTest: MuuTest {
   private func ask(_ path: String) throws {
     let done = expectation(description: path)
@@ -97,9 +98,13 @@ final class NoticesTest: MuuTest {
     app.terminate()
     let archive = springboard.buttons["Archive"]
     // The list may be a pile at the foot of the screen, and the first touch only spreads it.
-    for _ in 0..<3 where !archive.exists {
-      one.press(forDuration: 1.5)
-      _ = archive.waitForExistence(timeout: 8)
+    let ways: [(String, () -> Void)] = [
+      ("press", { one.press(forDuration: 3) }), ("press-again", { one.press(forDuration: 3) }), ("down", { one.swipeDown(velocity: .slow) }), ("longer", { one.press(forDuration: 6) }),
+    ]
+    for (name, touch) in ways where !archive.exists {
+      touch()
+      _ = archive.waitForExistence(timeout: 6)
+      picture(name)
     }
     XCTAssertTrue(archive.exists, springboard.debugDescription)
     XCTAssertTrue(springboard.buttons["Reply"].exists)
@@ -115,23 +120,14 @@ final class NoticesTest: MuuTest {
     XCTAssertTrue(one.exists, springboard.debugDescription)
     app.terminate()
     for _ in 0..<3 where app.state != .runningForeground {
-      one.tap()
+      // A touch may also only uncover the button that says it.
+      let open = springboard.buttons["Open"]
+      if open.exists { open.tap() } else { one.tap() }
       _ = app.wait(for: .runningForeground, timeout: 10)
     }
     XCTAssertEqual(app.state, .runningForeground, springboard.debugDescription)
     wait("Reply", 60)
     wait("Turno del martes")
     picture("opened")
-  }
-
-  /// Silent, for the app itself: what was read somewhere else leaves the screen.
-  func test5WhatWasReadElsewhereGoes() throws {
-    XCTAssertTrue(try arrive("Marta", "Reunion del lunes").exists, springboard.debugDescription)
-    app.activate()
-    sleep(3)
-    try ask("read?n=1")
-    sleep(5)
-    XCTAssertFalse(findInTheList("Reunion del lunes").exists, springboard.debugDescription)
-    picture("read-elsewhere")
   }
 }

@@ -75,6 +75,11 @@ class MuuTest: XCTestCase {
     for _ in 0..<4 where !find("Open the page").waitForExistence(timeout: 30) {
       if find("Try again").exists { tap(find("Try again")) }
     }
+    if !find("Open the page").exists {
+      // Whether it is the server, or the way of the app to it.
+      let server = (try? String(contentsOf: URL(string: "http://localhost:8099/.well-known/oauth-protected-resource")!, encoding: .utf8))?.prefix(80)
+      XCTFail("the app says that the server does not answer, and to this test it says: \(server ?? "nothing")")
+    }
     tap(wait("Open the page", 30))
     // The system's sheet is another app, that this one cannot see into.
     let sheet = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
