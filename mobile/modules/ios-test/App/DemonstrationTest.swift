@@ -51,9 +51,10 @@ final class DemonstrationTest: MuuTest {
     openDemonstration()
     tap(scrollTo("Contrato firmado"))
     tap(wait("contrato-firmado.pdf"))
+    // The first time in a phone that was just made it takes long.
+    XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'contrato-firmado'")).firstMatch.waitForExistence(timeout: 60), app.debugDescription)
     sleep(5)
     picture("viewer")
-    XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'contrato-firmado'")).firstMatch.exists, app.debugDescription)
   }
 
   func testAMessageIsWrittenWithStyles() {

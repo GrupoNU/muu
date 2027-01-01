@@ -87,6 +87,14 @@ class MuuTest: XCTestCase {
 
   func openDemonstration() {
     app.launch()
+    // A simulator that was just made now and then stays black, with the app drawn at a third of its size for ever.
+    if app.windows.firstMatch.waitForExistence(timeout: 60), app.windows.firstMatch.frame.width < 200 {
+      sleep(5)
+      if app.windows.firstMatch.frame.width < 200 {
+        app.terminate()
+        app.launch()
+      }
+    }
     let demo = find("See the demonstration")
     if demo.waitForExistence(timeout: 60) { tap(demo) }
     wait("Compose")
