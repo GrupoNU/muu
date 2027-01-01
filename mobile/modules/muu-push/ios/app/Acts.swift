@@ -102,9 +102,10 @@ struct Acting {
   let acts: Acts
   let clock: () -> Int64
 
-  /// True when there is something for the app to do. Call it with the turn of the phone.
-  func take(_ verb: String, _ about: About, _ text: String?) -> Bool {
-    guard Act.verbs.contains(verb), about.what == .thread, !about.emails.isEmpty, let place = Self.place(phone, about.signIn, about.account) else { return false }
+  /// True when there is something for the app to do. Call it with the turn of the phone. `info`: as the
+  /// system gives it back. Of a notice that neither the app nor its extension wrote, nothing is done.
+  func take(_ verb: String, _ info: [AnyHashable: Any], _ text: String?) -> Bool {
+    guard let about = phone.stamp().read(info), Act.verbs.contains(verb), about.what == .thread, !about.emails.isEmpty, let place = Self.place(phone, about.signIn, about.account) else { return false }
     let words = text?.trimmingCharacters(in: .whitespacesAndNewlines)
     if verb == "reply", words?.isEmpty != false {
       try? notices.back(place, about)

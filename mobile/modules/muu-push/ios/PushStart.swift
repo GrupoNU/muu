@@ -105,8 +105,9 @@ public final class PushStart: ExpoAppDelegateSubscriber, UNUserNotificationCente
       return done()
     }
     let text = (response as? UNTextInputNotificationResponse)?.userText
+    let info = response.notification.request.content.userInfo
     PushApp.line.async {
-      let isWork = (try? phone.turn.take { Acting(phone: phone, notices: phone.notices(), acts: PushApp.acts, clock: now).take(verb, about, text) }) == true
+      let isWork = (try? phone.turn.take { Acting(phone: phone, notices: phone.notices(), acts: PushApp.acts, clock: now).take(verb, info, text) }) == true
       DispatchQueue.main.async {
         if isWork { Work.shared.run(done) } else { done() }
       }

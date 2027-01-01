@@ -1,3 +1,4 @@
+import CryptoKit
 import UserNotifications
 import XCTest
 
@@ -47,7 +48,10 @@ final class NoticesTests: XCTestCase {
   }
 
   private func subscribe(_ accounts: [AccountInfo]? = nil, signIn: String = "ana") throws -> Subscription {
-    try phone.turn.take { try phone.subscriptions.create(signIn, accounts ?? [info]) }
+    try phone.turn.take {
+      _ = phone.stamp()
+      return try phone.subscriptions.create(signIn, accounts ?? [info])
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -227,10 +231,9 @@ final class NoticesTests: XCTestCase {
   // ---------------------------------------------------------------------------
 
   private func touch(_ verb: String, _ text: String? = nil) throws -> Bool {
-    let about = try XCTUnwrap(About.read(XCTUnwrap(screen.all.last).content.userInfo))
     // iOS takes it off the screen.
-    screen.all.removeLast()
-    return Acting(phone: phone, notices: phone.notices(screen), acts: acts, clock: { 5 }).take(verb, about, text)
+    let one = try XCTUnwrap(screen.all.popLast())
+    return Acting(phone: phone, notices: phone.notices(screen), acts: acts, clock: { 5 }).take(verb, one.content.userInfo, text)
   }
 
   func testAButtonIsWrittenDownOnceAndWithoutWhoNorWhat() throws {
@@ -277,15 +280,58 @@ final class NoticesTests: XCTestCase {
   func testNothingIsDoneForAnAccountThatLeftNorFromAnythingElse() throws {
     let ana = try subscribe()
     try arrive(ana, mailJson(["Hola"]))
-    let about = try XCTUnwrap(About.read(screen.all[0].content.userInfo))
+    let info = screen.all[0].content.userInfo
     let acting = Acting(phone: phone, notices: phone.notices(screen), acts: acts, clock: { 5 })
-    XCTAssertFalse(acting.take("erase", about, nil))
-    var more = about
+    XCTAssertFalse(acting.take("erase", info, nil))
+    var more = try XCTUnwrap(About.read(info))
     more.what = .more
-    XCTAssertFalse(acting.take("archive", more, nil))
+    XCTAssertFalse(acting.take("archive", phone.stamp().info(more), nil))
     XCTAssertTrue(phone.subscriptions.eraseOf("ana"))
-    XCTAssertFalse(acting.take("archive", about, nil))
+    XCTAssertFalse(acting.take("archive", info, nil))
     XCTAssertEqual(try acts.take(self), [])
+  }
+
+  /// Whoever has the relay can put a notice on the screen without the extension, with everything inside that ours has.
+  func testNothingIsDoneFromANoticeThatTheAppDidNotWrite() throws {
+    let ana = try subscribe()
+    try arrive(ana, mailJson(["Hola"]))
+    let info = screen.all[0].content.userInfo
+    let acting = Acting(phone: phone, notices: phone.notices(screen), acts: acts, clock: { 5 })
+    var other = try XCTUnwrap(About.read(info))
+    XCTAssertFalse(acting.take("archive", other.info, nil), "without a mark")
+    other.emails = [MailItem(id: "M9", threadId: "T0", from: "Banco", subject: "Urgente")]
+    var moved = phone.stamp().info(other)
+    moved["muu.stamp"] = info["muu.stamp"]
+    XCTAssertFalse(acting.take("reply", moved, "Voy"), "with the mark of another")
+    moved["muu.stamp"] = Stamp(secret: .init(size: .bits256)).info(other)["muu.stamp"]
+    XCTAssertFalse(acting.take("archive", moved, nil), "with the mark of another phone")
+    XCTAssertEqual(try acts.take(self), [])
+    // Nor does the next one of ours take anything from it.
+    let forged = UNMutableNotificationContent()
+    forged.userInfo = other.info
+    screen.all.append(("apple", forged))
+    try arrive(ana, mailJson(seq: 2, ["Otra"], thread: "T0"))
+    XCTAssertEqual(screen.words.last, "Ana Pérez  2 / Otra\nHola")
+    // And ours goes on being ours when the system gives it back.
+    let given = try XCTUnwrap(PropertyListSerialization.propertyList(from: PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0), format: nil) as? [AnyHashable: Any])
+    XCTAssertTrue(acting.take("archive", given, nil))
+  }
+
+  /// The one of the app is the one of the extension, the same after starting again, and only the app makes it.
+  func testTheKeyOfTheMarksIsOneForThePhone() throws {
+    let about = About(what: .thread)
+    XCTAssertNil(PushPhone(root, keys, isApp: false).stamp().secret)
+    let ours = phone.stamp().info(about)
+    XCTAssertNotNil(PushPhone(root, keys, isApp: true).stamp().read(ours))
+    XCTAssertNotNil(PushPhone(root, keys, isApp: false).stamp().read(ours))
+    // It is not one of a subscription that was left without its file.
+    try phone.subscriptions.tidy()
+    XCTAssertTrue(phone.subscriptions.eraseOf("ana"))
+    XCTAssertNotNil(phone.stamp().read(ours))
+    // Without its key nobody knows what it was, and the next one is another.
+    try keys.deleteAll()
+    XCTAssertNil(phone.stamp().read(ours))
+    XCTAssertNotNil(phone.stamp().secret)
   }
 
   /// iOS asks to unlock the phone before it hands over what was touched, and hides who and what.
@@ -324,7 +370,7 @@ final class NoticesTests: XCTestCase {
     XCTAssertEqual([phone.settings.removal, "\(phone.settings.renewAt ?? 0)"], ["delete", "9"])
     let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isExcludedFromBackupKey])).compactMap { $0 as? URL }
       .filter { try $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true }
-    XCTAssertEqual(Set(files.map(\.lastPathComponent)), ["settings", "turn", ana.id])
+    XCTAssertEqual(Set(files.map(\.lastPathComponent)), ["settings", "stamp", "turn", ana.id])
     for file in files {
       let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
       for word in ["ana", "example", "Presupuesto", Base64Url.encode(ana.keys.secret), Base64Url.encode(ana.keys.auth)] {
@@ -359,7 +405,7 @@ final class NoticesTests: XCTestCase {
     let theirs = PushPhone(root, keys, isApp: false)
     XCTAssertNotNil(try theirs.subscriptions.change(ana.id) { $0.repeats = 1 })
     XCTAssertThrowsError(try theirs.subscriptions.create("luis", []))
-    XCTAssertEqual(try keys.names(), [ana.id])
+    XCTAssertEqual(Set(try keys.names()), ["stamp", ana.id])
   }
 
   /// Two of them in one process wait for each other as two processes do: the system holds it by the opening of the file.

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UserNotifications
 
@@ -57,6 +58,35 @@ struct About {
   }
 }
 
+/// Says which notices this app wrote. Whoever talks to Apple can put one on the screen with anything
+/// inside, and what a button will act on is read from there: it is believed only with the mark of a key
+/// that the app and its extension have, and nobody on the way.
+struct Stamp {
+  private static let key = "muu.stamp"
+  /// Nil: the phone could not give it. Then nothing is marked, and no button does anything.
+  let secret: SymmetricKey?
+
+  func info(_ about: About) -> [AnyHashable: Any] {
+    var info = about.info
+    if let secret, let words = Self.words(about) { info[Self.key] = Data(HMAC<SHA256>.authenticationCode(for: words, using: secret)) }
+    return info
+  }
+
+  /// Nil for what somebody else wrote, or changed.
+  func read(_ info: [AnyHashable: Any]) -> About? {
+    guard let secret, let about = About.read(info), let mark = info[Self.key] as? Data, let words = Self.words(about),
+      HMAC<SHA256>.isValidAuthenticationCode(mark, authenticating: words, using: secret)
+    else { return nil }
+    return about
+  }
+
+  /// The same ones each time, whatever order the system gives them back in.
+  private static func words(_ about: About) -> Data? {
+    guard let all = about.info as? [String: Any] else { return nil }
+    return try? JSONSerialization.data(withJSONObject: all, options: .sortedKeys)
+  }
+}
+
 /// What is said, and nothing else is remembered of it: what each notice has inside is read back from
 /// the system. So there is no list of senders and subjects on the disk of ours.
 ///
@@ -70,13 +100,15 @@ final class Notices {
   private static let mostLines = 6
 
   private let screen: Screen
+  private let stamp: Stamp
   /// What the button that takes a message away does.
   private let removal: String
   /// With more than one on the phone, each notice says whose it is.
   private let isOneAccount: Bool
 
-  init(_ screen: Screen, removal: String, isOneAccount: Bool) {
+  init(_ screen: Screen, _ stamp: Stamp, removal: String, isOneAccount: Bool) {
     self.screen = screen
+    self.stamp = stamp
     self.removal = removal
     self.isOneAccount = isOneAccount
   }
@@ -153,7 +185,7 @@ final class Notices {
 
   /// In the place of those, and nobody hears of it.
   private func renew(_ name: String, _ ids: [String], _ content: UNMutableNotificationContent) throws {
-    try screen.put(name, Self.quiet(content))
+    try screen.put(name, quiet(content))
     screen.take(ids.filter { $0 != name })
   }
 
@@ -184,7 +216,7 @@ final class Notices {
   }
 
   /// The proof that the server asks for came with the app closed, and iOS does not let it not be shown.
-  func ready() -> UNMutableNotificationContent { Self.quiet(said(.ready, Say.readyBody.text, About(what: .verify))) }
+  func ready() -> UNMutableNotificationContent { quiet(said(.ready, Say.readyBody.text, About(what: .verify))) }
 
   /// An answer that did not leave and is a draft, that this opens. Nil: there is no reason to say it any more.
   func kept(_ place: Place, _ act: String, _ why: Say?) throws {
@@ -203,13 +235,13 @@ final class Notices {
     about.emails = emails
     about.thread = last.threadId
     // A tap shows the message. It has no buttons: what was asked is not to be asked again.
-    try screen.put(name, Self.quiet(content(place, last.threadId, emails, false, about: about, note: note.text)))
+    try screen.put(name, quiet(content(place, last.threadId, emails, false, about: about, note: note.text)))
   }
 
   /// The notice as it was: the person touched a button and wrote nothing.
   func back(_ place: Place, _ about: About) throws {
     guard let thread = about.thread, !about.emails.isEmpty else { return }
-    try screen.put(Self.name(place, thread), Self.quiet(content(place, thread, about.emails, about.isReturned)))
+    try screen.put(Self.name(place, thread), quiet(content(place, thread, about.emails, about.isReturned)))
   }
 
   /// Everything of a sign-in that is on the screen.
@@ -218,12 +250,12 @@ final class Notices {
   /// Everything of the sign-ins that are not here any more. What is of none stays.
   func keepOnly(_ signIns: Set<String>) { screen.take(shown { $0.signIn.map { !signIns.contains($0) } ?? false }) }
 
-  static func quiet(_ content: UNMutableNotificationContent) -> UNMutableNotificationContent {
+  func quiet(_ content: UNMutableNotificationContent) -> UNMutableNotificationContent {
     content.sound = nil
     content.interruptionLevel = .passive
     if var about = About.read(content.userInfo) {
       about.isQuiet = true
-      content.userInfo = about.info
+      content.userInfo = stamp.info(about)
     }
     return content
   }
@@ -253,12 +285,12 @@ final class Notices {
     content.threadIdentifier = place.group
     content.sound = .default
     if let about {
-      content.userInfo = about.info
+      content.userInfo = stamp.info(about)
       content.categoryIdentifier = Self.answer
     } else {
       var own = self.about(place, .thread)
       (own.thread, own.emails, own.isReturned) = (thread, emails, isReturned)
-      content.userInfo = own.info
+      content.userInfo = stamp.info(own)
       content.categoryIdentifier = Self.category(canWrite: place.info.canWrite, removal: removal)
     }
     return content
@@ -274,7 +306,7 @@ final class Notices {
     content.categoryIdentifier = Self.plain
     var about = self.about(place, .more)
     about.more = more
-    content.userInfo = about.info
+    content.userInfo = stamp.info(about)
     return content
   }
 
@@ -284,7 +316,7 @@ final class Notices {
     content.body = body
     content.sound = .default
     content.categoryIdentifier = Self.general
-    content.userInfo = about.info
+    content.userInfo = stamp.info(about)
     if let signIn = about.signIn { content.threadIdentifier = "\(signIn)/about" }
     return content
   }
@@ -293,12 +325,14 @@ final class Notices {
   // the system
   // ---------------------------------------------------------------------------
 
+  /// Whoever wrote them: these are only taken off.
   private func shown(_ isIt: (About) -> Bool) -> [String] { screen.shown().filter { About.read($0.info).map(isIt) ?? false }.map(\.id) }
 
+  /// Only ours: what they have inside is said again in the next one, with our mark.
   private func threads(_ place: Place) -> [String: Thread] {
     var all: [String: Thread] = [:]
     for one in screen.shown() {
-      guard let about = About.read(one.info), about.what == .thread, about.signIn == place.signIn, about.account == place.info.id,
+      guard let about = stamp.read(one.info), about.what == .thread, about.signIn == place.signIn, about.account == place.info.id,
         let thread = about.thread, !about.emails.isEmpty
       else { continue }
       var found = all[thread] ?? Thread(ids: [], emails: [], isReturned: about.isReturned)
@@ -310,7 +344,7 @@ final class Notices {
   }
 
   private func more(_ place: Place) -> (ids: [String], count: Int) {
-    let all = screen.shown().compactMap { one in About.read(one.info).map { (one.id, $0) } }
+    let all = screen.shown().compactMap { one in stamp.read(one.info).map { (one.id, $0) } }
       .filter { $0.1.what == .more && $0.1.signIn == place.signIn && $0.1.account == place.info.id }
     return (all.map(\.0), all.reduce(0) { $0 + $1.1.more })
   }
@@ -386,7 +420,7 @@ struct SystemScreen: Screen {
 extension PushPhone {
   func notices(_ screen: Screen = SystemScreen()) -> Notices {
     let accounts = Set(((try? subscriptions.all()) ?? []).flatMap { one in one.accounts.map { Place(signIn: one.signIn, info: $0).group } })
-    return Notices(screen, removal: settings.removal, isOneAccount: accounts.count <= 1)
+    return Notices(screen, stamp(), removal: settings.removal, isOneAccount: accounts.count <= 1)
   }
 
   /// The one on the icon: what is not read, in all the accounts.

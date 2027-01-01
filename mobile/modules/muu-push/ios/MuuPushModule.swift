@@ -81,6 +81,8 @@ public final class MuuPushModule: Module {
     }.runOnQueue(PushApp.line)
     AsyncFunction("create") { (signIn: String, accounts: String) -> [String: String] in
       try self.inTurn { phone in
+        // There before anything arrives: the extension cannot make it.
+        _ = phone.stamp()
         let made = try phone.subscriptions.create(signIn, AccountInfo.list(accounts))
         return ["id": made.id, "p256dh": Base64Url.encode(made.keys.open), "auth": Base64Url.encode(made.keys.auth)]
       }

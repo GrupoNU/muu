@@ -25,7 +25,7 @@ final class Arrived: Host {
       content = notices.ready()
     } else {
       // One that was shown already, and that iOS does not let us leave out: without a sound, and with nothing of it.
-      content = Notices.quiet(notices.neutral())
+      content = notices.quiet(notices.neutral())
     }
     if let number = phone.number() { content.badge = NSNumber(value: number) }
     return content

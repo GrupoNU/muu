@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 #if canImport(MuuDevice)
@@ -9,6 +10,7 @@ import Foundation
 ///
 /// - a folder of an App Group of their own, with one sealed file for each subscription, and one in clear
 ///   that says what a button does and when somebody should look at the subscriptions;
+/// - a sealed file with the key that marks what this app says (`Stamp`);
 /// - the keys that seal those files, in the Keychain group of the same name.
 ///
 /// No mail, no key of the mail, nor of a session.
@@ -18,10 +20,14 @@ struct PushPhone {
   let subscriptions: Subscriptions
   let turn: Turn
   private let root: URL
+  private let seal: PhoneSeal
+  private let isApp: Bool
 
   init(_ root: URL, _ keys: SealingKeys, isApp: Bool) {
     self.root = root
-    subscriptions = Subscriptions(FileShelf(root.appendingPathComponent("subscriptions")), PhoneSeal(keys, canMake: isApp))
+    self.isApp = isApp
+    seal = PhoneSeal(keys, canMake: isApp)
+    subscriptions = Subscriptions(FileShelf(root.appendingPathComponent("subscriptions")), seal)
     turn = Turn(root.appendingPathComponent("turn"))
   }
 
@@ -50,6 +56,25 @@ struct PushPhone {
   func set(_ settings: Settings) throws {
     try PrivateFolder.make(root)
     try PrivateFolder.write(root.appendingPathComponent("settings"), JSONEncoder().encode(settings))
+  }
+}
+
+extension PushPhone {
+  fileprivate static let stamp = "stamp"
+
+  /// Of the whole phone and not of a subscription: what is on the screen outlives the one it came through.
+  /// The app makes it the first time. Call it with the turn of the phone.
+  func stamp() -> Stamp {
+    let shelf = FileShelf(root)
+    do {
+      if let sealed = try shelf.read(Self.stamp), let bytes = try seal.open(Self.stamp, sealed) { return Stamp(secret: SymmetricKey(data: bytes)) }
+      // Not there, or of a key that is not. One that cannot be read now throws, and is not written over.
+      guard isApp else { return Stamp(secret: nil) }
+      let bytes = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+      try seal.forget(Self.stamp)
+      try shelf.write(Self.stamp, seal.close(Self.stamp, bytes))
+      return Stamp(secret: SymmetricKey(data: bytes))
+    } catch { return Stamp(secret: nil) }
   }
 }
 
@@ -104,7 +129,8 @@ final class PhoneSeal: Seal {
   }
 
   func forget(_ name: String) throws { try keys.delete(name) }
-  func names() throws -> [String] { try keys.names() }
+  /// Those of the subscriptions, that whoever asks compares with their files.
+  func names() throws -> [String] { try keys.names().filter { $0 != PushPhone.stamp } }
 }
 
 /// Whoever looks up an account and then puts something of it on the screen holds this, and so does

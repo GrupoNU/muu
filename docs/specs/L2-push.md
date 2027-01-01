@@ -345,6 +345,7 @@ Las mismas reglas en Swift (`mobile/modules/muu-push/ios/core`), con los mismos 
 |---|---|---|
 | Un archivo por suscripción: su clave privada, su `auth`, las cuentas (dirección y si se puede escribir), los 64 `muu:seq`, los `updated`, el código de verificación, la marca de `session.revoked` y cuántos correos sin leer hay | Grupo de app `group.<id>.push`, sellado con AES-256-GCM | Es lo que pide §6.9: abrir, no repetir y decir de qué cuenta es. La app lee ahí el código y la marca |
 | La clave que sella cada archivo, cerrada con otra del Secure Enclave | Llavero, en el grupo **del mismo nombre** | Sin ella la extensión no abre nada. "Después del primer desbloqueo, solo en este teléfono" |
+| `stamp`: la clave con la que se marca cada aviso que escribe Muu | El mismo grupo, sellada como las suscripciones | Un botón solo hace algo desde un aviso con esa marca. La hace la app, una por teléfono: lo que está en la pantalla dura más que la suscripción por la que llegó |
 | `settings`: qué hace el botón (archivar o eliminar) y cuándo hay que renovar | El mismo grupo, **en claro** | No dice nada de nadie, y se lee también cuando el resto no se puede abrir |
 | `turn`: un archivo vacío | El mismo grupo | Es la cerradura (`flock`) con la que los dos procesos van de a uno |
 
@@ -371,6 +372,14 @@ Las mismas reglas en Swift (`mobile/modules/muu-push/ios/core`), con los mismos 
 | Descarte al leer en otro lado | Con el push silencioso, en el proceso de la app y sin JavaScript. Es de mejor esfuerzo (§7.4). |
 | `0xdead10cc` | iOS cierra una app que suspende con un archivo de un grupo bloqueado. Quien toma `turn` pide tiempo para terminar y lo suelta en milisegundos; quien espera se rinde a los 8 segundos y dice "Correo nuevo". |
 | Token | `apns` o `apns-sandbox` según el perfil con que se firmó la app, que es lo que Apple mira. En el simulador es inventado, y ese código no existe en una app para un teléfono. |
+
+**Lo que un relay hostil todavía puede hacer en iPhone, y en Android no.** En Android todo aviso lo escribe la app. En iPhone, quien tiene la clave de APNs elige si la extensión corre: sin `mutable-content`, iOS muestra lo que el relay haya escrito, **con el nombre y el ícono de Muu, con cualquier título, texto, sonido y número en el ícono**, también en la pantalla bloqueada. No hay cómo impedirlo desde la app. Lo que no consigue:
+
+- **Que un botón haga algo.** Puede nombrar una categoría de Muu, y entonces sus botones se ven; pero lo que harían se lee del aviso, y la app lo cree solo si lleva su marca (`Stamp`: HMAC-SHA256 con la clave del grupo, sobre todo lo que el aviso lleva de Muu). Sin ella, o con la de otro aviso, no se archiva, no se borra y no se envía nada, ni lo que la persona haya escrito en la respuesta.
+- **Que algo suyo pase por nuestro.** Al juntar una conversación, la extensión lee de la pantalla solo avisos con marca.
+- **Leer** nada de lo que viaja, ni saber de quién es.
+
+Un toque sobre un aviso suyo abre la app, y como mucho pide un mensaje de una cuenta que ya está en el teléfono.
 
 **El simulador no corre la extensión, y en CI tampoco le da a la app los silenciosos:** con `simctl push`, iOS muestra las palabras de relleno aunque `mutable-content` esté (comprobado en CI, y es lo que se informa afuera). Por eso la extensión se prueba entera en `NoticesTests`, con el llavero y la carpeta reales y el test en el lugar de iOS, y CI mira en el programa armado que esté la clase que iOS va a pedir y que sus permisos sean los de arriba. Lo que se ve en la pantalla, los botones y el toque se prueban con avisos que escribe la app con el mismo código.
 
