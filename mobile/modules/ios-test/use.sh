@@ -1,6 +1,6 @@
 #!/bin/sh
 # Uses the app that is installed in a simulator: sh use.sh <simulator> <DemonstrationTest or KeptTest>
-# With a third argument, so many times, and until the first one that fails.
+# With a third argument, so many times, and until the first one that fails. All of them with EVERY=1.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${RUNNER_TEMP:-/tmp}
@@ -25,7 +25,7 @@ python3 "$here/stalls.py" "$seen" > "$seen/stalls.log" 2>&1 &
 watcher=$!
 trap 'kill $camera $listener $watcher' EXIT
 xcodebuild test -project "$here/MuuTests.xcodeproj" -scheme App -destination "id=$1" -only-testing "App/$2" \
-  ${3:+-test-iterations "$3" -run-tests-until-failure} -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 \
+  ${3:+-test-iterations "$3"} $([ -z "${3:-}" ] || [ -n "${EVERY:-}" ] || echo -run-tests-until-failure) -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 \
   -derivedDataPath "$out/derived-tests" -resultBundlePath "$result" > "$log" 2>&1
 grep -E "error:|Test Case.*(passed|failed|skipped)|Executed|\*\* " "$log" | cut -c1-400
 if grep -q "\*\* TEST SUCCEEDED \*\*" "$log"; then

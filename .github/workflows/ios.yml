@@ -289,16 +289,16 @@ jobs:
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 8
 
-      # Now and then its first letter takes the keyboard with it. So many times the app's own field, and
-      # so many two fields with nothing of ours: whose fault it is, is what both say together.
+      # Now and then its first letter takes the keyboard with it. The app's own field, and two fields with
+      # nothing of ours, on a machine that has too much to do: whose fault it is, is what both say together.
       - name: The subject, many times
-        if: matrix.part == 'subject'
-        timeout-minutes: 40
-        run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testASubjectIsWritten 60
-      - name: The same, without anything of ours
-        if: matrix.part == 'control'
-        timeout-minutes: 40
-        run: sh modules/ios-test/use.sh "$PHONE" ControlTest 60
+        if: matrix.part == 'subject' || matrix.part == 'control'
+        timeout-minutes: 45
+        env:
+          WHAT: ${{ matrix.part == 'subject' && 'DemonstrationTest/testASubjectIsWritten' || 'ControlTest' }}
+        run: |
+          for _ in $(seq 12); do yes > /dev/null & done
+          EVERY=1 sh modules/ios-test/use.sh "$PHONE" "$WHAT" 40
 
       - name: Pictures and crashes
         if: always()
