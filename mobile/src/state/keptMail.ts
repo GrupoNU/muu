@@ -203,6 +203,7 @@ export class KeptMails {
       shown: (view, row) => shownIn(view, known(), row),
       muted: () => said().muted,
       isShut: () => sync.isShut,
+      isAlone: () => sync.isAlone,
       timer: options.timer,
     });
     sync.setScrolling(this.scrolling);

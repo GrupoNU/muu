@@ -7,7 +7,7 @@ import { within, type Timer } from "../store/limit";
 import { secondOf, type Conversation, type MailRows, type Over, type Walk } from "../store/mail";
 import type { MailSync } from "../store/sync";
 import type { AccountKey } from "./accounts";
-import { inWholeWords, marksIn, PhoneFailed, questionFor, type OnPhone } from "./foundHere";
+import { inWholeWords, marksIn, PhoneFailed, questionFor } from "./foundHere";
 import { makeRow, type Row } from "./rows";
 import { planOf, type SearchView } from "./search";
 import type { Page } from "./source";
@@ -39,6 +39,8 @@ export interface StoredPagesOptions {
   readonly muted?: () => readonly string[];
   /** Nothing of what is on the phone is to be given. */
   readonly isShut?: () => boolean;
+  /** Nobody answered the last time that its server was asked: a search does not wait to hear it again. */
+  readonly isAlone?: () => boolean;
   readonly timer?: Timer | undefined;
 }
 
@@ -76,6 +78,10 @@ export class StoredPages implements Pages {
     // What the phone began, it goes on with. Of a session that ended, only its server says anything.
     if (onPhone && view.kind === "search") {
       const page = await this.found(view, after, count);
+      if (page !== undefined) return page;
+    }
+    if (view.kind === "search" && after === undefined && this.options.isAlone?.() === true) {
+      const page = await this.answered(view, after, count);
       if (page !== undefined) return page;
     }
     const walk = walkOf(view, this.options.mailboxes());
@@ -183,11 +189,13 @@ export class StoredPages implements Pages {
   /** The answer of the server, or that of the phone when it takes too long and the phone has one. */
   private async orFound(view: SearchView, after: AfterRow, count: number, asking: Promise<Page>): Promise<Page> {
     const answer = await within(asking, SEARCH_PATIENCE_MS, undefined, this.options.timer);
-    if (answer !== undefined) return answer;
+    return answer ?? (await this.answered(view, after, count)) ?? asking;
+  }
+
+  /** What the phone finds, if it is an answer: nothing yet, from one that is still being filled, is none; nor is a question for the server only. */
+  private async answered(view: SearchView, after: AfterRow, count: number): Promise<Page | undefined> {
     const page = await this.found(view, after, count).catch(() => undefined);
-    // Nothing yet, from a phone that is still being filled, is no answer; nor is a question for the server only.
-    const isAnswer = page?.onPhone?.cannot.length === 0 && (page.rows.length > 0 || page.onPhone.since !== undefined);
-    return isAnswer ? page : asking;
+    return page?.onPhone?.cannot.length === 0 && (page.rows.length > 0 || page.onPhone.since !== undefined) ? page : undefined;
   }
 
   /**
@@ -214,12 +222,11 @@ export class StoredPages implements Pages {
     if (question === undefined) return { rows: [], position, more: false };
     const copy = await this.options.copy();
     const { cannot, leavesSpamOut } = question;
-    const onPhone: OnPhone = {
-      since: covered(scopedMailboxId === undefined ? { kind: "all", hidden: [...hiddenMailboxes(view, mailboxes)] } : { kind: "folder", mailboxId: scopedMailboxId }),
-      textSince: await copy.textSince(),
-      leavesSpamOut,
-      cannot,
-    };
+    const since = covered(scopedMailboxId === undefined ? { kind: "all", hidden: [...hiddenMailboxes(view, mailboxes)] } : { kind: "folder", mailboxId: scopedMailboxId });
+    // While the words are looked for, and not before: with thousands of texts it takes longer than that.
+    const textSince = copy.textSince();
+    // Whoever waits for it at the end hears that it failed.
+    textSince.catch(() => undefined);
     const over = await this.options.over?.(copy);
     const isMuted = new Set(mutedOnly === undefined ? [] : (muted?.() ?? []));
     let below: Parameters<MailRows["search"]>[1] = after?.row.latest;
@@ -231,7 +238,7 @@ export class StoredPages implements Pages {
         return (shown === undefined ? row : shown(view, row)) ?? [];
       });
       position += read;
-      if (rows.length > 0 || !more) return { rows, position, more, onPhone };
+      if (rows.length > 0 || !more) return { rows, position, more, onPhone: { since, textSince: await textSince, leavesSpamOut, cannot } };
       below = next;
     }
   }

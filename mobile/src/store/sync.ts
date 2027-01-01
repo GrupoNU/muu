@@ -427,6 +427,11 @@ export class MailSync {
     return this.closed || this.isRefused;
   }
 
+  /** The last time that its server was asked, nobody answered. */
+  get isAlone(): boolean {
+    return this.trouble === "network";
+  }
+
   /** Told when what was read is of a policy that the server does not have any more, and should be read again. */
   onRenewed(listener: () => void): () => void {
     this.renewed.add(listener);
@@ -1139,7 +1144,9 @@ export class MailSync {
     else {
       this.evenIfMetered = false;
       const { rows } = this;
-      return (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim()) || (await this.words(true));
+      const did = (rows !== undefined && (await this.bodies.tidy(rows))) || (await this.trim()) || (await this.words(true));
+      if (!did) await this.look();
+      return did;
     }
     return true;
   }
@@ -1191,6 +1198,11 @@ export class MailSync {
     return true;
   }
 
+  /** With nothing else to do, what a search without a connection says first is looked for, and it does not wait for it. */
+  private async look(): Promise<void> {
+    await this.rows?.textSince().catch(() => undefined);
+  }
+
   /** Nobody answers, and what needs no answer is done. Who waits for one does not wait for this. */
   private async alone(): Promise<void> {
     this.settle(false);
@@ -1199,6 +1211,7 @@ export class MailSync {
     const isFree = (): boolean => this.goesOn() && !this.again;
     try {
       while (isFree() && (await this.words(true)));
+      if (isFree()) await this.look();
     } catch {
       // The next time that somebody asks for something.
     }

@@ -234,6 +234,19 @@ describe("a search", () => {
     expect(found(bench)).toMatchObject({ status: "failed", error: "network", isPhoneBroken: false });
   });
 
+  it("is drawn once, with what was looked for marked in it", async () => {
+    const bench = await all(3);
+    bench.offline();
+    const drawn: number[] = [];
+    const stop = bench.store.subscribe(() => {
+      const { view, list, marks } = bench.store.getState();
+      if (view.kind === "search" && list.status === "ready") drawn.push(Object.keys(marks).length);
+    });
+    await bench.store.search(bench.store.searchFor("abou"));
+    stop();
+    expect(drawn[0]).toBe(3);
+  });
+
   describe("with a network that does not end", () => {
     const hang = (bench: KeptApp): void => {
       bench.server.before = () => new Promise(() => undefined);
@@ -253,6 +266,20 @@ describe("a search", () => {
       go();
       await turn();
       expect([bench.rows.length, found(bench).onPhone !== undefined]).toEqual([3, true]);
+    });
+
+    it("does not wait again to hear what nobody answered a moment ago, and asks when somebody does", async () => {
+      const bench = await all(3);
+      bench.offline();
+      await bench.sync.hear();
+      const { requests } = bench.server;
+      const before = requests.length;
+      await bench.store.search(bench.store.searchFor("abou"));
+      expect([bench.rows.length, found(bench).onPhone !== undefined, requests.slice(before)]).toEqual([3, true, []]);
+      await bench.online();
+      expect(await bench.sync.hear()).toBe(true);
+      await bench.store.search(bench.store.searchFor("about"));
+      expect([bench.rows.length, found(bench).onPhone]).toEqual([3, undefined]);
     });
 
     it("goes on waiting for what only the server can answer, and for a folder that is not a search", async () => {

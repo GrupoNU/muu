@@ -31,6 +31,7 @@ import { deletionOf, gathered, wishesFor, withoutNames, withWish, type Folders, 
 import { fetchIdentities, type Identity } from "@muu/core/mail/write";
 
 import type { Reach } from "../compose/writing";
+import { within } from "../store/limit";
 import type { Report, WishesStatus } from "../store/wishes";
 
 import {
@@ -231,6 +232,9 @@ interface Behind {
   /** It was there whole, and nothing was taken back since: it only has to be brought up to date. */
   whole: boolean;
 }
+
+/** What the list of a search waits for its marks, when it is the phone that makes them. */
+const MARKING_MS = 150;
 
 /** Acts that are remembered for a reader that is open. */
 const ACTS = 200;
@@ -907,14 +911,17 @@ export class MailStore {
     const failed = answers.find((answer) => answer.status === "rejected");
     // Of several accounts, those that answered are shown.
     if (pages.length > 0) {
+      const marking = pages.flatMap(([key, page]) => {
+        const runtime = this.runtimes.get(key);
+        return runtime === undefined ? [] : [this.mark(runtime, view, page, request)];
+      });
+      // What the phone found it marks at once. The list is drawn with it, and not twice.
+      if (pages.some(([, { onPhone }]) => onPhone !== undefined)) await within(Promise.all(marking), MARKING_MS, undefined);
+      if (request !== this.listRequest) return;
       const before = this.pages;
       // As when its server answers what the phone had shown: a row that says the same is not drawn again.
       this.pages = new Map(pages.map(([key, page]) => [key, keepingSame(before.get(key), page)]));
       this.publish(failed === undefined ? undefined : apiErrorFromThrown(failed.reason).kind);
-      for (const [key, page] of pages) {
-        const runtime = this.runtimes.get(key);
-        if (runtime !== undefined) void this.mark(runtime, view, page, request);
-      }
     } else if (failed !== undefined) {
       const { kind } = apiErrorFromThrown(failed.reason);
       // What was already on screen stays: losing the network is no reason to
