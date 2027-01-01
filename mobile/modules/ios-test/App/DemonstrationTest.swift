@@ -126,6 +126,13 @@ final class DemonstrationTest: MuuTest {
     picture("writing-long")
   }
 
+  /// Only the field that now and then lost the keyboard with its first letter.
+  func testASubjectIsWritten() {
+    openDemonstration()
+    tap(wait("Compose"))
+    write("From an iPhone", in: app.textFields["Subject"].exists ? app.textFields["Subject"] : wait("Subject"))
+  }
+
   func testAMomentIsChosenInTheSystemsCalendar() {
     openDemonstration()
     tap(wait("Compose"))

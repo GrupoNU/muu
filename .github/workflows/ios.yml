@@ -178,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [kept, notices, share, demonstration, writing, writing-2, writing-3]
+        part: [kept, notices, share, demonstration, writing, subject, control]
     defaults:
       run:
         working-directory: mobile
@@ -285,16 +285,20 @@ jobs:
 
       # A field that loses the keyboard now and then is only seen by asking many times.
       - name: Write a message, again and again
-        id: writing
-        if: startsWith(matrix.part, 'writing')
+        if: matrix.part == 'writing'
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 8
 
-      # When that fails: with this one red too, the fault is of the simulator.
+      # Now and then its first letter takes the keyboard with it. So many times the app's own field, and
+      # so many two fields with nothing of ours: whose fault it is, is what both say together.
+      - name: The subject, many times
+        if: matrix.part == 'subject'
+        timeout-minutes: 40
+        run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testASubjectIsWritten 60
       - name: The same, without anything of ours
-        if: failure() && steps.writing.outcome == 'failure'
-        timeout-minutes: 25
-        run: sh modules/ios-test/use.sh "$PHONE" ControlTest 30
+        if: matrix.part == 'control'
+        timeout-minutes: 40
+        run: sh modules/ios-test/use.sh "$PHONE" ControlTest 60
 
       - name: Pictures and crashes
         if: always()

@@ -23,6 +23,7 @@ log = subprocess.Popen(
     errors="replace",
 )
 waiting = {}
+letters = {}
 taken = 0
 
 
@@ -50,5 +51,9 @@ for line in log.stdout:
         waiting[pid] = threading.Timer(PATIENCE, look, (pid, line[:23]))
         waiting[pid].daemon = True
         waiting[pid].start()
+        letters[pid] = letters.get(pid, 0) + 1
+        if letters[pid] == 1:
+            # Without these lines nobody was listening, and no stall is not a good sign.
+            print(f"process {pid} is writing, since {line[:23]}", flush=True)
     elif "Keyboard inserts text" in line and pid in waiting:
         waiting.pop(pid).cancel()
