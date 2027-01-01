@@ -198,7 +198,7 @@ final class Subscriptions {
   /// place of the other, the one that was told last.
   func unread() throws -> Int {
     var all: [String: (at: Int64, count: Int)] = [:]
-    for one in try all() {
+    for one in try self.all() {
       for (account, count) in one.unread {
         let (key, at) = ("\(one.signIn)/\(account)", max(one.madeAt, (one.seen.counted[account] ?? 0) / 1000))
         if at >= all[key]?.at ?? .min { all[key] = (at, count) }
