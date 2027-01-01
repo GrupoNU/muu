@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { clearOnDisk, control } from "./clearOnDisk";
+import { clearInGroups, clearOnDisk, control } from "./clearOnDisk";
 
 const STORE = "Library/Application Support/mail/one/a1";
 let root: string;
@@ -56,4 +56,14 @@ it("does not say that all is well when there is nothing to look at", () => {
   rmSync(join(root, STORE, "own.db"));
   put(`${STORE}/mail.db`, "");
   expect(clearOnDisk(root)).toEqual(["there is no mail.db to look at", "there is no own.db to look at"]);
+});
+
+it("finds what an extension could read of somebody in the folder of a group", () => {
+  const groups = `group.com.example.muu.push\t${root}\n`;
+  put("push/subscriptions/one", randomBytes(900));
+  put("push/settings", '{"removal":"archive"}');
+  expect(clearInGroups(groups)).toEqual([]);
+  put("push/subscriptions/two", JSON.stringify({ accounts: [{ address: "ana@example.com" }] }));
+  expect(clearInGroups(groups)).toEqual(['"example.com" is in clear in push/subscriptions/two']);
+  expect(clearInGroups("")).toEqual(["there are no groups to look at"]);
 });

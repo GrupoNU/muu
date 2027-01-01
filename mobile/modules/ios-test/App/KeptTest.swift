@@ -36,22 +36,7 @@ final class KeptTest: MuuTest {
       app.terminate()
       throw XCTSkip("the demonstration is open")
     }
-    let address = app.textFields.firstMatch
-    XCTAssertTrue(address.waitForExistence(timeout: 60))
-    write("ana@example.com", in: address)
-    tap(wait("Continue"))
-    // On a machine with too much to do its own server answers late, and the app says that it does not answer.
-    for _ in 0..<4 where !find("Open the page").waitForExistence(timeout: 30) {
-      if find("Try again").exists { tap(find("Try again")) }
-    }
-    tap(wait("Open the page", 30))
-    // The system's sheet is another app, that this one cannot see into.
-    let sheet = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
-    let enter = sheet.links["Entrar"]
-    XCTAssertTrue(enter.waitForExistence(timeout: 40), "the page did not open")
-    picture("sign-in")
-    enter.tap()
-    wait("Compose", 60)
+    signIn()
     wait("Presupuesto de la obra")
     picture("signed-in")
     openTheFile("viewer")

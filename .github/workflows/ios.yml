@@ -1,7 +1,8 @@
 # Muu for iPhone, on GitHub's own Macs: there is no other Mac in this project.
 #
 #   native  the Swift of mobile/modules, tried in a simulator without React Native
-#   app     the whole app, compiled for the simulator and used there with invented mail
+#   app     the whole app, with the programs it carries inside, compiled for the simulator
+#   use     that same app, used there with invented mail. Each part by itself and at the same time
 #
 # Only the standard `macos-26` runner: it is free for public repositories, and the ones
 # called -large and -xlarge are not. Nothing is signed and no secret is read: signed
@@ -29,7 +30,10 @@ env:
   DEVICE: iPhone 17
   APP_ID: com.example.muu
   # Only this build knows how to talk to a server of this machine (tools/test-tunnel).
-  EXPO_PUBLIC_MUU_TEST_TUNNEL: mail.example.com=8099
+  EXPO_PUBLIC_MUU_TEST_TUNNEL: mail.example.com=8099,relay.example.com=8099
+  # With notices, that come from this machine too (tools/push-check).
+  MUU_PUSH_RELAY: https://relay.example.com
+  MUU_PUSH_APNS: "1"
 
 jobs:
   native:
@@ -70,9 +74,9 @@ jobs:
             ${{ runner.temp }}/unit-pictures
 
   app:
-    name: The app in the simulator
+    name: The app for the simulator
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 90
     permissions:
       contents: read
     defaults:
@@ -107,8 +111,8 @@ jobs:
             mobile/ios/Pods
             mobile/ios/Podfile.lock
             ${{ runner.temp }}/derived
-          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ hashFiles('mobile/modules/muu-*/ios/**') }}
-          restore-keys: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-
+          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts', 'mobile/tools/with*.js') }}-${{ hashFiles('mobile/modules/muu-*/ios/**') }}
+          restore-keys: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts', 'mobile/tools/with*.js') }}-
 
       - name: Pods
         working-directory: mobile/ios
@@ -122,7 +126,20 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/derived" build \
             | tee "$RUNNER_TEMP/app.log" | grep -E "error:|\*\* |mobile/modules.*warning:" || true
           grep -q "\*\* BUILD SUCCEEDED \*\*" "$RUNNER_TEMP/app.log"
-          ditto "$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/Muu.app" "$RUNNER_TEMP/Muu.app"
+          ditto -c -k --keepParent "$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/Muu.app" "$RUNNER_TEMP/Muu-simulator.zip"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Muu-simulator
+          retention-days: 3
+          path: ${{ runner.temp }}/Muu-simulator.zip
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: compiled
+          retention-days: 7
+          path: ${{ runner.temp }}/app.log
 
       # Kept also when something fails later: compiling is most of the time.
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -131,39 +148,111 @@ jobs:
             mobile/ios/Pods
             mobile/ios/Podfile.lock
             ${{ runner.temp }}/derived
-          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}-${{ hashFiles('mobile/modules/muu-*/ios/**') }}
+          key: ios-app-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts', 'mobile/tools/with*.js') }}-${{ hashFiles('mobile/modules/muu-*/ios/**') }}
 
-      # A Muu with invented mail, on this very machine (tools/kept-check): a real sign-in, and
-      # the mail that stays on the phone when it is gone.
-      - name: Sign in, and use it without a connection
-        timeout-minutes: 20
+  use:
+    name: Use it (${{ matrix.part }})
+    needs: app
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [kept, notices, demonstration, writing]
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Muu-simulator
+          path: ${{ runner.temp }}
+
+      - name: A phone with the app in it
         run: |
-          MUU_KEPT_LISTEN=8099 npx jest tools/kept-check > "$RUNNER_TEMP/kept-check.log" 2>&1 &
+          ditto -x -k "$RUNNER_TEMP/Muu-simulator.zip" "$RUNNER_TEMP"
           id=$(xcrun simctl list devices available -j | jq -r --arg name "$DEVICE" '[.devices[][] | select(.name == $name)] | last | .udid')
           echo "PHONE=$id" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" "$RUNNER_TEMP/Muu.app"
-          xcrun simctl spawn "$id" log stream --level default --predicate 'process == "Muu" AND NOT subsystem BEGINSWITH "com.apple"' > "$RUNNER_TEMP/device.log" &
+          xcrun simctl spawn "$id" log stream --level default --predicate 'process BEGINSWITH "Muu" AND NOT subsystem BEGINSWITH "com.apple"' > "$RUNNER_TEMP/device.log" &
+
+      # A Muu with invented mail, on this very machine.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: matrix.part == 'kept' || matrix.part == 'notices'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install dependencies
+        if: matrix.part == 'kept' || matrix.part == 'notices'
+        run: npm ci
+
+      # A real sign-in, and the mail that stays on the phone when the server is gone (tools/kept-check).
+      - name: Sign in, and use it without a connection
+        if: matrix.part == 'kept'
+        timeout-minutes: 25
+        run: |
+          MUU_KEPT_LISTEN=8099 npx jest tools/kept-check > "$RUNNER_TEMP/kept-check.log" 2>&1 &
           curl -s --retry 60 --retry-delay 2 --retry-connrefused http://localhost:8099/check/asked > /dev/null
-          sh modules/ios-test/use.sh "$id" KeptTest
+          sh modules/ios-test/use.sh "$PHONE" KeptTest
 
       # With SQLCipher missing, or without its key, everything above goes just as well.
       - name: Nothing of the mail is in clear on the disk
+        if: matrix.part == 'kept'
         run: node tools/clearOnDisk.js "$(xcrun simctl get_app_container "$PHONE" "$APP_ID" data)" --control
 
       # Installed again: what the former installation left in the Keychain has to go.
-      - name: Use it with the invented mail of the demonstration
-        if: success() || failure()
-        timeout-minutes: 30
+      - name: Install it again
+        if: matrix.part == 'kept'
+        timeout-minutes: 15
         run: |
           xcrun simctl uninstall "$PHONE" "$APP_ID"
           xcrun simctl install "$PHONE" "$RUNNER_TEMP/Muu.app"
-          sh modules/ios-test/use.sh "$PHONE" DemonstrationTest
+          sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testItStartsAndShowsTheInventedMail
+
+      # Xcode puts each notice in, where Apple would (tools/push-check).
+      - name: Notices, with the app closed
+        if: matrix.part == 'notices'
+        timeout-minutes: 30
+        run: |
+          MUU_PUSH_LISTEN=8099 npx jest tools/push-check > "$RUNNER_TEMP/push-check.log" 2>&1 &
+          curl -s --retry 60 --retry-delay 2 --retry-connrefused http://localhost:8099/check/told > /dev/null
+          node tools/push-check/run.mjs --simulator "$PHONE" --port 8099 > "$RUNNER_TEMP/carried.log" 2>&1 &
+          sh modules/ios-test/use.sh "$PHONE" NoticesTest
+
+      - name: Who ran the extension
+        if: failure() && matrix.part == 'notices'
+        run: |
+          cat "$RUNNER_TEMP/carried.log"
+          xcrun simctl spawn "$PHONE" log show --last 20m --info --predicate 'eventMessage CONTAINS "MuuNotices" OR process == "MuuNotices"' > "$RUNNER_TEMP/extension.log" 2>&1
+
+      - name: Nothing of the notices is in clear on the disk
+        if: matrix.part == 'notices'
+        run: node tools/clearOnDisk.js --groups "$(xcrun simctl get_app_container "$PHONE" "$APP_ID" groups)"
+
+      - name: Use it with the invented mail of the demonstration
+        if: matrix.part == 'demonstration'
+        timeout-minutes: 30
+        run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest
+
+      - name: Use it with a dark screen
+        if: matrix.part == 'demonstration' && (success() || failure())
+        timeout-minutes: 15
+        run: |
+          xcrun simctl ui "$PHONE" appearance dark
+          sh modules/ios-test/use.sh "$PHONE" DarkTest
 
       # A field that loses the keyboard now and then is only seen by asking many times.
       - name: Write a message, again and again
         id: writing
-        if: success() || failure()
+        if: matrix.part == 'writing'
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 8
 
@@ -173,13 +262,6 @@ jobs:
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" ControlTest 30
 
-      - name: Use it with a dark screen
-        if: success() || failure()
-        timeout-minutes: 15
-        run: |
-          xcrun simctl ui "$PHONE" appearance dark
-          sh modules/ios-test/use.sh "$PHONE" DarkTest
-
       - name: Pictures and crashes
         if: always()
         run: |
@@ -188,23 +270,14 @@ jobs:
           done
           mkdir -p "$RUNNER_TEMP/crashes"
           cp ~/Library/Logs/DiagnosticReports/Muu* "$RUNNER_TEMP/crashes/" 2>/dev/null || true
-          ditto -c -k --keepParent "$RUNNER_TEMP/Muu.app" "$RUNNER_TEMP/Muu-simulator.zip" || true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: seen
+          name: seen-${{ matrix.part }}
           retention-days: 7
           path: |
             ${{ runner.temp }}/*.log
             ${{ runner.temp }}/pictures
             ${{ runner.temp }}/seen-*
             ${{ runner.temp }}/crashes
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: Muu-simulator
-          retention-days: 3
-          if-no-files-found: ignore
-          path: ${{ runner.temp }}/Muu-simulator.zip
