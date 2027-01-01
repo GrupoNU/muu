@@ -142,9 +142,9 @@ describe("what is done to several", () => {
     await select();
     await more("Posponer");
     await fireEvent.press(screen.getByRole("button", { name: /^Mañana/ }));
-    expect(screen.getByText(/^3 mensajes pospuestos hasta \w+, 08:00$/)).toBeTruthy();
+    expect(screen.getByText(/^3 mensajes pospuestos hasta \p{L}+, 08:00$/u)).toBeTruthy();
     await store.show({ kind: "mailbox", mailboxId: "snoozed" });
-    await waitFor(() => { expect(rowNamed(/Presupuesto de imprenta.*Vuelve \w+, 08:00/)).toBeTruthy(); });
+    await waitFor(() => { expect(rowNamed(/Presupuesto de imprenta.*Vuelve \p{L}+, 08:00/u)).toBeTruthy(); });
   });
 
   it("takes all there are on the list", async () => {
