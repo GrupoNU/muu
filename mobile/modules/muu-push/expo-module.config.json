@@ -1,5 +1,9 @@
 {
-  "platforms": ["android"],
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["MuuPushModule"],
+    "appDelegateSubscribers": ["PushStart"]
+  },
   "android": {
     "modules": ["expo.modules.muupush.MuuPushModule"]
   }
