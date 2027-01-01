@@ -24,7 +24,9 @@ import { seal } from "./seal";
  *   GET /check/sent       what demo sent
  *   GET /check/told       the subscriptions, and what the relay knows
  *   GET /check/arrive?who&from&subject&thread&count
- *                         mail that arrives, and its notice
+ *                         mail that arrives, and its notice. With who=demo&row=1, one that wants its
+ *                         answers at another address than the one that wrote: a reply from the
+ *                         notice is kept as a draft, and a notice says so
  *   GET /check/read?n     ana reads her n newest somewhere else: the picture of what is left
  *   GET /check/notice?who&kind
  *                         send.failed, device.added, session.revoked, or something nobody knows
@@ -70,7 +72,8 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
     const [data] = demoServers(Date.now(), 0);
     const [company] = data?.accounts ?? [];
     if (data === undefined || company === undefined) throw new Error("no company");
-    const demo = new DemoServer({ ...data, origin: SERVER });
+    const rows = company.emails.map((row, n) => (n === 1 ? { ...row, replyTo: [{ name: "Lista de la obra", email: "lista@obras.example.com" }] } : row));
+    const demo = new DemoServer({ ...data, origin: SERVER, accounts: [{ ...company, emails: rows }, ...data.accounts.slice(1)] });
     const desks = { ana: ana.desk, demo: new PushDesk() };
     const resources = { ana: fetchOf(ana, people.ana), demo: withDesk(demo.fetch, desks.demo) };
     let count = 0;
@@ -131,7 +134,7 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
             count += 1;
             const subject = many > 1 ? `${said("subject", "Plano corregido")} ${n + 1}` : said("subject", "Plano corregido");
             if (who === "demo") {
-              const row = company.emails[n];
+              const row = rows[n + Number(said("row", "0"))];
               return { id: row?.id, threadId: row?.threadId, mailboxIds: row?.mailboxIds, receivedAt: row?.receivedAt, from: row?.from, subject: row?.subject };
             }
             const message = add(from, subject, searchParams.get("thread") ?? undefined);
