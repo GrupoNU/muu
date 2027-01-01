@@ -290,15 +290,14 @@ final class NoticesTests: XCTestCase {
   /// iOS asks to unlock the phone before it hands over what was touched, and hides who and what.
   func testEveryButtonAsksToUnlockAndNothingHiddenSaysWho() {
     let all = Notices.categories()
-    XCTAssertEqual(Set(all.map(\.identifier)), ["muu.mail", "muu.about", "muu.mail.reply.archive", "muu.mail.reply.delete", "muu.mail.archive", "muu.mail.delete"])
+    XCTAssertEqual(Set(all.map(\.identifier)), ["muu.mail", "muu.about", "muu.answer", "muu.mail.reply.archive", "muu.mail.reply.delete", "muu.mail.archive", "muu.mail.delete"])
     for one in all {
       for action in one.actions { XCTAssertTrue(action.options.contains(.authenticationRequired), "\(one.identifier) \(action.identifier)") }
       XCTAssertFalse(one.actions.contains { $0.options.contains(.foreground) })
       XCTAssertEqual(one.actions.contains { $0 is UNTextInputNotificationAction }, one.identifier.contains("reply"))
-      if one.identifier.hasPrefix("muu.mail") {
-        XCTAssertEqual(one.options, [])
-        XCTAssertEqual(one.hiddenPreviewsBodyPlaceholder, "Correos nuevos: %u")
-      }
+      if one.identifier == "muu.about" { continue }
+      XCTAssertEqual(one.options, [])
+      XCTAssertEqual(one.hiddenPreviewsBodyPlaceholder, one.identifier == "muu.answer" ? "Sobre la cuenta" : "Correos nuevos: %u")
     }
   }
 

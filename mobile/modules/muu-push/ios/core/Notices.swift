@@ -254,7 +254,7 @@ final class Notices {
     content.sound = .default
     if let about {
       content.userInfo = about.info
-      content.categoryIdentifier = Self.plain
+      content.categoryIdentifier = Self.answer
     } else {
       var own = self.about(place, .thread)
       (own.thread, own.emails, own.isReturned) = (thread, emails, isReturned)
@@ -317,6 +317,8 @@ final class Notices {
 
   static let plain = "muu.mail"
   static let general = "muu.about"
+  /// How something goes that was done: hidden, it does not count as mail.
+  static let answer = "muu.answer"
   static func category(canWrite: Bool, removal: String) -> String { "muu.mail.\(canWrite ? "reply." : "")\(removal == "delete" ? "delete" : "archive")" }
 
   /// The buttons. All of them write, so all of them are for who can unlock the phone: iOS asks before it
@@ -337,12 +339,12 @@ final class Notices {
     // What its title says is of nobody.
     let about = UNNotificationCategory(
       identifier: general, actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: Say.account.text, options: .hiddenPreviewsShowTitle)
-    return Set(mail + [hidden(plain, []), about])
+    return Set(mail + [hidden(plain, []), hidden(answer, [], .account), about])
   }
 
   /// Hidden, a notice says neither who nor what: only how many there are together.
-  private static func hidden(_ name: String, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
-    UNNotificationCategory(identifier: name, actions: actions, intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: Say.hidden.text, options: [])
+  private static func hidden(_ name: String, _ actions: [UNNotificationAction], _ words: Say = .hidden) -> UNNotificationCategory {
+    UNNotificationCategory(identifier: name, actions: actions, intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: words.text, options: [])
   }
 }
 
