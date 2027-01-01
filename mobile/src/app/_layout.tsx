@@ -1,11 +1,13 @@
 import { NavigationBar } from "expo-navigation-bar";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { useEffect } from "react";
 import { StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import { thisSignIns } from "../accounts/thisSignIns";
 import { IS_OPEN_BUILD } from "../build/appInfo";
+import { mark } from "../build/mark";
 import { SendBar } from "../compose/SendBar";
 import { Arriving } from "../compose/Arriving";
 import { MailProvider } from "../mail/MailProvider";
@@ -35,6 +37,9 @@ export default function RootLayout() {
 function Screens() {
   const { colors, scheme } = useTheme();
   const bars = scheme === "dark" ? "light" : "dark";
+  useEffect(() => {
+    mark("first");
+  }, []);
   return (
     <>
       <StatusBar style={bars} />

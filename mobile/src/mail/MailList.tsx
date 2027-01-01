@@ -2,6 +2,7 @@ import { FlashList } from "@shopify/flash-list";
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import { ActivityIndicator, RefreshControl, StyleSheet, View, type ScrollViewProps } from "react-native";
 
+import { mark } from "../build/mark";
 import { useStrings } from "../i18n/useStrings";
 import { useCursorInSight } from "../keyboard/cursor";
 import { swipeOf } from "../settings/phoneSettings";
@@ -143,6 +144,9 @@ export function MailList({ header, bottomSpace, onOpen, onVerb, search }: MailLi
       extraData={renderItem}
       keyExtractor={keyOf}
       renderItem={renderItem}
+      onLoad={() => {
+        mark(search === undefined ? "list" : "found");
+      }}
       ListHeaderComponent={header}
       ListFooterComponent={
         list.more ? (
