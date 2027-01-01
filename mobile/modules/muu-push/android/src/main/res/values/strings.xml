@@ -21,7 +21,7 @@
   <string name="muu_push_reply_failed">Your reply was not sent. Open the app to see it</string>
   <string name="muu_push_kept">Your reply was not sent</string>
   <string name="muu_push_kept_late">It could not leave in time and was kept as a draft</string>
-  <string name="muu_push_kept_check">It would go to another address than the one that wrote, or to several. Tap to see whom it goes to, and send it from there</string>
+  <string name="muu_push_kept_check">The reply would go to an address other than the sender\'s, or to several. Tap to check it and send it.</string>
   <string name="muu_push_kept_failed">It was kept as a draft. Tap to see it</string>
   <string name="muu_push_act_failed">It could not be done. Open the app to see the message</string>
   <string name="muu_push_locked">Unlock the phone to do that</string>

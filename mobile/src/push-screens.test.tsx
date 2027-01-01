@@ -312,7 +312,7 @@ describe("a tap on a notice", () => {
     const writing = phoneMailOf(shown!).writing;
     const draft = { version: 1, id: "reply1", account: ref, intent: "reply", to: [{ name: null, email: "turnos@example.org" }], cc: [], bcc: [], typed: {}, subject: "Re: x", body: plain("Voy"), files: [], edits: 1, updatedAt: 1, cameBack: "check" } as const;
     await act(async () => { await writing.begin(draft); writing.leave("reply1"); });
-    expect(await screen.findByText(/Iría a otra dirección/)).toBeTruthy();
+    expect(await screen.findByText(/Iría a una dirección distinta de la del remitente/)).toBeTruthy();
     const tap = async (name: string): Promise<void> => {
       world.native.tapped = { signIn: ref.signInId, account: "a1", email: row!.latest.id, draft: name };
       await act(() => { world.native.tell("onOpening"); });

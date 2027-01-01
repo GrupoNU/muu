@@ -23,7 +23,7 @@
   <string name="muu_push_reply_failed">Tu respuesta no se envió. Abrí la app para verla</string>
   <string name="muu_push_kept">Tu respuesta no se envió</string>
   <string name="muu_push_kept_late">No pudo salir a tiempo y quedó como borrador</string>
-  <string name="muu_push_kept_check">Iría a otra dirección que la de quien escribió, o a varias. Tocá para ver a quién va, y enviala desde ahí</string>
+  <string name="muu_push_kept_check">La respuesta iría a una dirección distinta de la del remitente, o a varias. Tocá para revisarla y enviarla.</string>
   <string name="muu_push_kept_failed">Quedó como borrador. Tocá para verla</string>
   <string name="muu_push_act_failed">No se pudo hacer. Abrí la app para ver el mensaje</string>
   <string name="muu_push_locked">Desbloqueá el teléfono para hacer eso</string>

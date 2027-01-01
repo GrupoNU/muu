@@ -433,7 +433,7 @@ const en = {
   "phone.out.cameBack": (people: string): string => `Your message to ${people} does not go out by itself`,
   "phone.out.cameBackBody": "This phone lost track of it on its way. Look in Sent, and send it again if it is not there.",
   "phone.out.lateBody": "Your answer could not leave in time. It was kept as a draft.",
-  "phone.out.checkBody": "It would go to another address than the one that wrote to you, or to several. Look at whom it goes to, and send it.",
+  "phone.out.checkBody": "It would go to an address other than the sender's, or to several. Check it and send it.",
   // The copy of the mail that the phone keeps.
   "phone.copy.full": "There is no room left on this phone",
   "phone.copy.fullBody": "You go on seeing your mail while there is a connection. To keep more of it here, free some space.",
@@ -987,7 +987,7 @@ const es: MobileStrings = {
   "phone.out.cameBack": (people) => `Tu correo a ${people} no sale solo`,
   "phone.out.cameBackBody": "Este teléfono le perdió el rastro en el camino. Fijate en Enviados, y si no está, mandalo de nuevo.",
   "phone.out.lateBody": "Tu respuesta no pudo salir a tiempo. Quedó como borrador.",
-  "phone.out.checkBody": "Iría a otra dirección que la de quien te escribió, o a varias. Fijate a quién va, y envialo.",
+  "phone.out.checkBody": "Iría a una dirección distinta de la del remitente, o a varias. Revisalo y envialo.",
   "phone.copy.full": "No queda lugar en este teléfono",
   "phone.copy.fullBody": "Seguís viendo tu correo mientras haya conexión. Para guardar más acá, liberá espacio.",
   "phone.copy.refilling": "Se dañó el correo guardado en este teléfono",
