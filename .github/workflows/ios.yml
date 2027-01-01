@@ -200,6 +200,15 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" "$RUNNER_TEMP/Muu.app"
           xcrun simctl spawn "$id" log stream --level default --predicate 'process BEGINSWITH "Muu" AND NOT subsystem BEGINSWITH "com.apple"' > "$RUNNER_TEMP/device.log" &
+          # For some minutes a phone that was just made does so much of its own that no test of it means anything.
+          xcrun simctl launch "$id" "$APP_ID"
+          for _ in $(seq 24); do
+            sleep 10
+            load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
+            echo "load $load"
+            test "$load" -ge 6 || break
+          done
+          xcrun simctl terminate "$id" "$APP_ID"
 
       # A Muu with invented mail, on this very machine.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
