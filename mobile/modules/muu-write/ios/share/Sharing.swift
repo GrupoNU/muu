@@ -96,7 +96,7 @@ final class Sharing {
 
   /// It is lent for as long as `loadFileRepresentation` waits for its answer, and copied meanwhile.
   private func copy(_ provider: NSItemProvider, _ type: UTType, _ at: Int, _ making: Letterbox.Making, _ most: Int64) -> Arrival.File {
-    let nobody = Arrival.File(state: "unreadable", name: provider.suggestedName ?? "", type: type.preferredMIMEType ?? "application/octet-stream", size: -1, path: "")
+    let nobody = Arrival.File(state: "unreadable", name: name(provider), type: type.preferredMIMEType ?? "application/octet-stream", size: -1, path: "")
     let found: Arrival.File?
     if provider.registeredTypeIdentifiers.contains(type.identifier) {
       // The other app reads it, and iOS brings a copy: it can only be of what that app may read.
@@ -107,8 +107,7 @@ final class Sharing {
       // Only where it is, and it is this program that reads it.
       found = waiting { done in
         provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { value, _ in
-          let url = value as? URL ?? (value as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-          guard let url, url.isFileURL, !self.isOurs(url) else { return done(nobody) }
+          guard let url = Self.address(value), url.isFileURL, !self.isOurs(url) else { return done(nobody) }
           done(self.take(url, nobody, at, making, most))
         }
       }
@@ -141,6 +140,18 @@ final class Sharing {
     let path = url.resolvingSymlinksInPath().path + "/"
     return ours.contains { path.hasPrefix($0.resolvingSymlinksInPath().path + "/") }
   }
+
+  /// The one that was suggested, or the one that it has where it is: the copy that iOS brings may be called "PDF document".
+  private func name(_ provider: NSItemProvider) -> String {
+    if let name = provider.suggestedName, !name.isEmpty { return name }
+    guard provider.registeredTypeIdentifiers.contains(UTType.fileURL.identifier) else { return "" }
+    let found: String? = waiting { done in
+      provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { value, _ in done(Self.address(value)?.lastPathComponent ?? "") }
+    }
+    return found ?? ""
+  }
+
+  private static func address(_ value: Any?) -> URL? { value as? URL ?? (value as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) } }
 
   /// With the ending that it has where it is, when the name that was suggested has none.
   private static func named(_ suggested: String, _ url: URL) -> String {
