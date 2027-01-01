@@ -10,7 +10,7 @@ describe("the native half of the notices", () => {
   it("has nothing that another app can reach", () => {
     const manifest = read("src", "main", "AndroidManifest.xml").replaceAll(/<!--.*?-->/gs, "");
     const parts = [...manifest.matchAll(/<(activity|activity-alias|service|receiver|provider)\b[^>]*>/g)].map(([part]) => part);
-    expect(parts.map((part) => /android:name="expo\.modules\.muupush\.(\w+)"/.exec(part)?.[1])).toEqual(["ActReceiver", "ActActivity", "OpenActivity", "ActService", "LaterJob"]);
+    expect(parts.map((part) => /android:name="expo\.modules\.muupush\.(\w+)"/.exec(part)?.[1])).toEqual(["ActReceiver", "ActActivity", "OpenActivity", "ActService", "LaterJob", "RenewJob"]);
     for (const part of parts) expect(part).toContain('android:exported="false"');
     // With one, the system would offer it to others by default.
     expect(manifest).not.toContain("intent-filter");
