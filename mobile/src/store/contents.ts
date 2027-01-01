@@ -56,7 +56,30 @@ export interface Missing {
   readonly size: number;
 }
 
+/** How long the thread of the screen works on texts in one go: less than what a frame has, also on a slow phone. */
+const TURN_MS = 8;
+
+/**
+ * Each text is work for the thread of the screen, that may have something else to do. A timer
+ * of zero waits for the next frame, so doing it after each one, however short, was most of what
+ * they took.
+ */
+function givingWay(now: () => number = () => performance.now()): () => Promise<void> {
+  let since = now();
+  return async () => {
+    if (now() - since < TURN_MS) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    since = now();
+  };
+}
+
 export class MailContents {
+  /** What there was when it was counted last, and the most that came in since this began. Counting goes through all of them. */
+  private counted = { size: Infinity, at: 0 };
+  private added = 0;
+  /** How many times something changed of which texts there are. */
+  changes = 0;
+
   constructor(
     private readonly writer: Connection,
     private readonly reader: Connection = writer,
@@ -74,23 +97,30 @@ export class MailContents {
   }
 
   /** From here on, what was kept under another one is not given. It goes with {@link stale}. */
-  setPolicy(policy: string): Promise<void> {
-    return this.writer.batch([["INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [POLICY, policy]]]);
+  async setPolicy(policy: string): Promise<void> {
+    await this.writer.batch([["INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [POLICY, policy]]]);
+    this.changes += 1;
   }
 
   // -------------------------------------------------------------------------
   // bodies
   // -------------------------------------------------------------------------
 
-  /** The newest messages from that second on whose body is not here. */
-  async missing(from: number, passing: ReadonlySet<string>, count: number): Promise<readonly Missing[]> {
+  /** The newest messages from that second on whose body is not here. `to`: of that second or older. */
+  async missing(from: number, passing: ReadonlySet<string>, count: number, to = Infinity): Promise<readonly Missing[]> {
     const rows = await this.writer.all(
       `SELECT m.id, m.blob, m.pk >> 20 AS second, coalesce(json_extract(m.rest, '$.size'), 0) AS size FROM message m
-       WHERE m.pk >= ? AND m.blob <> '' AND NOT EXISTS (SELECT 1 FROM body b WHERE b.blob = m.blob AND b.policy = ${CURRENT})
+       WHERE m.pk >= ? AND m.pk < ? AND m.blob <> '' AND NOT EXISTS (SELECT 1 FROM body b WHERE b.blob = m.blob AND b.policy = ${CURRENT})
          AND m.blob NOT IN ${LISTED} AND ${IN_PLACE("m.pk")} ORDER BY m.pk DESC LIMIT ?`,
-      [from * 2 ** 20, JSON.stringify([...passing]), count],
+      [from * 2 ** 20, Math.min((to + 1) * 2 ** 20, Number.MAX_SAFE_INTEGER), JSON.stringify([...passing]), count],
     );
     return rows.map(({ id, blob, second, size }) => ({ id: String(id), blob: String(blob), second: Number(second), size: Number(size) || 0 }));
+  }
+
+  /** The second of the message that has so many newer ones. 0: there are not that many. */
+  async secondAt(count: number): Promise<number> {
+    const [row] = await this.writer.all("SELECT pk >> 20 AS second FROM message ORDER BY pk DESC LIMIT 1 OFFSET ?", [count]);
+    return Number(row?.second ?? 0);
   }
 
   /**
@@ -100,15 +130,17 @@ export class MailContents {
   async keep(emails: readonly Email[], policy: string, { now, used, most }: { readonly now: number; readonly used: number; readonly most: number }): Promise<void> {
     const some: Command[] = [];
     const blobs: string[] = [];
-    const rest = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    let added = 0;
+    const rest = givingWay();
     for (const email of emails) {
       const { id: _id, blobId, threadId: _thread, mailboxIds: _places, keywords: _keywords, receivedAt, attachments, ...fixed } = email;
       if (blobId === undefined || fixed.bodyValues === undefined) continue;
-      // Each one is work for the thread of the screen, that may have something else to do in between.
-      if (blobs.length > 0) await rest();
+      await rest();
       const whole = JSON.stringify(fixed satisfies Fixed);
       const [data, files, text] = [whole.length > MOST_BODY ? "" : whole, JSON.stringify(attachments ?? []), await plainText(fixed, rest)];
       blobs.push(blobId);
+      // A letter has three bytes at most.
+      added += 3 * (data.length + files.length + text.length * WITH_INDEX);
       some.push([
         `INSERT INTO body (blob, policy, size, received, used, files, text, data)
          SELECT ?, ?, length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)) + length(CAST(? AS BLOB)) * ${WITH_INDEX}, ?, ?, ?, ?, ? WHERE ${CURRENT} = ? AND ${IS_WANTED("?")}
@@ -120,7 +152,10 @@ export class MailContents {
     }
     if (some.length === 0) return;
     await this.inLine(async () => {
+      this.added += added;
       await this.writer.batch(wordsOfTexts(JSON.stringify(blobs), some));
+      this.changes += 1;
+      if (!(await this.isOver(most))) return;
       const over = await this.writer.all(`SELECT blob FROM (SELECT blob, sum(size) OVER (ORDER BY ${RANK} DESC, blob) AS upto FROM body) WHERE upto > ?`, [most]);
       if (over.length > 0) await this.dropNow(over.map(({ blob }) => String(blob)));
     });
@@ -163,8 +198,17 @@ export class MailContents {
 
   /** How much there is, and the second of the least wanted: with no room, only what is newer comes in. */
   async room(): Promise<{ readonly size: number; readonly least: number }> {
+    const at = this.added;
     const [row] = await this.writer.all(`SELECT coalesce(sum(size), 0) AS size, coalesce(min(${RANK}), 0) AS least FROM body`);
-    return { size: Number(row?.size ?? 0), least: Number(row?.least ?? 0) };
+    const size = Number(row?.size ?? 0);
+    // What came in while it was asked may not be in it.
+    this.counted = { size, at };
+    return { size, least: Number(row?.least ?? 0) };
+  }
+
+  /** Whether there is more than that. It counts only when it may be. */
+  async isOver(limit: number): Promise<boolean> {
+    return this.counted.size + this.added - this.counted.at > limit && (await this.room()).size > limit;
   }
 
   /** Some that nobody wants any more: of another policy, of a message that left or is Spam, or not opened nor received since then. */
@@ -189,9 +233,10 @@ export class MailContents {
     return this.inLine(() => this.dropNow(blobs));
   }
 
-  private dropNow(blobs: readonly string[]): Promise<void> {
+  private async dropNow(blobs: readonly string[]): Promise<void> {
     const listed = JSON.stringify(blobs);
-    return this.writer.batch(wordsOfTexts(listed, [[`DELETE FROM body WHERE blob IN ${LISTED}`, [listed]]]));
+    await this.writer.batch(wordsOfTexts(listed, [[`DELETE FROM body WHERE blob IN ${LISTED}`, [listed]]]));
+    this.changes += 1;
   }
 
   // -------------------------------------------------------------------------
