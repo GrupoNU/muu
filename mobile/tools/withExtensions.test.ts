@@ -29,7 +29,7 @@ afterAll(() => {
 /** What `prebuild` leaves. */
 async function built(options: Parameters<typeof withExtensions>[1]) {
   const { mods } = withExtensions(structuredClone(APP), options) as unknown as { readonly mods: { readonly ios: Record<"xcodeproj" | "entitlements" | "infoPlist" | "dangerous", Mod> } };
-  const platformProjectRoot = join(folder, options.push ? "with" : "without");
+  const platformProjectRoot = join(folder, `${options.push}-${options.share}`);
   const project = xcode.project(join(folder, "package", "ios", "HelloWorld.xcodeproj", "project.pbxproj"));
   project.parseSync();
   const modRequest = { platformProjectRoot };
@@ -50,8 +50,22 @@ const named = (targets: readonly Target[], name: string): Target => {
   return found;
 };
 
+type Objects = Record<string, Record<string, never>>;
+
+/** What is compiled in one of them, by the phase and not by the folder it is shown in. */
+function codeOf(objects: Objects, target: Target): readonly string[] {
+  const phase = target.buildPhases.find(({ comment }) => comment === "Sources")?.value ?? "";
+  const { files } = objects.PBXSourcesBuildPhase?.[phase] as unknown as { readonly files: readonly { readonly value: string }[] };
+  return files.map(({ value }) => {
+    const { fileRef } = objects.PBXBuildFile?.[value] as unknown as { readonly fileRef: string };
+    return (objects.PBXFileReference?.[fileRef] as unknown as { readonly path: string }).path.replaceAll('"', "");
+  });
+}
+
+const textOf = (path: string): string => readFileSync(join(__dirname, "..", "modules", path.slice("../modules/".length)), "utf8");
+
 it("adds nothing of notices to an app that was built without", async () => {
-  const { targets, rights, info, has, text } = await built({ push: false });
+  const { targets, rights, info, has, text } = await built({ push: false, share: false });
   expect(targets.map(({ name }) => name)).not.toContain('"MuuNotices"');
   expect(JSON.stringify([rights, info])).not.toMatch(/push|aps|remote/i);
   expect(has("MuuNotices")).toBe(false);
@@ -59,7 +73,7 @@ it("adds nothing of notices to an app that was built without", async () => {
 });
 
 it("puts the one of the notices inside the app, once, with a group that is only theirs", async () => {
-  const { targets, rights, info, read, text } = await built({ push: true });
+  const { targets, rights, info, read, text } = await built({ push: true, share: false });
   expect(targets.filter(({ name }) => name.includes("MuuNotices"))).toHaveLength(1);
   const app = named(targets, "HelloWorld");
   expect(app.dependencies).toHaveLength(1);
@@ -78,19 +92,33 @@ it("puts the one of the notices inside the app, once, with a group that is only 
 });
 
 it("gives it the code that opens and says, and none that signs in, asks the network or reads the mail", async () => {
-  const { objects } = await built({ push: true });
-  const files = Object.values(objects.PBXFileReference ?? {}).flatMap((one) => (one as { readonly path?: string }).path?.replaceAll('"', "") ?? []).filter((path) => path.startsWith("../modules/"));
+  const { objects, targets } = await built({ push: true, share: false });
+  const files = codeOf(objects, named(targets, "MuuNotices"));
   expect(new Set(files.map((path) => path.split("/").slice(2, -1).join("/")))).toEqual(new Set(["muu-push/ios/core", "muu-push/ios/service", "muu-device/ios/device"]));
-  expect(files.filter((path) => path.includes("muu-device")).map((path) => path.split("/").at(-1))).toEqual(["DeviceFailure.swift", "EnclaveKeys.swift", "PrivateFolder.swift", "SealingKeys.swift"]);
+  expect(files.filter((path) => path.includes("muu-device")).map((path) => path.split("/").at(-1))).toEqual(["DeviceFailure.swift", "EnclaveKeys.swift", "Latch.swift", "PrivateFolder.swift", "SealingKeys.swift"]);
   for (const path of files) {
-    const text = readFileSync(join(__dirname, "..", "modules", path.slice("../modules/".length)), "utf8");
+    const text = textOf(path);
     expect(text).not.toMatch(/URLSession|NSLog|os_log|Logger\(|print\(|DeviceKeys|mail\.db|own\.db/);
   }
 });
 
+it("puts both, each with its own group, and the share sheet has no key that opens anything", async () => {
+  const { targets, objects, rights, read, info } = await built({ push: true, share: true });
+  expect(named(targets, "HelloWorld").buildPhases.filter(({ comment }) => comment === "Copy Files")).toHaveLength(1);
+  const copies = Object.entries(objects.PBXCopyFilesBuildPhase ?? {}).filter(([id]) => !id.endsWith("_comment"));
+  expect(copies.map(([, one]) => (one as { readonly files: readonly { readonly comment: string }[] }).files.map(({ comment }) => comment))).toEqual([["MuuNotices.appex in Copy Files", "MuuShare.appex in Copy Files"]]);
+  expect(rights).toMatchObject({ "com.apple.security.application-groups": ["group.com.example.muu.push", "group.com.example.muu.share"] });
+  expect(info).toMatchObject({ MuuShareGroup: "group.com.example.muu.share" });
+  expect(read("MuuShare/MuuShare.entitlements").match(/<string>.*<\/string>/g)).toEqual(["<string>group.com.example.muu.share</string>"]);
+  expect(read("MuuShare/Info.plist")).not.toContain(".push");
+  const files = codeOf(objects, named(targets, "MuuShare"));
+  expect(files.map((path) => path.split("/").slice(-2).join("/"))).toEqual(["door/Arrival.swift", "door/Letterbox.swift", "door/Parcel.swift", "share/ShareController.swift", "share/ShareSay.swift", "share/Sharing.swift", "device/DeviceFailure.swift", "device/Latch.swift", "device/PrivateFolder.swift"]);
+  for (const path of files) expect(textOf(path)).not.toMatch(/LatchKey\(|SealingKeys|EnclaveKeys|SecItem|URLSession|NSLog|print\(/);
+});
+
 it("says to EAS which identifiers they need", () => {
-  expect(withExtensions.appExtensions("com.example.muu", { push: true })).toEqual([
+  expect(withExtensions.appExtensions("com.example.muu", { push: true, share: false })).toEqual([
     { targetName: "MuuNotices", bundleIdentifier: "com.example.muu.notices", entitlements: { "com.apple.security.application-groups": ["group.com.example.muu.push"] } },
   ]);
-  expect(withExtensions.appExtensions("com.example.muu", { push: false })).toEqual([]);
+  expect(withExtensions.appExtensions("com.example.muu", { push: false, share: false })).toEqual([]);
 });

@@ -26,7 +26,7 @@ const push = resolvePush(process.env, appId, (path) => {
 });
 
 /** The programs that iOS runs next to the app (tools/withExtensions.js). */
-const extensions = { push: push.apns };
+const extensions = { push: push.apns, share: true };
 /** What iOS says by itself of a notice, when nobody could open it: the relay names these (internal/relay). */
 const UNOPENED = {
   en: { push_fallback_title: "New mail", push_fallback_body: "Open the app to see it" },

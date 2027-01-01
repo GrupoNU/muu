@@ -160,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [kept, notices, demonstration, writing]
+        part: [kept, notices, share, demonstration, writing]
     defaults:
       run:
         working-directory: mobile
@@ -185,13 +185,13 @@ jobs:
 
       # A Muu with invented mail, on this very machine.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: matrix.part == 'kept' || matrix.part == 'notices'
+        if: contains(fromJSON('["kept", "notices", "share"]'), matrix.part)
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: mobile/package-lock.json
       - name: Install dependencies
-        if: matrix.part == 'kept' || matrix.part == 'notices'
+        if: contains(fromJSON('["kept", "notices", "share"]'), matrix.part)
         run: npm ci
 
       # A real sign-in, and the mail that stays on the phone when the server is gone (tools/kept-check).
@@ -233,8 +233,17 @@ jobs:
           cat "$RUNNER_TEMP/carried.log"
           xcrun simctl spawn "$PHONE" log show --last 20m --info --predicate 'eventMessage CONTAINS "MuuNotices" OR process == "MuuNotices"' > "$RUNNER_TEMP/extension.log" 2>&1
 
-      - name: Nothing of the notices is in clear on the disk
-        if: matrix.part == 'notices'
+      # From another app, with the share sheet of the system.
+      - name: Share, and find it written
+        if: matrix.part == 'share'
+        timeout-minutes: 25
+        run: |
+          MUU_KEPT_LISTEN=8099 npx jest tools/kept-check > "$RUNNER_TEMP/kept-check.log" 2>&1 &
+          curl -s --retry 60 --retry-delay 2 --retry-connrefused http://localhost:8099/check/asked > /dev/null
+          sh modules/ios-test/use.sh "$PHONE" ShareTest
+
+      - name: Nothing that the app shares with the others is in clear on the disk
+        if: matrix.part == 'notices' || matrix.part == 'share'
         run: node tools/clearOnDisk.js --groups "$(xcrun simctl get_app_container "$PHONE" "$APP_ID" groups)"
 
       - name: Use it with the invented mail of the demonstration

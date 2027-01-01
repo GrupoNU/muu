@@ -18,7 +18,7 @@ const { join, relative, sep } = require("node:path");
 /** Of the mail of tools/kept-check, that also sends the last one in a cookie. */
 const WORDS = ["zanahorias", "Zanahorias", "nobody.7731", "Presupuesto de la obra", "cookie-7731"];
 /** Of what goes through those folders: the address, and what tools/push-check and ShareTest make up. */
-const SHARED_WORDS = ["example.com", "example.org", "Bea Duarte", "Plano corregido", "Turno del martes", "verificationCode", "Zanahorias"];
+const SHARED_WORDS = ["example.com", "example.org", "Bea Duarte", "Plano corregido", "Turno del martes", "verificationCode", "Zanahorias", "huerta"];
 const STORES = "Library/Application Support/mail";
 /** What somebody opened is lent to the system's viewer from here, in clear and for an hour (ClearFiles.swift). */
 const LENT = "Library/Caches/mail/";

@@ -3,6 +3,8 @@ import type { ExpoConfig } from "expo/config";
 interface Extensions {
   /** The one of the notices. */
   readonly push: boolean;
+  /** The share sheet. */
+  readonly share: boolean;
 }
 
 declare function withExtensions(config: ExpoConfig, options: Extensions): ExpoConfig;

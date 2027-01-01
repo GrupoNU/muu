@@ -6,7 +6,16 @@ const plist = require("@expo/plist").default;
 
 const MODULES = join(__dirname, "..", "modules");
 /** What seals, and nothing of what signs in: an extension has neither the keys nor the code for it. */
-const KEYS = ["DeviceFailure", "EnclaveKeys", "PrivateFolder", "SealingKeys"].map((name) => `muu-device/ios/device/${name}.swift`);
+const device = (name) => `muu-device/ios/device/${name}.swift`;
+const KEYS = ["DeviceFailure", "EnclaveKeys", "Latch", "PrivateFolder", "SealingKeys"].map(device);
+/** What Muu is offered for. More than these it is not, as no message of ours takes more files (Arrival.swift). */
+const SHARED = {
+  NSExtensionActivationSupportsText: true,
+  NSExtensionActivationSupportsWebURLWithMaxCount: 10,
+  NSExtensionActivationSupportsImageWithMaxCount: 30,
+  NSExtensionActivationSupportsMovieWithMaxCount: 30,
+  NSExtensionActivationSupportsFileWithMaxCount: 30,
+};
 /** What an extension that reads dates and sizes of its own files has to say of itself. */
 const PRIVACY = {
   NSPrivacyTracking: false,
@@ -22,7 +31,7 @@ const PRIVACY = {
  *
  * Their code is in modules/, in folders that know nothing of Expo.
  */
-function extensionsOf(appId, { push }) {
+function extensionsOf(appId, { push, share }) {
   return [
     ...(push
       ? [
@@ -39,10 +48,29 @@ function extensionsOf(appId, { push }) {
           },
         ]
       : []),
+    ...(share
+      ? [
+          {
+            name: "MuuShare",
+            id: `${appId}.share`,
+            group: shareGroup(appId),
+            code: ["muu-write/ios/door", "muu-write/ios/share", ...["DeviceFailure", "Latch", "PrivateFolder"].map(device)],
+            info: {
+              NSExtension: {
+                NSExtensionPointIdentifier: "com.apple.share-services",
+                NSExtensionPrincipalClass: "ShareController",
+                NSExtensionAttributes: { NSExtensionActivationRule: SHARED },
+              },
+              MuuShareGroup: shareGroup(appId),
+            },
+          },
+        ]
+      : []),
   ];
 }
 
 const pushGroup = (appId) => `group.${appId}.push`;
+const shareGroup = (appId) => `group.${appId}.share`;
 const later = (appId) => `${appId}.later`;
 
 /** For app.config.ts to say to EAS, that makes their identifiers and profiles. */
@@ -56,6 +84,18 @@ const swiftOf = (path) => {
 };
 
 const quoted = (text) => `"${text}"`;
+
+/** The library adds each file once, and two programs may have the same one. */
+function addCode(project, path, target, group) {
+  const known = Object.entries(project.hash.project.objects.PBXFileReference).find(([, one]) => one.path?.replaceAll('"', "") === path);
+  if (known === undefined) {
+    project.addSourceFile(path, { target }, group);
+    return;
+  }
+  const file = { uuid: project.generateUuid(), fileRef: known[0], basename: posix.basename(path), group: "Sources", target };
+  project.addToPbxBuildFileSection(file);
+  project.addToPbxSourcesBuildPhase(file);
+}
 
 /** One more program in the project, that the app carries inside. */
 function addExtension(project, { name, id, code }, { deploymentTarget, teamId }) {
@@ -71,7 +111,7 @@ function addExtension(project, { name, id, code }, { deploymentTarget, teamId })
   project.addBuildPhase([], "PBXResourcesBuildPhase", "Resources", uuid);
   const group = project.addPbxGroup([], name, quoted("."));
   project.addToPbxGroup(group.uuid, project.getFirstProject().firstProject.mainGroup);
-  for (const file of code.flatMap(swiftOf)) project.addSourceFile(file, { target: uuid }, group.uuid);
+  for (const path of code.flatMap(swiftOf)) addCode(project, path, uuid, group.uuid);
   project.addResourceFile(posix.join(name, "PrivacyInfo.xcprivacy"), { target: uuid, lastKnownFileType: "text.xml" }, group.uuid);
 
   const list = objects.XCConfigurationList[pbxNativeTarget.buildConfigurationList];
@@ -93,11 +133,14 @@ function addExtension(project, { name, id, code }, { deploymentTarget, teamId })
       TARGETED_DEVICE_FAMILY: quoted("1,2"),
     });
   }
-  // Before the scripts that React Native and CocoaPods end with, or Xcode finds that each waits for the other.
-  const phases = objects.PBXNativeTarget[app.uuid].buildPhases;
-  const copy = phases.findIndex(({ comment }) => comment === "Copy Files");
-  const resources = phases.findIndex(({ comment }) => comment === "Resources");
-  if (copy > resources) phases.splice(resources + 1, 0, ...phases.splice(copy, 1));
+  // All of them in one place, and before the scripts that React Native and CocoaPods end with: after them,
+  // Xcode finds that each waits for the other.
+  const target = objects.PBXNativeTarget[app.uuid];
+  const [copy] = target.buildPhases.filter(({ comment }) => comment === "Copy Files");
+  const phases = target.buildPhases.filter(({ comment }) => comment !== "Copy Files");
+  phases.splice(phases.findIndex(({ comment }) => comment === "Resources") + 1, 0, copy);
+  target.buildPhases = phases;
+  for (const key of Object.keys(objects.PBXCopyFilesBuildPhase)) if (!key.startsWith(copy.value)) delete objects.PBXCopyFilesBuildPhase[key];
 }
 
 /** What the app needs to talk to them, and they to be there. */
@@ -119,6 +162,7 @@ function withExtensions(config, options) {
         UIBackgroundModes: ["fetch", "remote-notification"],
       });
     }
+    if (options.share) mod.modResults.MuuShareGroup = shareGroup(appId);
     return mod;
   });
   config = withDangerousMod(config, [
