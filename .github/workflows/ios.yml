@@ -175,11 +175,10 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read
     strategy:
       fail-fast: false
       matrix:
-        part: [kept, notices, share, demonstration, writing, before, before-2]
+        part: [kept, notices, share, demonstration, writing]
     defaults:
       run:
         working-directory: mobile
@@ -192,15 +191,6 @@ jobs:
         with:
           name: Muu-simulator
           path: ${{ runner.temp }}
-
-      # For a few runs: the app as it was when its subject lost the keyboard.
-      - name: The app of before
-        if: startsWith(matrix.part, 'before')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rm "$RUNNER_TEMP/Muu-simulator.zip"
-          gh run download 53123343179 --repo "$GITHUB_REPOSITORY" --name Muu-simulator --dir "$RUNNER_TEMP"
 
       - name: A phone with the app in it
         run: |
@@ -293,16 +283,21 @@ jobs:
           xcrun simctl ui "$PHONE" appearance dark
           sh modules/ios-test/use.sh "$PHONE" DarkTest
 
-      # A field that loses the keyboard now and then is only seen by asking many times.
+      # A field that loses the keyboard now and then is only seen by asking many times. It happened in one of
+      # many runs, on a machine where the system's own fields had long pauses too, and in none of the two
+      # hundred times after it, with the app of then and the one of now. If it comes back, stalls.py says
+      # where the app was.
       - name: Write a message, again and again
+        id: writing
         if: matrix.part == 'writing'
         timeout-minutes: 25
         run: sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testAMessageIsWrittenWithStyles 8
 
-      - name: The subject, many times
-        if: startsWith(matrix.part, 'before')
-        timeout-minutes: 45
-        run: EVERY=1 sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testASubjectIsWritten 70
+      # When that fails: with this one red too, the fault is of the simulator.
+      - name: The same, without anything of ours
+        if: failure() && steps.writing.outcome == 'failure'
+        timeout-minutes: 25
+        run: sh modules/ios-test/use.sh "$PHONE" ControlTest 30
 
       - name: Pictures and crashes
         if: always()
