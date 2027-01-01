@@ -218,6 +218,9 @@ final class Notices {
   /// The proof that the server asks for came with the app closed, and iOS does not let it not be shown.
   func ready() -> UNMutableNotificationContent { quiet(said(.ready, Say.readyBody.text, About(what: .verify))) }
 
+  /// The subscriptions are about to end, and only the app in front of somebody makes others.
+  func lapsing() -> UNMutableNotificationContent { said(.lapsing, Say.lapsingBody.text, About(what: .about)) }
+
   /// An answer that did not leave and is a draft, that this opens. Nil: there is no reason to say it any more.
   func kept(_ place: Place, _ act: String, _ why: Say?) throws {
     let name = "\(place.group)draft/\(act)"

@@ -135,6 +135,8 @@ public final class MuuPushModule: Module {
       guard PushApp.phone != nil else { return isBoxGone }
       return try self.inTurn { phone in
         let areKeysGone = phone.subscriptions.eraseOf(signIn)
+        // Also when JavaScript does not get to say it.
+        if (try? phone.subscriptions.all().isEmpty) == true { Reminder.cancel() }
         phone.notices().erase(signIn)
         PushApp.screen.number((try? phone.subscriptions.unread()) ?? 0)
         // One that the extension gave to iOS just before gets to the screen after this.
@@ -155,6 +157,12 @@ public final class MuuPushModule: Module {
         _ = try? phone.turn.take { try phone.set(settings) }
       }
     }
+
+    /// When iOS has to say that they are about to stop, if nobody opens the app before. 0: never. Each time in the place of the last one.
+    AsyncFunction("remind") { (at: Double) in
+      let phone = try self.phone()
+      try Reminder.set(at > 0 ? Date(timeIntervalSince1970: at / 1000) : nil, phone.turn.take { phone.notices().lapsing() })
+    }.runOnQueue(PushApp.line)
 
     // -------------------------------------------------------------------------
     // what is done from a notice, and with it

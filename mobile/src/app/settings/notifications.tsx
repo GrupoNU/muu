@@ -1,3 +1,4 @@
+import { formatDate } from "@muu/core/mail/format";
 import { useEffect } from "react";
 import { AppState, Platform, Switch } from "react-native";
 
@@ -97,6 +98,7 @@ export default function NotificationsScreen() {
             />
           </Card>
           {note !== undefined && <GroupNote>{t(note)}</GroupNote>}
+          {state.stopsAt !== undefined && <GroupNote>{strings.format("phone.notices.stops", formatDate(new Date(state.stopsAt), strings.region, { day: "numeric", month: "long" }))}</GroupNote>}
           {chosen.length > 0 && (
             <>
               <GroupTitle>{t("phone.notices.folders")}</GroupTitle>

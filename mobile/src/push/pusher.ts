@@ -49,6 +49,8 @@ export interface PusherState {
   readonly status: Readonly<Record<AccountKey, NoticeStatus>>;
   /** The folders whose new mail is told, by account. Without an entry, the Inbox. Empty: none. */
   readonly folders: Readonly<Record<AccountKey, readonly string[]>>;
+  /** When they stop if nobody opens the app before. Undefined: they do not, or there are none. */
+  readonly stopsAt?: number | undefined;
 }
 
 /** A subscription, from its keys on this phone to its place on the server. */
@@ -98,6 +100,8 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** An endpoint lives for 90 days (§6.9, point 6). */
 const RENEW_AFTER = 30 * DAY;
+/** And this long before its end somebody is asked to open the app, where only that renews it. */
+const REMIND_BEFORE = 5 * DAY;
 /** How long a server may say that it cannot send before another subscription is made. */
 const SUSPENDED_FOR = DAY;
 /** A server erases one that was not proved after 15 minutes. */
@@ -133,6 +137,8 @@ export class Pusher {
   private readonly gone = new Set<string>();
   private readonly told = new Map<string, string>();
   private codes: (() => void)[] = [];
+  /** What the phone was told last. Undefined: nothing since the app started. */
+  private remindsAt: number | undefined;
 
   constructor(private readonly options: PusherOptions) {
     const { native } = options;
@@ -237,6 +243,31 @@ export class Pusher {
   configure(removal: "archive" | "delete"): void {
     const made = Object.values(this.kept?.tended ?? {}).flatMap(({ current }) => current?.madeAt ?? []);
     this.options.native.configure(removal, made.length === 0 ? 0 : Math.min(...made) + RENEW_AFTER);
+    this.remind();
+  }
+
+  /**
+   * Where only the app in front renews them (§6.9, point 5), the phone says by itself when they are about
+   * to stop. Each renewal puts it off, and without any subscription there is nothing to say.
+   */
+  private remind(): void {
+    const { native, isInFront, now } = this.options;
+    if (isInFront === undefined) return;
+    const ends = Object.values(this.kept?.tended ?? {}).flatMap(({ current }) => current?.expiresAt ?? []);
+    const stopsAt = ends.length === 0 ? undefined : Math.min(...ends);
+    this.patch({ stopsAt: stopsAt !== undefined && stopsAt > now() ? stopsAt : undefined });
+    let at = stopsAt === undefined ? 0 : stopsAt - REMIND_BEFORE;
+    if (stopsAt !== undefined && at <= now()) {
+      // It was said, or is about to be. With nobody in front it is left as it is, or it would be put off for ever.
+      if (!isInFront()) return;
+      // They are here and it could not be renewed: again tomorrow.
+      at = now() + DAY;
+    }
+    if (at === this.remindsAt) return;
+    this.remindsAt = at;
+    void native.remind?.(at).catch(() => {
+      this.remindsAt = undefined;
+    });
   }
 
   /** Whatever is left of any other sign-in goes: one that is not here, or that ended, as after a crash in the middle. */
@@ -491,6 +522,7 @@ export class Pusher {
       await this.write((kept) => ({ ...kept, tended: { ...without(kept.tended, id), ...(isGone || slot === undefined ? {} : { [id]: { slot } }) }, folders: others(kept.folders) }));
       this.patch({ folders: this.kept?.folders ?? {}, status: others(this.state.status) });
       this.told.delete(id);
+      this.remind();
       const { tended = {} } = ((await readJson(vault, NAME)) as Partial<Kept> | undefined) ?? {};
       void this.forgetPhone().then(() => this.sayGoodbye());
       return isGone && !(id in tended);

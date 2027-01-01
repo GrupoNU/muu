@@ -136,6 +136,28 @@ struct Acting {
   }
 }
 
+/// The one notice that nobody sends: iOS has it, and shows it by itself on its day.
+enum Reminder {
+  static let name = "muu.lapsing"
+
+  static func request(_ at: Date, _ content: UNNotificationContent, now: Date = Date()) -> UNNotificationRequest {
+    UNNotificationRequest(identifier: name, content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(60, at.timeIntervalSince(now)), repeats: false))
+  }
+
+  static func set(_ at: Date?, _ content: UNNotificationContent) throws {
+    guard let at else { return cancel() }
+    // What it said is over.
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [name])
+    let failure: Error?? = SystemScreen.waiting { done in UNUserNotificationCenter.current().add(request(at, content)) { done($0) } }
+    if let failure, let failure { throw failure }
+  }
+
+  static func cancel() {
+    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [name])
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [name])
+  }
+}
+
 /// What arrives for the app itself and not for the extension: the silent ones, and one that the extension
 /// did not open in time while the app was in front.
 final class Silent: Host {

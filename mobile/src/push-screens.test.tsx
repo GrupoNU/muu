@@ -179,6 +179,22 @@ describe("the settings", () => {
     expect(screen.queryByRole("switch", { name: "Recibidos" })).toBeNull();
   });
 
+  it.each([
+    ["says until when they arrive on an iPhone, that renews them only with the app in front", true],
+    ["says nothing of it where the phone renews them by itself", false],
+  ])("%s", async (_name, isIphone) => {
+    if (isIphone) phone.notices = { ...phone.notices!, isInFront: () => true };
+    world.native.isAllowedNow = true;
+    await open(<NotificationsScreen />);
+    await fireEvent.press(await screen.findByText("Permitir avisos"));
+    await eventually(() => {
+      expect([...world.desk.made.values()].map(({ state }) => state)).toEqual(["active"]);
+    });
+    const day = new Date(world.relay.now + 90 * 86_400_000).toLocaleDateString("es-AR", { day: "numeric", month: "long" });
+    if (isIphone) expect(await screen.findByText(`Dejan de llegar el ${day} si nadie abre la app antes. Alcanza con abrirla, y tu iPhone te lo recuerda unos días antes.`)).toBeTruthy();
+    else expect(screen.queryByText(/Dejan de llegar/)).toBeNull();
+  });
+
   it("say why there are none", async () => {
     world.native.blocked = "play-services";
     await open(<NotificationsScreen />);

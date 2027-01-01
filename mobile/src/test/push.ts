@@ -127,6 +127,7 @@ export class FakeNative implements NativeNotices {
   unread?: (signIn: string, account: string, count: number) => Promise<void>;
   takeWork?: () => Promise<boolean>;
   workDone?: () => Promise<void>;
+  remind?: (at: number) => Promise<void>;
   addListener = (event: string, listener: () => void) => {
     const all = this.listeners.get(event) ?? new Set();
     this.listeners.set(event, all.add(listener));
@@ -151,6 +152,7 @@ export class FakeRelay {
   readonly options = { domains: [] as string[] };
   readonly registered = new Map<string, Registered>();
   readonly revoked: string[] = [];
+  now = START;
   /** An answer instead of its own. */
   fault: (method: string) => number | undefined = () => undefined;
   private count = 0;
@@ -168,7 +170,7 @@ export class FakeRelay {
     }
     const endpoint = `${RELAY}/p/v1/k.${(this.count += 1)}`;
     this.registered.set(endpoint, body);
-    return Promise.resolve(new Response(JSON.stringify({ endpoint, revokeToken: `r ${endpoint}`, expiresAt: new Date(START + 90 * 86_400_000).toISOString() })));
+    return Promise.resolve(new Response(JSON.stringify({ endpoint, revokeToken: `r ${endpoint}`, expiresAt: new Date(this.now + 90 * 86_400_000).toISOString() })));
   };
 }
 

@@ -348,6 +348,21 @@ final class NoticesTests: XCTestCase {
     }
   }
 
+  /// iOS says it by itself, and it is of no account: none of them going takes it away, nor says whose it is.
+  func testThatTheyAreAboutToStopIsSaidOnItsDayAndOfNobody() throws {
+    let day = Date(timeIntervalSince1970: 1_800_000_000)
+    let one = Reminder.request(day.addingTimeInterval(85 * 86_400), phone.notices(screen).lapsing(), now: day)
+    XCTAssertEqual((one.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval, 85 * 86_400)
+    XCTAssertEqual([one.identifier, one.content.title, one.content.body], ["muu.lapsing", "Los avisos están por dejar de llegar", "Abrí la app para seguir recibiéndolos"])
+    XCTAssertEqual(one.content.categoryIdentifier, "muu.about")
+    // One whose day went by, as with the clock changed, waits a minute: iOS takes no moment that is over.
+    let late = Reminder.request(day.addingTimeInterval(-5), one.content, now: day)
+    XCTAssertEqual((late.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval, 60)
+    screen.all.append((one.identifier, one.content))
+    phone.notices(screen).keepOnly([])
+    XCTAssertEqual(screen.all.count, 1)
+  }
+
   func testEverythingIsSaidInBothLanguages() {
     for one in Say.allCases {
       Say.isSpanish = true

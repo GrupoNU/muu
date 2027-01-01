@@ -494,6 +494,55 @@ describe("on an iPhone", () => {
     expect([status(), desk.tried.length, native.made.size]).toEqual(["on", 2, 1]);
   });
 
+  it("asks for the app to be opened some days before they stop, and each renewal puts it off", async () => {
+    const asked: number[] = [];
+    native.remind = (at) => {
+      asked.push(at);
+      return Promise.resolve();
+    };
+    const start = phone.time;
+    await notices.tend();
+    await notices.tend();
+    expect(asked).toEqual([start + 85 * DAY]);
+    expect(pusher().getState().stopsAt).toBe(start + 90 * DAY);
+
+    // Its day came with nobody looking: what the phone is about to say is not put off.
+    const advance = (days: number): void => {
+      phone.time += days * DAY;
+      world.muu.now += days * DAY;
+      relay.now += days * DAY;
+    };
+    advance(86);
+    isInFront = false;
+    await notices.tend(true);
+    expect(asked).toHaveLength(1);
+    // Somebody opened it, and it cannot be renewed now: again tomorrow.
+    isInFront = true;
+    relay.fault = () => 503;
+    await notices.tend(true);
+    expect(asked.slice(1)).toEqual([phone.time + DAY]);
+    relay.fault = () => undefined;
+    await notices.tend(true);
+    expect(asked.slice(2)).toEqual([phone.time + 85 * DAY]);
+
+    // And without any there is nothing to say, whoever leaves.
+    await signIns.remove(account().ref.signInId);
+    await eventually(() => { expect(asked.slice(3)).toEqual([0]); });
+    expect(pusher().getState().stopsAt).toBeUndefined();
+  });
+
+  it("says nothing of it once they are turned off", async () => {
+    const asked: number[] = [];
+    native.remind = (at) => {
+      asked.push(at);
+      return Promise.resolve();
+    };
+    await notices.tend();
+    native.isAllowedNow = false;
+    await notices.tend();
+    expect(asked.slice(1)).toEqual([0]);
+  });
+
   it("loses the keys of a sign-in with the order to erase, and not after", async () => {
     await notices.tend();
     const did: string[] = [];

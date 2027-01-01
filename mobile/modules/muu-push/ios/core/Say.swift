@@ -4,7 +4,7 @@ import Foundation
 /// Here, and not in files of the bundle, because two programs say them.
 enum Say: String, CaseIterable {
   case new, noSubject, returned, account, reply, send, archive, delete, read, waiting, replyFailed, kept, keptLate, keptCheck, keptFailed, actFailed
-  case sendFailed, deviceAdded, deviceAddedBody, revoked, revokedBody, ready, readyBody
+  case sendFailed, deviceAdded, deviceAddedBody, revoked, revokedBody, ready, readyBody, lapsing, lapsingBody
   /// For the system to put a number in.
   case hidden
 
@@ -52,6 +52,8 @@ enum Say: String, CaseIterable {
     case .revokedBody: return "The session on this phone was closed"
     case .ready: return "Notifications"
     case .readyBody: return "Your server can reach this phone. Open the app to finish"
+    case .lapsing: return "Notifications are about to stop"
+    case .lapsingBody: return "Open the app to keep getting them"
     case .hidden: return "New messages: %u"
     }
   }
@@ -81,6 +83,8 @@ enum Say: String, CaseIterable {
     case .revokedBody: return "Se cerró la sesión en este teléfono"
     case .ready: return "Avisos"
     case .readyBody: return "Tu servidor ya puede avisarle a este teléfono. Abrí la app para terminar"
+    case .lapsing: return "Los avisos están por dejar de llegar"
+    case .lapsingBody: return "Abrí la app para seguir recibiéndolos"
     case .hidden: return "Correos nuevos: %u"
     }
   }

@@ -35,6 +35,12 @@ export interface NativeNotices {
   /** Whether the button archives or deletes, and from when somebody should look at the subscriptions (0: never). */
   configure(removal: "archive" | "delete", renewAt: number): void;
 
+  /**
+   * When the phone has to say that the notices are about to stop, if nobody opened the app before. 0: never.
+   * Only where they are renewed with the app in front.
+   */
+  remind?(at: number): Promise<void>;
+
   /** What was done from notices and nobody took yet, as JSON of {@link Act}. Only for the first engine that asks. */
   acts(): Promise<readonly string[]>;
   actDone(id: string): Promise<void>;
