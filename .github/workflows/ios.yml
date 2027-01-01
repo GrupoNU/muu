@@ -141,6 +141,24 @@ jobs:
           retention-days: 7
           path: ${{ runner.temp }}/app.log
 
+      # A simulator does not run the one of the notices, so this is looked at from outside: the class that
+      # iOS asks for is there, and each program has its own group and no other permission of ours.
+      - name: What the app carries inside
+        run: |
+          inside="$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/Muu.app/PlugIns"
+          test "$(ls "$inside" | tr '\n' ' ')" = "MuuNotices.appex MuuShare.appex "
+          test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$inside/MuuNotices.appex/Info.plist")" = MuuNotices.NotificationService
+          nm "$inside/MuuNotices.appex/MuuNotices" | grep -q '_\$s10MuuNotices19NotificationServiceCMa'
+          test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$inside/MuuShare.appex/Info.plist")" = ShareController
+          nm "$inside/MuuShare.appex/MuuShare" | grep -q '_OBJC_CLASS_\$_ShareController'
+          for one in Notices:push Share:share; do
+            xcrun segedit "$inside/Muu${one%:*}.appex/Muu${one%:*}" -extract __TEXT __entitlements "$RUNNER_TEMP/rights.plist"
+            plutil -p "$RUNNER_TEMP/rights.plist"
+            test "$(plutil -extract com\\.apple\\.security\\.application-groups json -o - "$RUNNER_TEMP/rights.plist")" = "[\"group.$APP_ID.${one#*:}\"]"
+            ! grep -q keychain-access-groups "$RUNNER_TEMP/rights.plist"
+          done
+          ls -l "$inside"/*.appex
+
       # Kept also when something fails later: compiling is most of the time.
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -218,7 +236,7 @@ jobs:
           sh modules/ios-test/use.sh "$PHONE" DemonstrationTest/testItStartsAndShowsTheInventedMail
 
       # Xcode puts each notice in, where Apple would (tools/push-check).
-      - name: Notices, with the app closed
+      - name: Notices
         if: matrix.part == 'notices'
         timeout-minutes: 30
         run: |
@@ -226,12 +244,6 @@ jobs:
           curl -s --retry 60 --retry-delay 2 --retry-connrefused http://localhost:8099/check/told > /dev/null
           node tools/push-check/run.mjs --simulator "$PHONE" --port 8099 > "$RUNNER_TEMP/carried.log" 2>&1 &
           sh modules/ios-test/use.sh "$PHONE" NoticesTest
-
-      - name: Who ran the extension
-        if: failure() && matrix.part == 'notices'
-        run: |
-          cat "$RUNNER_TEMP/carried.log"
-          xcrun simctl spawn "$PHONE" log show --last 20m --info --predicate 'eventMessage CONTAINS "MuuNotices" OR process == "MuuNotices"' > "$RUNNER_TEMP/extension.log" 2>&1
 
       # From another app, with the share sheet of the system.
       - name: Share, and find it written

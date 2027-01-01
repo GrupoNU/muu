@@ -24,7 +24,8 @@ import { seal } from "./seal";
  *   GET /check/sent       what demo sent
  *   GET /check/told       the subscriptions, and what the relay knows
  *   GET /check/arrive?who&from&subject&thread&count
- *                         mail that arrives, and its notice
+ *                         mail that arrives, and its notice. With &byApp it goes to the app itself and
+ *                         not to the extension of iOS, that no simulator runs: the words are the same code
  *   GET /check/read?n     ana reads her n newest somewhere else: the picture of what is left
  *   GET /check/notice?who&kind
  *                         send.failed, device.added, session.revoked, or something nobody knows
@@ -96,17 +97,17 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
 
     const seqs = new Map<string, number>();
     let last: { readonly m: string; readonly silent: boolean } | undefined;
-    const send = (one: Made, notice: object, silent = false): void => {
+    const send = (one: Made, notice: object, silent = false, byApp = false): void => {
       if (!relay.registered.has(one.url)) return;
       const seq = (seqs.get(one.id) ?? 0) + 1;
       if (!silent) seqs.set(one.id, seq);
-      last = { m: seal(JSON.stringify(silent ? notice : { ...notice, "muu:seq": seq }), one.keys), silent };
+      last = { m: seal(JSON.stringify(silent ? notice : { ...notice, "muu:seq": seq }), one.keys), silent: silent || byApp };
       queue.push(last);
     };
     for (const desk of Object.values(desks)) desk.prove = (one) => { queue.push({ m: seal(JSON.stringify({ "@type": "PushVerification", pushSubscriptionId: one.id, verificationCode: one.code }), one.keys), silent: false }); };
-    const all = (who: "ana" | "demo", notice: object, silent = false): number => {
+    const all = (who: "ana" | "demo", notice: object, silent = false, byApp = false): number => {
       const active = [...desks[who].made.values()].filter(({ state }) => state === "active");
-      for (const one of active) send(one, notice, silent);
+      for (const one of active) send(one, notice, silent, byApp);
       return active.length;
     };
     const told: Message[] = [];
@@ -138,7 +139,7 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
             told.push(message);
             return { id: message.id, threadId: message.thread, mailboxIds: { [message.folder]: true }, receivedAt: date(message.second), ...(isHidden ? { "muu:redacted": true } : { from: [{ name: from, email: "nobody.7731@example.org" }], subject }) };
           });
-          return all(who, { "@type": "EmailPush", accountId: who === "ana" ? "a1" : company.id, state: "e:1", emailCount: null, emails, "muu:omitted": many - emails.length });
+          return all(who, { "@type": "EmailPush", accountId: who === "ana" ? "a1" : company.id, state: "e:1", emailCount: null, emails, "muu:omitted": many - emails.length }, false, searchParams.has("byApp"));
         }
         case "/check/read": {
           for (const message of told.splice(-Number(said("n", "1")))) ana.change((touch) => { message.keywords = { $seen: true }; touch(message); });

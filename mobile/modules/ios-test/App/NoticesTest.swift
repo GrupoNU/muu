@@ -1,7 +1,7 @@
 import XCTest
 
 /// With `tools/push-check`, a Muu with invented mail that sends notices, and `xcrun simctl push` in the
-/// place of Apple. What is on the screen was written by the extension, with the app closed. In this order.
+/// place of Apple. In this order. The extension itself is tried in `NoticesTests`: no simulator runs it.
 final class NoticesTest: MuuTest {
   private func ask(_ path: String) throws {
     let done = expectation(description: path)
@@ -52,36 +52,46 @@ final class NoticesTest: MuuTest {
     picture("on")
   }
 
-  func test2TheNoticeSaysWhoAndWhatWithTheAppClosed() throws {
+  /// What iOS says when the extension does not: here always, as no simulator runs one for a notice of
+  /// `simctl`. They are the app's words, in its language, and say nothing of the mail.
+  func test2WithoutTheExtensionItSaysThatThereIsMailAndNoMore() throws {
     app.terminate()
     try ask("arrive?from=Bea%20Duarte&subject=Plano%20corregido")
-    let one = notice("Plano corregido")
-    XCTAssertTrue(one.waitForExistence(timeout: 30), springboard.debugDescription)
-    picture("notice")
-    XCTAssertTrue(one.label.contains("Bea Duarte"), one.label)
-    XCTAssertFalse(one.label.contains("no tiene que verse"), one.label)
-    XCTAssertEqual(app.state, .notRunning, "nobody started the app")
-  }
-
-  func test3WhatNobodyCanOpenSaysThatThereIsMailAndNoMore() throws {
-    try ask("stranger")
     let one = notice("New mail")
     XCTAssertTrue(one.waitForExistence(timeout: 30), springboard.debugDescription)
-    // With the words of the extension, and not with those that iOS has for when it does not answer.
-    XCTAssertFalse(one.label.contains("Open the app"), one.label)
-    picture("stranger")
+    picture("fallback")
+    XCTAssertTrue(one.label.contains("Open the app to see it"), one.label)
+    XCTAssertFalse(one.label.contains("Plano"), one.label)
   }
 
-  /// The app is not running: the button starts it, and nobody sees it.
-  func test4AButtonDoesItWithTheAppClosed() throws {
-    app.terminate()
-    try ask("arrive?from=Luis%20Prado&subject=Factura%20de%20enero")
-    let one = notice("Factura de enero")
+  /// With the app behind: it says what the extension would, with the same code.
+  private func arrive(_ from: String, _ subject: String) throws -> XCUIElement {
+    app.activate()
+    wait("Compose", 60)
+    XCUIDevice.shared.press(.home)
+    sleep(3)
+    try ask("arrive?byApp=1&from=\(from)&subject=\(subject.replacingOccurrences(of: " ", with: "%20"))")
+    let one = notice(subject)
     XCTAssertTrue(one.waitForExistence(timeout: 30), springboard.debugDescription)
+    return one
+  }
+
+  func test3TheNoticeSaysWhoAndWhatAndNothingOfTheText() throws {
+    let one = try arrive("Marta", "Plano corregido")
+    picture("notice")
+    XCTAssertTrue(one.label.contains("Marta"), one.label)
+    XCTAssertFalse(one.label.contains("no tiene que verse"), one.label)
+  }
+
+  /// The app is closed: the button starts it, and nobody sees it.
+  func test4AButtonDoesItWithTheAppClosed() throws {
+    let one = try arrive("Luis", "Factura de enero")
+    app.terminate()
     one.press(forDuration: 1.5)
     let archive = springboard.buttons["Archive"]
     XCTAssertTrue(archive.waitForExistence(timeout: 15), springboard.debugDescription)
     XCTAssertTrue(springboard.buttons["Reply"].exists)
+    XCTAssertTrue(springboard.buttons["Mark as read"].exists)
     picture("buttons")
     archive.tap()
     try waitFor("Factura de enero", in: "did", 90)
@@ -89,10 +99,8 @@ final class NoticesTest: MuuTest {
   }
 
   func test5ATapOpensItsMessage() throws {
+    let one = try arrive("Nora", "Turno del martes")
     app.terminate()
-    try ask("arrive?from=Nora&subject=Turno%20del%20martes")
-    let one = notice("Turno del martes")
-    XCTAssertTrue(one.waitForExistence(timeout: 30), springboard.debugDescription)
     one.tap()
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
     wait("Reply", 60)
@@ -102,13 +110,12 @@ final class NoticesTest: MuuTest {
 
   /// Silent, for the app itself: what was read somewhere else leaves the screen.
   func test6WhatWasReadElsewhereGoes() throws {
-    XCUIDevice.shared.press(.home)
-    try ask("arrive?from=Marta&subject=Reunion%20del%20lunes")
-    XCTAssertTrue(notice("Reunion del lunes").waitForExistence(timeout: 30), springboard.debugDescription)
+    _ = try arrive("Marta", "Reunion del lunes")
     sleep(8)
+    openTheListOfNotices()
+    XCTAssertTrue(notice("Reunion del lunes").exists, springboard.debugDescription)
     try ask("read?n=1")
     sleep(5)
-    openTheListOfNotices()
     picture("read-elsewhere")
     XCTAssertFalse(notice("Reunion del lunes").exists, springboard.debugDescription)
   }
