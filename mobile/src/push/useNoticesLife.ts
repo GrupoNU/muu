@@ -37,6 +37,7 @@ export function useNoticesLife(phone: PhoneMail | undefined, settings: PhoneSett
       return JSON.stringify([answer, folders, isAllowed]);
     };
     const come = (): void => {
+      if (AppState.currentState !== "background") native?.used?.();
       void notices.ask();
       void notices.acts.run();
       tend();

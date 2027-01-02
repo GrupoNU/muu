@@ -47,6 +47,19 @@ class Push private constructor(context: Context) {
     get() = settings.getLong("renewAt", Renewal.NEVER)
     set(day) = settings.edit().putLong("renewAt", day).apply()
 
+  /** When somebody used the app last. */
+  var usedAt: Long
+    get() = settings.getLong("usedAt", 0)
+    set(time) = settings.edit().putLong("usedAt", time).apply()
+
+  /** Nobody did in so long that nothing is done by itself any more: its subscriptions and its sessions are left to end. */
+  fun isUnused(now: Long): Boolean {
+    val used = usedAt
+    val last = Renewal.usedBy(used, now)
+    if (last != used) usedAt = last
+    return !Renewal.isUsed(last, now)
+  }
+
   fun newName(): String = Base64Url.encode(ByteArray(16).also(random::nextBytes))
 
   companion object {

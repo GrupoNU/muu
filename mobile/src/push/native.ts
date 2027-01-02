@@ -35,6 +35,14 @@ export interface NativeNotices {
   /** Whether the button archives or deletes, and from when somebody should look at the subscriptions (0: never). */
   configure(removal: "archive" | "delete", renewAt: number): void;
 
+  /** Somebody has the app in front of them. */
+  used?(): void;
+  /**
+   * Nobody did, nor did anything from a notice, in 90 days. Then its sessions have to end, and nothing is
+   * done with them by itself. Only where subscriptions are renewed with the app closed.
+   */
+  isUnused?(): boolean;
+
   /**
    * When the phone has to say that the notices are about to stop, if nobody opened the app before. 0: never.
    * Only where they are renewed with the app in front.

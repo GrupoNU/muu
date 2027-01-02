@@ -53,6 +53,7 @@ internal object Acting {
     if (verb == Act.REPLY && text.isNullOrEmpty()) return say("")
     // The system asked already. If one did not, nothing is written by who only has the phone in their hand.
     if (staysLocked(context)) return say(push.notices.text(R.string.muu_push_locked))
+    push.usedAt = System.currentTimeMillis()
     try {
       synchronized(push.turn) {
         val place = placeOf(push, intent) ?: return
@@ -293,11 +294,13 @@ private const val RENEW_SECONDS = 60
 /**
  * Comes back for the subscriptions when nothing arrives and nobody opens the app: they would end at
  * 90 days without a word. It is once a day and stays when the phone is turned off. It looks at a date,
- * and only from that day on runs the app, that is who asks the servers.
+ * and only from that day on runs the app, that is who asks the servers. On a phone that nobody used in
+ * 90 days it does nothing.
  */
 class RenewJob : JobService() {
   override fun onStartJob(params: JobParameters): Boolean {
-    if (!Renewal.isDue(Push.of(this).renewAt, System.currentTimeMillis())) return false
+    val (push, now) = Push.of(this) to System.currentTimeMillis()
+    if (!Renewal.isDue(push.renewAt, now) || push.isUnused(now)) return false
     Engine.run(this, RENEW_SECONDS) { jobFinished(params, false) }
     return true
   }

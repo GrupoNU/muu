@@ -331,7 +331,7 @@ El modelo de amenazas de §4 depende de esto. Cada punto es un criterio de acept
 | A quién responde | A quien respondería el botón Responder de la app (es el mismo código, y mira `Reply-To`), **pero solo sale si es la dirección de quien escribió**, sin distinguir mayúsculas, y nadie más. El aviso no muestra otra cosa, así que si iría a otra dirección o a varias, o si contesta un correo propio, queda como borrador, y un aviso lo abre para que la persona vea a quién va. |
 | Qué se dice después | El borrador lleva el aviso del que salió. Cuando se sabe cómo terminó, aunque sea horas después o en otro arranque, el aviso que decía "se va a enviar" se va, y si no salió aparece el que abre el borrador. Una vez cada uno. |
 | Suscribir | Nunca antes de que la persona diga que sí. La nueva se prueba antes de soltar la anterior. Se renueva a los 30 días, o cuando cambian el token, la clave VAPID, o faltan las claves; con la app cerrada, desde el mismo trabajo. Al irse una cuenta, primero las claves. |
-| Renovar sin que llegue nada | Una cuenta que no recibe ningún aviso entre el día 30 y el 90 no tendría quien la renueve. Otro trabajo del sistema (`RenewJob`) se despierta una vez por día, con red, y sigue después de reiniciar el teléfono: para eso está el permiso `RECEIVE_BOOT_COMPLETED`, que Android da sin preguntar. **Solo mira una fecha, en el teléfono.** Recién desde el día 30 arranca la app, que es quien habla con los servidores, y si no puede vuelve a probar al día siguiente. Sin ninguna suscripción, el trabajo no existe. |
+| Renovar sin que llegue nada | Una cuenta que no recibe ningún aviso entre el día 30 y el 90 no tendría quien la renueve. Otro trabajo del sistema (`RenewJob`) se despierta una vez por día, con red, y sigue después de reiniciar el teléfono: para eso está el permiso `RECEIVE_BOOT_COMPLETED`, que Android da sin preguntar. **Solo mira una fecha, en el teléfono.** Recién desde el día 30 arranca la app, que es quien habla con los servidores, y si no puede vuelve a probar al día siguiente. Sin ninguna suscripción, el trabajo no existe: al irse la última, lo saca el módulo nativo, sin esperar a JavaScript. **En un teléfono que nadie usó en 90 días no hace nada** (§21, punto 7). |
 | `session.revoked` | Saca de la pantalla lo de esa sesión y hace que la app renueve su token como siempre. Solo la respuesta del servidor cierra o borra. Si dice que la sesión sigue, el aviso de "Sesión cerrada" se saca. |
 
 **Lo que la app no hace todavía:** la ronda de sincronización después de un aviso (`L2-mobile-store.md` §12.2 la permite y no la exige): se hace al abrir. UnifiedPush: `Transport.kt` es el lugar.
@@ -1112,7 +1112,7 @@ Además, sin ser una decisión de esta spec: **el nombre de host del relay queda
 4. **La seguridad depende de la app** (§6.9): claves por suscripción y descarte de repeticiones no los puede imponer el servidor.
 5. **Un solo proveedor y, en la primera versión, una sola instancia del relay.** Si cae, no hay avisos nuevos para nadie hasta que vuelva; no se pierde nada, pero se atrasa.
 6. **Rotar la clave VAPID corta los avisos de todos** hasta que cada persona abra la app.
-7. **En iPhone, quien no abre la app en 90 días deja de recibir avisos** (§6.9, punto 6). En Android se renuevan solos (§6.10), con dos límites. Una app que la persona detuvo a mano no hace nada hasta que la abran. Y Android puede poner a dormir una app que nadie usa durante meses, y entonces tampoco le entrega avisos. Renovar usa la sesión, así que en un teléfono encendido que nadie mira la sesión tampoco vence: se cierra desde "Tus dispositivos".
+7. **En iPhone, quien no abre la app en 90 días deja de recibir avisos** (§6.9, punto 6). En Android se renuevan solos (§6.10), con dos límites. Una app que la persona detuvo a mano no hace nada hasta que la abran. Y Android puede poner a dormir una app que nadie usa durante meses, y entonces tampoco le entrega avisos. Renovar usa la sesión, y **la de un teléfono que nadie usa tiene que vencer** (90 días, `L2-device-sessions.md`). Por eso la app con la pantalla cerrada no renueva ni abre ninguna cuenta si en los últimos 90 días nadie la tuvo adelante ni hizo nada desde un aviso: la suscripción y la sesión vencen solas, y todo empieza de nuevo cuando alguien la abre.
 8. **El borrador -06 puede cambiar**, y nos apartamos de él en seis puntos (§6.6).
 9. **La API de FCM se está moviendo** (§23).
 10. **Los umbrales de "atrasado" (10 min, 24 h, 20 mensajes) son criterio**, no medición.
@@ -1342,6 +1342,7 @@ Vale el código. Ninguna se corrige aquí.
 | Tema | Cambio o lectura | Dónde |
 |---|---|---|
 | Renovar en Android | Un trabajo diario, que sigue después de reiniciar, mira la fecha y arranca la app solo cuando toca. Antes dependía de que llegara un aviso | §6.9, punto 6; §6.10; §21 |
+| Un teléfono que nadie usa | No se renueva nada solo: la sesión vence a los 90 días sin uso, como está firmado | §21, punto 7 |
 
 ### De la v2.13 a la v2.14 (revisión de seguridad de la mitad de iPhone)
 

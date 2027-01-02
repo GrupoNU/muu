@@ -130,6 +130,7 @@ class MuuPushModule : Module() {
       inTurn {
         push.notices.erase(signIn)
         push.notices.keepChannels(places())
+        settleRenewal()
       }
     }
     /** Everything of a sign-in: its keys, what is on the screen, its channels, and what was done and not taken yet. True when nothing is left. */
@@ -141,6 +142,7 @@ class MuuPushModule : Module() {
           { push.notices.erase(signIn).let { true } },
           { push.acts.eraseOf(signIn) },
           { push.notices.keepChannels(places()) },
+          { settleRenewal().let { true } },
         ).map { step ->
           try {
             step()
@@ -154,6 +156,15 @@ class MuuPushModule : Module() {
       push.settings.edit().putString("removal", removal).apply()
       push.renewAt = Renewal.dayOf(renewAt)
       RenewJob.keep(context, push.renewAt)
+    }
+
+    /** Somebody has the app in front of them. */
+    Function("used") {
+      push.usedAt = System.currentTimeMillis()
+    }
+    /** Nobody used this phone for so long that its sessions are left to end. */
+    Function("isUnused") {
+      push.isUnused(System.currentTimeMillis())
     }
 
     // -------------------------------------------------------------------------
@@ -201,6 +212,12 @@ class MuuPushModule : Module() {
     AsyncFunction("seen").Coroutine { signIn: String, account: String, ids: List<String> ->
       inTurn { Acting.placeOf(push, signIn, account)?.let { push.notices.seen(it, ids.toSet()) } }
     }
+  }
+
+  /** With the last subscription, what comes back for them goes too. The app may be closed before it says so. */
+  private fun settleRenewal() {
+    push.renewAt = Renewal.dayLeft(push.renewAt, push.subscriptions.all().isNotEmpty())
+    RenewJob.keep(context, push.renewAt)
   }
 
   /** Those that something can arrive for. */

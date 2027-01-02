@@ -109,6 +109,8 @@ describe("the question", () => {
     expect(await screen.findByText(INVITE)).toBeTruthy();
     expect(screen.getByText(/nunca el texto/)).toBeTruthy();
     expect(world.native.asked).toBe(0);
+    // Somebody has it in front of them, and that is written down.
+    expect(world.native.used).toHaveBeenCalled();
     await fireEvent.press(screen.getByRole("button", { name: "Activar" }));
     await eventually(() => {
       expect([...world.desk.made.values()].map(({ state }) => state)).toEqual(["active"]);

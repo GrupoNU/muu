@@ -474,6 +474,25 @@ it("is renewed on its day by the work that the phone does by itself, with no not
   expect(native.settings).toEqual(["archive", phone.time + 30 * DAY]);
 });
 
+it("lets the subscription and the session of a phone that nobody uses end, and begins again when somebody comes back", async () => {
+  await pusher().enable();
+  await notices.tend();
+  const [before] = [...desk.made.keys()];
+  close();
+  phone.time += 91 * DAY;
+  native.isIdle = true;
+  signIns = new SignIns(phone);
+  mail = new PhoneMail(signIns);
+  notices = new Notices(mail, native, { strings, settings: new PhoneSettingsStore({ read: () => null, write: () => undefined }) });
+  const { requests } = server;
+  const { length } = requests;
+  expect(await notices.work()).toBe(false);
+  expect([requests.length - length, [...desk.made.keys()]]).toEqual([0, [before]]);
+  native.isIdle = false;
+  await notices.work();
+  expect(desk.made.has(before!)).toBe(false);
+});
+
 describe("on an iPhone", () => {
   let isInFront = true;
   beforeEach(async () => {

@@ -80,6 +80,10 @@ const MUTATIONS = {
     "the day never comes": ["renewAt < now", "false"],
     "somebody comes back for nothing": ["renewAt != NEVER", "true"],
     "nobody comes back": ["renewAt != NEVER", "false"],
+    "a phone in a drawer goes on for ever": ["now - usedAt < UNUSED", "true"],
+    "nobody uses it": ["now - usedAt < UNUSED", "false"],
+    "a clock that was wrong gives years": ["minOf(usedAt, now)", "usedAt"],
+    "the day stays when the last one goes": ["if (isAnyLeft) renewAt else NEVER", "renewAt"],
     "0 is a day": ["if (said > 0) said.toLong() else NEVER", "said.toLong()"],
   },
   "Acts.kt": {

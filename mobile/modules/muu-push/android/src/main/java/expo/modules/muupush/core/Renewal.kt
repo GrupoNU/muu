@@ -13,6 +13,21 @@ object Renewal {
   /** There is one to look after: somebody has to come back for it, although nothing arrives and nobody opens the app. */
   fun isKept(renewAt: Long): Boolean = renewAt != NEVER
 
+  /** What is left of it when a subscription went: with the last one it goes too. */
+  fun dayLeft(renewAt: Long, isAnyLeft: Boolean): Long = if (isAnyLeft) renewAt else NEVER
+
+  private const val UNUSED = 90 * 86_400_000L
+
+  /**
+   * Somebody had the app in front of them, or did something from a notice, in the last 90 days. To make
+   * a subscription again uses the session, and one of a phone that nobody uses has to end
+   * (docs/specs/L2-device-sessions.md): it is not kept alive from here. 0: nobody ever did.
+   */
+  fun isUsed(usedAt: Long, now: Long): Boolean = now - usedAt < UNUSED
+
+  /** One that is still to come was written by a clock that was wrong. */
+  fun usedBy(usedAt: Long, now: Long): Long = minOf(usedAt, now)
+
   /** Before that day nobody has anything to ask. */
   fun isDue(renewAt: Long, now: Long): Boolean = isKept(renewAt) && renewAt < now
 }

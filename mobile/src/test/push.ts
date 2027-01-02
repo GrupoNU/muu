@@ -100,6 +100,10 @@ export class FakeNative implements NativeNotices {
   configure = (removal: string, renewAt: number): void => {
     this.settings = [removal, renewAt];
   };
+  /** Nobody used this phone for 90 days. */
+  isIdle = false;
+  isUnused = (): boolean => this.isIdle;
+  used = jest.fn();
   acts = (): Promise<readonly string[]> => Promise.resolve([...this.box.values()].map((one) => JSON.stringify(one)));
   actDone = (id: string): Promise<void> => {
     this.box.delete(id);

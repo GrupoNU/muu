@@ -3,6 +3,7 @@ package expo.modules.muupush
 import android.content.Context
 import android.util.Log
 import expo.modules.muupush.core.Host
+import expo.modules.muupush.core.Renewal
 import expo.modules.muupush.core.Taking
 import expo.modules.muupush.core.Verdict
 import java.io.File
@@ -19,7 +20,7 @@ object Arrivals {
     // With an account that leaves at this moment, it is before or after, and never in the middle.
     synchronized(push.turn) {
       Taking(push.subscriptions, push.acts, Screen(context, push), System::currentTimeMillis)
-        .take(version, sealed, isVisible, isErasing(context), push.renewAt)
+        .take(version, sealed, isVisible, isErasing(context), if (push.isUnused(System.currentTimeMillis())) Renewal.NEVER else push.renewAt)
     }
   }
 

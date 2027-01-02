@@ -75,6 +75,8 @@ export class Notices {
     const { mail } = this;
     const { signIns, store } = mail;
     await mail.load();
+    // Opening its accounts is using their sessions. One that a notice said is over is still asked about: it may have to be erased.
+    if (this.native.isUnused?.() === true) return !(await this.ask());
     const leave = mail.use();
     try {
       const isAsked = await this.ask();

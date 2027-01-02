@@ -16,6 +16,19 @@ describe("the native half of the notices", () => {
     expect(manifest).not.toContain("intent-filter");
   });
 
+  it("leaves no day nor job behind when the last account goes, without waiting for the app", () => {
+    const module = kotlin("MuuPushModule.kt");
+    for (const name of ["clear", "eraseSignIn"]) expect(new RegExp(`AsyncFunction\\("${name}"\\)[\\s\\S]*?\\n    }\\n`).exec(module)?.[0]).toContain("settleRenewal()");
+    expect(module).toContain("push.renewAt = Renewal.dayLeft(push.renewAt, push.subscriptions.all().isNotEmpty())\n    RenewJob.keep(context, push.renewAt)");
+  });
+
+  it("does not look after the subscriptions of a phone that nobody uses", () => {
+    const acting = kotlin("Acting.kt");
+    expect(acting).toContain("if (!Renewal.isDue(push.renewAt, now) || push.isUnused(now)) return false");
+    // What is done from a notice, once it is known that whoever did it can unlock the phone, is using it.
+    expect(acting.indexOf("push.usedAt = ")).toBeGreaterThan(acting.indexOf("if (staysLocked(context))"));
+  });
+
   it("gives the system nothing that somebody else can fill in, but the words of an answer", () => {
     const notices = kotlin("Notices.kt");
     const flags = "    val changes = if (!isReply) PendingIntent.FLAG_IMMUTABLE else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0\n    val flags = PendingIntent.FLAG_UPDATE_CURRENT or changes\n";
