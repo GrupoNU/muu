@@ -409,6 +409,10 @@ jobs:
       - name: Rules of the notices
         run: sh android/gradlew -p modules/muu-push/jvm-test test --console=plain
 
+      # And this: which of the files of a message stay in clear on the phone, and until when.
+      - name: Rules of the files in clear
+        run: sh android/gradlew -p modules/muu-mail/jvm-test test --console=plain
+
   govulncheck:
     name: Go vulnerability scan (govulncheck)
     runs-on: ubuntu-24.04
