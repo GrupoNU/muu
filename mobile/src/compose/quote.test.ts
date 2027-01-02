@@ -191,3 +191,12 @@ it("a new message starts with the signature and nothing else", () => {
   expect(draft).toMatchObject({ to: [], subject: "", signature: { text: "Ana & co" }, edits: 0 });
   expect(quote).toBeUndefined();
 });
+
+it("leaves from the address that the person saw when it opened, whatever order the server gives them in later", () => {
+  const [first] = BEGINNING.identities;
+  // Written to an address that is none of theirs, as with a list.
+  const email = message("<p>Hola</p>", { to: [{ name: null, email: "list@example.net" }], cc: [] });
+  for (const { draft } of [newMessage(BEGINNING), answer(email, false, BEGINNING, WORDS), forward(email, BEGINNING, WORDS)]) expect(draft.identityId).toBe(first?.id);
+  // And when nobody knows them, nobody chose.
+  expect(newMessage({ ...BEGINNING, identities: [] }).draft).not.toHaveProperty("identityId");
+});

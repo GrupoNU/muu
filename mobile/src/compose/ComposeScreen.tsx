@@ -169,7 +169,9 @@ function Editor({ draft }: { readonly draft: LocalDraft }) {
   const farthest = scheduleLimits(store.client(key)?.currentSession, draft.account.accountId).maxDelayedSendSeconds;
   const sender = identities.find((one) => one.id === draft.identityId) ?? identities[0];
   const input = { color: colors.strong, fontSize: 15.5 };
-  const canChangeFrom = !isComing && (identities.length > 1 || (others && draft.intent === "new" && draft.files.length === 0));
+  // The one it was to leave from is not there any more: it does not leave until the person chooses.
+  const isFromGone = draft.identityId !== undefined && identities.length > 0 && sender?.id !== draft.identityId;
+  const canChangeFrom = !isComing && (isFromGone || identities.length > 1 || (others && draft.intent === "new" && draft.files.length === 0));
 
   return (
     <KeyboardAvoidingView

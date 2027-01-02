@@ -51,10 +51,12 @@ export interface Started {
   readonly quote: Quote | undefined;
 }
 
-const blank = ({ account, id, now, signature }: Beginning): LocalDraft => ({
+/** With the address that is shown as it opens: the server may give them in another order by the time it leaves. */
+const blank = ({ account, id, now, signature, identities: [first] }: Beginning): LocalDraft => ({
   version: 1,
   id,
   account,
+  ...(first === undefined ? {} : { identityId: first.id }),
   intent: "new",
   to: [],
   cc: [],

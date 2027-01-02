@@ -582,7 +582,7 @@ Reply, Reply all and Forward open from the phone, and the draft waits as any oth
 
 - The phone's is used only when it is whole: every piece of its text, none cut by the server, and who it is from and to, `Reply-To`, `Message-ID`, `References` and its files, each one said, also to say that there is none. What is not there is not taken for "none": an answer could go to another address than the sender asked for.
 - If it is not whole its server is asked, with the 4 MB of text that it was always asked for. Without an answer, the screen says that the phone does not have all of it, and no draft is made.
-- The addresses the account writes from are kept with the rest of what its server said of it (`lastIdentities`). Without them nobody knows which one the message was written to, and it is said in the same way. They are not enough to send: that waits for the session (`reach`).
+- The addresses the account writes from are kept with the rest of what its server said of it (`lastIdentities`). Without them nobody knows which one the message was written to, and it is said in the same way. They are not enough to send: that waits for the session (`reach`). The draft keeps the address it opened with: if the server does not have it any more when it leaves, it does not leave, and the person chooses another.
 - **The files of a message that is passed on are not brought to the phone.** The draft names them by where the server has them, as with a connection, and while there is none the screen says so. If the server does not have them any more when it leaves, it does not leave, and the person is told.
 - A message that the phone follows well is not asked for again with a connection either: it never changes.
 
