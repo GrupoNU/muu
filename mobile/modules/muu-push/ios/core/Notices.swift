@@ -257,8 +257,10 @@ final class Notices {
     content.sound = nil
     content.interruptionLevel = .passive
     if var about = About.read(content.userInfo) {
+      // Only what had our mark has it after.
+      let isOurs = stamp.read(content.userInfo) != nil
       about.isQuiet = true
-      content.userInfo = stamp.info(about)
+      content.userInfo = isOurs ? stamp.info(about) : about.info
     }
     return content
   }

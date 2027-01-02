@@ -360,6 +360,22 @@ final class NoticesTests: XCTestCase {
   }
 
   /// The one of the app is the one of the extension, the same after starting again, and only the app makes it.
+  func testMakingOneQuietGivesNoMarkToWhatSomebodyElseWrote() throws {
+    _ = try subscribe()
+    let stamp = phone.stamp()
+    let notices = phone.notices(screen)
+    var about = About(what: .thread, signIn: "ana", account: "a1")
+    about.thread = "T"
+    about.emails = [MailItem(id: "M1", threadId: "T", mailboxIds: ["b1"])]
+    let content = UNMutableNotificationContent()
+    content.userInfo = about.info
+    let theirs = notices.quiet(content).userInfo
+    XCTAssertNil(stamp.read(theirs))
+    XCTAssertEqual(About.read(theirs)?.isQuiet, true)
+    content.userInfo = stamp.info(about)
+    XCTAssertEqual(stamp.read(notices.quiet(content).userInfo)?.isQuiet, true)
+  }
+
   func testTheKeyOfTheMarksIsOneForThePhone() throws {
     let about = About(what: .thread)
     XCTAssertNil(PushPhone(root, keys, isApp: false).stamp().secret)
