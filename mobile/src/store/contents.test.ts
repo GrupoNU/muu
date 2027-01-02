@@ -53,6 +53,15 @@ it("gives a body back as the server said it, without what a message can change",
   for (const name of ["id", "blobId", "threadId", "mailboxIds", "keywords", "receivedAt"]) expect(body).not.toHaveProperty(name);
 });
 
+it("tells a message without files from one that nobody said whether it has any", async () => {
+  await rows.write({ emails: [row("m1"), row("m2")] });
+  const { attachments: _unsaid, ...silent } = whole(row("m2"));
+  await contents.keep([whole(row("m1")), silent], "1", PLENTY);
+  const bodies = await contents.bodies(["b-m1", "b-m2"]);
+  expect([bodies.get("b-m1")?.attachments, bodies.has("b-m2"), bodies.get("b-m2")?.attachments]).toEqual([[], true, undefined]);
+  expect(await contents.attachments(["b-m1", "b-m2"])).toEqual(new Map());
+});
+
 it("never gives what came under another policy of the server, and does not take it", async () => {
   await rows.write({ emails: [row("m1"), row("m2")] });
   await contents.keep([whole(row("m1"))], "1", PLENTY);

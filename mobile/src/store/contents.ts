@@ -137,7 +137,7 @@ export class MailContents {
       if (blobId === undefined || fixed.bodyValues === undefined) continue;
       await rest();
       const whole = JSON.stringify(fixed satisfies Fixed);
-      const [data, files, text] = [whole.length > MOST_BODY ? "" : whole, JSON.stringify(attachments ?? []), await plainText(fixed, rest)];
+      const [data, files, text] = [whole.length > MOST_BODY ? "" : whole, JSON.stringify(attachments ?? null), await plainText(fixed, rest)];
       blobs.push(blobId);
       // A letter has three bytes at most.
       added += 3 * (data.length + files.length + text.length * WITH_INDEX);
@@ -167,7 +167,9 @@ export class MailContents {
     const found = new Map<string, Fixed>();
     for (const { blob, files, data } of rows) {
       try {
-        found.set(String(blob), { ...(JSON.parse(String(data)) as Fixed), attachments: JSON.parse(String(files)) as readonly EmailBodyPart[] });
+        const attachments = JSON.parse(String(files)) as readonly EmailBodyPart[] | null;
+        // Nobody said whether it has any, which is not that it has none.
+        found.set(String(blob), { ...(JSON.parse(String(data)) as Fixed), ...(attachments === null ? {} : { attachments }) });
       } catch {
         // As if it were not here: it is asked for again.
       }
@@ -192,7 +194,7 @@ export class MailContents {
   /** The files that these messages bring. Only of those whose body is here. */
   async attachments(blobs: readonly string[]): Promise<ReadonlyMap<string, readonly EmailBodyPart[]>> {
     if (blobs.length === 0) return new Map();
-    const rows = await this.reader.all(`SELECT blob, files FROM body WHERE blob IN ${LISTED} AND files <> '[]' AND policy = ${CURRENT} AND ${IS_WANTED("body.blob")}`, [JSON.stringify(blobs)]);
+    const rows = await this.reader.all(`SELECT blob, files FROM body WHERE blob IN ${LISTED} AND files NOT IN ('[]', 'null') AND policy = ${CURRENT} AND ${IS_WANTED("body.blob")}`, [JSON.stringify(blobs)]);
     return new Map(rows.map(({ blob, files }) => [String(blob), JSON.parse(String(files)) as readonly EmailBodyPart[]]));
   }
 

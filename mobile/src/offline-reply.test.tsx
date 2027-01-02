@@ -124,6 +124,10 @@ describe("nothing is written from a part of it, and it is said", () => {
     await write("reply", await offlineWith({ replyTo: undefined } as never));
     await isSaid();
   });
+  it("when nobody knows whether it has files", async () => {
+    await write("forward", await offlineWith({ attachments: undefined } as never));
+    await isSaid();
+  });
   it("when nobody knows which addresses it can be answered from", async () => {
     await write("reply", await offlineWith({}, null));
     await isSaid();
