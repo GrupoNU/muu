@@ -35,6 +35,9 @@ import { seal } from "./seal";
  *   GET /check/stranger   something that no key of the phone opens
  *   GET /check/hidden     from now on it does not say from whom (MUU_PUSH_CONTENT=none); again, and it does
  *   GET /check/wipe?wipe  the sessions end, with an order to erase or without one
+ *   GET /check/ahead?days its clock, so many days ahead, for a phone whose clock was put ahead too
+ *                         (adb shell cmd alarm set-time): a subscription is made again from day 30 on
+ *   GET /check/asked      how many requests there were about the mail of ana
  *   GET /check/end
  */
 const { MUU_PUSH_LISTEN = "" } = process.env;
@@ -126,6 +129,7 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
     };
     const told: Message[] = [];
     let isHidden = false;
+    let days = 0;
     const date = (second: number): string => new Date(second * 1000).toISOString().replace(".000", "");
 
     const check = (url: string): unknown => {
@@ -172,6 +176,11 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
         case "/check/hidden":
           isHidden = !isHidden;
           return isHidden;
+        case "/check/ahead":
+          days = Number(said("days", "0"));
+          return days;
+        case "/check/asked":
+          return ana.requests.length;
         case "/check/wipe":
           muu.endSessions("user_revoked", said("wipe", "1") === "1");
           return true;
@@ -188,7 +197,8 @@ const withDesk = (resource: typeof fetch, desk: PushDesk): typeof fetch => async
     const server = createServer((request, response) => {
       const answer = async (): Promise<void> => {
         const path = request.url ?? "";
-        muu.now = Date.now();
+        muu.now = Date.now() + days * 86_400_000;
+        relay.now = muu.now;
         if (path === "/check/end") over();
         if (path === "/check/sent-by-ana") {
           response.end(`${JSON.stringify(ana.sent, null, 1)}\n`);
